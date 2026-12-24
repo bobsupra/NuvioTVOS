@@ -117,6 +117,8 @@ struct PlayerEpisodesPanel: View {
     @AppStorage(SettingsKey.blurUnwatchedEpisodes) private var blurUnwatchedEpisodes = false
     @AppStorage(SettingsKey.hideUnwatchedEpisodeTitles) private var hideUnwatchedEpisodeTitles = false
     @AppStorage(SettingsKey.revealNextEpisodeSpoilers) private var revealNextEpisodeSpoilers = false
+    @AppStorage(SettingsKey.animeFillerTags) private var showFillerTags = true
+    @AppStorage(SettingsKey.animeRecapTags) private var showRecapTags = true
 
     private var rowCornerRadius: CGFloat {
         AppCardStyle.cornerRadius(for: cardCornerRadiusSetting, fallback: 18)
@@ -180,6 +182,7 @@ struct PlayerEpisodesPanel: View {
                 }
                 .focusSection()
                 .onAppear {
+                    viewModel.refreshAnimeFillerEpisodesIfNeeded()
                     if viewModel.isShufflingEpisodes {
                         DispatchQueue.main.async { focusedID = Self.shuffleOffID }
                     } else {
@@ -349,9 +352,35 @@ struct PlayerEpisodesPanel: View {
             .clipShape(RoundedRectangle(cornerRadius: thumbCornerRadius, style: .continuous))
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("S\(episode.season) E\(episode.episode)")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(isFocused ? .black.opacity(0.55) : .white.opacity(0.55))
+                HStack(spacing: 8) {
+                    Text("S\(episode.season) E\(episode.episode)")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(isFocused ? .black.opacity(0.55) : .white.opacity(0.55))
+
+                    if showFillerTags && viewModel.isEpisodeFiller(episode) {
+                        Text(L10n.string("details_episode_filler", fallback: "FILLER"))
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background {
+                                Capsule()
+                                    .fill(Color(red: 0.85, green: 0.47, blue: 0.02).opacity(isFocused ? 0.92 : 0.36))
+                            }
+                    }
+
+                    if showRecapTags && viewModel.isEpisodeRecap(episode) {
+                        Text(L10n.string("details_episode_recap", fallback: "RECAP"))
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background {
+                                Capsule()
+                                    .fill(Color(red: 0.23, green: 0.51, blue: 0.96).opacity(isFocused ? 0.92 : 0.36))
+                            }
+                    }
+                }
                 Text(displayTitle)
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(isFocused ? .black : .white)

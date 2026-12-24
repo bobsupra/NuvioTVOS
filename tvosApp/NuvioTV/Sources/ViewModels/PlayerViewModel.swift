@@ -288,6 +288,9 @@ class PlayerViewModel: ObservableObject {
         case .playing: action = .start
         case .paused: action = .pause
         case .ended: action = .stop
+        case .error:
+            trackingAddonReporter.cancelHeartbeat()
+            return
         default: return
         }
         let duration = time.duration > 0 ? time.duration : clock.duration
@@ -295,6 +298,10 @@ class PlayerViewModel: ObservableObject {
         PlexPlaybackSync.shared.report(plexState, url: activeStreamURL, currentTime: time.current, duration: duration)
         guard let item = trackingAddonItem else { return }
         trackingAddonReporter.report(action, item: item, currentTime: time.current, duration: duration)
+    }
+
+    func setTrackingAddonForegroundActive(_ isActive: Bool) {
+        trackingAddonReporter.setForegroundActive(isActive)
     }
     private var scenePauseAlreadyNotified = false
     private var lastPlaybackIssueReportUptime = -Double.infinity
@@ -560,6 +567,11 @@ class PlayerViewModel: ObservableObject {
     private var preResolvedNextEpisodeTask: Task<PreparedNextStream?, Never>?
     private var preResolvedNextEpisodeId: String?
     private var preResolvedNextStream: PreparedNextStream?
+    @Published private(set) var animeFillerEpisodeIDs: Set<String> = []
+    @Published private(set) var animeRecapEpisodeIDs: Set<String> = []
+    private var animeFillerLoadedMetaID: String?
+    private var animeFillerFetchTask: Task<Void, Never>?
+    private var animeFillerFetchKey: String?
     private var preResolvedStreamWarmTask: Task<Void, Never>?
     private var preResolvedStreamWarmURL: URL?
     private var preResolvedStreamWarmToken: UUID?
@@ -2156,6 +2168,7 @@ class PlayerViewModel: ObservableObject {
                     if self.nextEpisode == nil, let current = self.currentEpisodeVideo {
                         self.nextEpisode = self.resolvedNextEpisode(after: current, in: videos)
                     }
+                    self.refreshAnimeFillerEpisodesIfNeeded()
                 }
                 self.expectedDurationSeconds = self.expectedDurationSeconds
                     ?? Self.expectedDuration(for: updated, episode: episodeNumbers)
@@ -2625,6 +2638,7 @@ class PlayerViewModel: ObservableObject {
         nextEpisodeAutoPlayDeadline = nil
         isAutoPlayCancelled = false
         nextEpisode = resolvedNextEpisode(after: resolvedCurrentEpisode, in: episodes)
+        refreshAnimeFillerEpisodesIfNeeded()
 
         if let meta = activeMeta, let urlString = activeStreamURL, let url = URL(string: urlString) {
             let context = ActivePlaybackContext(
@@ -2741,12 +2755,110 @@ class PlayerViewModel: ObservableObject {
 
     /// The following episode, or a random one while the series plays in shuffle.
     private func resolvedNextEpisode(after current: NuvioVideo?, in episodes: [NuvioVideo]) -> NuvioVideo? {
+        let skipIDs = activeSkipAnimeEpisodeIDs(for: activeMeta)
         if let meta = activeMeta, meta.isSeries, EpisodeShuffle.shared.isActive(seriesID: meta.id) {
             return EpisodeShuffle.shared.next(seriesID: meta.id, after: current, episodes: episodes) { episode in
                 WatchedStore.containsEpisode(meta: meta, season: episode.season, episode: episode.episode)
+                    || skipIDs.contains(meta.canonicalEpisodeStreamId(for: episode))
             }
         }
-        return Self.nextEpisode(after: current, in: episodes)
+        return Self.nextEpisode(
+            after: current,
+            in: episodes,
+            meta: activeMeta,
+            skippingEpisodeIDs: skipIDs
+        )
+    }
+
+    private func activeSkipAnimeEpisodeIDs(for meta: NuvioMeta?) -> Set<String> {
+        guard meta?.isAnime == true else { return [] }
+        var skip: Set<String> = []
+        if MALSettings.skipsFillerEpisodes {
+            skip.formUnion(animeFillerEpisodeIDs)
+        }
+        if MALSettings.skipsRecapEpisodes {
+            skip.formUnion(animeRecapEpisodeIDs)
+        }
+        return skip
+    }
+
+    func isEpisodeFiller(_ episode: NuvioVideo) -> Bool {
+        guard let meta = activeMeta, meta.isAnime, MALSettings.showsFillerTags else { return false }
+        return animeFillerEpisodeIDs.contains(meta.canonicalEpisodeStreamId(for: episode))
+    }
+
+    func isEpisodeRecap(_ episode: NuvioVideo) -> Bool {
+        guard let meta = activeMeta, meta.isAnime, MALSettings.showsRecapTags else { return false }
+        return animeRecapEpisodeIDs.contains(meta.canonicalEpisodeStreamId(for: episode))
+    }
+
+    func refreshAnimeFillerEpisodesIfNeeded(force: Bool = false) {
+        guard let meta = activeMeta, meta.isAnime, !seriesEpisodes.isEmpty else {
+            animeFillerFetchTask?.cancel()
+            animeFillerFetchTask = nil
+            animeFillerFetchKey = nil
+            if animeFillerLoadedMetaID != nil || !animeFillerEpisodeIDs.isEmpty || !animeRecapEpisodeIDs.isEmpty {
+                animeFillerLoadedMetaID = nil
+                animeFillerEpisodeIDs = []
+                animeRecapEpisodeIDs = []
+            }
+            return
+        }
+        if animeFillerLoadedMetaID != meta.id {
+            animeFillerFetchTask?.cancel()
+            animeFillerFetchTask = nil
+            animeFillerFetchKey = nil
+            animeFillerLoadedMetaID = meta.id
+            animeFillerEpisodeIDs = []
+            animeRecapEpisodeIDs = []
+        }
+        guard MALSettings.showsFillerTags || MALSettings.skipsFillerEpisodes
+                || MALSettings.showsRecapTags || MALSettings.skipsRecapEpisodes else { return }
+
+        let startIndex: Int
+        if let current = currentEpisodeVideo,
+           let idx = seriesEpisodes.firstIndex(where: { $0.id == current.id }) {
+            startIndex = idx
+        } else {
+            startIndex = 0
+        }
+        let endIndex = min(seriesEpisodes.count, startIndex + 100)
+        let windowEpisodes = Array(seriesEpisodes[startIndex..<endIndex])
+        let ids = windowEpisodes.map { meta.canonicalEpisodeStreamId(for: $0) }
+        guard !ids.isEmpty else { return }
+
+        let key = "\(meta.id)|\(startIndex)|\(ids.count)"
+        if !force, animeFillerFetchKey == key { return }
+        animeFillerFetchKey = key
+        animeFillerFetchTask?.cancel()
+
+        let expectedMetaID = meta.id
+        animeFillerFetchTask = Task { [weak self] in
+            let flags = await MALEpisodeRatings.episodeFlags(forEpisodeIDs: ids, ignoreSettings: true)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.activeMeta?.id == expectedMetaID else { return }
+                if !flags.filler.isEmpty && !flags.filler.isSubset(of: self.animeFillerEpisodeIDs) {
+                    self.animeFillerEpisodeIDs.formUnion(flags.filler)
+                }
+                if !flags.recap.isEmpty && !flags.recap.isSubset(of: self.animeRecapEpisodeIDs) {
+                    self.animeRecapEpisodeIDs.formUnion(flags.recap)
+                }
+                guard (MALSettings.skipsFillerEpisodes || MALSettings.skipsRecapEpisodes),
+                      !self.isAdvancingEpisode,
+                      !self.isAdvanceInFlight else { return }
+                let updatedNext = self.resolvedNextEpisode(after: self.currentEpisodeVideo, in: self.seriesEpisodes)
+                if updatedNext?.id != self.nextEpisode?.id {
+                    self.cancelPreResolvedNextEpisode()
+                    self.showNextEpisodeCard = false
+                    self.nextEpisodeCountdown = nil
+                    self.nextEpisodeAutoHideDeadline = nil
+                    self.nextEpisodeAutoPlayDeadline = nil
+                    self.autoHiddenNextEpisodeCard = false
+                    self.nextEpisode = updatedNext
+                }
+            }
+        }
     }
 
     var isShufflingEpisodes: Bool {
@@ -2764,7 +2876,12 @@ class PlayerViewModel: ObservableObject {
     func turnOffShuffle() {
         guard let meta = activeMeta, meta.isSeries else { return }
         EpisodeShuffle.shared.stop(seriesID: meta.id)
-        nextEpisode = Self.nextEpisode(after: currentEpisodeVideo, in: seriesEpisodes)
+        nextEpisode = Self.nextEpisode(
+            after: currentEpisodeVideo,
+            in: seriesEpisodes,
+            meta: meta,
+            skippingEpisodeIDs: activeSkipAnimeEpisodeIDs(for: meta)
+        )
         shuffleRevision &+= 1
     }
 
@@ -2773,15 +2890,26 @@ class PlayerViewModel: ObservableObject {
         return seriesEpisodes.prefix(index).last { $0.season > 0 }
     }
 
-    private static func nextEpisode(after current: NuvioVideo?, in episodes: [NuvioVideo]) -> NuvioVideo? {
+    static func nextEpisode(
+        after current: NuvioVideo?,
+        in episodes: [NuvioVideo],
+        meta: NuvioMeta? = nil,
+        skippingEpisodeIDs: Set<String> = []
+    ) -> NuvioVideo? {
         guard let current, let index = episodes.firstIndex(where: { $0.id == current.id }) else { return nil }
         let following = episodes.index(after: index)
         guard following < episodes.endIndex else { return nil }
         return episodes
             .suffix(from: following)
             .first { episode in
-                episode.season > 0 &&
-                EpisodeReleasePolicy.shouldSurfaceNextEpisode(
+                guard episode.season > 0 else { return false }
+                if !skippingEpisodeIDs.isEmpty {
+                    let candidateID = meta?.canonicalEpisodeStreamId(for: episode) ?? episode.id
+                    if skippingEpisodeIDs.contains(candidateID) || skippingEpisodeIDs.contains(episode.id) {
+                        return false
+                    }
+                }
+                return EpisodeReleasePolicy.shouldSurfaceNextEpisode(
                     watchedSeason: current.season,
                     candidateSeason: episode.season,
                     released: episode.released,
@@ -3595,6 +3723,7 @@ class PlayerViewModel: ObservableObject {
         if let episode {
             currentEpisodeVideo = episode
             nextEpisode = resolvedNextEpisode(after: episode, in: seriesEpisodes)
+            refreshAnimeFillerEpisodesIfNeeded()
             isAutoPlayCancelled = false
             fetchExternalSubtitles(
                 contentId: meta.canonicalEpisodeStreamId(for: episode),

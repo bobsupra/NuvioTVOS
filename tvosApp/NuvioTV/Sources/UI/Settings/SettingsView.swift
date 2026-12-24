@@ -967,6 +967,8 @@ enum SettingsKey {
         aniListHideCinemetaDuplicates, aniListEpisodeDetails, aniListAdult,
         aniListClientID, aniListScrobble, aniListScrobbleCinemeta, aniListListRows, aniListOtherAddons, aniListCatalogs,
         malEnabled, malClientID, malEpisodeRatings, malScrobble, malAdult, malCatalogs, malDetailsButton, aniListDetailsButton, malPlusStatus, aniListPlusStatus, malSeriesScore, aniListScore,
+        animeFillerTags, animeSkipFillerEpisodes,
+        animeRecapTags, animeSkipRecapEpisodes,
         malTitles, malSearch, aniListFindInMenu, malFindInMenu,
         kitsuEnabled, kitsuCatalogs, kitsuSearch, kitsuAdult, kitsuScrobble, kitsuDetailsButton, kitsuScore, kitsuFindInMenu,
         aniListReviews, malReviews,
@@ -11344,6 +11346,10 @@ private struct AnimeIntegrationsSheet: View {
     @AppStorage(SettingsKey.aniListEnabled) private var aniListEnabled = false
     @AppStorage(SettingsKey.malEnabled) private var malEnabled = false
     @AppStorage(SettingsKey.kitsuEnabled) private var kitsuEnabled = false
+    @AppStorage(SettingsKey.animeFillerTags) private var fillerTags = true
+    @AppStorage(SettingsKey.animeSkipFillerEpisodes) private var skipFillerEpisodes = false
+    @AppStorage(SettingsKey.animeRecapTags) private var recapTags = true
+    @AppStorage(SettingsKey.animeSkipRecapEpisodes) private var skipRecapEpisodes = false
     @State private var showingAniList = false
     @State private var showingMAL = false
     @State private var showingKitsu = false
@@ -11412,6 +11418,54 @@ private struct AnimeIntegrationsSheet: View {
                             KitsuOptionsSheet(accentColor: accentColor)
                                 .modifier(ClearPresentationBackgroundIfAvailable())
                         }
+                    }
+
+                    SettingsGroup(
+                        title: L10n.string("settings_anime_episodes_section", fallback: "Episodes"),
+                        subtitle: L10n.string(
+                            "settings_anime_episodes_section_subtitle",
+                            fallback: "Filler and recap info from MyAnimeList via Tenrai, for AniList, MAL, Kitsu and Cinemeta anime. Works with those services off"
+                        )
+                    ) {
+                        SettingsToggleRow(
+                            title: L10n.string("settings_anime_filler_tags", fallback: "Filler Episode Tags"),
+                            subtitle: L10n.string(
+                                "settings_anime_filler_tags_subtitle",
+                                fallback: "Show a Filler badge on anime filler episodes in Details and the player"
+                            ),
+                            isOn: $fillerTags,
+                            accentColor: accentColor
+                        )
+
+                        SettingsToggleRow(
+                            title: L10n.string("settings_anime_skip_filler", fallback: "Skip Filler Episodes"),
+                            subtitle: L10n.string(
+                                "settings_anime_skip_filler_subtitle",
+                                fallback: "Automatically skip anime filler episodes when advancing to the next episode or shuffling"
+                            ),
+                            isOn: $skipFillerEpisodes,
+                            accentColor: accentColor
+                        )
+
+                        SettingsToggleRow(
+                            title: L10n.string("settings_anime_recap_tags", fallback: "Recap Episode Tags"),
+                            subtitle: L10n.string(
+                                "settings_anime_recap_tags_subtitle",
+                                fallback: "Show a Recap badge on anime recap episodes in Details and the player"
+                            ),
+                            isOn: $recapTags,
+                            accentColor: accentColor
+                        )
+
+                        SettingsToggleRow(
+                            title: L10n.string("settings_anime_skip_recap", fallback: "Skip Recap Episodes"),
+                            subtitle: L10n.string(
+                                "settings_anime_skip_recap_subtitle",
+                                fallback: "Automatically skip anime recap episodes when advancing to the next episode or shuffling"
+                            ),
+                            isOn: $skipRecapEpisodes,
+                            accentColor: accentColor
+                        )
                     }
                 }
                 .padding(.horizontal, 52)

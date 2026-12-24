@@ -12386,10 +12386,14 @@ private struct TvDetailsEpisodes: View {
     @State private var seasonIsWatched: Bool
     @State private var userDidSelectSeason = false
     @State private var episodeRatings: [String: [NuvioExternalRating]] = [:]
+    @State private var fillerEpisodeIDs: Set<String> = []
+    @State private var recapEpisodeIDs: Set<String> = []
     @State private var ratingOrderRevision: UInt64 = 0
     @AppStorage(SettingsKey.smartStreamSelection) private var smartStreamSelection = false
     @AppStorage(SettingsKey.reuseLastLink) private var reuseLastLink = false
     @AppStorage(SettingsKey.revealNextEpisodeSpoilers) private var revealNextEpisodeSpoilers = false
+    @AppStorage(SettingsKey.animeFillerTags) private var showFillerTags = true
+    @AppStorage(SettingsKey.animeRecapTags) private var showRecapTags = true
     @State private var revealableNextEpisodeKey: String?
     @State private var completedLedgerEpisodeKeysByContentID: [String: Set<String>] = [:]
     @State private var hasCachedCompletedLedgerEvidence = false
@@ -12738,7 +12742,7 @@ private struct TvDetailsEpisodes: View {
                 stripEdgeInset = edgeInset
             }
         }
-        .task(id: "\(selectedSeason)-\((materializedEpisodeIndices(visibleCardCount: 6).first ?? 0) / 6)") {
+        .task(id: "\(selectedSeason)-\((materializedEpisodeIndices(visibleCardCount: 6).first ?? 0) / 6)-\(showFillerTags)-\(showRecapTags)-\(AddonRatingsService.episodeVideosSignature(meta.videos))") {
             // Debounce to keep rapid D-pad navigation butter-smooth without spamming network/state passes
             do {
                 try await Task.sleep(nanoseconds: 180_000_000)
@@ -12767,6 +12771,15 @@ private struct TvDetailsEpisodes: View {
                 }
                 if hasNew {
                     episodeRatings.merge(results) { _, new in new }
+                }
+            }
+            if meta.isAnime && (showFillerTags || showRecapTags) {
+                let flags = await MALEpisodeRatings.episodeFlags(forEpisodeIDs: ids, ignoreSettings: true)
+                if showFillerTags && !flags.filler.isEmpty && !flags.filler.isSubset(of: fillerEpisodeIDs) {
+                    fillerEpisodeIDs.formUnion(flags.filler)
+                }
+                if showRecapTags && !flags.recap.isEmpty && !flags.recap.isSubset(of: recapEpisodeIDs) {
+                    recapEpisodeIDs.formUnion(flags.recap)
                 }
             }
         }
@@ -12946,7 +12959,10 @@ private struct TvDetailsEpisodes: View {
         let watchKey = "\(video.season):\(video.episode)"
         let episodeWatchCount = episodeWatchCounts[watchKey]
             ?? (watchedEpisodeKeys.contains(watchKey) ? 1 : 0)
-        let epRating = episodeRatings[meta.canonicalEpisodeStreamId(for: video)] ?? []
+        let canonicalID = meta.canonicalEpisodeStreamId(for: video)
+        let epRating = episodeRatings[canonicalID] ?? []
+        let isFiller = showFillerTags && fillerEpisodeIDs.contains(canonicalID)
+        let isRecap = showRecapTags && recapEpisodeIDs.contains(canonicalID)
         return TvEpisodeCard(
             video: video,
             fallbackArtworkURL: meta.backdropUrl,
@@ -12957,6 +12973,8 @@ private struct TvDetailsEpisodes: View {
             watchCount: episodeWatchCount,
             isSeasonWatched: isSeasonWatched,
             episodeRatings: epRating,
+            isFiller: isFiller,
+            isRecap: isRecap,
             onFocus: {
                 // Read when focus lands: the card may keep this closure across renders (it is
                 // compared without it, see TvEpisodeCard's ==).
@@ -13424,6 +13442,8 @@ private struct TvEpisodeCard: View {
     let watchCount: Int
     let isSeasonWatched: Bool
     var episodeRatings: [NuvioExternalRating] = []
+    var isFiller: Bool = false
+    var isRecap: Bool = false
     let onFocus: () -> Void
     let onToggleWatched: () -> Void
     let onMarkWatchedUpTo: () -> Void
@@ -13507,23 +13527,57 @@ private struct TvEpisodeCard: View {
                 )
 
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(L10n.format("details_episode_number", fallback: "EPISODE %d", video.episode))
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background {
-                            if liquidGlassCards {
-                                // No live glass, and no thin gradient border either: inside the
-                                // card's scale effect, as the strip moved, both shimmered and
-                                // swam. A translucent fill, a little brighter on focus.
-                                Capsule()
-                                    .fill(Color.white.opacity(isFocused ? 0.22 : 0.14))
-                            } else {
-                                Capsule()
-                                    .fill(Color.black.opacity(0.52))
+                    HStack(spacing: 10) {
+                        Text(L10n.format("details_episode_number", fallback: "EPISODE %d", video.episode))
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background {
+                                if liquidGlassCards {
+                                    // No live glass, and no thin gradient border either: inside the
+                                    // card's scale effect, as the strip moved, both shimmered and
+                                    // swam. A translucent fill, a little brighter on focus.
+                                    Capsule()
+                                        .fill(Color.white.opacity(isFocused ? 0.22 : 0.14))
+                                } else {
+                                    Capsule()
+                                        .fill(Color.black.opacity(0.52))
+                                }
                             }
+
+                        if isFiller {
+                            Text(L10n.string("details_episode_filler", fallback: "FILLER"))
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background {
+                                    Capsule()
+                                        .fill(Color(red: 0.96, green: 0.62, blue: 0.04).opacity(isFocused ? 0.32 : 0.24))
+                                }
+                                .overlay {
+                                    Capsule()
+                                        .stroke(Color(red: 1.0, green: 0.78, blue: 0.28).opacity(0.55), lineWidth: 1)
+                                }
                         }
+
+                        if isRecap {
+                            Text(L10n.string("details_episode_recap", fallback: "RECAP"))
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background {
+                                    Capsule()
+                                        .fill(Color(red: 0.23, green: 0.51, blue: 0.96).opacity(isFocused ? 0.34 : 0.26))
+                                }
+                                .overlay {
+                                    Capsule()
+                                        .stroke(Color(red: 0.45, green: 0.68, blue: 1.0).opacity(0.55), lineWidth: 1)
+                                }
+                        }
+                    }
 
                     MarqueeText(displayTitle, size: 30, weight: .bold, color: .white, isActive: isFocused)
 
@@ -13850,6 +13904,8 @@ extension TvEpisodeCard: Equatable {
             && lhs.watchCount == rhs.watchCount
             && lhs.isSeasonWatched == rhs.isSeasonWatched
             && lhs.episodeRatings == rhs.episodeRatings
+            && lhs.isFiller == rhs.isFiller
+            && lhs.isRecap == rhs.isRecap
             && lhs.smartStreamSelection == rhs.smartStreamSelection
             && (lhs.onPlayManually == nil) == (rhs.onPlayManually == nil)
             && (lhs.onBack == nil) == (rhs.onBack == nil)
@@ -13998,6 +14054,8 @@ private struct TvStreamPickerOverlay: View {
     @AppStorage(SettingsKey.preferAV1Sources) private var preferAV1Sources = false
     @AppStorage(SettingsKey.hideUnwatchedEpisodeTitles) private var hideUnwatchedEpisodeTitles = false
     @AppStorage(SettingsKey.revealNextEpisodeSpoilers) private var revealNextEpisodeSpoilers = false
+    @AppStorage(SettingsKey.animeFillerTags) private var showFillerTags = true
+    @AppStorage(SettingsKey.animeRecapTags) private var showRecapTags = true
     @State private var revealableNextEpisodeKey: String?
     @State private var strictWatchedEpisodeKeys: Set<String> = []
     @State private var completedLedgerEpisodeKeysByContentID: [String: Set<String>] = [:]
@@ -14067,6 +14125,8 @@ private struct TvStreamPickerOverlay: View {
     @State private var unavailableAlertMessage: String?
     @State private var didPresentInitialAvailabilityMessage = false
     @State private var episodeRatings: [NuvioExternalRating] = []
+    @State private var isFillerEpisode = false
+    @State private var isRecapEpisode = false
     @State private var ratingOrderRevision: UInt64 = 0
     @State private var showingP2PConsent = false
     @State private var pendingTorrentSelection: (stream: NuvioStream, player: ExternalPlayer?)? = nil
@@ -14318,14 +14378,24 @@ private struct TvStreamPickerOverlay: View {
             usenetOrderRevision = revision
             refreshDisplayedStreamsIfNeeded()
         }
-        .task(id: episode?.id) {
+        .task(id: "\(episode?.id ?? "")-\(showFillerTags)-\(showRecapTags)-\(AddonRatingsService.episodeVideosSignature(meta.videos))") {
             guard let episode else {
                 episodeRatings = []
+                isFillerEpisode = false
+                isRecapEpisode = false
                 return
             }
             let episodeId = meta.canonicalEpisodeStreamId(for: episode)
-            let ratings = await AddonRatingsService.fetchRatingsForEpisode(episodeId: episodeId)
+            let ratings = await AddonRatingsService.fetchRatingsForEpisode(episodeId: episodeId, seriesVideos: meta.videos)
             episodeRatings = ratings
+            if meta.isAnime && (showFillerTags || showRecapTags) {
+                let flags = await MALEpisodeRatings.episodeFlags(forEpisodeIDs: [episodeId], ignoreSettings: true)
+                isFillerEpisode = showFillerTags && flags.filler.contains(episodeId)
+                isRecapEpisode = showRecapTags && flags.recap.contains(episodeId)
+            } else {
+                isFillerEpisode = false
+                isRecapEpisode = false
+            }
         }
         .task(id: streamCardPresentationCacheKey, priority: .utility) {
             await rebuildStreamCardPresentations()
@@ -14789,10 +14859,44 @@ private struct TvStreamPickerOverlay: View {
 
             if let episode {
                 VStack(spacing: 12) {
-                    Text(AniListMetaBuilder.episodeHeading(episode))
-                        .font(.system(size: 36, weight: .semibold))
-                        .foregroundColor(.white)
-                        .multilineTextAlignment(.center)
+                    HStack(spacing: 12) {
+                        Text(AniListMetaBuilder.episodeHeading(episode))
+                            .font(.system(size: 36, weight: .semibold))
+                            .foregroundColor(.white)
+                            .multilineTextAlignment(.center)
+
+                        if showFillerTags && isFillerEpisode {
+                            Text(L10n.string("details_episode_filler", fallback: "FILLER"))
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background {
+                                    Capsule()
+                                        .fill(Color(red: 0.96, green: 0.62, blue: 0.04).opacity(0.24))
+                                }
+                                .overlay {
+                                    Capsule()
+                                        .stroke(Color(red: 1.0, green: 0.78, blue: 0.28).opacity(0.55), lineWidth: 1)
+                                }
+                        }
+
+                        if showRecapTags && isRecapEpisode {
+                            Text(L10n.string("details_episode_recap", fallback: "RECAP"))
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background {
+                                    Capsule()
+                                        .fill(Color(red: 0.23, green: 0.51, blue: 0.96).opacity(0.26))
+                                }
+                                .overlay {
+                                    Capsule()
+                                        .stroke(Color(red: 0.45, green: 0.68, blue: 1.0).opacity(0.55), lineWidth: 1)
+                                }
+                        }
+                    }
 
                     Text(displayEpisodeTitle(for: episode))
                         .font(.system(size: 30, weight: .regular))

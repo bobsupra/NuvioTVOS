@@ -2601,6 +2601,98 @@
   },
   {
    "category": "Integrations",
+   "group": "settings_anime_episodes_section",
+   "groupText": "Episodes",
+   "keywords": [
+    "filler",
+    "canon",
+    "badge",
+    "tag",
+    "anime",
+    "episodes"
+   ],
+   "kind": "toggle",
+   "leaf": "int",
+   "pages": [
+    "animeIntegrations"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_anime_filler_tags_subtitle",
+   "subtitleText": "Show a Filler badge on anime filler episodes in Details and the player",
+   "title": "settings_anime_filler_tags",
+   "titleText": "Filler Episode Tags"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_anime_episodes_section",
+   "groupText": "Episodes",
+   "keywords": [
+    "skip filler",
+    "filler",
+    "auto skip",
+    "canon",
+    "anime",
+    "next episode"
+   ],
+   "kind": "toggle",
+   "leaf": "int",
+   "pages": [
+    "animeIntegrations"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_anime_skip_filler_subtitle",
+   "subtitleText": "Automatically skip anime filler episodes when advancing to the next episode or shuffling",
+   "title": "settings_anime_skip_filler",
+   "titleText": "Skip Filler Episodes"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_anime_episodes_section",
+   "groupText": "Episodes",
+   "keywords": [
+    "recap",
+    "summary",
+    "badge",
+    "tag",
+    "anime",
+    "episodes"
+   ],
+   "kind": "toggle",
+   "leaf": "int",
+   "pages": [
+    "animeIntegrations"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_anime_recap_tags_subtitle",
+   "subtitleText": "Show a Recap badge on anime recap episodes in Details and the player",
+   "title": "settings_anime_recap_tags",
+   "titleText": "Recap Episode Tags"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_anime_episodes_section",
+   "groupText": "Episodes",
+   "keywords": [
+    "skip recap",
+    "recap",
+    "auto skip",
+    "summary",
+    "anime",
+    "next episode"
+   ],
+   "kind": "toggle",
+   "leaf": "int",
+   "pages": [
+    "animeIntegrations"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_anime_skip_recap_subtitle",
+   "subtitleText": "Automatically skip anime recap episodes when advancing to the next episode or shuffling",
+   "title": "settings_anime_skip_recap",
+   "titleText": "Skip Recap Episodes"
+  },
+  {
+   "category": "Integrations",
    "group": null,
    "groupText": "Kitsu",
    "kind": "toggle",
@@ -9955,6 +10047,19 @@
    "subtitleText": "Open one to set it up",
    "title": "settings_anime_integrations_services",
    "titleText": "Services"
+  },
+  {
+   "category": "Integrations",
+   "kind": "group",
+   "leaf": "int",
+   "pages": [
+    "animeIntegrations"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_anime_episodes_section_subtitle",
+   "subtitleText": "Filler and recap info from MyAnimeList via Tenrai, for AniList, MAL, Kitsu and Cinemeta anime. Works with those services off",
+   "title": "settings_anime_episodes_section",
+   "titleText": "Episodes"
   },
   {
    "category": "Integrations",
