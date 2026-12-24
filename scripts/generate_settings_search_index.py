@@ -143,6 +143,12 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_layout_layout": ["home screen", "poster grid", "default", "grid view", "modern", "compact", "tv app", "apple tv"],
     "tvos_layout_hero": ["banner", "featured"],
     "layout_ambient_mode": ["screensaver", "idle", "slideshow"],
+    # Voice Search
+    "tvos_voice": ["voice control", "voice commands", "talk", "hlasové ovládání", "hlasové povely", "mikrofon"],
+    "tvos_voice_commands": ["voice control", "siri", "microphone", "dictation", "speak", "talk", "phrases", "hlasové ovládání", "hlasové povely", "mikrofon"],
+    "tvos_voice_shortcuts": ["voice control", "siri", "microphone", "speak", "talk", "shortcuts", "hlasové ovládání", "vlastní povely", "mikrofon"],
+    "tvos_voice_mode": ["voice control", "siri", "microphone", "dictation", "speak", "talk", "hlasové ovládání", "mikrofon"],
+    "tvos_voice_same_name": ["voice control", "siri", "hlasové ovládání"],
     "tvos_layout_search_style": ["keyboard", "netflix", "classic", "native", "grid"],
     "tvos_settings_topshelf_group": ["apple tv home", "dock", "shelf"],
     "tvos_settings_topshelf_enabled": ["top shelf", "apple tv home", "dock", "shelf"],

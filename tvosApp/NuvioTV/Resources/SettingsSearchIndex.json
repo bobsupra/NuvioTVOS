@@ -1549,6 +1549,18 @@
    "category": "Layout & Discovery",
    "group": "tvos_voice",
    "groupText": "Voice Search",
+   "keywords": [
+    "voice control",
+    "siri",
+    "microphone",
+    "dictation",
+    "speak",
+    "talk",
+    "phrases",
+    "hlasové ovládání",
+    "hlasové povely",
+    "mikrofon"
+   ],
    "kind": "action",
    "leaf": "cd",
    "pages": [],
@@ -1562,6 +1574,17 @@
    "category": "Layout & Discovery",
    "group": "tvos_voice",
    "groupText": "Voice Search",
+   "keywords": [
+    "voice control",
+    "siri",
+    "microphone",
+    "speak",
+    "talk",
+    "shortcuts",
+    "hlasové ovládání",
+    "vlastní povely",
+    "mikrofon"
+   ],
    "kind": "action",
    "leaf": "cd",
    "pages": [],
@@ -1575,6 +1598,16 @@
    "category": "Layout & Discovery",
    "group": "tvos_voice",
    "groupText": "Voice Search",
+   "keywords": [
+    "voice control",
+    "siri",
+    "microphone",
+    "dictation",
+    "speak",
+    "talk",
+    "hlasové ovládání",
+    "mikrofon"
+   ],
    "kind": "option",
    "leaf": "cd",
    "pages": [],
@@ -1588,6 +1621,11 @@
    "category": "Layout & Discovery",
    "group": "tvos_voice",
    "groupText": "Voice Search",
+   "keywords": [
+    "voice control",
+    "siri",
+    "hlasové ovládání"
+   ],
    "kind": "option",
    "leaf": "cd",
    "pages": [],
@@ -9613,6 +9651,14 @@
   },
   {
    "category": "Layout & Discovery",
+   "keywords": [
+    "voice control",
+    "voice commands",
+    "talk",
+    "hlasové ovládání",
+    "hlasové povely",
+    "mikrofon"
+   ],
    "kind": "group",
    "leaf": "cd",
    "pages": [],
