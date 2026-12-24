@@ -31,7 +31,7 @@ Each card shows the stream's name, the add-on and its details (file name, size, 
 
 ![Settings › Playback › Player & Audio/Video › External Player](images/playback-player-audio-video-external-player.jpg)
 
-Hold Select on a card for **Play with**: play this one stream in another player app (Nuvio, Infuse, VLC, Outplayer, nPlayer, SenPlayer, VidHub, Native Player). Apps not installed on the Apple TV are greyed out. To always use another player, set [External Player](setting:tvos_settings_external_player) in Settings › Playback.
+Hold Select on a card for **Download** (see the guide Downloads and recordings) and for **Play with**: play this one stream in another player app (Nuvio, Infuse, VLC, Outplayer, nPlayer, SenPlayer, VidHub, Native Player). Apps not installed on the Apple TV are greyed out. To always use another player, set [External Player](setting:tvos_settings_external_player) in Settings › Playback.
 
 ### While playing
 The player's **Sources** panel shows the same list with the same cards, so you can switch to another stream without leaving playback. The position is kept.

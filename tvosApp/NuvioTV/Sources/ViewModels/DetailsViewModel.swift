@@ -1542,6 +1542,13 @@ class DetailsViewModel: ObservableObject {
         }
     }
 
+    /// A download came or went after the add-ons had answered.
+    func showChangedDownloads() {
+        let state = StreamsRepository.shared.state
+        guard let observedRequestKey, state.requestKey == observedRequestKey else { return }
+        applyDiscoveryState(state, expectedKey: observedRequestKey)
+    }
+
     private func applyDiscoveryState(_ snapshot: StreamsDiscoveryState, expectedKey: String) {
         guard observedRequestKey == expectedKey else { return }
         // Accept cached/completed state for our key, or empty transitional state.

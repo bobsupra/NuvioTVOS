@@ -131,6 +131,7 @@ extension PlayerView {
             gestureCaptureLayer
             gestureObserverLayer
             pauseOverlayLayer
+            pausedDownloadsLayer
             skipSegmentLayer
             nextEpisodeLayer
             stillWatchingLayer
@@ -788,6 +789,17 @@ extension PlayerView {
             .transition(.opacity)
             .zIndex(2)
         }
+    }
+
+    var pausedDownloadsLayer: some View {
+        PausedDownloads(isPaused: viewModel.status == .paused
+            && !viewModel.postPlayState.isVisible
+            && !viewModel.showSettingsPanel
+            && !viewModel.showScenePanel
+            && !viewModel.isSceneDetailVisible
+            && viewModel.sidePanel == nil
+            && !isLoadingOverlayVisible)
+            .zIndex(3)
     }
 
     @ViewBuilder

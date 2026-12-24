@@ -23,8 +23,8 @@ struct VoiceShortcutsView: View {
         (.catalog, "Open a catalog"), (.setting, "Open a setting"), (.openTitle, "Open a title"), (.playTitle, "Play a title"),
         (.search, "Search"), (.resume, "Continue watching"), (.screen, "Open a screen"),
     ]
-    private static let screens = ["home": "Home", "search": "Search", "library": "Library", "calendar": "Calendar", "liveTV": "Live TV", "settings": "Settings"]
-    private static let screenOrder = ["home", "search", "library", "calendar", "liveTV", "settings"]
+    private static let screens = ["home": "Home", "search": "Search", "library": "Library", "calendar": "Calendar", "liveTV": "Live TV", "downloads": "Downloads", "settings": "Settings"]
+    private static let screenOrder = ["home", "search", "library", "calendar", "liveTV", "downloads", "settings"]
 
     var body: some View {
         ZStack {

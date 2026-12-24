@@ -33,6 +33,8 @@ struct NuvioTVApp: App {
         SubtitleFontLibrary.prepareAtLaunch()
         // Before launch finishes, as BGTaskScheduler requires.
         TopShelfBackgroundRefresh.register()
+        // Takes over the downloads tvOS went on with, also when it starts Nuvio only for that.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil { _ = DownloadManager.shared }
         // A deleted profile's IPTV sources that Keychain refused to delete earlier.
         Task.detached(priority: .utility) { IPTVSourceStore.retryPendingRemovals() }
         let payloadMigrationKey = "nuvio.tv.migrations.largePayloadPreferences.v1"
@@ -82,6 +84,12 @@ struct NuvioTVApp: App {
                 }
             }
             .background { DarkWindowPin() }
+        }
+        .backgroundTask(.urlSession(DownloadManager.sessionID)) {
+            await DownloadManager.shared.finishBackgroundEvents()
+        }
+        .backgroundTask(.urlSession(matching: { $0.hasPrefix(RecordingSession.prefix) })) { identifier in
+            await DownloadManager.shared.finishBackgroundEvents(identifier)
         }
     }
 }
@@ -412,6 +420,7 @@ public enum PlaybackOrigin {
     case details
     case cloudLibrary
     case liveTV
+    case downloads
 }
 
 private enum DetailsReturnDestination {
@@ -419,13 +428,14 @@ private enum DetailsReturnDestination {
 }
 
 enum TVTab: Hashable, Identifiable, CaseIterable {
-    case profile, home, party, search, library, calendar, settings, liveTV, surprise
+    case profile, home, party, search, library, downloads, calendar, settings, liveTV, surprise
     case collection(CollectionHomeID)
 
     static var allCases: [Self] {
         var tabs: [Self] = [.home]
         if isWatchPartyEnabled { tabs.append(.party) }
         tabs += [.search, .library]
+        if isDownloadsShown { tabs.append(.downloads) }
         if ProfileSettings.current.bool(forKey: SettingsKey.nativeIPTVEnabled) { tabs.append(.liveTV) }
         if isCalendarEnabled { tabs.append(.calendar) }
         if ProfileSettings.current.bool(forKey: SettingsKey.showSurpriseMeTab) { tabs.append(.surprise) }
@@ -436,6 +446,11 @@ enum TVTab: Hashable, Identifiable, CaseIterable {
     /// Settings → Appearance → Sidebar → Calendar (on unless turned off).
     static var isCalendarEnabled: Bool {
         ProfileSettings.current.object(forKey: SettingsKey.showCalendarTab) as? Bool ?? true
+    }
+
+    /// Settings → Appearance → Sidebar → Downloads (on unless turned off).
+    static var isDownloadsShown: Bool {
+        ProfileSettings.current.object(forKey: SettingsKey.showDownloadsTab) as? Bool ?? true
     }
 
     /// Settings → Appearance → Sidebar → Watch Party (on unless turned off).
@@ -450,6 +465,7 @@ enum TVTab: Hashable, Identifiable, CaseIterable {
         case .home: return "Home"
         case .search: return "Search"
         case .library: return "Library"
+        case .downloads: return "Downloads"
         case .calendar: return "Calendar"
         case .settings: return "Settings"
         case .party: return "Watch Party"
@@ -464,6 +480,7 @@ enum TVTab: Hashable, Identifiable, CaseIterable {
         case .home: return L10n.string("nav_home", fallback: "Home")
         case .search: return L10n.string("nav_search", fallback: "Search")
         case .library: return L10n.string("nav_library", fallback: "Library")
+        case .downloads: return L10n.string("nav_downloads", fallback: "Downloads")
         case .calendar: return L10n.string("nav_calendar", fallback: "Calendar")
         case .settings: return L10n.string("nav_settings", fallback: "Settings")
         case .party: return L10n.string("nav_watch_party", fallback: "Watch Party")
@@ -478,6 +495,7 @@ enum TVTab: Hashable, Identifiable, CaseIterable {
         case .home: return "house"
         case .search: return "magnifyingglass"
         case .library: return "rectangle.stack"
+        case .downloads: return "arrow.down.circle"
         case .calendar: return "calendar"
         case .settings: return "gearshape"
         case .party: return "person.2.fill"
@@ -680,7 +698,7 @@ struct DetailsNavigationContextTransition {
     ) -> LibraryWatchedContext? {
         switch origin {
         case .details: return currentLibraryWatchedContext
-        case .main, .cloudLibrary, .liveTV: return nil
+        case .main, .cloudLibrary, .liveTV, .downloads: return nil
         }
     }
 }
@@ -2025,6 +2043,12 @@ struct ContentView: View {
             return
         }
 
+        if host == "downloads" {
+            leaveScreensForVoice()
+            selectedTab = .downloads
+            return
+        }
+
         // Install: nuvio://addon?url=… or nuvio://install?manifest=…
         if host == "addon" || host == "install" || pathParts.first == "addon" {
             let manifest = components?.queryItems?.first(where: {
@@ -2090,6 +2114,10 @@ struct ContentView: View {
             NotificationCenter.default.post(name: VoiceInbox.playerNotification, object: request)
             return
         }
+        if case .downloads(let action) = command {
+            inbox.show("“\(words)”" + DownloadManager.shared.answer(action), low: activeScreen.isPlayer)
+            return
+        }
         inbox.titleTask?.cancel()
         // The series "season 2 episode 5" is about: its page, or the one being played.
         if case let .player(_, meta, _, _, _, _) = activeScreen { shownTitle = (meta.id, meta.type) }
@@ -2119,6 +2147,19 @@ struct ContentView: View {
         case .play(let request):
             searchForVoice(request, words: words, then: .play)
             inbox.show("“\(words)” → looking for \(request.title)…")
+        case .download(let request):
+            guard let title = request ?? shownTitle.map({ VoiceTitleRequest(title: $0.id) }) else { return }
+            guard request == nil, let shownTitle else {
+                searchForVoice(title, words: words, then: .download)
+                inbox.show("“\(words)” → looking for \(title.title)…")
+                return
+            }
+            inbox.titleTask = Task { @MainActor in
+                // Once its page, and what was open over it, is gone.
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled, activeScreen == .main else { return }
+                openForDownload(id: shownTitle.id, type: shownTitle.type, words: words)
+            }
         case .title(let request):
             // "Popular Series" too, whose "series" is no kind of title.
             for name in [request.title] + request.alternatives where openCatalogForVoice(name, words: words, loosely: false) { return }
@@ -2153,7 +2194,7 @@ struct ContentView: View {
                 guard !Task.isCancelled else { return }
                 openDetailsRoot(id: shownTitle.id, type: shownTitle.type, startPlayback: true, picksSource: true)
             }
-        case .player, .nothing:
+        case .player, .downloads, .nothing:
             break
         }
     }
@@ -2296,8 +2337,9 @@ struct ContentView: View {
         case .liveTV: tab = .liveTV
         case .surprise: tab = .surprise
         case .party: tab = .party
+        case .downloads: tab = .downloads
         }
-        guard TVTab.allCases.contains(tab) else {
+        guard tab == .downloads || TVTab.allCases.contains(tab) else {
             VoiceInbox.shared.show("“\(words)”: \(tab.title) is turned off in Settings")
             return false
         }
@@ -2346,7 +2388,19 @@ struct ContentView: View {
             : (searchViewModel.searchText, searchViewModel.isLoading, searchViewModel.results)
     }
 
-    private enum VoiceTitleAction { case results, resultsAndOpen, open, play }
+    private enum VoiceTitleAction { case results, resultsAndOpen, open, play, download }
+
+    /// A film's sources, to choose the file; a series on its episodes.
+    private func openForDownload(id: String, type: String, focusEpisode: DetailsEpisodeFocus? = nil, words: String) {
+        let isFilm = type == "movie" && focusEpisode == nil
+        VoiceInbox.shared.show("“\(words)” → " + (isFilm ? "hold Select on a source and choose Download" : "open an episode, then hold Select on a source"))
+        withAnimation(.easeInOut(duration: 0.28)) {
+            openDetailsRoot(id: id, type: type, focusEpisode: focusEpisode)
+            reopenStreamPickerOnDetails = isFilm
+            reopenStreamPickerEpisode = nil
+            reopenStreamPickerResumePosition = nil
+        }
+    }
 
     /// Searches for a title, among films or series when that was said. One called as everything
     /// that was said, command word and all, comes first. A title said alone shows the results and
@@ -2421,6 +2475,10 @@ struct ContentView: View {
                 focus = await episodeForVoice(episode, id: meta.id, type: meta.type)
                 guard isStillWanted(title) else { return }
                 isMissing = focus == nil
+            }
+            if action == .download, !isMissing {
+                openForDownload(id: meta.id, type: meta.type, focusEpisode: focus, words: words)
+                return
             }
             let plays = action == .play && !isMissing
             let name = meta.name + (focus.map { " S\($0.season) E\($0.episode)" } ?? "")
@@ -2946,6 +3004,11 @@ struct ContentView: View {
         isRefreshingTopShelfResumeProgress = false
         isResolvingContinueWatchingStream = false
 
+        // No add-on knows a recorded TV programme.
+        if let recording = DownloadManager.shared.recording(item.meta.id), recording.state == .done {
+            return playDownload(recording, fromBeginning: startFromBeginning, origin: .main)
+        }
+
         let item = RemoteTrackingState.isProgressSourceAuthenticated
             ? (TraktProgressService.currentContinueWatchingItem(for: item.meta) ?? item)
             : item
@@ -3343,6 +3406,8 @@ struct ContentView: View {
 
         if !isStandalonePlaybackSession,
            url.scheme?.lowercased() != "smb",
+           // Another app can't open Nuvio's own files, and doesn't get the NAS's password.
+           !url.isFileURL, !NASFolder.has(url.absoluteString),
            let launchURL = player.launchURL(
                for: PlexPlaybackSync.shared.urlForExternalPlayer(url),
                filename: mediaFilename,
@@ -4108,6 +4173,11 @@ struct ContentView: View {
                 return false
             }()
 
+            if !activeScreen.isPlayer {
+                DownloadCorner(opensScreen: activeScreen != .main || selectedTab != .downloads, isOnTabs: activeScreen == .main)
+                    .zIndex(50)
+            }
+
             if showCloudLibrary {
                 cloudLibraryScreen()
                     .disabled(activeScreen.isPlayer)
@@ -4432,6 +4502,9 @@ struct ContentView: View {
             onPlayCloudFile: { selection in
                 playCloudSelection(selection)
             },
+            onPlayDownload: { item in
+                playDownload(item)
+            },
             onPlayLiveChannel: { url, meta, headers, liveProgrammes in
                 playbackEpisodes = []
                 playbackCurrentEpisode = nil
@@ -4661,6 +4734,29 @@ struct ContentView: View {
             origin: .cloudLibrary,
             filename: selection.filename ?? selection.meta.name,
             videoSize: selection.videoSize
+        )
+    }
+
+    private func playDownload(_ item: DownloadItem, fromBeginning: Bool = false, origin: PlaybackOrigin = .downloads) {
+        guard let stream = item.asStream(nas: DownloadManager.shared.nas, isHere: DownloadFiles.exists(item.file)),
+              let url = stream.url.flatMap(URL.init(string:)) else {
+            DownloadManager.shared.checkFiles()
+            return
+        }
+        playbackEpisodes = item.episodes
+        playbackCurrentEpisode = item.episode
+        presentPlayback(
+            url: url,
+            meta: item.meta,
+            subtitle: item.episodeLine,
+            externalSubtitles: item.subtitles,
+            resumeFrom: fromBeginning ? nil : Self.resumePosition(for: item.meta, episode: item.episode),
+            httpHeaders: stream.httpHeaders ?? [:],
+            origin: origin,
+            customPlayer: .builtIn,
+            filename: item.filename,
+            videoSize: item.total,
+            videoHash: item.videoHash
         )
     }
 
@@ -5491,7 +5587,7 @@ struct ContentView: View {
                     dismissalTarget = .details(id: meta.id, type: meta.type)
                 case .cloudLibrary:
                     dismissalTarget = .cloudLibrary
-                case .liveTV:
+                case .liveTV, .downloads:
                     dismissalTarget = .main
                 case .main:
                     dismissalTarget = (isTrailer || isActionPlaybackSession || meta.isSeries)
@@ -5533,6 +5629,10 @@ struct ContentView: View {
             case .liveTV:
                 detailsLibraryWatchedContext = nil
                 selectedTab = ProfileSettings.current.bool(forKey: SettingsKey.nativeIPTVEnabled) ? .liveTV : .home
+                activeScreen = .main
+            case .downloads:
+                detailsLibraryWatchedContext = nil
+                selectedTab = .downloads
                 activeScreen = .main
             case .main:
                 detailsLibraryWatchedContext = nil
@@ -6624,6 +6724,7 @@ private struct TVMainTabSettings: Equatable {
     let bodyColor: String
     let discoverLocation: String
     let showCalendarTab: Bool
+    let showDownloadsTab: Bool
     let showSurpriseMeTab: Bool
     let useTopNavigation: Bool
     let useNuvioRail: Bool
@@ -6642,6 +6743,7 @@ private struct TVMainTabSettings: Equatable {
             bodyColor: defaults.string(forKey: SettingsKey.bodyColor) ?? SettingsBackground.charcoal.rawValue,
             discoverLocation: defaults.string(forKey: SettingsKey.discoverLocation) ?? "Search",
             showCalendarTab: defaults.object(forKey: SettingsKey.showCalendarTab) as? Bool ?? true,
+            showDownloadsTab: defaults.object(forKey: SettingsKey.showDownloadsTab) as? Bool ?? true,
             showSurpriseMeTab: defaults.object(forKey: SettingsKey.showSurpriseMeTab) as? Bool ?? false,
             useTopNavigation: defaults.object(forKey: SettingsKey.useTopNavigation) as? Bool ?? false,
             useNuvioRail: defaults.object(forKey: SettingsKey.useNuvioRail) as? Bool ?? false,
@@ -6677,6 +6779,7 @@ private struct TVMainTabSettingsObserver: View {
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @AppStorage(SettingsKey.discoverLocation) private var discoverLocation = "Search"
     @AppStorage(SettingsKey.showCalendarTab) private var showCalendarTab = true
+    @AppStorage(SettingsKey.showDownloadsTab) private var showDownloadsTab = true
     @AppStorage(SettingsKey.showSurpriseMeTab) private var showSurpriseMeTab = false
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
     @AppStorage(SettingsKey.useNuvioRail) private var useNuvioRail = false
@@ -6694,6 +6797,7 @@ private struct TVMainTabSettingsObserver: View {
             bodyColor: bodyColor,
             discoverLocation: discoverLocation,
             showCalendarTab: showCalendarTab,
+            showDownloadsTab: showDownloadsTab,
             showSurpriseMeTab: showSurpriseMeTab,
             useTopNavigation: useTopNavigation,
             useNuvioRail: useNuvioRail,
@@ -6780,6 +6884,7 @@ private struct TVMainTabView: View {
     let onLongPressContinueWatching: (ContinueWatchingItem) -> Void
     let onOpenCloudLibrary: () -> Void
     let onPlayCloudFile: (CloudPlaybackSelection) -> Void
+    let onPlayDownload: (DownloadItem) -> Void
     let onPlayLiveChannel: (URL, NuvioMeta, [String: String], [IPTVProgramme]) -> Void
     var onPlayVODItem: ((URL, NuvioMeta, [String: String], String, NuvioVideo?, [NuvioVideo]) -> Void)? = nil
     var onOpenLiveMultiview: ((IPTVMultiviewLaunchContext) -> Void)? = nil
@@ -6821,6 +6926,8 @@ private struct TVMainTabView: View {
     private var bodyColor: String { tabSettings.bodyColor }
     private var discoverLocation: String { tabSettings.discoverLocation }
     private var showCalendarTab: Bool { tabSettings.showCalendarTab }
+    /// Hidden, it is there while the viewer has it open from the corner, a title or by voice.
+    private var showDownloadsTab: Bool { tabSettings.showDownloadsTab || selectedTab == .downloads }
     private var showSurpriseMeTab: Bool { tabSettings.showSurpriseMeTab }
     private var useTopNavigation: Bool { tabSettings.useTopNavigation }
     private var useNuvioRail: Bool { tabSettings.useNuvioRail }
@@ -7055,6 +7162,10 @@ private struct TVMainTabView: View {
             isActive: selectedTab == .library
         )
             .id(activeProfile?.id ?? "none")
+    }
+
+    private var downloadsTabContent: some View {
+        DownloadsView(onPlay: onPlayDownload)
     }
 
     private var calendarTabContent: some View {
@@ -7306,6 +7417,11 @@ private struct TVMainTabView: View {
                 .environment(\.tvTopBarScrollEnabled, useTopNavigation && selectedTab == .library)
                 .tabItem { Label(TVTab.library.title, systemImage: TVTab.library.symbol) }
                 .tag(TVTab.library)
+            if showDownloadsTab {
+                downloadsTabContent
+                    .tabItem { Label(TVTab.downloads.title, systemImage: TVTab.downloads.symbol) }
+                    .tag(TVTab.downloads)
+            }
             if nativeIPTVEnabled {
                 liveTVTabContent
                     .tabItem { topBarLiveTVTabLabel }
@@ -7395,6 +7511,11 @@ private struct TVMainTabView: View {
         Tab(TVTab.library.title, systemImage: TVTab.library.symbol, value: TVTab.library) {
             libraryTabContent
         }
+        if showDownloadsTab {
+            Tab(TVTab.downloads.title, systemImage: TVTab.downloads.symbol, value: TVTab.downloads) {
+                downloadsTabContent
+            }
+        }
     }
 
     @available(tvOS 18.0, *)
@@ -7478,6 +7599,7 @@ private struct TVMainTabView: View {
         var tabs: [TVTab] = [.home]
         if WatchPartyConfiguration.isEnabled && showWatchPartyTab { tabs.append(.party) }
         tabs += [.search, .library]
+        if showDownloadsTab { tabs.append(.downloads) }
         if nativeIPTVEnabled { tabs.append(.liveTV) }
         if showCalendarTab { tabs.append(.calendar) }
         if showSurpriseMeTab { tabs.append(.surprise) }
@@ -7564,6 +7686,7 @@ private struct TVMainTabView: View {
         case .party: partyTabContent
         case .search: searchTab
         case .library: libraryTabContent
+        case .downloads: downloadsTabContent
         case .liveTV: liveTVTabContent
         case .calendar: calendarTabContent
         case .surprise: surpriseMeTabContent
@@ -7603,7 +7726,7 @@ private struct TVMainTabView: View {
     }
 
     private var topBarItemsSignature: String {
-        "\(showWatchPartyTab)|\(nativeIPTVEnabled)|\(showCalendarTab)|\(showSurpriseMeTab)|\(sessionNeedsReauthentication)|\(collectionDestinations.count)|\(transientFolderStack.count)"
+        "\(showWatchPartyTab)|\(nativeIPTVEnabled)|\(showCalendarTab)|\(showDownloadsTab)|\(showSurpriseMeTab)|\(sessionNeedsReauthentication)|\(collectionDestinations.count)|\(transientFolderStack.count)"
     }
 
     private var tabs: some View {

@@ -132,6 +132,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "appearance_language": ["locale", "translation", "translations"],
     "appearance_font": ["typeface", "typography"],
     "settings_top_navigation": ["tabs", "tab bar", "menu"],
+    "nav_downloads": ["offline", "downloading", "download to", "save to", "record tv", "dvr", "pvr", "webdav", "free space", "stahování", "stažené", "nahrávání", "nahrávky"],
     "settings_nuvio_rail": ["rail", "dock", "navigation"],
     "settings_desktop_layout": ["desktop", "grouped", "groups", "pages", "flat", "classic", "categories", "settings layout"],
     "tvos_settings_custom_poster_url": ["rpdb", "top posters", "pictorium", "artwork"],
@@ -193,6 +194,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "surprise_me_ai_provider": ["gemini", "deepseek", "openrouter", "aimlapi", "ai/ml", "ai/ml api", "llm"],
     "settings_assistant_guides_in_search": ["guides", "how-to", "help", "tutorial", "offline"],
     # Playback
+    "player_show_downloads": ["download progress", "recording progress", "pause screen", "průběh stahování"],
     "tvos_settings_player_engine": ["aether", "aetherengine", "mpv", "mpvkit", "avplayer", "decoder", "video player"],
     "tvos_settings_external_player": ["infuse", "vlc", "outplayer", "senplayer"],
     "tvos_settings_frame_rate_matching": ["fps", "hz", "24p", "refresh rate", "judder", "afr", "match content"],

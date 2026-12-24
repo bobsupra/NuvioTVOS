@@ -68,6 +68,22 @@ final class VoiceCommandTests: XCTestCase {
         guard case .name = command("season infinity", inPlayer: true) else { return XCTFail("a name") }
     }
 
+    func testDownloads() {
+        // During a video too, which goes on.
+        for inPlayer in [false, true] {
+            XCTAssertEqual(command("Pause the download, please", inPlayer: inPlayer), .downloads(.pause))
+            XCTAssertEqual(command("resume downloads", inPlayer: inPlayer), .downloads(.resume))
+            XCTAssertEqual(command("cancel all downloads", inPlayer: inPlayer), .downloads(.stop))
+        }
+        guard case .player(.pause) = command("pause", inPlayer: true) else { return XCTFail("the video") }
+        XCTAssertEqual(command("open my downloads"), .open(.downloads))
+        XCTAssertEqual(command("delete downloads"), .open(.downloads), "nothing is deleted by a word")
+        XCTAssertEqual(command("download this movie", onTitle: true), .download(nil))
+        guard case .download(let film?) = command("download the movie Shrek") else { return XCTFail("a title") }
+        XCTAssertEqual(film.title, "Shrek")
+        XCTAssertEqual(film.kind, .movie)
+    }
+
     func testWhatCanISay() {
         XCTAssertEqual(command("What can I say?"), .commands(""))
         XCTAssertEqual(command("what can I say about movies"), .commands("movies"))

@@ -587,6 +587,7 @@ enum SettingsKey {
     static let liquidGlassCards = "nuvio.tv.settings.layout.liquidGlassCards"
     /// Settings → Appearance → Sidebar → Calendar.
     static let showCalendarTab = "nuvio.tv.settings.layout.showCalendarTab"
+    static let showDownloadsTab = "nuvio.tv.settings.layout.showDownloadsTab"
     static let showSurpriseMeTab = "nuvio.tv.settings.layout.showSurpriseMeTab"
     static let surpriseMeUseTMDB = "nuvio.tv.settings.integrations.surpriseMeUseTMDB"
     static let surpriseMeUseTrackers = "nuvio.tv.settings.integrations.surpriseMeUseTrackers"
@@ -854,6 +855,7 @@ enum SettingsKey {
     static let playerShowEngineSwitch = "nuvio.tv.settings.playback.showEngineSwitch"
     static let playerShowCurrentTime = "nuvio.tv.settings.playback.showCurrentTime"
     static let playerShowFinishTime = "nuvio.tv.settings.playback.showFinishTime"
+    static let playerShowDownloads = "nuvio.tv.settings.playback.showDownloads"
     static let playerShowParentalGuide = "nuvio.tv.settings.playback.showParentalGuide"
     static let shuffleAllSeries = "nuvio.tv.settings.playback.shuffleAllSeries"
     /// JSON `[String]` of player transport button ids in preferred order.
@@ -945,7 +947,7 @@ enum SettingsKey {
         searchStyle, preferAddonArtworkInSearch,
         homeAddonCatalogsVisible,
         continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, continueWatchingSelectAction, upNextFromFurthestEpisode, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
-        showCalendarTab, showSurpriseMeTab, surpriseMeUseTMDB, surpriseMeUseTrackers, surpriseMeContent, surpriseMeAIProvider, surpriseMeAIModel, settingsAssistantProvider, settingsAssistantModel, aiCatalogMovies, aiCatalogSeries, aiCatalogAnimeMovies, aiCatalogAnimeSeries, showWatchPartyTab, useTopNavigation, homeCalendarToday, calendarFilter, calendarHideSpoilers, calendarCheckAvailability, calendarTvmazeTimes, calendarAniList, calendarAniListPlanning,
+        showCalendarTab, showDownloadsTab, showSurpriseMeTab, surpriseMeUseTMDB, surpriseMeUseTrackers, surpriseMeContent, surpriseMeAIProvider, surpriseMeAIModel, settingsAssistantProvider, settingsAssistantModel, aiCatalogMovies, aiCatalogSeries, aiCatalogAnimeMovies, aiCatalogAnimeSeries, showWatchPartyTab, useTopNavigation, homeCalendarToday, calendarFilter, calendarHideSpoilers, calendarCheckAvailability, calendarTvmazeTimes, calendarAniList, calendarAniListPlanning,
         cardCornerRadius, cardSize, liquidGlassCards,
         hideUnreleased, showFullDates, detailsActionsBelowInfo, detailsFocusedButtonTitle, detailsShowPoster, detailsShowParentalGuide,
         detailsSectionOrder, detailsSectionDisabled,
@@ -995,7 +997,7 @@ enum SettingsKey {
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
         forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, fastVODStart, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
         externalPlayerForwardSubtitles, assOverrideMode,
-        playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowEngineSwitch, playerShowCurrentTime, playerShowFinishTime, playerShowParentalGuide, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
+        playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowEngineSwitch, playerShowCurrentTime, playerShowFinishTime, playerShowDownloads, playerShowParentalGuide, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
         timelineOpeningColor, timelineEndingColor, timelineSegmentsEnabled, timelineSnapEnabled,
         subtitleAutoSync, subtitleAutoSyncAudioFallback, subtitleAutoSyncCohereSpeech, subtitleAutoSyncToleranceMs,
         generatedSubtitlesFallback, generatedSubtitlesModelQuality, secondarySubtitlePosition,
@@ -5639,6 +5641,7 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.cardSize) private var cardSize = AppCardStyle.defaultCardSizeRaw
     @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
     @AppStorage(SettingsKey.showCalendarTab) private var showCalendarTab = true
+    @AppStorage(SettingsKey.showDownloadsTab) private var showDownloadsTab = true
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
     @AppStorage(SettingsKey.useNuvioRail) private var useNuvioRail = false
     @AppStorage(SettingsKey.useDesktopSettingsLayout) private var useDesktopSettingsLayout = false
@@ -5810,6 +5813,16 @@ private struct AppearanceSettingsView: View {
                         fallback: "Upcoming episodes and releases from your library"
                     ),
                     isOn: $showCalendarTab,
+                    accentColor: accentColor
+                )
+                .settingsLeaf(.lay, section: "Navigation Bar")
+                SettingsToggleRow(
+                    title: L10n.string("nav_downloads", fallback: "Downloads"),
+                    subtitle: L10n.string(
+                        "settings_show_downloads_tab_subtitle",
+                        fallback: "Movies, episodes and IPTV recordings saved on this Apple TV or a NAS. When hidden, the progress in the corner still opens them."
+                    ),
+                    isOn: $showDownloadsTab,
                     accentColor: accentColor
                 )
                 .settingsLeaf(.lay, section: "Navigation Bar")
@@ -17240,6 +17253,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.playerShowEngineSwitch) private var playerShowEngineSwitch = false
     @AppStorage(SettingsKey.playerShowCurrentTime) private var playerShowCurrentTime = true
     @AppStorage(SettingsKey.playerShowFinishTime) private var playerShowFinishTime = true
+    @AppStorage(SettingsKey.playerShowDownloads) private var playerShowDownloads = true
     @AppStorage(SettingsKey.playerShowParentalGuide) private var playerShowParentalGuide = true
     @AppStorage(SettingsKey.shuffleAllSeries) private var shuffleAllSeries = false
     @AppStorage(SettingsKey.sceneFeatureEnabled) private var sceneFeatureEnabled = true
@@ -17689,6 +17703,17 @@ private struct PlaybackSettingsView: View {
                         title: L10n.string("player_show_finish_time", fallback: "Show estimated finish time"),
                         subtitle: L10n.string("player_show_finish_time_subtitle", fallback: "Show when the current video is expected to finish in the player controls."),
                         isOn: $playerShowFinishTime,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbIface, section: "Player interface")
+
+                    SettingsToggleRow(
+                        title: L10n.string("player_show_downloads", fallback: "Show downloads while paused"),
+                        subtitle: L10n.string(
+                            "player_show_downloads_subtitle",
+                            fallback: "Show the progress of running downloads in the corner of the player while playback is paused."
+                        ),
+                        isOn: $playerShowDownloads,
                         accentColor: accentColor
                     )
                     .settingsLeaf(.pbIface, section: "Player interface")
@@ -21603,7 +21628,7 @@ private struct SMBDeleteButton: View {
 /// (`isPrimary`) button reads slightly translucent at rest and brightens
 /// on focus, rather than jumping straight to solid white — the same "settle
 /// in" cue `SettingsMiniButton`/`SMBRowButton` give their focus ring.
-private struct SMBDialogButton: View {
+struct SMBDialogButton: View {
     let title: String
     let isPrimary: Bool
     var enabled: Bool = true
@@ -31758,7 +31783,7 @@ struct SettingsTextFieldRow: View {
 
 /// Uses the system tvOS text field directly. Credential drafts intentionally
 /// stay local until the user chooses Connect.
-private struct SettingsNativeTextFieldRow: View {
+struct SettingsNativeTextFieldRow: View {
     let title: String
     let subtitle: String
     let placeholder: String

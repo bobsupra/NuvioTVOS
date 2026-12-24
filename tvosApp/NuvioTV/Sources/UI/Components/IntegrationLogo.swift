@@ -13,6 +13,8 @@ enum IntegrationLogo: String, CaseIterable {
     case mdblist
     case wetrakr
     case trakt
+    /// The viewer's own downloads (`DownloadManager`).
+    case downloads
 
     /// Asset catalog name, or `nil` when the mark is a system symbol.
     var assetName: String? {
@@ -24,13 +26,14 @@ enum IntegrationLogo: String, CaseIterable {
         case .mdblist: return "integration_mdblist"
         case .wetrakr: return "integration_wetrakr"
         case .trakt: return "integration_trakt"
-        case .smb, .usenet: return nil
+        case .smb, .usenet, .downloads: return nil
         }
     }
 
     var symbolName: String {
         switch self {
         case .usenet: return "newspaper.fill"
+        case .downloads: return "arrow.down.circle.fill"
         default: return "externaldrive.connected.to.line.below.fill"
         }
     }

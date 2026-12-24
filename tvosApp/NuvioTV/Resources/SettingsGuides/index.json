@@ -1,5 +1,5 @@
 {
-  "version": 18,
+  "version": 19,
   "guides": [
     {
       "id": "aiostreams",
@@ -1092,6 +1092,45 @@
         "oblíben",
         "obliben",
         "vod"
+      ]
+    },
+    {
+      "id": "downloads",
+      "title": "Downloads and recordings",
+      "file": "downloads.md",
+      "keywords": [
+        "download",
+        "downloads",
+        "downloaded",
+        "downloading",
+        "offline",
+        "stáhn",
+        "stahn",
+        "stahov",
+        "stažen",
+        "stazen",
+        "save to nas",
+        "nas",
+        "webdav",
+        "synology",
+        "qnap",
+        "record",
+        "recording",
+        "recordings",
+        "record tv",
+        "nahrá",
+        "nahra",
+        "nahráv",
+        "nahrav",
+        "dvr",
+        "pvr",
+        "timer",
+        "iptv recording",
+        "corner",
+        "v rohu",
+        "free up space",
+        "delete download",
+        "smazat stažen"
       ]
     },
     {
