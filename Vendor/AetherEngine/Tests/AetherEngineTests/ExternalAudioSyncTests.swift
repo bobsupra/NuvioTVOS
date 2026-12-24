@@ -139,6 +139,7 @@ struct ExternalAudioSyncTests {
             codecID: AV_CODEC_ID_H264,
             dvProfile: nil,
             dvBLCompatID: nil,
+            opensProfile5: false,
             isLive: false,
             hasCompanionAudioReader: false,
             hasExternalAudio: true

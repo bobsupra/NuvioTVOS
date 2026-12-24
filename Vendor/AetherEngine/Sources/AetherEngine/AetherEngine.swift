@@ -105,7 +105,12 @@ public final class AetherEngine: ObservableObject {
             // caused it can have landed, making that seek arm another one.
             if isBuffering, !oldValue, shouldCatchUpLive, let host = nativeHost,
                host.hasEverPlayed, !host.seekInFlight, !isSeeking, liveStallStartsAtEdge() {
-                pendingLiveCatchUp = (host.itemGeneration, currentSeekGeneration, currentTime, .stall)
+                // A fresh item can run dry before it reloads its playlist. That is still the outage
+                // its catch-up was armed for.
+                let armed = pendingLiveCatchUp.flatMap {
+                    $0.item == host.itemGeneration && $0.seek == currentSeekGeneration ? $0.cause : nil
+                }
+                pendingLiveCatchUp = (host.itemGeneration, currentSeekGeneration, currentTime, armed ?? .stall)
             }
             recomputePlaybackPhase()
         }
@@ -876,6 +881,9 @@ public final class AetherEngine: ObservableObject {
     /// Assigned before `sourceVideoFormat` / `sourceDVProfile`, so their publisher callbacks read it current.
     public internal(set) var sourceDVBLCompatID: Int? = nil
 
+    /// `HEVCDolbyVision.opensProfile5` for the loaded source: whether its Profile 5 may move to the software host.
+    var sourceOpensProfile5InSoftware = false
+
     /// AE#532: the profile the loaded source's own RPU reports, when the record was contradicted enough
     /// to be worth checking (`DolbyVisionRecordAudit`). nil for every other source, including one whose
     /// RPU could not be read. Held for the same reason as `sourceDVBLCompatID`: a reload has to judge the
@@ -941,6 +949,9 @@ public final class AetherEngine: ObservableObject {
 
     /// #846: the routing would have played this session natively, and only the upscale route took it to software.
     var sourceSoftwareOnlyForUpscale = false
+    /// The receiver answer a session that only the upscaler put on the software path stands on. The upscaler
+    /// refuses any AirPlay route, so it starts false; `recheckInterlaceRouteForAirPlayReceiver` moves it.
+    var upscaleRouteReceiverAnswer = false
 
     /// #846: the load generation whose disabled stage still owes the return to the native path.
     /// #957: the picture processing owes it the same way (`nativeReturnOwedBy` names which).
@@ -1098,14 +1109,16 @@ public final class AetherEngine: ObservableObject {
     @Published public internal(set) var airPlayPictureStaysLocal = false
 
     /// AE#1070, iOS: true while `airPlayPictureStaysLocal` is true and `setAirPlayReceiverShowsVideo(true)`
-    /// would move the picture to the receiver. Today that is interlaced H.264 on a URL source that can
-    /// reopen at its position: the engine reloads it onto the native route by itself. A host can offer a
+    /// would move the picture to the receiver. Today that is interlaced H.264, a title only the upscaler
+    /// put on the software path (AV1 only with the transcode route on) and a source the transcode route
+    /// takes, each on a URL source that can reopen at its position: the engine reloads it onto the native route by itself. A host can offer a
     /// "show it on the TV" action exactly while this is true, without knowing the routing rules.
     @Published public internal(set) var airPlayPictureCanMoveToReceiver = false
 
     /// iOS: true while `airPlayPictureStaysLocal` is true only because no video receiver was reported at
-    /// this load: the interlace rule (AE#1070) or the transcode route
-    /// (`LoadOptions.transcodesVideoForAirPlayReceiver`) would put the picture on one. Reporting one
+    /// this load: the interlace rule (AE#1070), the transcode route
+    /// (`LoadOptions.transcodesVideoForAirPlayReceiver`) or a load without the upscaler would put the
+    /// picture on one. Reporting one
     /// (`setAirPlayReceiverShowsVideo(true)`) moves it, by the engine's own reload on a URL source, at
     /// the host's next load on a seekable custom source (`airPlayRouteAwaitsLoad`). A host uses it to
     /// tell "this title's picture cannot leave the device" from "the picture is about to follow", so it
@@ -1119,9 +1132,9 @@ public final class AetherEngine: ObservableObject {
     }
 
     /// iOS: true while this session's route was decided for an AirPlay receiver answer that no longer holds,
-    /// and the engine will not move the session itself. Today that is interlaced H.264 on a seekable custom
-    /// source: the interlace rule (AE#1070) picked the software deinterlacer or the native route for the
-    /// receiver at load, the receiver answer changed since (`setAirPlayReceiverShowsVideo(_:)` or the
+    /// and the engine will not move the session itself. Today that is interlaced H.264, an upscaled title or a source
+    /// the transcode route takes, on a seekable custom source: the route was picked for the receiver at
+    /// load, the receiver answer changed since (`setAirPlayReceiverShowsVideo(_:)` or the
     /// wireless route), and a custom source keeps the route it loaded with until the next `load()`. A host
     /// that wants the picture to follow the receiver loads the source again at the playhead while this is
     /// true; the next load decides the route again and the flag drops.
@@ -1394,6 +1407,10 @@ public final class AetherEngine: ObservableObject {
     /// the keepalive policy + pause-safety read it.
     public var pictureInPictureActive = false {
         didSet {
+            if !pictureInPictureActive {
+                pictureInPictureFlagOutlivedSoftwareSession = false
+                releasePictureInPictureOutgoingHost()
+            }
             #if os(macOS)
             updatePictureInPictureTracking()
             #endif
@@ -1413,6 +1430,9 @@ public final class AetherEngine: ObservableObject {
             #endif
         }
     }
+    /// A load left the flag up for a window the host built itself. The source it belonged to is gone
+    /// until the next software session has one, so a final stop in between goes by this.
+    var pictureInPictureFlagOutlivedSoftwareSession = false
     /// True while `stopInternal` clears `pictureInPictureActive` itself.
     var isResettingPictureInPictureForStop = false
     /// Whether the PiP flag going false is a window closing that owes the background decision. Not when
@@ -1594,6 +1614,17 @@ public final class AetherEngine: ObservableObject {
     /// SW-PiP bridge, the software-path analog of `currentAVPlayer`: set when a SW session has its
     /// display layer, nil on teardown. Hosts build their sample-buffer PiP ContentSource from it.
     @Published public internal(set) var softwarePiPSource: SoftwarePiPSource?
+    #if canImport(AVKit) && !os(watchOS)
+    /// AE#1334: the host's window that lives across loads, when it uses one.
+    weak var pictureInPictureSession: PictureInPictureSession?
+    /// The same one while its window is open, held so that the did-stop arrives after the host let go of
+    /// it. Without it the flag stays up on a reused engine.
+    var openPictureInPictureSession: PictureInPictureSession?
+    #endif
+    /// AE#1334: the native host whose picture an open PiP window still shows while a software session
+    /// comes up. iOS closes the window 20 ms after its player loses the item (iPhone, iOS 27).
+    var pictureInPictureOutgoingHost: NativeAVPlayerHost?
+    var pictureInPictureOutgoingRelease: AnyCancellable?
 
     /// #353: the size the software path's picture presents at, in pixels: the coded frame under the
     /// pixel aspect ratio the decoder attached. nil on every other path, before the first frame is
@@ -1640,6 +1671,12 @@ public final class AetherEngine: ObservableObject {
     /// `disabledReason` set if the stage switches itself off. nil when the stage is not running, and
     /// cleared with the session.
     @Published public internal(set) var activeUpscale: UpscaleStatus?
+
+    /// True while the upscaler alone keeps this session on the software path: a load of the same source with
+    /// both upscale options off plays it natively. A tvOS host can then still offer Picture in Picture, which
+    /// needs the native path there: turn the options off through `reloadAtCurrentPosition(applying:)`, then
+    /// start it. On a custom source that takes a new `load()`, since its rebuild keeps the software path.
+    @Published public internal(set) var upscalerHoldsSoftwarePath = false
 
     /// What the picture processing (`LoadOptions.videoProcessing`, #957) is doing for the current session.
     /// Published on the first processed frame, not when the load decides the route, and again with
@@ -1864,7 +1901,35 @@ public final class AetherEngine: ObservableObject {
     /// anyone stopped watching, and the host owns that second question.
     private var mediaServicesResetPending = false
 
+    /// Up from the lost notification to the reset one. A player built in between fails at once.
+    private(set) var mediaServicesAreDown = false
+
+    /// How long a rebuild waits for the reset notification. An Apple TV on tvOS 27.3.1 took 3 s (AE#1302).
+    nonisolated static let mediaServicesReturnCap: Duration = .seconds(10)
+    /// The cap this engine uses. A test that holds the wait open raises it past a frozen CI runner.
+    var mediaServicesReturnCap = AetherEngine.mediaServicesReturnCap
+
+    /// Holds a rebuild until media services are back, or until `cap` when the reset never comes.
+    /// False when another load or a stop took the session over during the wait.
+    func waitForMediaServices(generation: UInt64, cap: Duration? = nil) async -> Bool {
+        guard mediaServicesAreDown else { return true }
+        EngineLog.emit("[AetherEngine] #597 media services are down: the rebuild waits for them", category: .engine)
+        let clock = ContinuousClock()
+        let cap = cap ?? mediaServicesReturnCap
+        let deadline = clock.now + cap
+        while mediaServicesAreDown, loadGeneration == generation, clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        if mediaServicesAreDown, loadGeneration == generation {
+            // Lowered here too, or every later rebuild would wait the full cap again.
+            mediaServicesAreDown = false
+            EngineLog.emit("[AetherEngine] #597 no media services reset within \(cap), rebuilding anyway", category: .engine)
+        }
+        return loadGeneration == generation
+    }
+
     func noteMediaServicesReset(lost: Bool) {
+        mediaServicesAreDown = lost
         mediaServicesResetPending = true
         dropAtmosOutputActivator()
         // AE#1302: on tvOS 27.4 beta the audio server crashed in its resampler as soon as the session ran
@@ -5475,6 +5540,9 @@ public final class AetherEngine: ObservableObject {
     var bitstreamReconcileOwed = false
     /// The MAT detour is playing (`BitstreamOutput.prepare`). Its own route changes are no news.
     var bitstreamPrepareInFlight = false
+    /// The load that prepare belongs to.
+    var bitstreamPrepareGeneration: UInt64?
+    let bitstreamEngineID = UUID()
     /// The bursts were stopped for a speed other than 1, so speed 1 brings them back. Item-scoped, like
     /// `desiredRate`.
     var bitstreamYieldedToSpeed = false
@@ -6115,7 +6183,7 @@ public final class AetherEngine: ObservableObject {
             backend: playbackBackend, nativeHostSurvives: nativeHost != nil,
             mediaServicesWereReset: mediaServicesResetPending)
         stopInternal(resetDisplayCriteria: false, keepNativeHost: keepNativeHost,
-                     keepCurrentItem: keepNativeHost && pendingInPlaceItemHandover)
+                     keepCurrentItem: keepNativeHost && (pendingInPlaceItemHandover || pictureInPictureHoldsNativeItem))
         endSourceByteStore()
         pendingInPlaceItemHandover = false
         state = .idle
@@ -6210,7 +6278,9 @@ public final class AetherEngine: ObservableObject {
         // (inPlaceSwap). The host request is consumed here so it can affect only this load. The
         // RUNNING session is the right question here, unlike the host above: a background teardown
         // has already unloaded the item, so there is nothing left to hand over in place.
-        let handOverInPlace = consumeInPlaceItemHandoverRequest(priorBackendWasNative: priorBackendWasNative)
+        // AE#1334: unless a PiP window still shows an item a failed or superseded load left attached.
+        let handOverInPlace = consumeInPlaceItemHandoverRequest(
+            priorBackendWasNative: priorBackendWasNative || pictureInPictureHoldsNativeItem)
         let confirmedVODReroute = pendingConfirmedVODReroute
         pendingConfirmedVODReroute = false
         cancelPendingAudioSelection()
@@ -6934,6 +7004,8 @@ public final class AetherEngine: ObservableObject {
         // the criteria handshake; see panelHDRAfterHandshake below).
         // The capability pair is assigned before its publishing peers so their sinks read it current.
         sourceDVBLCompatID = detectedDVBLCompatIDNum
+        sourceOpensProfile5InSoftware = probe.stream(at: probe.videoStreamIndex)
+            .map { HEVCDolbyVision.opensProfile5(stream: $0) } ?? false
         sourceDolbyVisionBaseLayerPresentable = detectedDVBaseLayerPresentable
         sourceDolbyVisionHDR10BaseLayerPresentable = detectedDVHDR10BaseLayerPresentable
         // Before `sourceDVProfile`: its sinks may read `sessionDolbyVisionHandling`, which needs both.
@@ -7066,8 +7138,9 @@ public final class AetherEngine: ObservableObject {
             EngineLog.emit("[AetherEngine] audio dispatch: codec=\(route.audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(route.dispatchLogNote)", category: .engine)
             // A preserved video NativeAVPlayerHost from a native->native reload must be released before an audio
             // session; otherwise the old AVPlayer stays alive in currentAVPlayer and the volume setter writes into it.
-            if nativeHost != nil {
-                nativeHost?.tearDown()
+            if let host = nativeHost {
+                // A PiP session decides about its window itself. Any other window closes with the item.
+                if pictureInPictureSession == nil || !keepForPictureInPicture(host) { host.tearDown() }
                 nativeHost = nil
                 currentAVPlayer = nil
             }
@@ -7638,8 +7711,8 @@ public final class AetherEngine: ObservableObject {
         // (libavcodec), which decodes these profiles. VOD only for H.264 / HEVC: forced-native live keeps its
         // verified path, and broadcast H.264 / HEVC is HW-decodable. AV1 is judged on live too (audit HLS-5).
         // Apple Silicon HW-decodes these, so the probe keeps them native.
-        // #176: DV Profile 5 is exempt inside the policy; the raw-hvcC probe misjudges the dvh1 route and the
-        // software path decodes IPT-PQ-c2 with a green/purple cast, so P5 must stay native unconditionally.
+        // #176: DV Profile 5 is exempt inside the policy; the raw-hvcC probe misjudges the dvh1 route, and
+        // libavcodec, which this gate falls back to, shows IPT-PQ-c2 with a green/purple cast.
         if !useSoftwarePath, probeOpened,
            VideoRoutingPolicy.consultsUndecodableFormatGate(codecID: detectedCodecID, isLive: options.isLive),
            let vStream = probe.stream(at: probe.videoStreamIndex),
@@ -7764,6 +7837,35 @@ public final class AetherEngine: ObservableObject {
         }
         useSoftwarePath = VideoRoutingPolicy.usesSoftwarePath(
             routedSoftware: useSoftwarePath, preferred: options.preferredDecodePath)
+        let initialAudioPar = probeOpened && resolvedInitialAudio >= 0
+            ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
+        // `upscaleYieldsToAtmos`: a track that goes out as a bitstream takes the software path either way, so
+        // giving way gains nothing. For a title that would, the bitstream questions are asked here, not below.
+        var upscaleCostsAtmos = options.upscaleYieldsToAtmos
+            && (options.upscalesLowResolutionVideo || options.upscalesFullHDVideo)
+            && (initialAudioPar.map {
+                UpscaleRouteDecision.costsAtmos(
+                    audioCodecID: $0.pointee.codec_id, audioProfile: $0.pointee.profile,
+                    routedSoftware: useSoftwarePath, shapingActive: options.audioShaping.isActive,
+                    softwareRoute: SoftwareAtmosRoute.route(
+                        codecID: $0.pointee.codec_id, profile: $0.pointee.profile,
+                        sampleRate: $0.pointee.sample_rate, channels: $0.pointee.ch_layout.nb_channels,
+                        framesPerPacket: $0.pointee.frame_size, isLive: options.isLive,
+                        rendering: options.objectAudioRendering, confirmedJOC: true))
+            } ?? false)
+        var bitstreamAsked = false
+        if upscaleCostsAtmos, options.sendsAnyBitstream, !options.isLive, let apar = initialAudioPar {
+            await askBitstreamRoute(for: apar)
+            if loadGeneration != gen {
+                probe.markClosed()
+                BlockingWork.detached { [probe] in probe.close() }
+                try checkLoadCurrent(gen)
+            }
+            bitstreamAsked = true
+            upscaleCostsAtmos = bitstreamPolicy.codec(
+                for: apar.pointee.codec_id, profile: apar.pointee.profile,
+                sampleRate: Int(apar.pointee.sample_rate)) == nil
+        }
         // #846: after every other routing decision, because this one only ever adds the software path and
         // the interlace refute probe above can take that path away again.
         let upscaleDecision = !options.upscalesLowResolutionVideo && !options.upscalesFullHDVideo
@@ -7776,7 +7878,8 @@ public final class AetherEngine: ObservableObject {
                 demuxedAudioLive: SessionOptionCorrection.isDemuxedAudioLive(
                     isLive: options.isLive,
                     hasCompanionAudioReader: (customReader as? LiveIngestSourceInfo)?.companionAudioReader != nil),
-                outputFrameRate: inverseTelecine ? presentationRate : nil)
+                outputFrameRate: inverseTelecine ? presentationRate : nil,
+                costsAtmos: upscaleCostsAtmos)
         if let line = upscaleDecision.logLine {
             EngineLog.emit(line, category: .engine)
         }
@@ -7818,20 +7921,25 @@ public final class AetherEngine: ObservableObject {
            let vStream = probe.stream(at: probe.videoStreamIndex), let cp = vStream.pointee.codecpar {
             let receiverHoldsRoute = airPlayVideoReceiver || Self.forceAirPlayTranscodeRouteForTesting
             let receiverUID = Self.currentAirPlayReceiverUID()
-            let cannotRepresent = Self.dvConfig(stream: vStream).map {
-                VideoRoutingPolicy.softwarePathCannotRepresent(
+            // The encoder has no display management, so an RPU on the frame does not help it.
+            let decodesToIPT = Self.dvConfig(stream: vStream).map {
+                VideoRoutingPolicy.decodesToIPT(
                     codecID: detectedCodecID, dvProfile: correctedDVProfile ?? $0.profile,
                     dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer)
             } ?? false
+            let routing = AirPlayTranscodeDecision.softwareRouting(
+                routedSoftware: useSoftwarePath, upscaled: sourceUpscalePlan != nil,
+                onlyForUpscale: sourceSoftwareOnlyForUpscale && sourceVideoProcessingPlan == nil,
+                receiverHoldsRoute: receiverHoldsRoute)
             let source = AirPlayTranscodeDecision.Source(
                 codecpar: cp,
-                routedSoftware: useSoftwarePath,
+                routedSoftware: routing.routedSoftware,
                 isLive: options.isLive,
                 isSeekable: probe.isSourceSeekable,
                 hostAskedForSoftware: options.preferredDecodePath == .software,
                 softwareOnlyStage: dualLayerDecision.isTaken || multiviewCarriage || containerStereoType != nil
-                    || sourceUpscalePlan != nil || sourceVideoProcessingPlan != nil,
-                softwareCannotRepresent: cannotRepresent)
+                    || routing.upscalerStage || sourceVideoProcessingPlan != nil,
+                softwareCannotRepresent: decodesToIPT)
             let decision = AirPlayTranscodeDecision.decide(
                 enabled: true, source: source,
                 refusals: receiverUID.flatMap { airPlayReceiversRefusingTranscode[$0] }?
@@ -7877,15 +7985,10 @@ public final class AetherEngine: ObservableObject {
         sessionVideoTranscodeCodec = videoTranscodeCodec
         // Bitstream passthrough needs the software host: AVPlayer decodes every codec it carries. Not for
         // a picture only the native route can show (a Dolby Vision layer the software path drops).
-        let initialAudioPar = probeOpened && resolvedInitialAudio >= 0
-            ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
         // Asked on the software path too: the host it builds reads the answer through `bitstreamPolicy`.
-        if options.sendsAnyBitstream, !options.isLive, videoTranscodeCodec == nil, let apar = initialAudioPar {
-            let rate = Int(apar.pointee.sample_rate)
-            await resolveBitstreamContinuousAudio()
-            await checkBitstreamTransport(
-                for: bitstreamPolicy.candidate(for: apar.pointee.codec_id, profile: apar.pointee.profile, sampleRate: rate),
-                sourceSampleRate: rate)
+        if options.sendsAnyBitstream, !options.isLive, videoTranscodeCodec == nil, !bitstreamAsked,
+           let apar = initialAudioPar {
+            await askBitstreamRoute(for: apar)
         }
         if options.sendsAnyBitstream, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
            let apar = initialAudioPar,
@@ -7895,7 +7998,8 @@ public final class AetherEngine: ObservableObject {
             let cannotRepresent = vStream.flatMap { Self.dvConfig(stream: $0) }.map {
                 VideoRoutingPolicy.softwarePathCannotRepresent(
                     codecID: detectedCodecID, dvProfile: correctedDVProfile ?? $0.profile,
-                    dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer)
+                    dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer,
+                    opensProfile5: sourceOpensProfile5InSoftware)
             } ?? false
             if cannotRepresent {
                 EngineLog.emit("[AetherEngine] bitstream passthrough: \(passthroughCodec) stays decoded, the "
@@ -7917,10 +8021,8 @@ public final class AetherEngine: ObservableObject {
         // and the refute probe decodes a real sample, which is work worth showing.
         recordStartupCheckpoint(.routed, generation: startupGen)
 
-        // #176 follow-up: IPT-only DV (HEVC P5, AV1 P10.0) must never start on the software path; the
-        // decoded IPT-PQ-c2 signal renders as YCbCr (green/purple cast). AV1 P10.0 without HW AV1 decode
-        // has no native fallback (AVPlayer HLS requires HW AV1), and HEVC P5 reaches here only off
-        // forward-only sources the native path cannot serve. Fail fast instead of playing wrong color.
+        // #176 follow-up: Profile 5 the software host cannot open (`HEVCDolbyVision.opensProfile5`), and Profile 20, would
+        // render as YCbCr (green/purple cast) there. Fail fast instead of playing wrong color.
         if useSoftwarePath, probeOpened,
            let vStream = probe.stream(at: probe.videoStreamIndex),
            let dvConfig = Self.dvConfig(stream: vStream),
@@ -7930,11 +8032,12 @@ public final class AetherEngine: ObservableObject {
                // carry. Its base layer is plain HEVC and decodes correctly.
                dvProfile: correctedDVProfile ?? dvConfig.profile,
                dvBlCompatID: dvConfig.blCompatID,
-               presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer) {
+               presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer,
+               opensProfile5: sourceOpensProfile5InSoftware) {
             closeFailedLoadLiveIngest()
             probe.markClosed()
             BlockingWork.detached { [probe] in probe.close() }
-            let profileLabel = detectedCodecID == AV_CODEC_ID_AV1 ? "10.0" : "5"
+            let profileLabel = "\(correctedDVProfile ?? dvConfig.profile)"
             EngineLog.emit(
                 "[AetherEngine] DV Profile \(profileLabel) routed to the software path; IPT-PQ-c2 has "
                 + "no compatible base layer and would render green/purple, failing fast (#176)",
@@ -7984,8 +8087,8 @@ public final class AetherEngine: ObservableObject {
                 // SW path reuses the probe demuxer (single AVFormatContext open); do not close here.
                 // Release a preserved NativeAVPlayerHost from a native->native reload: the SW pipeline
                 // renders into its own layer and currentAVPlayer must publish nil to drop AVKit's stale player.
-                if nativeHost != nil {
-                    nativeHost?.tearDown()
+                if let host = nativeHost {
+                    if !keepForPictureInPicture(host) { host.tearDown() }
                     nativeHost = nil
                     currentAVPlayer = nil
                 }
@@ -9560,6 +9663,7 @@ resumeOverride: selection.resumePosition,
         videoFormat = .sdr
         effectiveVideoFormat = .sdr
         sourceDVBLCompatID = nil
+        sourceOpensProfile5InSoftware = false
         sourceDolbyVisionBaseLayerPresentable = false
         sourceDolbyVisionHDR10BaseLayerPresentable = false
         sourceVideoFormat = .sdr
@@ -9572,6 +9676,7 @@ resumeOverride: selection.resumePosition,
         sourceUpscalePlan = nil
         sourceUpscaleDisabled = nil
         sourceSoftwareOnlyForUpscale = false
+        upscaleRouteReceiverAnswer = false
         sourceUpscaleFrameRate = nil
         sourceDolbyVisionHDR10BaseLayerPresentable = false
         sourceVideoProcessingDecision = nil
@@ -11427,6 +11532,10 @@ resumeOverride: selection.resumePosition,
     ///   poll; capped at ~2 s since #117, but still worth skipping).
     func stopInternal(resetDisplayCriteria: Bool = true, keepNativeHost: Bool = false, keepCustomReader: Bool = false, keepCurrentItem: Bool = false, finalTeardown: Bool = false,
                       cacheCleanupReason: SessionCacheCleanupReason = .sourceChanged, keepsStashedSeek: Bool = false) {
+        #if canImport(AVKit) && !os(watchOS)
+        pictureInPictureSession?.engineReleasesContent(final: finalTeardown)
+        #endif
+        if finalTeardown { releasePictureInPictureOutgoingHost() }
         // AE#560: a recording never outlives its session. This covers stop(), a new load() and
         // every reload, all of which pass through here before the demuxer goes away.
         endRecordingIfRunning(reason: .sessionEnded)
@@ -11594,6 +11703,7 @@ resumeOverride: selection.resumePosition,
         // against this one's rectangle for as long as it takes its own first frame to arrive.
         softwareDisplaySize = nil
         activeUpscale = nil
+        if upscalerHoldsSoftwarePath { upscalerHoldsSoftwarePath = false }
         activeVideoProcessing = nil
         decodedVideoFormat = nil
         // #314: same detach on the software path, where the outgoing renderer's decode thread is what
@@ -11601,11 +11711,18 @@ resumeOverride: selection.resumePosition,
         // The window shows this session's layer: close it while the host still feeds that layer, and
         // drop the host-set flag so the keepalive policy does not treat a gone window as live (a host
         // that drops its controller with the source never sees a did-stop).
-        if let pipSource = softwarePiPSource {
-            pipSource.endPictureInPicture()
+        // A host that built its own controller can put the next session's layer into the open window.
+        // The flag stays its business until playback ends: cleared here, a next episode loaded in the
+        // background dropped its video and the window kept its spinner over running sound.
+        let pipSource = softwarePiPSource
+        if pipSource?.madeController == true
+            || (finalTeardown && (pipSource != nil || pictureInPictureFlagOutlivedSoftwareSession)) {
+            pipSource?.endPictureInPicture()
             isResettingPictureInPictureForStop = true
             pictureInPictureActive = false
             isResettingPictureInPictureForStop = false
+        } else if pipSource != nil, pictureInPictureActive {
+            pictureInPictureFlagOutlivedSoftwareSession = true
         }
         softwareHost?.setVideoFrameTimeObserver(nil)
         softwareHost?.stop()
@@ -11838,9 +11955,10 @@ public enum AetherEngineError: Error, LocalizedError {
     /// custom `IOReader`, which has no playlist URL for the engine to ingest from: re-point the reader,
     /// or hand the playlist URL to `load(url:)` (with `isLive: true`) and let the engine route it.
     case hlsPlaylistOnRawLivePath
-    /// #176 follow-up: HEVC P5 / AV1 P10.0 carry only an IPT-PQ-c2 signal (no compatible base layer);
-    /// the software path would decode it as YCbCr (green/purple cast), so the load fails instead.
-    /// AV1 P10.0 requires hardware AV1 decode; HEVC P5 requires a seekable source for the native path.
+    /// #176 follow-up: Dolby Vision without a base layer that the software path cannot show, so the load
+    /// fails instead of rendering green and purple. That is Profile 20, and a Profile 5 VideoToolbox does not
+    /// open there: no HEVC hardware decode, parameter sets only in-band or in Annex-B, or a VUI that names a
+    /// YCbCr matrix or no full range. Such a Profile 5 needs a seekable source, for the native path.
     case dolbyVisionUnplayableOnSoftwarePath(profile: String)
     /// AE#460: `reloadAtCurrentPosition(applying:)` was handed a change to a `LoadOptions` field
     /// that names the session rather than tunes it. The session is untouched and still playing;

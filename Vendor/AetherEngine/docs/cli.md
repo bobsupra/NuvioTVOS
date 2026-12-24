@@ -598,6 +598,7 @@ Other lines `play` prints:
 | `--throttle-kbps N` | See [Shared flags](#shared-flags). | no cap |
 | `--prewarm` | Warms the source before the load (AE#551) with the engine's default budget (8 MB). | off |
 | `--prewarm-bytes N` | Warms N bytes instead. | none |
+| `--prewarm-start` | Also warms the bytes at `--start-position`. | off |
 
 **Live**
 
@@ -1203,6 +1204,8 @@ The file has to be much larger than the reader's 32 MB range window, or the wind
 
 **`--prewarm` / `--prewarm-bytes N`** (AE#551) warm the source before the load, the way a host warms the next episode. They print what was retained and how long it took. Bare `--prewarm` takes the engine's default budget (8 MB).
 
+**`--prewarm-start`** also warms the bytes at `--start-position`, the way a host warms a film the viewer will resume. Compare it with `--prewarm` on the same position to see what the resumed start saves.
+
 The load that follows adopts those bytes: its reads inside the warm head cost no request, and its data connection starts at the warm frontier instead of byte zero.
 
 Measure it against a REAL origin. On loopback the round trip it removes costs nothing to begin with; the #281 tail prefetch was built on exactly that trap.
@@ -1762,15 +1765,18 @@ The header probe those arms apply by default is inert on a custom source on purp
 
 `backend native -> native` after `#460: reload applying preferredDecodePath` would be a correction accepted, named in the log and ignored.
 
-On a source the software path cannot represent, the arm measures the OTHER half: that a refusal costs nothing. It reports the state the refusal left behind instead of exiting on the throw. The Dolby browser test kit is the fixture, because it carries its own control:
+On a source the software path cannot represent, the arm measures the OTHER half: that a refusal costs nothing. It reports the state the refusal left behind instead of exiting on the throw. A Profile 5 whose full-range flag is cleared is such a source. An untouched Profile 5 or 8.1 is the control. All three on a Mac:
 
 ```
-# Profile 5 (IPT-only): refused, and the session is untouched
+# Profile 5 without the full-range flag: refused, and the session is untouched
   REFUSED state=playing backend=native playhead=0.00s (was 0.00s) decoder=VideoToolbox HEVC (HW)
 VERDICT: correction refused, session untouched and still playing
-# Profile 8.1, same material and grading: honoured
-  RELOAD done: playhead 0.00s -> 0.26s, backend native -> software, decoder=libavcodec HEVC (SW)
+# Profile 5 and Profile 8.1: honoured, with their Dolby Vision
+[HardwareVideoDecoder] opened HEVC 3840x2160 Dolby Vision 8.1 10-bit transfer=16
+  RELOAD done: playhead 0.00s -> 0.17s, backend native -> software, decoder=VideoToolbox HEVC (HW)
 ```
+
+The flag comes off with `ffmpeg -i p5.mp4 -map 0:v:0 -c copy -bsf:v hevc_mp4toannexb,hevc_metadata=video_full_range_flag=0 -strict unofficial -tag:v dvh1 out.mp4`.
 
 #### `--host-carry` (a host-side cause)
 
