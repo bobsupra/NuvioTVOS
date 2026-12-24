@@ -1708,6 +1708,15 @@
    "category": "Layout & Discovery",
    "group": "tvos_layout_discovery",
    "groupText": "Discovery",
+   "keywords": [
+    "discover",
+    "sidebar",
+    "tab",
+    "navigation",
+    "search",
+    "catalogs",
+    "browse"
+   ],
    "kind": "option",
    "leaf": "cd",
    "pages": [],

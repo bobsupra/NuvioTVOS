@@ -75,7 +75,7 @@ Press the remote's microphone button briefly, then hold it and speak English: a 
 
 - [Search Style](setting:tvos_layout_search_style) (default Netflix; choices Netflix, Classic, Native, Grid): Netflix uses the tvOS keyboard with a title list beside the posters; Classic the system keyboard over a full-width grid; Native the one-row linear keyboard; Grid the side-by-side multi-row keyboard.
 - [Prefer Add-on Artwork in Search](setting:layout_prefer_addon_artwork_in_search) (on): keeps the add-ons' own artwork instead of Cinemeta or TMDB posters.
-- [Discover Entry](setting:tvos_layout_discover_entry) (default Search; choices Search, Off): where Discover appears.
+- [Discover Entry](setting:tvos_layout_discover_entry) (default Search; choices Search, Sidebar, Off): where Discover appears — inside Search, as its own Sidebar tab, or hidden.
 - [Hide Unreleased Content](setting:tvos_layout_hide_unreleased) (off): hides titles before their release date.
 - [Show Full Release Dates](setting:tvos_layout_full_dates) (on): exact dates where the metadata has them.
 

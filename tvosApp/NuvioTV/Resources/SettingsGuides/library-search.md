@@ -41,7 +41,7 @@ Settings › Layout & Discovery › Discovery: [Search Style](setting:tvos_layou
 
 ![Settings › Layout › Discovery › Discover Entry](images/layout-discovery-discovery-discover-entry.jpg)
 
-Inside Search before you type (Settings › Layout & Discovery › Discovery › [Discover Entry](setting:tvos_layout_discover_entry): Search, or Off). Browse a catalog by type and genre: **Popular**, **All Genres** or a genre, from your catalog add-ons; the grid loads more as you scroll. With Discover off, Search asks you to type ("Discover is disabled. Enter at least 2 characters").
+In Search before you type or as its own Sidebar tab (Settings › Layout & Discovery › Discovery › [Discover Entry](setting:tvos_layout_discover_entry): Search, Sidebar, or Off). Browse a catalog by type and genre: **Popular**, **All Genres** or a genre, from your catalog add-ons; the grid loads more as you scroll. When set to Sidebar, Discover gets its own tab right after Search and Search simply asks you to type ("Enter at least 2 characters"). With Discover off, Search asks you to type ("Discover is disabled. Enter at least 2 characters").
 
 ## Surprise Me
 

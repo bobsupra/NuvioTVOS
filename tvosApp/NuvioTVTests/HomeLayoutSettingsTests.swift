@@ -3064,6 +3064,40 @@ final class HomeLayoutSettingsTests: XCTestCase {
         XCTAssertFalse(cases.contains(.profile), "Profile must not be a selectable tab in TVTab.allCases")
     }
 
+    func testTVTabDiscoverAppearsAfterSearchOnlyWhenSidebarSelected() {
+        let defaults = ProfileSettings.current
+        let original = defaults.object(forKey: SettingsKey.discoverLocation)
+        defer {
+            if let original {
+                defaults.set(original, forKey: SettingsKey.discoverLocation)
+            } else {
+                defaults.removeObject(forKey: SettingsKey.discoverLocation)
+            }
+        }
+
+        defaults.set("Search", forKey: SettingsKey.discoverLocation)
+        XCTAssertFalse(TVTab.isDiscoverTabEnabled)
+        XCTAssertFalse(TVTab.allCases.contains(.discover))
+
+        defaults.set("Off", forKey: SettingsKey.discoverLocation)
+        XCTAssertFalse(TVTab.isDiscoverTabEnabled)
+        XCTAssertFalse(TVTab.allCases.contains(.discover))
+
+        defaults.set("Sidebar", forKey: SettingsKey.discoverLocation)
+        XCTAssertTrue(TVTab.isDiscoverTabEnabled)
+        let cases = TVTab.allCases
+        let searchIndex = cases.firstIndex(of: .search)
+        let discoverIndex = cases.firstIndex(of: .discover)
+        let libraryIndex = cases.firstIndex(of: .library)
+        XCTAssertNotNil(discoverIndex)
+        if let searchIndex, let discoverIndex, let libraryIndex {
+            XCTAssertEqual(discoverIndex, searchIndex + 1)
+            XCTAssertLessThan(discoverIndex, libraryIndex)
+        }
+        XCTAssertEqual(TVTab.discover.rawValue, "Discover")
+        XCTAssertEqual(TVTab.discover.symbol, "safari")
+    }
+
     func testStartupGraceRemainingNanosecondsAndDuration() {
         XCTAssertEqual(TVHomePrefetchPlanner.startupGraceDuration, 1.5, accuracy: 0.0001)
         XCTAssertEqual(

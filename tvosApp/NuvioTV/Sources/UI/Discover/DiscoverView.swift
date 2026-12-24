@@ -22,6 +22,9 @@ struct DiscoverSection: View {
     var onFocusExit: (() -> Void)? = nil
     var isKeyboardCollapsed: Bool = false
     var onOpenKeyboard: (() -> Void)? = nil
+    var isFullScreenOverlayPresented: Bool = false
+    var detailsDidDisappearGeneration: UInt = 0
+    var isActive: Bool = true
     @StateObject private var viewModel = DiscoverViewModel()
     @FocusState private var focusedCardID: String?
     @FocusState private var focusedFilterID: String?
@@ -42,6 +45,8 @@ struct DiscoverSection: View {
     /// when the tab view gets disabled (overlay up), consumed on re-enable.
     @State private var overlayRestoreCardID: String?
     @State private var overlayRestoreGeneration = 0
+    @State private var overlayRestorePresentationID = 0
+    @State private var overlayRestoreStartedForPresentationID: Int?
     @State private var scrollToTopGeneration = 0
     @State private var filterResultHandoffGeneration = 0
     /// The items without unreleased titles, worked out once per list.
@@ -61,6 +66,9 @@ struct DiscoverSection: View {
         onFocusExit: (() -> Void)? = nil,
         isKeyboardCollapsed: Bool = false,
         onOpenKeyboard: (() -> Void)? = nil,
+        isFullScreenOverlayPresented: Bool = false,
+        detailsDidDisappearGeneration: UInt = 0,
+        isActive: Bool = true,
         parentTransitionActive: Binding<Bool>
     ) {
         self.onContentClick = onContentClick
@@ -72,6 +80,9 @@ struct DiscoverSection: View {
         self.onFocusExit = onFocusExit
         self.isKeyboardCollapsed = isKeyboardCollapsed
         self.onOpenKeyboard = onOpenKeyboard
+        self.isFullScreenOverlayPresented = isFullScreenOverlayPresented
+        self.detailsDidDisappearGeneration = detailsDidDisappearGeneration
+        self.isActive = isActive
         _parentTransitionActive = parentTransitionActive
     }
 
@@ -117,9 +128,28 @@ struct DiscoverSection: View {
             if !enabled {
                 overlayRestoreGeneration &+= 1
                 overlayRestoreCardID = focusedCardID ?? lastFocusedCardID
-            } else if let target = overlayRestoreCardID {
+            } else if !isFullScreenOverlayPresented, let target = overlayRestoreCardID {
                 restoreOverlayFocus(to: target, generation: overlayRestoreGeneration)
             }
+        }
+        // Full-screen Details hides the tab view with opacity(0) instead of toggling
+        // `isEnabled`, so restore focus directly on the return transition to prevent
+        // tvOS from dropping focus onto the top tab bar.
+        .onChange(of: isFullScreenOverlayPresented) { wasPresented, presented in
+            if presented {
+                overlayRestorePresentationID &+= 1
+                overlayRestoreStartedForPresentationID = nil
+                restoreArmTask?.cancel()
+                if isActive, overlayRestoreCardID == nil {
+                    overlayRestoreCardID = focusedCardID ?? lastFocusedCardID
+                }
+            } else if wasPresented {
+                retryOverlayRestoreAfterReturn()
+            }
+        }
+        .onChange(of: detailsDidDisappearGeneration) { _, _ in
+            guard !isFullScreenOverlayPresented else { return }
+            retryOverlayRestoreAfterReturn()
         }
         .onExitCommand(perform: canHandleExitCommand ? handleExitCommand : nil)
     }
@@ -137,16 +167,33 @@ struct DiscoverSection: View {
         }
     }
 
+    private func retryOverlayRestoreAfterReturn() {
+        guard isActive,
+              isEnabled,
+              !isFullScreenOverlayPresented,
+              let target = overlayRestoreCardID,
+              overlayRestoreStartedForPresentationID != overlayRestorePresentationID else { return }
+        overlayRestoreStartedForPresentationID = overlayRestorePresentationID
+        overlayRestoreGeneration &+= 1
+        restoreOverlayFocus(to: target, generation: overlayRestoreGeneration)
+    }
+
     private func restoreOverlayFocus(to target: String, generation: Int) {
-        for delay in [0.12, 0.45] {
+        restoreArmTask?.cancel()
+        shouldRestoreFocus = false
+        focusedCardID = target
+        for delay in [0.06, 0.18, 0.35] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 if overlayRestoreGeneration == generation, overlayRestoreCardID == target {
                     focusedCardID = target
                 }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
             if overlayRestoreGeneration == generation, overlayRestoreCardID == target {
+                if focusedCardID != target {
+                    focusedCardID = target
+                }
                 overlayRestoreCardID = nil
                 parentTransitionActive = false
             }
@@ -464,8 +511,12 @@ struct DiscoverSection: View {
             if id.hasPrefix("card:") {
                 let cardID = String(id.dropFirst(5))
                 if overlayRestoreCardID == cardID {
-                    overlayRestoreCardID = nil
-                    parentTransitionActive = false
+                    let generation = overlayRestoreGeneration
+                    DispatchQueue.main.async {
+                        guard overlayRestoreGeneration == generation, overlayRestoreCardID == cardID else { return }
+                        overlayRestoreCardID = nil
+                        parentTransitionActive = false
+                    }
                 }
             }
         } else if focusedElementID == id {
@@ -672,5 +723,42 @@ private struct DiscoverCard: View {
 
     private var showsFocusedAppearance: Bool {
         focused || retainFocusAppearance
+    }
+}
+
+/// Standalone Discover tab shown when Settings → Layout & Discovery → Discovery → Discover Entry is "Sidebar".
+struct DiscoverTabView: View {
+    let onContentClick: (String, String) -> Void
+    var onLongPress: ((NuvioMeta) -> Void)? = nil
+    var isFullScreenOverlayPresented: Bool = false
+    var detailsDidDisappearGeneration: UInt = 0
+    var isActive: Bool = true
+    @State private var overlayTransitionActive = false
+    @AppStorage(SettingsKey.amoled) private var amoled = false
+    @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 24) {
+                Text(L10n.string("nav_discover", fallback: "Discover"))
+                    .font(.system(size: 46, weight: .bold))
+                    .foregroundColor(.white)
+
+                DiscoverSection(
+                    onContentClick: onContentClick,
+                    onLongPress: onLongPress,
+                    isFullScreenOverlayPresented: isFullScreenOverlayPresented,
+                    detailsDidDisappearGeneration: detailsDidDisappearGeneration,
+                    isActive: isActive,
+                    parentTransitionActive: $overlayTransitionActive
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+            .padding(.horizontal, LibraryGridMetrics.pageInset)
+            .padding(.top, 56)
+            .ignoresSafeArea(edges: .bottom)
+        }
     }
 }

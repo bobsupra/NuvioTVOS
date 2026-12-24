@@ -428,19 +428,26 @@ private enum DetailsReturnDestination {
 }
 
 enum TVTab: Hashable, Identifiable, CaseIterable {
-    case profile, home, party, search, library, downloads, calendar, settings, liveTV, surprise
+    case profile, home, party, search, discover, library, downloads, calendar, settings, liveTV, surprise
     case collection(CollectionHomeID)
 
     static var allCases: [Self] {
         var tabs: [Self] = [.home]
         if isWatchPartyEnabled { tabs.append(.party) }
-        tabs += [.search, .library]
+        tabs.append(.search)
+        if isDiscoverTabEnabled { tabs.append(.discover) }
+        tabs.append(.library)
         if isDownloadsShown { tabs.append(.downloads) }
         if ProfileSettings.current.bool(forKey: SettingsKey.nativeIPTVEnabled) { tabs.append(.liveTV) }
         if isCalendarEnabled { tabs.append(.calendar) }
         if ProfileSettings.current.bool(forKey: SettingsKey.showSurpriseMeTab) { tabs.append(.surprise) }
         tabs.append(.settings)
         return tabs
+    }
+
+    /// Settings → Layout & Discovery → Discovery → Discover Entry (Sidebar).
+    static var isDiscoverTabEnabled: Bool {
+        ProfileSettings.current.string(forKey: SettingsKey.discoverLocation) == "Sidebar"
     }
 
     /// Settings → Appearance → Sidebar → Calendar (on unless turned off).
@@ -464,6 +471,7 @@ enum TVTab: Hashable, Identifiable, CaseIterable {
         case .profile: return "Profile"
         case .home: return "Home"
         case .search: return "Search"
+        case .discover: return "Discover"
         case .library: return "Library"
         case .downloads: return "Downloads"
         case .calendar: return "Calendar"
@@ -479,6 +487,7 @@ enum TVTab: Hashable, Identifiable, CaseIterable {
         case .profile: return L10n.string("settings_profiles", fallback: "Profile")
         case .home: return L10n.string("nav_home", fallback: "Home")
         case .search: return L10n.string("nav_search", fallback: "Search")
+        case .discover: return L10n.string("nav_discover", fallback: "Discover")
         case .library: return L10n.string("nav_library", fallback: "Library")
         case .downloads: return L10n.string("nav_downloads", fallback: "Downloads")
         case .calendar: return L10n.string("nav_calendar", fallback: "Calendar")
@@ -494,6 +503,7 @@ enum TVTab: Hashable, Identifiable, CaseIterable {
         case .profile: return "person.crop.circle"
         case .home: return "house"
         case .search: return "magnifyingglass"
+        case .discover: return "safari"
         case .library: return "rectangle.stack"
         case .downloads: return "arrow.down.circle"
         case .calendar: return "calendar"
@@ -6925,6 +6935,7 @@ private struct TVMainTabView: View {
     private var amoled: Bool { tabSettings.amoled }
     private var bodyColor: String { tabSettings.bodyColor }
     private var discoverLocation: String { tabSettings.discoverLocation }
+    private var showDiscoverTab: Bool { discoverLocation == "Sidebar" }
     private var showCalendarTab: Bool { tabSettings.showCalendarTab }
     /// Hidden, it is there while the viewer has it open from the corner, a title or by voice.
     private var showDownloadsTab: Bool { tabSettings.showDownloadsTab || selectedTab == .downloads }
@@ -6980,6 +6991,9 @@ private struct TVMainTabView: View {
                 tabs
             }
         }
+        .onChange(of: discoverLocation) { _, location in
+            if location != "Sidebar", selectedTab == .discover { selectedTab = .home }
+        }
         .onChange(of: showCalendarTab) { _, isShown in
             if !isShown, selectedTab == .calendar { selectedTab = .home }
         }
@@ -7005,6 +7019,10 @@ private struct TVMainTabView: View {
             SearchView(
                 viewModel: searchViewModel,
                 showDiscover: discoverLocation == "Search",
+                discoverInSidebar: showDiscoverTab,
+                isFullScreenOverlayPresented: isFullScreenOverlayPresented,
+                detailsDidDisappearGeneration: detailsDidDisappearGeneration,
+                isActive: selectedTab == .search,
                 onContentClick: onNavigateToDetails,
                 onLongPress: onLongPressCard
             )
@@ -7015,6 +7033,7 @@ private struct TVMainTabView: View {
             NativeSearchView(
                 viewModel: searchViewModel,
                 showDiscover: discoverLocation == "Search",
+                discoverInSidebar: showDiscoverTab,
                 forcedLayoutMode: .grid,
                 isFullScreenOverlayPresented: isFullScreenOverlayPresented,
                 detailsDidDisappearGeneration: detailsDidDisappearGeneration,
@@ -7026,6 +7045,7 @@ private struct TVMainTabView: View {
             NativeSearchView(
                 viewModel: searchViewModel,
                 showDiscover: discoverLocation == "Search",
+                discoverInSidebar: showDiscoverTab,
                 forcedLayoutMode: detectedKeyboardMode == .grid ? .grid : .linear,
                 isFullScreenOverlayPresented: isFullScreenOverlayPresented,
                 detailsDidDisappearGeneration: detailsDidDisappearGeneration,
@@ -7037,6 +7057,7 @@ private struct TVMainTabView: View {
             NetflixSearchView(
                 viewModel: netflixSearchViewModel,
                 showDiscover: discoverLocation == "Search",
+                discoverInSidebar: showDiscoverTab,
                 isFullScreenOverlayPresented: isFullScreenOverlayPresented,
                 detailsDidDisappearGeneration: detailsDidDisappearGeneration,
                 isActive: selectedTab == .search,
@@ -7044,6 +7065,17 @@ private struct TVMainTabView: View {
                 onLongPress: onLongPressCard
             )
         }
+    }
+
+    private var discoverTabContent: some View {
+        DiscoverTabView(
+            onContentClick: onNavigateToDetails,
+            onLongPress: onLongPressCard,
+            isFullScreenOverlayPresented: isFullScreenOverlayPresented,
+            detailsDidDisappearGeneration: detailsDidDisappearGeneration,
+            isActive: selectedTab == .discover
+        )
+        .id(activeProfile?.id ?? "none")
     }
 
     private func collectionTabTitle(_ destination: CollectionHomeDestination) -> String {
@@ -7409,10 +7441,27 @@ private struct TVMainTabView: View {
                     .tabItem { Label(TVTab.party.title, systemImage: TVTab.party.symbol) }
                     .tag(TVTab.party)
             }
-            searchTab
-                .environment(\.tvTopBarScrollEnabled, useTopNavigation && selectedTab == .search)
-                .tabItem { Label(TVTab.search.title, systemImage: TVTab.search.symbol) }
-                .tag(TVTab.search)
+            Group {
+                if useTopNavigation {
+                    TopBarUpwardScrollGuard(
+                        isEnabled: useTopNavigation && selectedTab == .search,
+                        profileID: profileID
+                    ) {
+                        searchTab
+                    }
+                } else {
+                    searchTab
+                }
+            }
+            .environment(\.tvTopBarScrollEnabled, useTopNavigation && selectedTab == .search)
+            .tabItem { Label(TVTab.search.title, systemImage: TVTab.search.symbol) }
+            .tag(TVTab.search)
+            if showDiscoverTab {
+                discoverTabContent
+                    .environment(\.tvTopBarScrollEnabled, useTopNavigation && selectedTab == .discover)
+                    .tabItem { Label(TVTab.discover.title, systemImage: TVTab.discover.symbol) }
+                    .tag(TVTab.discover)
+            }
             libraryTabContent
                 .environment(\.tvTopBarScrollEnabled, useTopNavigation && selectedTab == .library)
                 .tabItem { Label(TVTab.library.title, systemImage: TVTab.library.symbol) }
@@ -7508,6 +7557,11 @@ private struct TVMainTabView: View {
         Tab(TVTab.search.title, systemImage: TVTab.search.symbol, value: TVTab.search) {
             searchTab
         }
+        if showDiscoverTab {
+            Tab(TVTab.discover.title, systemImage: TVTab.discover.symbol, value: TVTab.discover) {
+                discoverTabContent
+            }
+        }
         Tab(TVTab.library.title, systemImage: TVTab.library.symbol, value: TVTab.library) {
             libraryTabContent
         }
@@ -7598,7 +7652,9 @@ private struct TVMainTabView: View {
     private var nuvioRailTabs: [TVTab] {
         var tabs: [TVTab] = [.home]
         if WatchPartyConfiguration.isEnabled && showWatchPartyTab { tabs.append(.party) }
-        tabs += [.search, .library]
+        tabs.append(.search)
+        if showDiscoverTab { tabs.append(.discover) }
+        tabs.append(.library)
         if showDownloadsTab { tabs.append(.downloads) }
         if nativeIPTVEnabled { tabs.append(.liveTV) }
         if showCalendarTab { tabs.append(.calendar) }
@@ -7685,6 +7741,7 @@ private struct TVMainTabView: View {
         case .home, .profile: EmptyView()
         case .party: partyTabContent
         case .search: searchTab
+        case .discover: discoverTabContent
         case .library: libraryTabContent
         case .downloads: downloadsTabContent
         case .liveTV: liveTVTabContent

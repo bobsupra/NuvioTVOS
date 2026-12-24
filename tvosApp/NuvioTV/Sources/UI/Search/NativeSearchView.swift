@@ -243,6 +243,7 @@ private enum NativeSearchGridMetrics {
 struct NativeSearchView: View {
     @StateObject private var viewModel: SearchViewModel
     let showDiscover: Bool
+    let discoverInSidebar: Bool
     var forcedLayoutMode: TVOSKeyboardLayoutMode? = nil
     let isFullScreenOverlayPresented: Bool
     let detailsDidDisappearGeneration: UInt
@@ -298,6 +299,7 @@ struct NativeSearchView: View {
     init(
         viewModel: SearchViewModel,
         showDiscover: Bool = true,
+        discoverInSidebar: Bool = false,
         forcedLayoutMode: TVOSKeyboardLayoutMode? = nil,
         isFullScreenOverlayPresented: Bool = false,
         detailsDidDisappearGeneration: UInt = 0,
@@ -307,6 +309,7 @@ struct NativeSearchView: View {
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         self.showDiscover = showDiscover
+        self.discoverInSidebar = discoverInSidebar
         self.forcedLayoutMode = forcedLayoutMode
         self.isFullScreenOverlayPresented = isFullScreenOverlayPresented
         self.detailsDidDisappearGeneration = detailsDidDisappearGeneration
@@ -400,6 +403,10 @@ struct NativeSearchView: View {
                 retryOverlayRestoreAfterReturn()
             } else if wasPresented {
                 clearOverlayRestoreLeftPressState()
+                if isActive {
+                    overlayRestoreReturnGeneration &+= 1
+                    retryOverlayRestoreAfterReturn()
+                }
             }
         }
         .onChange(of: detailsDidDisappearGeneration) { _, _ in
@@ -460,6 +467,9 @@ struct NativeSearchView: View {
                             onOpenKeyboard: {
                                 showKeyboard()
                             },
+                            isFullScreenOverlayPresented: isFullScreenOverlayPresented,
+                            detailsDidDisappearGeneration: detailsDidDisappearGeneration,
+                            isActive: isActive,
                             parentTransitionActive: $discoverOverlayTransitionActive
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -467,10 +477,15 @@ struct NativeSearchView: View {
                         centeredState {
                             messageState(
                                 icon: "rectangle.grid.2x2",
-                                title: L10n.string(
-                                    "search_start_subtitle_no_discover",
-                                    fallback: "Discover is disabled. Enter at least 2 characters"
-                                )
+                                title: discoverInSidebar
+                                    ? L10n.string(
+                                        "search_start_subtitle",
+                                        fallback: "Enter at least 2 characters"
+                                    )
+                                    : L10n.string(
+                                        "search_start_subtitle_no_discover",
+                                        fallback: "Discover is disabled. Enter at least 2 characters"
+                                    )
                             )
                         }
                     }
@@ -547,6 +562,9 @@ struct NativeSearchView: View {
                             onFocusExit: {
                                 transferFocusToGridKeyboard()
                             },
+                            isFullScreenOverlayPresented: isFullScreenOverlayPresented,
+                            detailsDidDisappearGeneration: detailsDidDisappearGeneration,
+                            isActive: isActive,
                             parentTransitionActive: $discoverOverlayTransitionActive
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -554,10 +572,15 @@ struct NativeSearchView: View {
                         centeredState {
                             messageState(
                                 icon: "rectangle.grid.2x2",
-                                title: L10n.string(
-                                    "search_start_subtitle_no_discover",
-                                    fallback: "Discover is disabled. Enter at least 2 characters"
-                                )
+                                title: discoverInSidebar
+                                    ? L10n.string(
+                                        "search_start_subtitle",
+                                        fallback: "Enter at least 2 characters"
+                                    )
+                                    : L10n.string(
+                                        "search_start_subtitle_no_discover",
+                                        fallback: "Discover is disabled. Enter at least 2 characters"
+                                    )
                             )
                         }
                     }
@@ -699,7 +722,8 @@ struct NativeSearchView: View {
         if effectiveLayoutMode == .linear {
             searchPresented = false
         }
-        for delay in [0.12, 0.45] {
+        focusedResultID = target
+        for delay in [0.06, 0.18, 0.35] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 if overlayRestoreGeneration == generation, overlayRestoreResultID == target {
                     focusedResultID = target
@@ -708,6 +732,9 @@ struct NativeSearchView: View {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
             if overlayRestoreGeneration == generation, overlayRestoreResultID == target {
+                if focusedResultID != target {
+                    focusedResultID = target
+                }
                 overlayRestoreResultID = nil
             }
         }

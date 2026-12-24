@@ -151,6 +151,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_voice_mode": ["voice control", "siri", "microphone", "dictation", "speak", "talk", "hlasové ovládání", "mikrofon"],
     "tvos_voice_same_name": ["voice control", "siri", "hlasové ovládání"],
     "tvos_layout_search_style": ["keyboard", "netflix", "classic", "native", "grid"],
+    "tvos_layout_discover_entry": ["discover", "sidebar", "tab", "navigation", "search", "catalogs", "browse"],
     "tvos_settings_topshelf_group": ["apple tv home", "dock", "shelf"],
     "tvos_settings_topshelf_enabled": ["top shelf", "apple tv home", "dock", "shelf"],
     "tmdb_collections_title": ["folders", "groups", "import", "export"],

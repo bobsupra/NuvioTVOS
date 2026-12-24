@@ -63,3 +63,92 @@ final class HomeStartupFocusTests: XCTestCase {
         ))
     }
 }
+
+final class TopBarUpwardScrollPolicyTests: XCTestCase {
+    func testBlocksUpwardExitWhenScrolledDown() {
+        XCTAssertTrue(TopBarUpwardScrollPolicy.shouldBlockUpwardExit(
+            isEnabled: true,
+            isUpwardHeading: true,
+            previousInScrollView: true,
+            nextOutsideScrollView: true,
+            isScrollViewVerticallyScrollable: true,
+            scrollOffsetFromTop: 240,
+            previousMinYInContent: 16
+        ))
+    }
+
+    func testBlocksUpwardExitBelowTopRowEvenAtZeroOffset() {
+        XCTAssertTrue(TopBarUpwardScrollPolicy.shouldBlockUpwardExit(
+            isEnabled: true,
+            isUpwardHeading: true,
+            previousInScrollView: true,
+            nextOutsideScrollView: true,
+            isScrollViewVerticallyScrollable: true,
+            scrollOffsetFromTop: 0,
+            previousMinYInContent: 340
+        ))
+    }
+
+    func testBlocksUpwardExitFromSecondListRowAtZeroOffset() {
+        XCTAssertTrue(TopBarUpwardScrollPolicy.shouldBlockUpwardExit(
+            isEnabled: true,
+            isUpwardHeading: true,
+            previousInScrollView: true,
+            nextOutsideScrollView: true,
+            isScrollViewVerticallyScrollable: true,
+            scrollOffsetFromTop: 0,
+            previousMinYInContent: 69
+        ))
+    }
+
+    func testAllowsUpwardExitFromTopRowAtTop() {
+        XCTAssertFalse(TopBarUpwardScrollPolicy.shouldBlockUpwardExit(
+            isEnabled: true,
+            isUpwardHeading: true,
+            previousInScrollView: true,
+            nextOutsideScrollView: true,
+            isScrollViewVerticallyScrollable: true,
+            scrollOffsetFromTop: 0,
+            previousMinYInContent: 16
+        ))
+    }
+
+    func testAllowsMoveInsideScrollViewAndNonUpHeadingsAndHorizontalRows() {
+        XCTAssertFalse(TopBarUpwardScrollPolicy.shouldBlockUpwardExit(
+            isEnabled: true,
+            isUpwardHeading: true,
+            previousInScrollView: true,
+            nextOutsideScrollView: false,
+            isScrollViewVerticallyScrollable: true,
+            scrollOffsetFromTop: 600,
+            previousMinYInContent: 700
+        ))
+        XCTAssertFalse(TopBarUpwardScrollPolicy.shouldBlockUpwardExit(
+            isEnabled: true,
+            isUpwardHeading: false,
+            previousInScrollView: true,
+            nextOutsideScrollView: true,
+            isScrollViewVerticallyScrollable: true,
+            scrollOffsetFromTop: 600,
+            previousMinYInContent: 700
+        ))
+        XCTAssertFalse(TopBarUpwardScrollPolicy.shouldBlockUpwardExit(
+            isEnabled: true,
+            isUpwardHeading: true,
+            previousInScrollView: true,
+            nextOutsideScrollView: true,
+            isScrollViewVerticallyScrollable: false,
+            scrollOffsetFromTop: 0,
+            previousMinYInContent: 120
+        ))
+        XCTAssertFalse(TopBarUpwardScrollPolicy.shouldBlockUpwardExit(
+            isEnabled: false,
+            isUpwardHeading: true,
+            previousInScrollView: true,
+            nextOutsideScrollView: true,
+            isScrollViewVerticallyScrollable: true,
+            scrollOffsetFromTop: 600,
+            previousMinYInContent: 700
+        ))
+    }
+}

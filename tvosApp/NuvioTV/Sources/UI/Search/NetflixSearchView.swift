@@ -69,6 +69,7 @@ private final class NetflixSearchCellFrameCache {
 struct NetflixSearchView: View {
     @StateObject private var viewModel: NetflixSearchViewModel
     let showDiscover: Bool
+    let discoverInSidebar: Bool
     let isFullScreenOverlayPresented: Bool
     let detailsDidDisappearGeneration: UInt
     let isActive: Bool
@@ -140,6 +141,7 @@ struct NetflixSearchView: View {
     init(
         viewModel: NetflixSearchViewModel,
         showDiscover: Bool = true,
+        discoverInSidebar: Bool = false,
         isFullScreenOverlayPresented: Bool = false,
         detailsDidDisappearGeneration: UInt = 0,
         isActive: Bool = true,
@@ -148,6 +150,7 @@ struct NetflixSearchView: View {
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         self.showDiscover = showDiscover
+        self.discoverInSidebar = discoverInSidebar
         self.isFullScreenOverlayPresented = isFullScreenOverlayPresented
         self.detailsDidDisappearGeneration = detailsDidDisappearGeneration
         self.isActive = isActive
@@ -262,6 +265,10 @@ struct NetflixSearchView: View {
                 retryOverlayRestoreAfterReturn()
             } else if wasPresented {
                 clearOverlayRestoreLeftPressState()
+                if isActive {
+                    overlayRestoreReturnGeneration &+= 1
+                    retryOverlayRestoreAfterReturn()
+                }
             }
         }
         .onChange(of: detailsDidDisappearGeneration) { _, _ in
@@ -319,6 +326,9 @@ struct NetflixSearchView: View {
                             onOpenKeyboard: {
                                 showKeyboard()
                             },
+                            isFullScreenOverlayPresented: isFullScreenOverlayPresented,
+                            detailsDidDisappearGeneration: detailsDidDisappearGeneration,
+                            isActive: isActive,
                             parentTransitionActive: $discoverOverlayTransitionActive
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -326,10 +336,15 @@ struct NetflixSearchView: View {
                         centeredState {
                             messageState(
                                 icon: "rectangle.grid.2x2",
-                                title: L10n.string(
-                                    "search_start_subtitle_no_discover",
-                                    fallback: "Discover is disabled. Enter at least 2 characters"
-                                )
+                                title: discoverInSidebar
+                                    ? L10n.string(
+                                        "search_start_subtitle",
+                                        fallback: "Enter at least 2 characters"
+                                    )
+                                    : L10n.string(
+                                        "search_start_subtitle_no_discover",
+                                        fallback: "Discover is disabled. Enter at least 2 characters"
+                                    )
                             )
                         }
                     }
@@ -393,6 +408,9 @@ struct NetflixSearchView: View {
                             onFocusExit: {
                                 transferFocusToGridKeyboard()
                             },
+                            isFullScreenOverlayPresented: isFullScreenOverlayPresented,
+                            detailsDidDisappearGeneration: detailsDidDisappearGeneration,
+                            isActive: isActive,
                             parentTransitionActive: $discoverOverlayTransitionActive
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -400,10 +418,15 @@ struct NetflixSearchView: View {
                         centeredState {
                             messageState(
                                 icon: "rectangle.grid.2x2",
-                                title: L10n.string(
-                                    "search_start_subtitle_no_discover",
-                                    fallback: "Discover is disabled. Enter at least 2 characters"
-                                )
+                                title: discoverInSidebar
+                                    ? L10n.string(
+                                        "search_start_subtitle",
+                                        fallback: "Enter at least 2 characters"
+                                    )
+                                    : L10n.string(
+                                        "search_start_subtitle_no_discover",
+                                        fallback: "Discover is disabled. Enter at least 2 characters"
+                                    )
                             )
                         }
                     }
@@ -464,7 +487,8 @@ struct NetflixSearchView: View {
         resultFocusGeneration &+= 1
         overlayFocusRestorationActive = true
         searchPresented = false
-        for delay in [0.06, 0.12, 0.45] {
+        focusedItemID = target
+        for delay in [0.06, 0.18, 0.35] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 if overlayRestoreGeneration == generation, overlayRestoreItemID == target {
                     focusedItemID = target
@@ -473,6 +497,9 @@ struct NetflixSearchView: View {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
             if overlayRestoreGeneration == generation, overlayRestoreItemID == target {
+                if focusedItemID != target {
+                    focusedItemID = target
+                }
                 overlayRestoreItemID = nil
             }
         }
@@ -997,6 +1024,7 @@ struct NetflixSearchView: View {
                             overlayFocusRestoreStartedGeneration = nil
                             overlayFocusRestorationActive = true
                             suppressOverlayDismissalExit = true
+                            overlayRestorePresentationGeneration &+= 1
                             overlayRestoreItemID = focusID
                             lastFocusedItemID = focusID
                             viewModel.commitCurrentSearch()
