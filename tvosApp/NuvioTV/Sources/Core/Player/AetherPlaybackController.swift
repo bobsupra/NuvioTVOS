@@ -3075,6 +3075,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private var activeASSHeader: String?
     private var activeSecondaryASSTrackID: Int?
     private var activeSecondaryASSHeader: String?
+    private var resolvedASSHeaders = ASSHeaderResolver()
     private var secondarySubtitleCues: [SubtitleCue] = []
     private var generatedSubtitleChannel: GeneratedSubtitleChannel = .none
     private var generatedSubtitleCues: [SubtitleCue] = []
@@ -5754,8 +5755,6 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         subtitleOverlayState.updateSecondaryASS(renderer: secondaryASSCoordinator.renderer, isActive: true)
     }
 
-    /// CodecPrivate occasionally omits PlayRes, which leaves libass on its
-    /// legacy 384×288 canvas and scales authored font sizes too large at 1080p.
     private func resolvedASSHeader(_ header: String?) -> String {
         let measuredSourceSize = videoFrameSize.width > 1 && videoFrameSize.height > 1
             ? videoFrameSize
@@ -5763,35 +5762,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let sourceSize = measuredSourceSize.width > 1 && measuredSourceSize.height > 1
             ? measuredSourceSize
             : CGSize(width: 1920, height: 1080)
-        let cleanHeader = header?.replacingOccurrences(of: "\0", with: "") ?? ""
-        func declaredPlayRes(_ key: String) -> Double? {
-            for line in cleanHeader.split(whereSeparator: \.isNewline) {
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard trimmed.lowercased().hasPrefix(key.lowercased() + ":"),
-                      let value = Double(trimmed.dropFirst(key.count + 1).trimmingCharacters(in: .whitespacesAndNewlines)),
-                      value.isFinite, value > 0 else { continue }
-                return value
-            }
-            return nil
-        }
-        let declaredX = declaredPlayRes("PlayResX")
-        let declaredY = declaredPlayRes("PlayResY")
-        let sourceAspect = sourceSize.width / sourceSize.height
-        let playResX = Int((declaredX ?? declaredY.map { $0 * sourceAspect } ?? sourceSize.width).rounded())
-        let playResY = Int((declaredY ?? declaredX.map { $0 / sourceAspect } ?? sourceSize.height).rounded())
-        let needsPlayResX = declaredX == nil
-        let needsPlayResY = declaredY == nil
-        guard needsPlayResX || needsPlayResY else { return cleanHeader }
-
-        var additions = ""
-        if needsPlayResX { additions += "\nPlayResX: \(playResX)" }
-        if needsPlayResY { additions += "\nPlayResY: \(playResY)" }
-        if let marker = cleanHeader.range(of: "[Script Info]", options: .caseInsensitive) {
-            var result = cleanHeader
-            result.insert(contentsOf: additions, at: marker.upperBound)
-            return result
-        }
-        return "[Script Info]\nScriptType: v4.00+\nPlayResX: \(playResX)\nPlayResY: \(playResY)\n\n\(cleanHeader)"
+        return resolvedASSHeaders.resolved(header ?? "", sourceSize: sourceSize)
     }
 
     nonisolated static func dolbyVisionRouteDescription(
