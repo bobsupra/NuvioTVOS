@@ -12253,6 +12253,11 @@ struct TVHomeView: View {
                 targetSignature: nil
             )
         }
+        // The first rows are still being fetched: the launch cover stays until one is on
+        // screen or they have all answered (`TVHomeStartupFocus.waitsForFirstRows`).
+        if store.waitsForFirstRows(among: visibleSections.filter(\.isLoadingPlaceholder).map(\.id)) {
+            return .waiting(hasFocusableContent: false, targetSignature: nil)
+        }
         return .empty
     }
 
@@ -18671,6 +18676,26 @@ enum TVHomeStartupFocus {
         guard coverLifted, homeInFront, let firstFocusCard else { return false }
         return focusedCard == firstFocusCard && sinceHomeAppeared <= lateHeroLimit
     }
+
+    /// Home holds the launch cover for its first rows. In the row layouts Home is loaded once
+    /// its rows are known, while the first of them are still being fetched, so the cover
+    /// lifted on their placeholders and the rows filled in afterwards, in view.
+    ///
+    /// A first row is waited for while Home shows its placeholder and it is queued, being
+    /// fetched, or fetched and not yet on screen. One that failed or came back empty is none
+    /// of these, so a Home whose first rows bring nothing opens as before.
+    static func waitsForFirstRows(
+        placeholderRows: [String],
+        firstRows: Set<String>,
+        queuedRows: Set<String>,
+        fetchingRows: Set<String>,
+        fetchedRows: Set<String>
+    ) -> Bool {
+        placeholderRows.contains { row in
+            firstRows.contains(row)
+                && (queuedRows.contains(row) || fetchingRows.contains(row) || fetchedRows.contains(row))
+        }
+    }
 }
 
 enum TVProfileGateReadiness: Equatable {
@@ -18794,6 +18819,18 @@ final class TVHomeStore: ObservableObject {
 
     func isLoading(for identity: TVHomeContentIdentity) -> Bool {
         loadingContentIdentity == identity || (mainCatalogIsLoading && activeMainCatalogKey?.identity == identity)
+    }
+
+    /// Whether one of the first rows is still on its way to `placeholderRows`, the rows Home
+    /// shows as placeholders (`TVHomeStartupFocus.waitsForFirstRows`).
+    func waitsForFirstRows(among placeholderRows: [String]) -> Bool {
+        TVHomeStartupFocus.waitsForFirstRows(
+            placeholderRows: placeholderRows,
+            firstRows: initialDeferredIDs,
+            queuedRows: queuedDeferredIDs,
+            fetchingRows: Set(activeDeferredRequestsByID.keys),
+            fetchedRows: Set(deferredReadyRowsByID.keys)
+        )
     }
 
     func isLoaded(for key: TVHomeMainCatalogLoadKey) -> Bool {
