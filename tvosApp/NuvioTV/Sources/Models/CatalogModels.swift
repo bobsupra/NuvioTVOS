@@ -10939,11 +10939,9 @@ enum WatchedStore {
         let previous = store.string(forKey: key)
         let trimmed = accountID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
-        if let normalized {
-            store.set(normalized, forKey: key)
-        } else {
-            store.removeObject(forKey: key)
-        }
+        // Every sync push binds the same account again: an unchanged write still woke
+        // every view that reads the profile's settings, Home and the player among them.
+        store.setIfChanged(normalized, forKey: key)
         let changed = previous != normalized
         if changed, profileId == activeProfileId { cachedLibrarySnapshots = [:] }
         cacheLock.unlock()
