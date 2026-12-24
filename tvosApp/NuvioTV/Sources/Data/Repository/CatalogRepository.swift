@@ -2528,6 +2528,9 @@ final class CinemetaCatalogRepository: CatalogRepository {
             previous: previous, current: normalized,
             knownManifestIDs: knownManifestIDs, in: defaults, isLocalEdit: isLocalEdit
         )
+        if previous != normalized {
+            NotificationCenter.default.post(name: TrackingAddonService.configurationDidChangeNotification, object: nil)
+        }
     }
 
     private static func legacyStreamAddonURLs(in defaults: UserDefaults) -> [URL] {

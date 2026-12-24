@@ -192,6 +192,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "settings_anime_skip_filler": ["skip filler", "filler", "auto skip", "canon", "anime", "next episode"],
     "settings_anime_recap_tags": ["recap", "summary", "badge", "tag", "anime", "episodes"],
     "settings_anime_skip_recap": ["skip recap", "recap", "auto skip", "summary", "anime", "next episode"],
+    "tvos_settings_tracking_addon_playback_heartbeat": ["playback heartbeat", "heartbeat", "tracking", "reelsignal", "keepalive", "resend", "30s"],
     "settings_mal_enable": ["mal", "anime"],
     "settings_tmdb_title": ["themoviedb", "metadata", "api key"],
     "settings_mdblist_ratings_title": ["imdb", "rotten tomatoes", "metacritic", "letterboxd", "trakt", "scores"],
@@ -259,6 +260,10 @@ SUBTITLE_OVERRIDES: dict[str, tuple[str, str]] = {
     "tvos_settings_generated_subtitles": (
         "tvos_settings_generated_subtitles_subtitle",
         "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (~230 MB–630 MB download on first use, AetherEngine only).",
+    ),
+    "tvos_settings_tracking_addon_playback_heartbeat": (
+        "tvos_settings_tracking_addon_playback_heartbeat_subtitle",
+        "Resend playback state every 30 seconds for an add-on so external trackers can recover after restarting",
     ),
 }
 

@@ -811,7 +811,11 @@
         "continue watching source",
         "watch progress",
         "transfer",
-        "přenos"
+        "přenos",
+        "tracking add-on",
+        "playback heartbeat",
+        "heartbeat",
+        "reelsignal"
       ]
     },
     {

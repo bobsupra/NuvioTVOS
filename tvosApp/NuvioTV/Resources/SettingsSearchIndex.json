@@ -8309,6 +8309,30 @@
   },
   {
    "category": "Integrations",
+   "group": "tvos_settings_tracking_addons",
+   "groupText": "Tracking Add-ons",
+   "keywords": [
+    "playback heartbeat",
+    "heartbeat",
+    "tracking",
+    "reelsignal",
+    "keepalive",
+    "resend",
+    "30s"
+   ],
+   "kind": "toggle",
+   "leaf": "cd",
+   "pages": [
+    "addons"
+   ],
+   "section": "SOURCES",
+   "subtitle": "tvos_settings_tracking_addon_playback_heartbeat_subtitle",
+   "subtitleText": "Resend playback state every 30 seconds for an add-on so external trackers can recover after restarting",
+   "title": "tvos_settings_tracking_addon_playback_heartbeat",
+   "titleText": "Playback Heartbeat"
+  },
+  {
+   "category": "Integrations",
    "group": "tvos_settings_add_ons",
    "groupText": "Add-ons",
    "kind": "action",
@@ -11303,19 +11327,6 @@
    "subtitleText": "Browse and play your Plex Media Server libraries, with resume position kept in sync with other Plex apps",
    "title": "plex_group_title",
    "titleText": "Plex"
-  },
-  {
-   "category": "Integrations",
-   "kind": "group",
-   "leaf": "cd",
-   "pages": [
-    "addons"
-   ],
-   "section": "SOURCES",
-   "subtitle": "tvos_settings_tracking_addons_others_subtitle",
-   "subtitleText": "These don't support tracking. Shown with the resources their manifest declares.",
-   "title": "tvos_settings_tracking_addons_others",
-   "titleText": "Other add-ons"
   },
   {
    "category": "Integrations",

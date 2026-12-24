@@ -23888,42 +23888,22 @@ private struct TrackingAddonsSettingsGroup: View {
     let accentColor: Color
     let addonsSignature: String
     /// Manage Tracking Add-ons: show the group even when none is installed, and
-    /// list the other add-ons with what they declare, so it's clear why one
-    /// doesn't appear.
+    /// list any add-ons whose manifest couldn't be read so the user can retry.
     var showsAllAddons = false
 
     @State private var entries: [Entry] = []
-    @State private var others: [OtherAddon] = []
     /// Add-ons whose manifest couldn't be read: whether they track is unknown,
     /// so they are neither offered for tracking nor listed as not tracking.
     @State private var unreadable: [OtherAddon] = []
     @State private var didLoad = false
     @State private var approved: Set<String> = TrackingAddonService.approvedManifestURLs()
+    @State private var heartbeatEnabled: Set<String> = TrackingAddonService.playbackHeartbeatManifestURLs()
 
     var body: some View {
         Group {
             if showsAllAddons {
                 VStack(alignment: .leading, spacing: 28) {
                     trackingGroup
-                    if !others.isEmpty {
-                        SettingsGroup(
-                            title: L10n.string("tvos_settings_tracking_addons_others", fallback: "Other add-ons"),
-                            subtitle: L10n.string(
-                                "tvos_settings_tracking_addons_others_subtitle",
-                                fallback: "These don't support tracking. Shown with the resources their manifest declares."
-                            )
-                        ) {
-                            // Focusable rows, so a long list can be scrolled with the remote.
-                            ForEach(others) { other in
-                                SettingsActionRow(
-                                    title: other.name,
-                                    subtitle: other.resources,
-                                    value: "",
-                                    accentColor: accentColor
-                                ) {}
-                            }
-                        }
-                    }
                     if !unreadable.isEmpty {
                         SettingsGroup(
                             title: L10n.string("tvos_settings_tracking_addons_unknown", fallback: "Couldn't check"),
@@ -23984,6 +23964,20 @@ private struct TrackingAddonsSettingsGroup: View {
                     isOn: binding(for: entry),
                     accentColor: accentColor
                 )
+                if approved.contains(entry.id), entry.tracksPlayback {
+                    SettingsToggleRow(
+                        title: L10n.string("tvos_settings_tracking_addon_playback_heartbeat", fallback: "Playback Heartbeat"),
+                        subtitle: String(
+                            format: L10n.string(
+                                "tvos_settings_tracking_addon_playback_heartbeat_subtitle",
+                                fallback: "Resend playback state every 30 seconds for %@ so external trackers can recover after restarting"
+                            ),
+                            entry.name
+                        ),
+                        isOn: heartbeatBinding(for: entry),
+                        accentColor: accentColor
+                    )
+                }
             }
         }
     }
@@ -24009,10 +24003,19 @@ private struct TrackingAddonsSettingsGroup: View {
         )
     }
 
+    private func heartbeatBinding(for entry: Entry) -> Binding<Bool> {
+        Binding(
+            get: { heartbeatEnabled.contains(entry.id) },
+            set: { isOn in
+                TrackingAddonService.setPlaybackHeartbeatEnabled(isOn, manifestURL: entry.manifestURL)
+                heartbeatEnabled = TrackingAddonService.playbackHeartbeatManifestURLs()
+            }
+        )
+    }
+
     private func loadEntries() async {
         let manifestURLs = CinemetaCatalogRepository.configuredStreamAddonManifestURLs
         var loaded: [Entry] = []
-        var otherAddons: [OtherAddon] = []
         var unreadableAddons: [OtherAddon] = []
         for manifestURL in manifestURLs {
             let manifest = await TrackingAddonService.manifest(for: manifestURL)
@@ -24028,12 +24031,6 @@ private struct TrackingAddonsSettingsGroup: View {
                 continue
             }
             guard manifest.isTrackingAddon else {
-                let resources = manifest.resources.map(\.name).filter { !$0.isEmpty }
-                otherAddons.append(OtherAddon(
-                    id: manifestURL.absoluteString,
-                    name: name,
-                    resources: resources.isEmpty ? "—" : resources.joined(separator: ", ")
-                ))
                 continue
             }
             loaded.append(Entry(
@@ -24045,10 +24042,10 @@ private struct TrackingAddonsSettingsGroup: View {
         }
         guard !Task.isCancelled else { return }
         entries = loaded
-        others = otherAddons
         unreadable = unreadableAddons
         didLoad = true
         approved = TrackingAddonService.approvedManifestURLs()
+        heartbeatEnabled = TrackingAddonService.playbackHeartbeatManifestURLs()
     }
 }
 
