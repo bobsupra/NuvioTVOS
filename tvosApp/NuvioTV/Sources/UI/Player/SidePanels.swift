@@ -110,6 +110,7 @@ struct PlayerEpisodesPanel: View {
     @FocusState private var focusedID: String?
     @State private var revealableNextEpisodeKey: String?
     @State private var strictWatchedEpisodeKeys: Set<String> = []
+    @State private var watchedEpisodeKeys: Set<String> = []
     @State private var completedLedgerEpisodeKeysByContentID: [String: Set<String>] = [:]
     @State private var hasCachedCompletedLedgerEvidence = false
 
@@ -204,6 +205,10 @@ struct PlayerEpisodesPanel: View {
         .onChange(of: viewModel.panelCurrentEpisodeId) { _, _ in
             refreshSpoilerEvidence()
         }
+        .onChange(of: viewModel.panelEpisodes.count) { _, _ in
+            // The guide can come after the panel opened.
+            refreshSpoilerEvidence()
+        }
         .onReceive(NotificationCenter.default.publisher(for: WatchedStore.changedNotification).receive(on: RunLoop.main)) { _ in
             refreshSpoilerEvidence()
         }
@@ -283,10 +288,12 @@ struct PlayerEpisodesPanel: View {
               meta.isSeries else {
             revealableNextEpisodeKey = nil
             strictWatchedEpisodeKeys = []
+            watchedEpisodeKeys = []
             return
         }
         let guide = viewModel.spoilerEpisodeGuide
         let snapshot = WatchedStore.currentSnapshot()
+        watchedEpisodeKeys = viewModel.watchedPanelEpisodeKeys(in: snapshot)
         let watchedKeys = EpisodeSpoilerPolicy.watchedEpisodeKeys(
             for: meta,
             in: guide,
@@ -322,7 +329,7 @@ struct PlayerEpisodesPanel: View {
         isFocused: Bool,
         isRevealableNextEpisode: Bool
     ) -> some View {
-        let isWatched = viewModel.isEpisodeWatched(episode)
+        let isWatched = watchedEpisodeKeys.contains("\(episode.season):\(episode.episode)")
             || strictWatchedEpisodeKeys.contains(EpisodeSpoilerPolicy.episodeKey(for: episode))
         let isSpoilerExempt = revealNextEpisodeSpoilers && isRevealableNextEpisode
         let shouldBlur = blurUnwatchedEpisodes && !isWatched && !isCurrent && !isSpoilerExempt
