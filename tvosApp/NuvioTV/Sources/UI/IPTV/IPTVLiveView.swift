@@ -139,6 +139,7 @@ struct IPTVLiveView: View {
     @State private var guideFocusNowRequestID = UUID()
     @State private var vodFocusRequestID = UUID()
     @State private var sportsFocusRequestID = UUID()
+    @State private var sourceLoadFocusRequestID = UUID()
     @State private var categoryFocusRequest: IPTVCategoryFocusRequest?
     @State private var favoriteFocusMemory = IPTVFavoriteFocusMemory()
     @State private var channelFocusRequest: IPTVChannelFocusRequest?
@@ -234,6 +235,8 @@ struct IPTVLiveView: View {
     @State private var stalkerPlayTask: Task<Void, Never>?
     @State private var addonPlayTask: Task<Void, Never>?
     @State private var requestID = UUID()
+    @State private var latestXtreamDiagnostic: String?
+    @State private var sourceLoadStatus: IPTVSourceLoadStatus?
     @State private var guideTask: Task<Void, Never>?
     @State private var guideByChannel: [String: [IPTVProgramme]] = [:]
     @State private var guideRevision = 0
@@ -469,6 +472,7 @@ struct IPTVLiveView: View {
                     visibleTabs: visibleSidebarTabs,
                     activeSidebarItem: activeSidebarItem,
                     loading: loading,
+                    loadingText: sidebarLoadingText,
                     isActive: isActive,
                     focusSidebarRequestID: sidebarFocusRequestID,
                     onSelect: { handleSidebarSelection($0, moveFocusToContent: true) }
@@ -527,6 +531,27 @@ struct IPTVLiveView: View {
                             onOpenCredentials: {
                                 resetSourceEditor()
                                 showingCredentialsModal = true
+                            },
+                            onExitToSidebar: returnToSidebarCurrentTab
+                        )
+                    } else if activeSidebarItem == .sourceLoad, let status = sourceLoadStatus {
+                        IPTVSourceLoadTabView(
+                            status: status,
+                            focusRequestID: sourceLoadFocusRequestID,
+                            onKeepInBackground: {
+                                handleSidebarSelection(.liveTV, moveFocusToContent: true)
+                            },
+                            onDismissResult: {
+                                sourceLoadStatus = nil
+                                handleSidebarSelection(.liveTV, moveFocusToContent: true)
+                            },
+                            onEditSource: status.editableSource.map { editable in
+                                {
+                                    edit(editable)
+                                    if !sources.contains(where: { $0.id == editable.id }) {
+                                        editingID = nil
+                                    }
+                                }
                             },
                             onExitToSidebar: returnToSidebarCurrentTab
                         )
@@ -741,14 +766,14 @@ struct IPTVLiveView: View {
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
                 .focusSection()
-                .onExitCommand(perform: (activeSidebarItem == .guide || activeSidebarItem == .movies || activeSidebarItem == .series || activeSidebarItem == .sportsNow) ? nil : returnToSidebarCurrentTab)
+                .onExitCommand(perform: (activeSidebarItem == .guide || activeSidebarItem == .movies || activeSidebarItem == .series || activeSidebarItem == .sportsNow || activeSidebarItem == .sourceLoad) ? nil : returnToSidebarCurrentTab)
             }
             .frame(maxHeight: .infinity, alignment: .top)
             .padding(.leading, 48)
             .padding(.trailing, 48)
             .padding(.top, 22)
-            .padding(.bottom, activeSidebarItem == .sportsNow ? 0 : 22)
-            .ignoresSafeArea(.container, edges: activeSidebarItem == .sportsNow ? .bottom : [])
+            .padding(.bottom, (activeSidebarItem == .sportsNow || activeSidebarItem == .sourceLoad) ? 0 : 22)
+            .ignoresSafeArea(.container, edges: (activeSidebarItem == .sportsNow || activeSidebarItem == .sourceLoad) ? .bottom : [])
         }
         .background {
             TopBarEntryFocusObserver(
@@ -792,7 +817,7 @@ struct IPTVLiveView: View {
                 onSourceImported: { imported in
                     showingPhoneSetupSheet = false
                     if let url = URL(string: imported.playlistURL) {
-                        addOrUpdateSource(imported, url: url)
+                        addOrUpdateSource(imported, url: url, showLoadTab: true)
                     }
                 },
                 onClose: {
@@ -938,6 +963,7 @@ struct IPTVLiveView: View {
         case favorites
         case categories
         case recent
+        case sourceLoad
         case settings
 
         var title: String {
@@ -952,6 +978,7 @@ struct IPTVLiveView: View {
             case .favorites: return L10n.string("iptv_nav_favorites", fallback: "Favorites")
             case .categories: return L10n.string("iptv_nav_categories", fallback: "Categories")
             case .recent: return L10n.string("iptv_nav_recent", fallback: "Recently watched")
+            case .sourceLoad: return L10n.string("iptv_nav_source_load", fallback: "Source status")
             case .settings: return L10n.string("nav_settings", fallback: "Settings")
             }
         }
@@ -968,6 +995,7 @@ struct IPTVLiveView: View {
             case .favorites: return "heart"
             case .categories: return "square.grid.2x2"
             case .recent: return "clock"
+            case .sourceLoad: return "arrow.triangle.2.circlepath"
             case .settings: return "gearshape"
             }
         }
@@ -976,7 +1004,8 @@ struct IPTVLiveView: View {
     private var visibleSidebarTabs: [IPTVNavTab] {
         IPTVLiveFocusPolicy.visibleSidebarTabs(
             hasVODMovies: hasAvailableVODMovies,
-            hasVODSeries: hasAvailableVODSeries
+            hasVODSeries: hasAvailableVODSeries,
+            hasSourceLoadStatus: sourceLoadStatus != nil
         )
     }
 
@@ -1078,6 +1107,12 @@ struct IPTVLiveView: View {
             recomputeVisibleChannels()
             if moveFocusToContent {
                 focusChannelListAfterPanelSelection(for: .recent)
+            }
+        case .sourceLoad:
+            inlinePreviewChannelID = nil
+            stopInlinePreview(releaseAetherEngine: true)
+            if moveFocusToContent {
+                sourceLoadFocusRequestID = UUID()
             }
         case .settings:
             break
@@ -1518,8 +1553,9 @@ struct IPTVLiveView: View {
                                 isPrimary: true,
                                 enabled: canSaveCurrentSourceDraft
                             ) {
-                                addSource()
-                                showingCredentialsModal = false
+                                if addSource() {
+                                    showingCredentialsModal = false
+                                }
                             }
                         }
                     }
@@ -1560,6 +1596,21 @@ struct IPTVLiveView: View {
                                 }
                                 .padding(.top, 6)
                             }
+                        }
+                    }
+
+                    if let latestXtreamDiagnostic {
+                        IPTVSettingsGroup(
+                            title: L10n.string("iptv_xtream_diagnostic_title", fallback: "Latest Xtream channel load"),
+                            subtitle: L10n.string("iptv_xtream_diagnostic_subtitle", fallback: "Safe request results for the latest Xtream setup or refresh attempt.")
+                        ) {
+                            Text(latestXtreamDiagnostic)
+                                .font(.appFont(size: 19, weight: .medium))
+                                .foregroundColor(.white.opacity(0.78))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .focusable()
+                                .padding(.vertical, 8)
                         }
                     }
                 }
@@ -1629,7 +1680,7 @@ struct IPTVLiveView: View {
         )
         showingCredentialsModal = false
         resetSourceEditor()
-        addOrUpdateSource(source, url: choice.manifestURL)
+        addOrUpdateSource(source, url: choice.manifestURL, showLoadTab: true)
     }
 
     private func configuredSourceKindLabel(for source: IPTVSource) -> String {
@@ -4030,7 +4081,7 @@ struct IPTVLiveView: View {
         let targets = enabledSources
         guard !targets.isEmpty else { return }
         guideNextRefresh = nil
-        loadEnabledSources(targets, showLoadingSpinner: preparedLineup.baseChannels.isEmpty)
+        loadEnabledSources(targets, showLoadingSpinner: true, showLoadTab: true)
     }
 
     private func resetLoadedStateForEmptySources() {
@@ -4152,12 +4203,13 @@ struct IPTVLiveView: View {
         return urls
     }
 
-    private func addSource() {
+    @discardableResult
+    private func addSource() -> Bool {
         let name = sourceName.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawURL = sourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: rawURL) else {
             errorMessage = L10n.string("iptv_invalid_url", fallback: "Enter a valid playlist URL.")
-            return
+            return false
         }
         let existingEnabled = editingID.flatMap { id in sources.first(where: { $0.id == id })?.isEnabled } ?? true
         let trimmedEPG = customEPGURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4181,10 +4233,11 @@ struct IPTVLiveView: View {
             customUserAgent: trimmedUA.isEmpty ? nil : trimmedUA,
             epgNameMatchingEnabled: epgNameMatchingEnabled
         )
-        addOrUpdateSource(source, url: url)
+        addOrUpdateSource(source, url: url, showLoadTab: true)
+        return true
     }
 
-    private func fetchSourcePayload(for source: IPTVSource, url: URL) async throws -> IPTVLoadedSourcePayload {
+    private func fetchSourcePayload(for source: IPTVSource, url: URL, diagnostic: IPTVXtreamLoadDiagnostic? = nil) async throws -> IPTVLoadedSourcePayload {
         var loaded: [IPTVChannel] = []
         var loadedStalkerChannels: [IPTVStalkerChannel] = []
         var loadedStalkerClient: IPTVStalkerClient?
@@ -4209,7 +4262,7 @@ struct IPTVLiveView: View {
                 output: source.xtreamOutput,
                 userAgent: source.customUserAgent
             )
-            loaded = try await xtream.loadChannels(credentials: credentials, sourceID: source.id.uuidString)
+            loaded = try await xtream.loadChannels(credentials: credentials, sourceID: source.id.uuidString, diagnostic: diagnostic)
             if let guideURL = IPTVXtreamClient.guideURL(credentials: credentials) {
                 guideURLs = [guideURL]
             }
@@ -4306,14 +4359,65 @@ struct IPTVLiveView: View {
         consumePendingAutoTuneIfNeeded()
     }
 
-    private func addOrUpdateSource(_ source: IPTVSource, url: URL) {
+    private var sidebarLoadingText: String? {
+        guard let status = sourceLoadStatus,
+              case .loading = status.phase,
+              !status.sourceName.isEmpty else { return nil }
+        return L10n.format("iptv_loading_named_source", fallback: "Loading %@…", status.sourceName)
+    }
+
+    private func displayName(for source: IPTVSource, url: URL? = nil) -> String {
+        let trimmed = source.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if let host = url?.host, !host.isEmpty { return host }
+        return sourceKindLabel(source.kind)
+    }
+
+    private func userFacingErrorMessage(for error: Error) -> String {
+        if case IPTVXtreamError.blockedRedirect(let status, let detail) = error {
+            return L10n.format(
+                "iptv_error_redirect_detail",
+                fallback: "Blocked HTTP %d redirect to %@. Enter that server URL directly if you trust it.",
+                status,
+                detail
+            )
+        }
+        let failure = IPTVFailureKind.classify(error)
+        return L10n.string(failure.localizationKey, fallback: failure.fallbackMessage)
+    }
+
+    private func showSourceLoadTab() {
+        handleSidebarSelection(.sourceLoad, moveFocusToContent: true)
+    }
+
+    private func addOrUpdateSource(
+        _ source: IPTVSource,
+        url: URL,
+        showLoadTab: Bool = false
+    ) {
         loadTask?.cancel()
         let token = UUID()
         requestID = token
         loadingSourceIDs = [source.id]
         // Captured before loading: if the profile is deleted meanwhile, the save below does nothing.
         let sourcesGeneration = IPTVSourceStore.generation(for: profileID)
+        let diagnosticProfileID = profileID
+        let diagnostic = source.kind == .xtream ? IPTVXtreamLoadDiagnostic() : nil
+        if diagnostic != nil { latestXtreamDiagnostic = nil }
         let startedAt = ProcessInfo.processInfo.systemUptime
+        let statusStart = Date()
+        if showLoadTab {
+            sourceLoadStatus = IPTVSourceLoadStatus(
+                requestID: token,
+                sourceName: displayName(for: source, url: url),
+                kindLabel: configuredSourceKindLabel(for: source),
+                isRefresh: false,
+                editableSource: source,
+                phase: .loading(startedAt: statusStart),
+                diagnostic: nil
+            )
+            showSourceLoadTab()
+        }
         loading = true
         errorMessage = nil
 #if NUVIO_SIDEBAR_WATCHDOG
@@ -4321,8 +4425,9 @@ struct IPTVLiveView: View {
 #endif
         loadTask = Task { @MainActor in
             do {
-                let payload = try await fetchSourcePayload(for: source, url: url)
+                let payload = try await fetchSourcePayload(for: source, url: url, diagnostic: diagnostic)
                 guard !Task.isCancelled, requestID == token else { return }
+                if let diagnostic, profileID == diagnosticProfileID { latestXtreamDiagnostic = diagnostic.summary }
 
                 var updated = sources
                 if let index = updated.firstIndex(where: { $0.id == source.id }) {
@@ -4362,6 +4467,16 @@ struct IPTVLiveView: View {
                 await rebuildLineupFromLoadedSources(preserveSelection: false)
                 guard !Task.isCancelled, requestID == token else { return }
 
+                let totalChannels = payload.channels.count + payload.stalkerChannels.count + payload.addonChannels.count
+                if sourceLoadStatus?.requestID == token {
+                    sourceLoadStatus?.diagnostic = diagnostic?.summary
+                    sourceLoadStatus?.phase = .succeeded(
+                        channelCount: totalChannels,
+                        hasGuide: payload.hasGuideSource,
+                        failedSourceCount: 0
+                    )
+                }
+
                 if activeSidebarItem == .movies {
                     loadActiveVOD(kind: .movie, force: false)
                 } else if activeSidebarItem == .series {
@@ -4376,8 +4491,13 @@ struct IPTVLiveView: View {
                 }
             } catch {
                 guard !Task.isCancelled, requestID == token else { return }
-                let failure = IPTVFailureKind.classify(error)
-                errorMessage = L10n.string(failure.localizationKey, fallback: failure.fallbackMessage)
+                if let diagnostic, profileID == diagnosticProfileID { latestXtreamDiagnostic = diagnostic.summary }
+                let message = userFacingErrorMessage(for: error)
+                errorMessage = message
+                if sourceLoadStatus?.requestID == token {
+                    sourceLoadStatus?.diagnostic = diagnostic?.summary
+                    sourceLoadStatus?.phase = .failed(message: message)
+                }
 #if NUVIO_SIDEBAR_WATCHDOG
                 Self.sidebarLogger.warning("playlist load failed kind=\(source.kind.rawValue, privacy: .public) durationMs=\(Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000))")
 #endif
@@ -4390,14 +4510,37 @@ struct IPTVLiveView: View {
         }
     }
 
-    private func loadEnabledSources(_ targets: [IPTVSource], showLoadingSpinner: Bool = true) {
+    private func loadEnabledSources(
+        _ targets: [IPTVSource],
+        showLoadingSpinner: Bool = true,
+        showLoadTab: Bool = false
+    ) {
         guard !targets.isEmpty else { return }
         loadTask?.cancel()
         let token = UUID()
         requestID = token
+        let diagnosticProfileID = profileID
+        if targets.contains(where: { $0.kind == .xtream }) { latestXtreamDiagnostic = nil }
         loadingSourceIDs = Set(targets.map(\.id))
         let startedAt = ProcessInfo.processInfo.systemUptime
-        if showLoadingSpinner {
+        if showLoadTab {
+            let single = targets.count == 1 ? targets.first : nil
+            let title = single.map { displayName(for: $0, url: URL(string: $0.playlistURL)) }
+                ?? L10n.format("iptv_multiple_sources_count", fallback: "%d sources", targets.count)
+            let kindLabel = single.map { configuredSourceKindLabel(for: $0) }
+                ?? L10n.string("iptv_refresh_channels", fallback: "Refresh channels")
+            sourceLoadStatus = IPTVSourceLoadStatus(
+                requestID: token,
+                sourceName: title,
+                kindLabel: kindLabel,
+                isRefresh: true,
+                editableSource: single,
+                phase: .loading(startedAt: Date()),
+                diagnostic: nil
+            )
+            showSourceLoadTab()
+        }
+        if showLoadingSpinner || showLoadTab {
             loading = true
         }
         errorMessage = nil
@@ -4405,22 +4548,24 @@ struct IPTVLiveView: View {
         loadTask = Task { @MainActor in
             var loadedPayloads: [IPTVLoadedSourcePayload] = []
             var firstError: Error?
+            var xtreamDiagnosticsBySourceID: [UUID: (IPTVXtreamLoadDiagnostic, Bool)] = [:]
 
-            await withTaskGroup(of: (IPTVSource, Result<IPTVLoadedSourcePayload, Error>).self) { group in
+            await withTaskGroup(of: (IPTVSource, Result<IPTVLoadedSourcePayload, Error>, IPTVXtreamLoadDiagnostic?).self) { group in
                 let maxConcurrent = 4
                 var nextIndex = 0
 
                 func enqueue(_ index: Int) {
                     let source = targets[index]
+                    let diagnostic = source.kind == .xtream ? IPTVXtreamLoadDiagnostic() : nil
                     group.addTask {
                         do {
                             guard let url = URL(string: source.playlistURL) else {
                                 throw IPTVSourceStoreError.invalidSource
                             }
-                            let payload = try await fetchSourcePayload(for: source, url: url)
-                            return (source, .success(payload))
+                            let payload = try await fetchSourcePayload(for: source, url: url, diagnostic: diagnostic)
+                            return (source, .success(payload), diagnostic)
                         } catch {
-                            return (source, .failure(error))
+                            return (source, .failure(error), diagnostic)
                         }
                     }
                 }
@@ -4430,7 +4575,12 @@ struct IPTVLiveView: View {
                     nextIndex += 1
                 }
 
-                while let (completedSource, result) = await group.next() {
+                while let (completedSource, result, diagnostic) = await group.next() {
+                    if let diagnostic {
+                        let failed: Bool
+                        if case .failure = result { failed = true } else { failed = false }
+                        xtreamDiagnosticsBySourceID[completedSource.id] = (diagnostic, failed)
+                    }
                     loadingSourceIDs.remove(completedSource.id)
                     switch result {
                     case .success(let payload):
@@ -4447,7 +4597,7 @@ struct IPTVLiveView: View {
                             }
                             errorMessage = nil
                             await rebuildLineupFromLoadedSources(preserveSelection: true)
-                            if preparedLineup.baseChannels.isEmpty == false {
+                            if !showLoadTab && preparedLineup.baseChannels.isEmpty == false {
                                 loading = false
                             }
                         }
@@ -4465,15 +4615,47 @@ struct IPTVLiveView: View {
 
             guard !Task.isCancelled, requestID == token else { return }
 
+            let selectedXtreamTarget = targets.first(where: { target in
+                target.kind == .xtream && xtreamDiagnosticsBySourceID[target.id]?.1 == true
+            }) ?? targets.first(where: { $0.kind == .xtream })
+            var resolvedXtreamDiagnostic: String?
+            if profileID == diagnosticProfileID,
+               let selectedXtreamTarget,
+               let diagnostic = xtreamDiagnosticsBySourceID[selectedXtreamTarget.id]?.0 {
+                let xtreamTargets = targets.filter { $0.kind == .xtream }
+                if xtreamTargets.count > 1,
+                   let sourceIndex = xtreamTargets.firstIndex(where: { $0.id == selectedXtreamTarget.id }) {
+                    resolvedXtreamDiagnostic = "Xtream source \(sourceIndex + 1):\n\(diagnostic.summary)"
+                } else {
+                    resolvedXtreamDiagnostic = diagnostic.summary
+                }
+                latestXtreamDiagnostic = resolvedXtreamDiagnostic
+            }
+
             if loadedPayloads.isEmpty && loadedSourcesByID.isEmpty, let firstError {
-                let failure = IPTVFailureKind.classify(firstError)
-                errorMessage = L10n.string(failure.localizationKey, fallback: failure.fallbackMessage)
+                errorMessage = userFacingErrorMessage(for: firstError)
             } else {
                 errorMessage = nil
             }
 
             await rebuildLineupFromLoadedSources(preserveSelection: true)
             guard !Task.isCancelled, requestID == token else { return }
+
+            if sourceLoadStatus?.requestID == token {
+                sourceLoadStatus?.diagnostic = resolvedXtreamDiagnostic
+                if loadedPayloads.isEmpty, let firstError {
+                    sourceLoadStatus?.phase = .failed(message: userFacingErrorMessage(for: firstError))
+                } else {
+                    let loadedCount = loadedPayloads.reduce(0) { total, payload in
+                        total + payload.channels.count + payload.stalkerChannels.count + payload.addonChannels.count
+                    }
+                    sourceLoadStatus?.phase = .succeeded(
+                        channelCount: loadedCount,
+                        hasGuide: loadedPayloads.contains(where: \.hasGuideSource),
+                        failedSourceCount: max(0, targets.count - loadedPayloads.count)
+                    )
+                }
+            }
             refreshVODAvailability(probeIfMissing: true)
 
             if activeSidebarItem == .movies {
@@ -5013,18 +5195,23 @@ enum IPTVLiveFocusPolicy {
 
     static func showsInlinePreview(for tab: IPTVLiveView.IPTVNavTab) -> Bool {
         switch tab {
-        case .movies, .series, .sportsNow, .guide, .settings:
+        case .movies, .series, .sportsNow, .guide, .sourceLoad, .settings:
             return false
         case .search, .liveTV, .channels, .favorites, .categories, .recent:
             return true
         }
     }
 
-    static func visibleSidebarTabs(hasVODMovies: Bool, hasVODSeries: Bool) -> [IPTVLiveView.IPTVNavTab] {
+    static func visibleSidebarTabs(
+        hasVODMovies: Bool,
+        hasVODSeries: Bool,
+        hasSourceLoadStatus: Bool = false
+    ) -> [IPTVLiveView.IPTVNavTab] {
         IPTVLiveView.IPTVNavTab.allCases.filter { tab in
             switch tab {
             case .movies: return hasVODMovies
             case .series: return hasVODSeries
+            case .sourceLoad: return hasSourceLoadStatus
             default: return true
             }
         }
@@ -5103,6 +5290,7 @@ private struct IPTVSidebarView: View {
     let visibleTabs: [IPTVLiveView.IPTVNavTab]
     let activeSidebarItem: IPTVLiveView.IPTVNavTab
     let loading: Bool
+    var loadingText: String? = nil
     let isActive: Bool
     let focusSidebarRequestID: UUID
     let onSelect: (IPTVLiveView.IPTVNavTab) -> Void
@@ -5178,9 +5366,10 @@ private struct IPTVSidebarView: View {
             if loading {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text(L10n.string("iptv_loading_source", fallback: "Loading source…"))
+                    Text(loadingText ?? L10n.string("iptv_loading_source", fallback: "Loading source…"))
                         .font(.caption)
                         .foregroundColor(.secondary)
+                        .lineLimit(1)
                 }
                 .padding(.leading, 8)
             }
@@ -7523,6 +7712,263 @@ private struct IPTVChoiceRow: View {
                 Button(option) { selection = option }
             }
         }
+    }
+}
+
+private enum IPTVSourceLoadPhase: Equatable {
+    case loading(startedAt: Date)
+    case succeeded(channelCount: Int, hasGuide: Bool, failedSourceCount: Int)
+    case failed(message: String)
+}
+
+private struct IPTVSourceLoadStatus: Equatable {
+    let requestID: UUID
+    let sourceName: String
+    let kindLabel: String
+    let isRefresh: Bool
+    let editableSource: IPTVSource?
+    var phase: IPTVSourceLoadPhase
+    var diagnostic: String?
+}
+
+private struct IPTVSourceLoadTabView: View {
+    let status: IPTVSourceLoadStatus
+    let focusRequestID: UUID
+    let onKeepInBackground: () -> Void
+    let onDismissResult: () -> Void
+    let onEditSource: (() -> Void)?
+    let onExitToSidebar: () -> Void
+
+    @FocusState private var primaryButtonFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            headerRow
+                .focusSection()
+
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 26) {
+                    switch status.phase {
+                    case .loading(let startedAt):
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 12) {
+                                ProgressView()
+                                Text(status.isRefresh
+                                    ? L10n.string("iptv_source_load_refreshing_body", fallback: "Downloading channels from your provider…")
+                                    : L10n.string("iptv_source_load_loading_body", fallback: "Connecting to your provider and loading channels…"))
+                                    .font(.system(size: 20, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.72))
+                            }
+
+                            TimelineView(.periodic(from: startedAt, by: 1.0)) { context in
+                                let elapsed = max(0, context.date.timeIntervalSince(startedAt))
+                                Text(L10n.format(
+                                    "iptv_source_load_elapsed",
+                                    fallback: "Elapsed: %@",
+                                    PlayerLoadingOverlay.formattedElapsedTime(elapsed)
+                                ))
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.58))
+                            }
+
+                            Text(L10n.string(
+                                "iptv_source_load_background_hint",
+                                fallback: "You can leave this tab to keep loading in the background. Progress stays at the bottom of the sidebar."
+                            ))
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 24)
+
+                    case .succeeded(let channelCount, let hasGuide, let failedSourceCount):
+                        IPTVSettingsGroup(
+                            title: status.isRefresh
+                                ? L10n.string("iptv_source_load_refresh_success", fallback: "Refresh succeeded")
+                                : L10n.string("iptv_source_load_success", fallback: "Source loaded successfully"),
+                            subtitle: status.sourceName
+                        ) {
+                            HStack(spacing: 20) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 46, weight: .semibold))
+                                    .foregroundColor(.green)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(formattedChannelCount(channelCount))
+                                        .font(.system(size: 24, weight: .bold))
+                                        .foregroundStyle(.white)
+
+                                    Text(status.kindLabel)
+                                        .font(.system(size: 19, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.68))
+
+                                    if hasGuide {
+                                        Text(L10n.string("iptv_source_load_guide_available", fallback: "Program guide available"))
+                                            .font(.system(size: 18, weight: .medium))
+                                            .foregroundStyle(.white.opacity(0.68))
+                                    }
+
+                                    if failedSourceCount > 0 {
+                                        Text(L10n.format(
+                                            "iptv_source_load_partial_warning",
+                                            fallback: "%d source(s) could not be refreshed.",
+                                            failedSourceCount
+                                        ))
+                                        .font(.system(size: 18, weight: .medium))
+                                        .foregroundStyle(.orange)
+                                    }
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 10)
+                        }
+
+                    case .failed(let message):
+                        IPTVSettingsGroup(
+                            title: status.isRefresh
+                                ? L10n.string("iptv_source_load_refresh_failed", fallback: "Could not refresh channels")
+                                : L10n.string("iptv_source_load_failed", fallback: "Could not load source"),
+                            subtitle: status.sourceName
+                        ) {
+                            HStack(alignment: .top, spacing: 20) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 44, weight: .semibold))
+                                    .foregroundColor(.orange)
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(message)
+                                        .font(.system(size: 21, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.88))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 10)
+                        }
+                    }
+
+                    if let diagnostic = status.diagnostic, !diagnostic.isEmpty {
+                        IPTVSettingsGroup(
+                            title: L10n.string("iptv_xtream_diagnostic_title", fallback: "Latest Xtream channel load"),
+                            subtitle: L10n.string("iptv_xtream_diagnostic_subtitle", fallback: "Safe request results for the latest Xtream setup or refresh attempt.")
+                        ) {
+                            Text(diagnostic)
+                                .font(.appFont(size: 19, weight: .medium))
+                                .foregroundColor(.white.opacity(0.78))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .focusable()
+                                .padding(.vertical, 8)
+                        }
+                    }
+                }
+                .padding(.top, 6)
+                .padding(.bottom, 48)
+            }
+            .ignoresSafeArea(.container, edges: .bottom)
+            .focusSection()
+        }
+        .onExitCommand(perform: onExitToSidebar)
+        .onChange(of: focusRequestID, initial: true) { _, _ in
+            Task { @MainActor in
+                await Task.yield()
+                primaryButtonFocused = true
+            }
+        }
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(headerTitle)
+                    .font(.system(size: 36, weight: .bold))
+                    .foregroundStyle(.white)
+                Text("\(status.sourceName) · \(status.kindLabel)")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+
+            Spacer()
+
+            switch status.phase {
+            case .loading:
+                actionButton(
+                    title: L10n.string("iptv_source_load_keep_in_background", fallback: "Keep loading in background"),
+                    systemImage: "arrow.down.circle",
+                    isPrimaryFocusTarget: true,
+                    action: onKeepInBackground
+                )
+            case .succeeded:
+                actionButton(
+                    title: L10n.string("action_done", fallback: "Done"),
+                    systemImage: "checkmark",
+                    isPrimaryFocusTarget: true,
+                    action: onDismissResult
+                )
+            case .failed:
+                if let onEditSource {
+                    actionButton(
+                        title: L10n.string("iptv_edit_source", fallback: "Edit source"),
+                        systemImage: "pencil",
+                        isPrimaryFocusTarget: true,
+                        action: onEditSource
+                    )
+                }
+                actionButton(
+                    title: L10n.string("action_close", fallback: "Close"),
+                    systemImage: "xmark",
+                    isPrimaryFocusTarget: onEditSource == nil,
+                    action: onDismissResult
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actionButton(
+        title: String,
+        systemImage: String,
+        isPrimaryFocusTarget: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let base = Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 12)
+                .background(Capsule().fill(Color.white.opacity(0.14)))
+                .overlay(IPTVFocusOutline(shape: Capsule()))
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        if isPrimaryFocusTarget {
+            base.focused($primaryButtonFocused)
+        } else {
+            base
+        }
+    }
+
+    private var headerTitle: String {
+        switch status.phase {
+        case .loading:
+            return status.isRefresh
+                ? L10n.string("iptv_source_load_refreshing_title", fallback: "Refreshing source")
+                : L10n.string("iptv_source_load_loading_title", fallback: "Loading source")
+        case .succeeded:
+            return status.isRefresh
+                ? L10n.string("iptv_source_load_refresh_done_title", fallback: "Channels refreshed")
+                : L10n.string("iptv_source_load_done_title", fallback: "Source ready")
+        case .failed:
+            return status.isRefresh
+                ? L10n.string("iptv_source_load_refresh_failed_title", fallback: "Refresh failed")
+                : L10n.string("iptv_source_load_failed_title", fallback: "Load failed")
+        }
+    }
+
+    private func formattedChannelCount(_ count: Int) -> String {
+        let number = NumberFormatter.localizedString(from: NSNumber(value: count), number: .decimal)
+        if count == 1 {
+            return L10n.format("iptv_source_load_one_channel", fallback: "%@ channel loaded", number)
+        }
+        return L10n.format("iptv_source_load_many_channels", fallback: "%@ channels loaded", number)
     }
 }
 
