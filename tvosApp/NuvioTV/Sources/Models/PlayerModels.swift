@@ -406,6 +406,24 @@ enum QualityOption: Identifiable, Equatable {
     }
 }
 
+/// The titles the External Player setting applies to. Settings store the raw
+/// value; an unset or unknown value means all content.
+enum ExternalPlayerScope: String, CaseIterable {
+    case all = "All Content"
+    case movies = "Movies Only"
+    case series = "Series Only"
+
+    static var settingsOptions: [String] { allCases.map(\.rawValue) }
+
+    var label: String {
+        switch self {
+        case .all: return L10n.string("tvos_settings_external_player_scope_all", fallback: "All Content")
+        case .movies: return L10n.string("tvos_settings_external_player_scope_movies", fallback: "Movies Only")
+        case .series: return L10n.string("tvos_settings_external_player_scope_series", fallback: "Series Only")
+        }
+    }
+}
+
 /// A player the user can hand a stream off to instead of the built-in mpv
 /// engine. `.builtIn` plays in-app; the rest build a deep link that opens an
 /// installed tvOS app with the stream URL (and optional subtitle URLs).
@@ -500,6 +518,23 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
     static func from(_ rawValue: String?) -> ExternalPlayer {
         guard let rawValue, let player = ExternalPlayer(rawValue: rawValue) else { return .builtIn }
         return player
+    }
+
+    /// The player a title opens in: the one picked for its stream, else the
+    /// External Player setting when the title is in its scope (Use External
+    /// Player For), else the built-in player. A live channel is neither a movie
+    /// nor a series.
+    @MainActor
+    static func resolved(picked: ExternalPlayer?, meta: NuvioMeta, url: URL?, settings: UserDefaults) -> ExternalPlayer {
+        if let picked { return picked }
+        let isLive = PlayerViewModel.isLiveStream(meta: meta, url: url)
+        let isInScope: Bool
+        switch ExternalPlayerScope(rawValue: settings.string(forKey: SettingsKey.externalPlayerScope) ?? "") ?? .all {
+        case .all: isInScope = true
+        case .movies: isInScope = !meta.isSeries && !isLive
+        case .series: isInScope = meta.isSeries && !isLive
+        }
+        return isInScope ? from(settings.string(forKey: SettingsKey.externalPlayer)) : .builtIn
     }
 
     /// The URL-scheme deep link that hands `streamURL` to this player, or `nil`

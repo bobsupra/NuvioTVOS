@@ -5161,6 +5161,22 @@
    "category": "Playback",
    "group": "tvos_settings_player_audio_video",
    "groupText": "Player & Audio/Video",
+   "keywords": [
+    "movies only",
+    "series only",
+    "content type"
+   ],
+   "kind": "option",
+   "leaf": "pbPlayer",
+   "pages": [],
+   "section": "PLAYER",
+   "title": "tvos_settings_external_player_scope",
+   "titleText": "Use External Player For"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_player_audio_video",
+   "groupText": "Player & Audio/Video",
    "kind": "toggle",
    "leaf": "pbPlayer",
    "pages": [],

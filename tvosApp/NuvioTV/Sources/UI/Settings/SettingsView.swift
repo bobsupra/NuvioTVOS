@@ -1102,6 +1102,7 @@ enum SettingsKey {
     static let playerEngine = "nuvio.tv.settings.playback.playerEngine"
     static let trickplayServer = "nuvio.tv.settings.playback.trickplayServer"
     static let externalPlayer = "nuvio.tv.settings.playback.externalPlayer"
+    static let externalPlayerScope = "nuvio.tv.settings.playback.externalPlayerScope"
     static let smartStreamSelection = "nuvio.tv.settings.playback.smartStreamSelection"
     static let reuseLastLink = "nuvio.tv.settings.playback.reuseLastLink"
     static let reuseLastLinkCacheHours = "nuvio.tv.settings.playback.reuseLastLinkCacheHours"
@@ -1434,7 +1435,7 @@ enum SettingsKey {
         smbServers, smbLibraryIndex, smbLocalRowEnabled,
         jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
         plexServers, plexRemovedServerIDs, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
-        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, upscaleLineArtMode, upscaleLineArtSize, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, hdmiBitstreamDTSHDHighBitRate, hdmiBitstreamDecodeDTSX, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
+        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, upscaleLineArtMode, upscaleLineArtSize, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, hdmiBitstreamDTSHDHighBitRate, hdmiBitstreamDecodeDTSX, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, externalPlayerScope, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
@@ -19197,6 +19198,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.playerEngine) private var playerEngine = "Auto"
     @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(SettingsKey.externalPlayer) private var externalPlayer = ExternalPlayer.builtIn.rawValue
+    @AppStorage(SettingsKey.externalPlayerScope) private var externalPlayerScope = ExternalPlayerScope.all.rawValue
     @AppStorage(SettingsKey.externalPlayerForwardSubtitles) private var externalPlayerForwardSubtitles = true
     @AppStorage(SettingsKey.smartStreamSelection) private var smartStreamSelection = false
     @AppStorage(SettingsKey.reuseLastLink) private var reuseLastLink = false
@@ -19333,6 +19335,7 @@ private struct PlaybackSettingsView: View {
 
     private let engines = ["Auto", "AetherEngine", "MPVKit"]
     private let externalPlayers = ExternalPlayer.settingsOptions
+    private let externalPlayerScopes = ExternalPlayerScope.settingsOptions
     /// Players whose app is not on this Apple TV. The External Player row
     /// skips them.
     private var uninstalledExternalPlayers: Set<String> {
@@ -19477,6 +19480,19 @@ private struct PlaybackSettingsView: View {
                     disabledOptions: uninstalledExternalPlayers,
                     accentColor: accentColor
                 )
+                .settingsLeaf(.pbPlayer, section: "PLAYER")
+
+                SettingsOptionRow(
+                    title: L10n.string("tvos_settings_external_player_scope", fallback: "Use External Player For"),
+                    subtitle: externalPlayer == ExternalPlayer.builtIn.rawValue
+                        ? L10n.string("tvos_settings_gate_external_player", fallback: "Choose an External Player above to use this.")
+                        : L10n.string("tvos_settings_external_player_scope_description", fallback: "Everything else plays in Nuvio's built-in player"),
+                    selection: $externalPlayerScope,
+                    options: externalPlayerScopes,
+                    accentColor: accentColor,
+                    optionLabel: { ExternalPlayerScope(rawValue: $0)?.label ?? $0 }
+                )
+                .disabled(externalPlayer == ExternalPlayer.builtIn.rawValue)
                 .settingsLeaf(.pbPlayer, section: "PLAYER")
 
                 SettingsToggleRow(
