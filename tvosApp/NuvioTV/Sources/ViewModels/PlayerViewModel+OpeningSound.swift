@@ -204,19 +204,23 @@ extension PlayerViewModel {
             self?.showMeasured(opening: own?.opening, ending: own?.ending, by: OpeningSound.keptProvider, duration: duration)
             guard own?.opening == nil || own?.ending == nil,
                   let episode = await Self.databaseEpisode(anime: ids, imdbID: imdbID, season: numbers.season, episode: numbers.episode) else { return }
+            // Only an anime's ending is looked for.
+            let isWhole = { @Sendable (file: SharedOpenings.File?) in
+                (own?.opening ?? file?.opening) != nil && (episode.malID == nil || (own?.ending ?? file?.ending) != nil)
+            }
             let ofThisFile = { @Sendable (shared: SharedOpenings) in
                 shared.file(season: episode.season, episode: episode.episode, size: size, duration: duration, tracks: tracks, name: name)
             }
-            let shared = await OpeningDatabase.shared.shared(episode.show) { shared in
-                let file = ofThisFile(shared)
-                // Only an anime's ending is looked for.
-                return (own?.opening ?? file?.opening) != nil && (episode.malID == nil || (own?.ending ?? file?.ending) != nil)
+            for kind in SharedOpenings.Kind.allCases {
+                let shared = await OpeningDatabase.shared.shared(episode.show, by: kind) { isWhole(ofThisFile($0)) }
+                guard !Task.isCancelled else { return }
+                guard let file = shared.flatMap(ofThisFile) else { continue }
+                self?.showMeasured(
+                    opening: own?.opening == nil ? file.opening : nil, ending: own?.ending == nil ? file.ending : nil,
+                    by: kind.provider, duration: duration
+                )
+                if isWhole(file) { return }
             }
-            guard let file = shared.flatMap(ofThisFile), !Task.isCancelled else { return }
-            self?.showMeasured(
-                opening: own?.opening == nil ? file.opening : nil, ending: own?.ending == nil ? file.ending : nil,
-                by: OpeningSound.sharedProvider, duration: duration
-            )
         }
     }
 
@@ -302,7 +306,7 @@ extension PlayerViewModel {
         }.value
         var songs = stored + (await themes(.opening, for: ids))
         if let known = await databaseEpisode(anime: ids, imdbID: imdbID, season: season, episode: episode) {
-            songs += await OpeningDatabase.shared.shared(known.show) { !$0.sounds(season: known.season).isEmpty }?.sounds(season: known.season) ?? []
+            songs += await OpeningDatabase.shared.sounds(known.show, season: known.season)
         }
         return songs
     }
@@ -315,6 +319,7 @@ extension PlayerViewModel {
 
     /// The next time this file plays, what was found is there from the start.
     private func keepFound(_ found: SkipInterval) {
+        OpeningShare.hasFound = true
         let times = HeardOpening(start: found.startTime, end: min(found.endTime, time.duration))
         keep { file in
             if found.isIntro { file.opening = times } else { file.ending = times }
@@ -421,10 +426,7 @@ extension PlayerViewModel {
         let ids = animeEpisodeIDs(season: numbers.season, episode: numbers.episode)
         let opening = OpeningContribution.times(skipSegments.first { $0.isIntro && !OpeningSound.isGuess($0) }, duration: duration)
         let ending = OpeningContribution.times(skipSegments.first { $0.isEnding && !OpeningSound.isGuess($0) }, duration: duration)
-        // Another viewer's time that doesn't fit, with nothing to put in its place.
-        let wrong = [("opening", opening == nil, true), ("ending", ending == nil, false)].filter { _, isMissing, isIntro in
-            isMissing && wrongSkipIntervals.contains { $0.isIntro == isIntro && $0.provider == OpeningSound.sharedProvider }
-        }.map(\.0)
+        let refused = wrongSkipIntervals
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         var numbersElsewhere = ["season": "\(numbers.season)", "episode": "\(numbers.episode)"]
         numbersElsewhere["imdb"] = imdbID
@@ -436,11 +438,16 @@ extension PlayerViewModel {
         let profile = ProfileSettings.activeProfileScope, share = OpeningShare.of(profile)
         Task.detached(priority: .utility) { [numbersElsewhere] in
             await saved?.value
-            guard OpeningGitHub.login(for: profile) != nil,
+            guard let way = OpeningShare.way(of: profile),
                   let episode = await Self.databaseEpisode(anime: ids, imdbID: imdbID, season: numbers.season, episode: numbers.episode) else { return }
+            // Another viewer's time that doesn't fit, with nothing to put in its place.
+            let wrong = [("opening", opening == nil, true), ("ending", ending == nil, false)].filter { _, isMissing, isIntro in
+                isMissing && refused.contains { $0.isIntro == isIntro && $0.provider == way.kind.provider }
+            }.map(\.0)
             var made: [(theme: AnimeTheme, sound: AnimeThemes.Sound)] = [], hasTheme = false
             if let malID = episode.malID {
-                made = await AnimeThemes.shared.madeHere(malID: malID, episode: episode.episode)
+                // The database takes them only from accounts.
+                if way != .anonymous { made = await AnimeThemes.shared.madeHere(malID: malID, episode: episode.episode) }
                 hasTheme = await AnimeThemes.shared.knowsOpening(malID: malID, episode: episode.episode)
             }
             let animeIDs: [String: String] = if let malID = episode.malID {
@@ -469,8 +476,7 @@ extension PlayerViewModel {
             } else if heard?.isCertain != true {
                 finding.learned = nil
             }
-            let known = await OpeningDatabase.shared.shared(episode.show)
-            await share.add(finding.adding(to: known))
+            await share.add(await OpeningShare.news(in: finding, way: way))
         }
     }
 
@@ -546,7 +552,7 @@ extension PlayerViewModel {
                 // Learned by other viewers from the season's episodes.
                 sources.addTask {
                     guard let known = await Self.databaseEpisode(anime: ids, imdbID: imdbID, season: season, episode: episode) else { return [] }
-                    return await OpeningDatabase.shared.shared(known.show) { !$0.sounds(season: known.season).isEmpty }?.sounds(season: known.season) ?? []
+                    return await OpeningDatabase.shared.sounds(known.show, season: known.season)
                 }
                 for await found in sources where !Task.isCancelled { await listener.add(found) }
             }
@@ -627,7 +633,7 @@ extension PlayerViewModel {
         guard part == .opening, openingFilm == nil else { return }
         let marked = marked(shift: run.shift), isSure = OpeningSound.marked(in: skipSegments).map(OpeningSound.isSure) ?? false
         let isAgreed = run.isAgreed, ahead = run.ahead
-        let (show, season) = (run.show, run.season), share = OpeningShare.of(ProfileSettings.activeProfileScope)
+        let (show, season) = (run.show, run.season), profile = ProfileSettings.activeProfileScope, share = OpeningShare.of(profile)
         let previous = Self.openingSoundSave
         Self.openingSoundSave = Task.detached(priority: .utility) {
             await previous?.value
@@ -644,7 +650,8 @@ extension PlayerViewModel {
             // The next episode waits for the saving, not for GitHub.
             if !proven.isEmpty {
                 Task.detached(priority: .utility) {
-                    await share.release(show: show, season: season, proven: proven) { await OpeningDatabase.shared.shared($0) }
+                    guard let way = OpeningShare.way(of: profile) else { return }
+                    await share.release(show: show, season: season, proven: proven) { await OpeningShare.news(in: $0, way: way) }
                 }
             }
         }

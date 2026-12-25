@@ -24,6 +24,8 @@ enum OpeningSound {
     static let keptProvider = "kept"
     /// Another viewer's, for the very same file.
     static let sharedProvider = "shared"
+    /// The same from one who shares without an account.
+    static let anonymousProvider = "shared-anonymous"
     /// Openings later than this are not looked for.
     static let listenSeconds: Double = 15 * 60
     /// Less of the opening than this isn't worth a skip.
@@ -59,24 +61,25 @@ enum OpeningSound {
     static func isGuess(_ interval: SkipInterval) -> Bool { interval.provider == "introdb-season" }
 
     /// Who is believed when two tell another time. The file's own chapters and Plex's markers most,
-    /// then the song itself heard in this file, then another viewer's times of it, and last
-    /// IntroDB's, which may come from another release.
+    /// then the song itself heard in this file, then another viewer's times of it, those with a GitHub
+    /// account before those without one, and last IntroDB's, which may come from another release.
     private static func trust(_ interval: SkipInterval) -> Int {
         switch interval.provider {
         case "introdb-season": 0
         case unsureProvider: 1
         case "introdb": 2
-        case sharedProvider: 3
-        case provider, keptProvider: 4
-        default: 5
+        case anonymousProvider: 3
+        case sharedProvider: 4
+        case provider, keptProvider: 5
+        default: 6
         }
     }
 
     /// Measured on this very file, so there is nothing to look for.
-    static func isSure(_ interval: SkipInterval) -> Bool { trust(interval) >= 4 }
+    static func isSure(_ interval: SkipInterval) -> Bool { trust(interval) >= 5 }
 
-    /// Told for another release or only guessed, so worth looking for in this file.
-    static func isDoubtful(_ interval: SkipInterval) -> Bool { trust(interval) <= 2 }
+    /// Told for another release, by nobody in particular or only guessed, so worth looking for in this file.
+    static func isDoubtful(_ interval: SkipInterval) -> Bool { trust(interval) <= 3 }
 
     /// What was recognized or shared takes the place of a segment of the same kind that is trusted less.
     static func merged(sound: [SkipInterval], others: [SkipInterval]) -> [SkipInterval] {

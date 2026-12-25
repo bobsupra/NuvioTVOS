@@ -3,9 +3,9 @@ import Foundation
 import os
 
 /// What one viewer's Apple TV found out about one episode's file, for everybody else who will
-/// watch it. Sent only when sharing is turned on, under the viewer's GitHub account and for
-/// everybody to see. Nothing in it tells which add-on or link it came from, and the file's name is
-/// there only as a hash.
+/// watch it. Sent only when sharing is turned on, for everybody to see: under the viewer's GitHub
+/// account, or without any. Nothing in it tells which add-on or link it came from, and the file's
+/// name is there only as a hash.
 struct OpeningContribution: Codable, Equatable, Sendable {
     struct Times: Codable, Equatable, Sendable {
         var start: Double
@@ -77,14 +77,17 @@ struct OpeningContribution: Codable, Equatable, Sendable {
         return ids
     }
 
-    /// Without what the database has already; nil when nothing is left.
-    func adding(to shared: SharedOpenings?) -> OpeningContribution? {
+    /// Without what the database has already; nil when nothing is left. `others` is what those who
+    /// share the other way told: no need to say it again, but it can't be corrected from here.
+    func adding(to shared: SharedOpenings?, others: SharedOpenings? = nil) -> OpeningContribution? {
         var new = self
-        let file = shared?.file(season: season, episode: episode, size: size, duration: duration, tracks: tracks, name: nameHash)
+        let files = [shared, others].map {
+            $0?.file(season: season, episode: episode, size: size, duration: duration, tracks: tracks, name: nameHash)
+        }
         // Somebody may have put it right by now.
-        new.wrong = wrong?.filter { ($0 == "opening" ? file?.opening : file?.ending) != nil }
+        new.wrong = wrong?.filter { ($0 == "opening" ? files[0]?.opening : files[0]?.ending) != nil }
         if new.wrong?.isEmpty == true { new.wrong = nil }
-        if let file {
+        for case let file? in files {
             // Other times are sent: with enough of them the database corrects itself.
             let isKnown = { (times: Times?, known: HeardOpening?) in
                 if let times, let known { HeardOpening(start: times.start, end: times.end).isSame(as: known) } else { false }
@@ -93,7 +96,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
             if isKnown(ending, file.ending) { new.ending = nil }
         }
         // As many for each language.
-        let known = shared?.openings.filter { $0.season == season && $0.language == audioLanguage } ?? []
+        let known = [shared, others].flatMap { $0?.openings ?? [] }.filter { $0.season == season && $0.language == audioLanguage }
         if known.count >= OpeningSoundStore.maxKnown { new.learned = nil }
         return new.isEmpty ? nil : new
     }
@@ -153,7 +156,66 @@ actor OpeningShare {
     /// The profile's login and all that waits for it. Its id can come back with somebody else.
     static func removeProfile(_ profileScope: String) {
         OpeningGitHub.signOut(profileScope)
+        OpeningInbox.stop(for: profileScope)
         Task { await of(profileScope).remove() }
+    }
+
+    /// How a profile shares. It chooses when it turns sharing on, on each Apple TV.
+    enum Way: Equatable, Sendable {
+        case gitHub(userName: String)
+        case anonymous
+
+        /// Each kind corrects only its own: neither can take back what the other one told.
+        var kind: SharedOpenings.Kind { self == .anonymous ? .anonymous : .accounts }
+    }
+
+    /// Nil when it hasn't chosen here, or GitHub ended the login: then nothing is sent, and the other
+    /// way isn't taken without asking.
+    static func way(of profileScope: String, site: URL? = OpeningInbox.site) -> Way? {
+        if let login = OpeningGitHub.login(for: profileScope) { return .gitHub(userName: login.userName) }
+        return site != nil && OpeningInbox.sender(of: profileScope) != nil ? .anonymous : nil
+    }
+
+    /// With a GitHub account it has signed in to already, or without one. The Keychain outlives a deleted
+    /// app, so a login can be left from before: chosen without an account, nothing may go under its name.
+    static func start(for profileScope: String, anonymously: Bool = false) {
+        if anonymously {
+            OpeningGitHub.signOut(profileScope)
+            OpeningInbox.start(for: profileScope)
+        } else {
+            OpeningInbox.stop(for: profileScope)
+        }
+        ProfileSettings.store(for: profileScope).set(true, forKey: SettingsKey.shareOpenings)
+    }
+
+    /// Off, and what waits is thrown away.
+    static func stop(for profileScope: String) {
+        OpeningGitHub.signOut(profileScope)
+        OpeningInbox.stop(for: profileScope)
+        ProfileSettings.store(for: profileScope).set(false, forKey: SettingsKey.shareOpenings)
+        Task { await of(profileScope).forget() }
+    }
+
+    /// Something was found by its sound since the app started, so there is something to ask about.
+    @MainActor static var hasFound = false
+
+    /// Once for each profile, and only where sharing without an account is possible.
+    static func shouldAsk(profile: String, settings: UserDefaults, site: URL? = OpeningInbox.site) -> Bool {
+        site != nil && OpeningSound.isEnabled(in: settings) && !settings.bool(forKey: SettingsKey.askedToShareOpenings)
+            && !isSharing(profile, settings: settings, site: site)
+    }
+
+    /// Turned on, and the profile chose how.
+    static func isSharing(_ profile: String, settings: UserDefaults, site: URL? = OpeningInbox.site) -> Bool {
+        isEnabled(in: settings) && way(of: profile, site: site) != nil
+    }
+
+    /// What the database lacks by now, whoever told the rest.
+    static func news(in finding: OpeningContribution, way: Way) async -> OpeningContribution? {
+        let database = OpeningDatabase.shared, other: SharedOpenings.Kind = way.kind == .accounts ? .anonymous : .accounts
+        let own = await database.shared(finding.show, by: way.kind)
+        // An account says it even when somebody without one has: only so it counts as an account's.
+        return finding.adding(to: own, others: other == .accounts ? await database.shared(finding.show, by: other) : nil)
     }
 
     enum Answer: Sendable {
@@ -166,8 +228,8 @@ actor OpeningShare {
     static let maxWaiting = 50
     static let maxRemembered = 500
 
-    /// Off unless turned on, and with the recognizing, whose switch hides this one. Without an
-    /// account nothing is sent either.
+    /// Off unless turned on, and with the recognizing, whose switch hides this one. Until the viewer
+    /// chose a way nothing is sent either.
     static func isEnabled(in settings: UserDefaults) -> Bool {
         OpeningSound.isEnabled(in: settings) && settings.bool(forKey: SettingsKey.shareOpenings)
     }
@@ -245,10 +307,10 @@ actor OpeningShare {
         for old in files(in: heldFolder).dropLast(Self.maxWaiting) { try? FileManager.default.removeItem(at: old) }
     }
 
-    /// `known` is what the database has by now of a show.
-    func release(show: String, season: Int, proven: Set<Int>, known: @Sendable (String) async -> SharedOpenings?) async {
+    /// `news` leaves out what the database has by now.
+    func release(show: String, season: Int, proven: Set<Int>, news: @Sendable (OpeningContribution) async -> OpeningContribution?) async {
         for (file, one) in held(show: show, season: season) where proven.isSuperset(of: one.toldBy) {
-            if let new = one.finding.adding(to: await known(one.finding.show)) { await add(new) }
+            if let new = await news(one.finding) { await add(new) }
             try? FileManager.default.removeItem(at: file)
         }
     }
@@ -285,7 +347,14 @@ actor OpeningShare {
     }
 
     private static func post(_ data: Data, from profileScope: String) async -> Answer {
-        let answer = await OpeningGitHub.shared.send(data, from: profileScope)
+        let answer: Answer
+        switch way(of: profileScope) {
+        case .gitHub: answer = await OpeningGitHub.shared.send(data, from: profileScope)
+        case .anonymous:
+            guard let site = OpeningInbox.site, let sender = OpeningInbox.sender(of: profileScope) else { return .notNow }
+            answer = await OpeningInbox(site: site).send(data, from: sender)
+        case nil: return .notNow
+        }
         // GitHub asks for a second between two issues.
         if case .accepted = answer { try? await Task.sleep(for: .seconds(1)) }
         return answer

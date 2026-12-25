@@ -814,6 +814,8 @@ enum SettingsKey {
     static let openingBySound = "nuvio.tv.settings.playback.openingBySound"
     static let openingAhead = "nuvio.tv.settings.playback.openingAhead"
     static let shareOpenings = "nuvio.tv.settings.playback.shareOpenings"
+    /// Whether this Apple TV has asked about it. Not one of `all`: each one is asked on its own.
+    static let askedToShareOpenings = "nuvio.tv.settings.playback.askedToShareOpenings"
     static let autoSkipRecap = "nuvio.tv.settings.playback.autoSkipRecap"
     static let autoSkipOutro = "nuvio.tv.settings.playback.autoSkipOutro"
     static let autoSkipMovieCredits = "nuvio.tv.settings.playback.autoSkipMovieCredits"
@@ -17260,9 +17262,24 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.openingBySound) private var openingBySound = true
     @AppStorage(SettingsKey.openingAhead) private var openingAhead = false
     @AppStorage(SettingsKey.shareOpenings) private var shareOpenings = false
-    /// The name of the GitHub account openings are shared with.
-    @State private var sharingAccount: String?
-    @State private var showingOpeningSignIn = false
+    @State private var sharingWay: OpeningShare.Way?
+    @State private var showingOpeningSharing = false
+    private var sharingState: String {
+        switch sharingWay {
+        case .gitHub(let userName):
+            L10n.format("tvos_settings_share_openings_account", fallback: "Signed in to GitHub as %@", userName)
+        case .anonymous:
+            L10n.string(
+                "tvos_settings_share_openings_anonymous",
+                fallback: "Shared without an account. To use your GitHub account, turn sharing off and on again."
+            )
+        case nil:
+            L10n.string(
+                "tvos_settings_share_openings_no_account",
+                fallback: "Nothing is sent from this Apple TV yet. Turn sharing off and on again to choose how."
+            )
+        }
+    }
     @AppStorage(SettingsKey.autoSkipRecap) private var autoSkipRecap = false
     @AppStorage(SettingsKey.autoSkipOutro) private var autoSkipOutro = false
     @AppStorage(SettingsKey.autoSkipMovieCredits) private var autoSkipMovieCredits = false
@@ -17879,6 +17896,21 @@ private struct PlaybackSettingsView: View {
                     accentColor: accentColor
                 )
                 .settingsLeaf(.pbSkip, section: "SKIP SEGMENTS")
+                .onAppear { sharingWay = OpeningShare.way(of: ProfileSettings.activeProfileScope) }
+                .onChange(of: openingBySound) { _, isOn in
+                    // What was found is worth the most to everybody else.
+                    if isOn, OpeningInbox.site != nil, !OpeningShare.isSharing(ProfileSettings.activeProfileScope, settings: ProfileSettings.current) {
+                        showingOpeningSharing = true
+                    }
+                }
+                .sheet(isPresented: $showingOpeningSharing, onDismiss: {
+                    sharingWay = OpeningShare.way(of: ProfileSettings.activeProfileScope)
+                    // Closed without choosing, it stays off.
+                    shareOpenings = OpeningShare.isSharing(ProfileSettings.activeProfileScope, settings: ProfileSettings.current)
+                    if openingBySound { ProfileSettings.current.set(true, forKey: SettingsKey.askedToShareOpenings) }
+                }) {
+                    OpeningSharingSheet()
+                }
 
                 if openingBySound {
                     SettingsToggleRow(
@@ -17898,38 +17930,27 @@ private struct PlaybackSettingsView: View {
                         title: L10n.string("tvos_settings_share_openings", fallback: "Share Found Openings and Endings"),
                         subtitle: L10n.string(
                             "tvos_settings_share_openings_subtitle",
-                            fallback: "So others can skip them right away. Public on GitHub under your account's name: the show and episode, the file's size, length and track languages, where the opening and the ending are, and their fingerprint. Never links, and the file's name only as a hash."
+                            fallback: "So others can skip them right away: the more of us share, the better. Public on GitHub: the show and episode, the file's size, length and languages, the times and the fingerprint. Never links, and the file's name only as a hash."
                         ),
                         isOn: $shareOpenings,
                         accentColor: accentColor
                     )
                     .settingsLeaf(.pbSkip, section: "SKIP SEGMENTS")
-                    .onAppear { sharingAccount = OpeningGitHub.login(for: ProfileSettings.activeProfileScope)?.userName }
                     .onChange(of: shareOpenings) { _, isOn in
-                        if isOn {
-                            showingOpeningSignIn = sharingAccount == nil
-                        } else {
-                            sharingAccount = nil
-                            let profile = ProfileSettings.activeProfileScope
-                            OpeningGitHub.signOut(profile)
-                            Task { await OpeningShare.of(profile).forget() }
+                        if !isOn {
+                            OpeningShare.stop(for: ProfileSettings.activeProfileScope)
+                            sharingWay = nil
+                        } else if OpeningShare.way(of: ProfileSettings.activeProfileScope) == nil {
+                            showingOpeningSharing = true
                         }
                     }
-                    .sheet(isPresented: $showingOpeningSignIn, onDismiss: { shareOpenings = sharingAccount != nil }) {
-                        OpeningSignInSheet { sharingAccount = $0 }
-                    }
 
-                    if shareOpenings, !showingOpeningSignIn {
-                        Text(sharingAccount.map {
-                            L10n.format("tvos_settings_share_openings_account", fallback: "Signed in to GitHub as %@", $0)
-                        } ?? L10n.string(
-                            "tvos_settings_share_openings_no_account",
-                            fallback: "Nothing is sent: this Apple TV isn't signed in to GitHub. Turn sharing off and on again to sign in."
-                        ))
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundColor(.white.opacity(0.62))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
+                    if shareOpenings, !showingOpeningSharing {
+                        Text(sharingState)
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundColor(.white.opacity(0.62))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
                     }
                 }
 

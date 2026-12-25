@@ -36,8 +36,16 @@ struct FileTracks: Codable, Hashable, Sendable {
     }
 }
 
-/// What viewers shared about a show: `data/shared/<show>.json`.
+/// What viewers shared about a show: `data/shared/<show>.json`, and `data/anonymous/<show>.json` for
+/// those without an account. The two are never mixed, so that the second can be cleaned on its own.
 struct SharedOpenings: Codable, Equatable, Sendable {
+    enum Kind: String, CaseIterable, Sendable {
+        case accounts = "shared"
+        case anonymous
+
+        var provider: String { self == .accounts ? OpeningSound.sharedProvider : OpeningSound.anonymousProvider }
+    }
+
     /// Where the opening and the ending are in one file.
     struct File: Codable, Equatable, Sendable {
         var season: Int
@@ -210,18 +218,21 @@ actor OpeningDatabase {
 
     /// What viewers shared about a show, kept for a day. An answer that isn't `enough` is kept only
     /// for a moment, so the next time an episode is played the database is asked again.
-    func shared(_ show: String, enough: @Sendable (SharedOpenings) -> Bool = { _ in true }) async -> SharedOpenings? {
+    func shared(
+        _ show: String, by kind: SharedOpenings.Kind = .accounts, enough: @Sendable (SharedOpenings) -> Bool = { _ in true }
+    ) async -> SharedOpenings? {
         guard let site else { return nil }
-        let file = folder.appendingPathComponent("\(show).json")
+        let name = kind == .accounts ? show : "\(show).\(kind.rawValue)"
+        let file = folder.appendingPathComponent("\(name).json")
         let kept = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(SharedOpenings.self, from: $0) }
         let written = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
         if let kept, (0..<(enough(kept) ? Self.maxAge : Self.maxAgeOfNothing)).contains(Date().timeIntervalSince(written)) { return kept }
         // The times and the season's openings are looked up at the same moment.
-        if let asked = asking[show] { return await asked.value }
+        if let asked = asking[name] { return await asked.value }
         let task = Task { [fetch, folder] () -> SharedOpenings? in
             do {
                 var found = SharedOpenings()
-                if let data = try await fetch(site.appendingPathComponent("data/shared/\(show).json")) {
+                if let data = try await fetch(site.appendingPathComponent("data/\(kind.rawValue)/\(show).json")) {
                     found = try JSONDecoder().decode(SharedOpenings.self, from: data)
                 }
                 // Nothing shared is an answer too.
@@ -233,9 +244,17 @@ actor OpeningDatabase {
                 return kept
             }
         }
-        asking[show] = task
-        defer { asking[show] = nil }
+        asking[name] = task
+        defer { asking[name] = nil }
         return await task.value
+    }
+
+    /// A season's openings learned by viewers. Those without an account are asked only when the others have none.
+    func sounds(_ show: String, season: Int) async -> [HeardEpisode] {
+        for kind in SharedOpenings.Kind.allCases {
+            if let found = await shared(show, by: kind, enough: { !$0.sounds(season: season).isEmpty })?.sounds(season: season), !found.isEmpty { return found }
+        }
+        return []
     }
 
     // MARK: Found here

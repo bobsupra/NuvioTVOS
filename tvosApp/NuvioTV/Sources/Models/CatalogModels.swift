@@ -14290,6 +14290,8 @@ enum ProfileSettings {
     /// They are deliberately not copied when a new profile is created: a profile
     /// must connect its own accounts explicitly.
     private static let profileLocalIntegrationKeys: Set<String> = [
+        // Sharing openings
+        SettingsKey.askedToShareOpenings,
         // Trakt
         SettingsKey.traktConnected,
         SettingsKey.traktClientID,

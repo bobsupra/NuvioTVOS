@@ -550,23 +550,23 @@ final class OpeningDatabaseTests: XCTestCase {
         await share.hold(finding(), of: "tt1", season: 1, episode: 2, toldBy: [1, 2])
         await share.hold(finding(size: 2000), of: "tt1", season: 2, episode: 2, toldBy: [1, 2])
         await share.flush()
-        await share.release(show: "tt1", season: 1, proven: [1, 3, 4]) { _ in nil }
+        await share.release(show: "tt1", season: 1, proven: [1, 3, 4]) { $0.adding(to: nil) }
         var got = await inbox.got
         XCTAssertEqual(got.count, 0, "nothing goes, and another pair proves nothing")
         // Later, with Nuvio started again.
         let next = OpeningShare(folder: folder, send: { await inbox.take($0) })
-        await next.release(show: "tt1", season: 1, proven: [1, 2, 3]) { _ in nil }
-        await next.release(show: "tt1", season: 1, proven: [1, 2, 3]) { _ in nil }
+        await next.release(show: "tt1", season: 1, proven: [1, 2, 3]) { $0.adding(to: nil) }
+        await next.release(show: "tt1", season: 1, proven: [1, 2, 3]) { $0.adding(to: nil) }
         got = await inbox.got
         XCTAssertEqual(got.map(\.size), [1000], "once, and not the other season's")
         // The viewer said it isn't the opening.
         await next.drop(show: "tt1", season: 2, episode: 1)
         await next.drop(show: "tt1", season: 2, episode: nil)
-        await next.release(show: "tt1", season: 2, proven: [1, 2, 3]) { _ in nil }
+        await next.release(show: "tt1", season: 2, proven: [1, 2, 3]) { $0.adding(to: nil) }
         // Sharing was turned off.
         await next.hold(finding(size: 3000), of: "tt1", season: 3, episode: 2, toldBy: [1, 2])
         await next.forget()
-        await next.release(show: "tt1", season: 3, proven: [1, 2, 3]) { _ in nil }
+        await next.release(show: "tt1", season: 3, proven: [1, 2, 3]) { $0.adding(to: nil) }
         got = await inbox.got
         XCTAssertEqual(got.count, 1)
     }

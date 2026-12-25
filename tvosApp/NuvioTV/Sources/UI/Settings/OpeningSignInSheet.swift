@@ -5,12 +5,15 @@ import SwiftUI
 struct OpeningSignInSheet: View {
     /// With the account's name, once the viewer has entered the code.
     let onSignedIn: (String) -> Void
+    /// Instead of closing.
+    var onCancel: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var code: OpeningGitHub.Code?
     @State private var error: String?
     /// Each one asks for a new code.
     @State private var attempt = 0
+    @FocusState private var isCancelFocused: Bool
 
     var body: some View {
         VStack(spacing: 28) {
@@ -56,7 +59,9 @@ struct OpeningSignInSheet: View {
             }
 
             HStack(spacing: 18) {
-                ProviderLoginGlassButton(title: L10n.string("action_cancel", fallback: "Cancel"), isPrimary: false) { dismiss() }
+                ProviderLoginGlassButton(
+                    title: L10n.string("action_cancel", fallback: "Cancel"), isPrimary: false, focusBinding: $isCancelFocused
+                ) { onCancel?() ?? dismiss() }
                 if error != nil {
                     ProviderLoginGlassButton(title: L10n.string("action_retry", fallback: "Retry"), isPrimary: true) { attempt += 1 }
                 }
@@ -66,6 +71,11 @@ struct OpeningSignInSheet: View {
         .padding(.horizontal, 88)
         .padding(.vertical, 56)
         .task(id: attempt) { await signIn() }
+        // It can take the place of another view, whose button had the focus: Back needs one to go to.
+        .task {
+            try? await Task.sleep(for: .milliseconds(100))
+            isCancelFocused = true
+        }
     }
 
     private func message(_ text: String) -> some View {
