@@ -1624,27 +1624,34 @@ final class StreamsRepository: ObservableObject {
             }
         }
 
-        var accumulated: [NuvioSubtitle] = []
-        var indexByURL: [String: Int] = [:]
-        await withTaskGroup(of: [NuvioSubtitle].self) { group in
-            for endpoint in endpoints {
+        // Merged in the add-ons' order once all have answered: the order the answers come in
+        // changes from one play to the next, and the automatic choice goes by position.
+        var batches = [[NuvioSubtitle]](repeating: [], count: endpoints.count)
+        await withTaskGroup(of: (Int, [NuvioSubtitle]).self) { group in
+            for (position, endpoint) in endpoints.enumerated() {
                 group.addTask {
-                    guard !Task.isCancelled else { return [] }
-                    return await Self.fetchSubtitles(from: endpoint.subtitleURL, source: endpoint.name, session: session)
+                    guard !Task.isCancelled else { return (position, []) }
+                    return (position, await Self.fetchSubtitles(from: endpoint.subtitleURL, source: endpoint.name, session: session))
                 }
             }
-            for await batch in group {
-                for subtitle in batch {
-                    if let index = indexByURL[subtitle.url] {
-                        accumulated[index] = subtitle
-                    } else {
-                        indexByURL[subtitle.url] = accumulated.count
-                        accumulated.append(subtitle)
-                    }
-                }
+            for await (position, batch) in group {
+                batches[position] = batch
             }
         }
         guard !Task.isCancelled else { return [] }
+        var accumulated: [NuvioSubtitle] = []
+        var indexByURL: [String: Int] = [:]
+        for subtitle in batches.joined() {
+            if let index = indexByURL[subtitle.url] {
+                // An add-on's second answer updates its own entry; an earlier add-on's entry is kept.
+                if accumulated[index].source == subtitle.source {
+                    accumulated[index] = subtitle
+                }
+            } else {
+                indexByURL[subtitle.url] = accumulated.count
+                accumulated.append(subtitle)
+            }
+        }
         return accumulated
     }
 
