@@ -47,6 +47,7 @@ Releases of the same episode often start differently: a studio logo, a recap, a 
 - When two episodes of a season share the same music for at least 30 seconds, Nuvio takes it for the opening. Often that already helps during the second episode, otherwise from the third on.
 - **A third episode confirms it.** Two episodes can share another scene as well, such as a recap or a flashback. The button is there from the second episode, but the opening is shared with others only after a third one had the same music too.
 - An episode with a marked opening teaches it right away. No third one is needed then.
+- **The middle may change.** Some title sequences are a few seconds longer or shorter from episode to episode, with the same music before and after. Nuvio knows the opening by both parts and puts the end of the button right as soon as it hears the second one, up to 15 seconds earlier or later.
 - Every season is learned on its own, because the opening often changes. The order you watch in doesn't matter.
 
 ## See what's in the database
@@ -99,7 +100,7 @@ As far as your Apple TV has downloaded the video. So how early the button is rea
 | A link with [Hybrid Disk Cache](setting:tvos_settings_hybrid_disk_cache) on | As far as the disk cache has got, up to 10 minutes |
 | Usenet | As far as its read-ahead has got: with [Read Ahead on Disk](setting:usenet_disk_read_ahead_title) on, often the whole episode after a while |
 
-It doesn't matter whether the Apple TV has a hardware decoder for the video. Nothing more is downloaded for it: Nuvio listens to what is loaded anyway. It stops once the song is found.
+It doesn't matter whether the Apple TV has a hardware decoder for the video. Nothing more is downloaded for it: Nuvio listens to what is loaded anyway. The button is there as soon as the song is recognized. Nuvio then hears the opening to its end, in case it is longer or shorter in this episode, and stops.
 
 Resuming in the middle of an opening works too: the button appears after a few seconds of the song.
 
