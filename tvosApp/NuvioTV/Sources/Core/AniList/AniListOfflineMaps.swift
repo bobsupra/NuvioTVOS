@@ -231,6 +231,12 @@ actor AniListOfflineMaps {
         return ids.sorted()
     }
 
+    /// The AniList entries of a TheTVDB show, every season of it.
+    func aniListIDs(tvdb: Int) async -> [Int] {
+        guard await ready() != nil else { return [] }
+        return (byTVDB[tvdb] ?? []).sorted()
+    }
+
     // MARK: Loading
 
     /// The index: in memory, else from the cache, else nil while it is downloaded. A stale index

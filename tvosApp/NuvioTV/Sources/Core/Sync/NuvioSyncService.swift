@@ -2620,7 +2620,7 @@ final class NuvioSyncManager: ObservableObject {
     }
 }
 
-private enum ProfileSyncIndexStore {
+enum ProfileSyncIndexStore {
     private static let prefix = "nuvio.tv.sync.profileIndex."
 
     static func eraseAll() {
@@ -2688,7 +2688,8 @@ private enum ProfileSyncIndexStore {
                     usesPrimaryAddons: remote.usesPrimaryAddons,
                     usesPrimaryPlugins: remote.usesPrimaryPlugins,
                     profileBackgroundId: remote.profileBackgroundId,
-                    profileBackgroundUrl: remote.profileBackgroundUrl
+                    profileBackgroundUrl: remote.profileBackgroundUrl,
+                    avatarColorHex: remote.avatarColorHex
                 )
             }
     }
@@ -3494,7 +3495,7 @@ final class NuvioAPIClient {
         )
     }
 
-    fileprivate func pullProfiles(session: AuthSession) async throws -> [RemoteProfile] {
+    func pullProfiles(session: AuthSession) async throws -> [RemoteProfile] {
         let rows: LossyRows<RemoteProfile> = try await rpcRows(
             "sync_pull_profiles",
             session: session,
@@ -3942,7 +3943,9 @@ final class NuvioAPIClient {
             var payload: [String: Any] = [
                 "profile_index": ProfileSyncIndexStore.remoteId(for: profile, in: profiles),
                 "name": profile.name,
-                "avatar_color_hex": "#1E88E5",
+                // The server stores whatever is sent, even a missing key as
+                // the default blue, so return the color the account holds.
+                "avatar_color_hex": profile.avatarColorHex ?? "#1E88E5",
                 "uses_primary_addons": profile.usesPrimaryAddons,
                 "uses_primary_plugins": profile.usesPrimaryPlugins
             ]
@@ -3955,6 +3958,9 @@ final class NuvioAPIClient {
                 payload["avatar_url"] = avatarURL
             } else if !avatarValue.isEmpty {
                 payload["avatar_id"] = avatarValue
+                // A stored custom link wins over avatar_id on pull, so a
+                // catalog choice has to clear it or the old link comes back.
+                payload["avatar_url"] = NSNull()
             }
             if let bgId = profile.profileBackgroundId?.trimmingCharacters(in: .whitespacesAndNewlines), !bgId.isEmpty {
                 payload["profile_background_id"] = bgId
@@ -5623,6 +5629,7 @@ struct RemoteProfile: Decodable {
     let name: String
     let avatarId: String?
     let avatarUrl: String?
+    let avatarColorHex: String?
     let profileBackgroundId: String?
     let profileBackgroundUrl: String?
     let usesPrimaryAddons: Bool
@@ -5639,6 +5646,7 @@ struct RemoteProfile: Decodable {
         case name
         case avatarId
         case avatarUrl
+        case avatarColorHex
         case profileBackgroundId
         case profileBackgroundUrl
         case usesPrimaryAddons
@@ -5652,6 +5660,7 @@ struct RemoteProfile: Decodable {
         name = (try? container.decode(String.self, forKey: .name)) ?? ""
         avatarId = try? container.decodeIfPresent(String.self, forKey: .avatarId)
         avatarUrl = try? container.decodeIfPresent(String.self, forKey: .avatarUrl)
+        avatarColorHex = try? container.decodeIfPresent(String.self, forKey: .avatarColorHex)
         profileBackgroundId = try? container.decodeIfPresent(String.self, forKey: .profileBackgroundId)
         profileBackgroundUrl = try? container.decodeIfPresent(String.self, forKey: .profileBackgroundUrl)
         usesPrimaryAddons = (try? container.decode(Bool.self, forKey: .usesPrimaryAddons)) ?? false
@@ -5664,6 +5673,7 @@ struct RemoteProfile: Decodable {
         name = profile.name
         avatarId = profile.avatarId
         avatarUrl = profile.avatarUrl
+        avatarColorHex = profile.avatarColorHex
         profileBackgroundId = profile.profileBackgroundId
         profileBackgroundUrl = profile.profileBackgroundUrl
         usesPrimaryAddons = profile.usesPrimaryAddons

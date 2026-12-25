@@ -1,5 +1,5 @@
 {
-  "version": 16,
+  "version": 20,
   "guides": [
     {
       "id": "aiostreams",
@@ -370,7 +370,13 @@
         "save to nuvio account",
         "add profile",
         "přidat profil",
-        "pridat profil"
+        "pridat profil",
+        "essential mode",
+        "phone setup",
+        "qr",
+        "backup",
+        "debrid template",
+        "stream template"
       ]
     },
     {
@@ -427,13 +433,7 @@
         "hat",
         "snow",
         "holiday",
-        "winter",
-        "essential mode",
-        "phone setup",
-        "qr",
-        "backup",
-        "debrid template",
-        "stream template"
+        "winter"
       ]
     },
     {
@@ -622,6 +622,48 @@
       ]
     },
     {
+      "id": "openings",
+      "title": "Openings and Endings by Sound",
+      "file": "openings.md",
+      "keywords": [
+        "animethemes",
+        "by sound",
+        "podle zvuku",
+        "fingerprint",
+        "otisk",
+        "znělk",
+        "znelk",
+        "shazam",
+        "shazamkit",
+        "recognize opening",
+        "recognize ending",
+        "skip opening",
+        "skip ending",
+        "no skip button",
+        "share openings",
+        "sdílen",
+        "sdilen",
+        "github",
+        "database of openings",
+        "databáze",
+        "databaze",
+        "introdb",
+        "anime opening",
+        "anime ending",
+        "doesn't fit",
+        "nesedí",
+        "wrong skip",
+        "wrong opening",
+        "dub",
+        "recap",
+        "preview",
+        "ukázk",
+        "ukazk",
+        "whole file",
+        "second connection"
+      ]
+    },
+    {
       "id": "audio-video-processing",
       "title": "Audio and video processing",
       "file": "audio-video-processing.md",
@@ -770,6 +812,7 @@
         "non-english audio",
         "cohere",
         "nano",
+        "apple speech",
         "low memory",
         "older apple tv",
         "časování",
@@ -810,7 +853,11 @@
         "continue watching source",
         "watch progress",
         "transfer",
-        "přenos"
+        "přenos",
+        "tracking add-on",
+        "playback heartbeat",
+        "heartbeat",
+        "reelsignal"
       ]
     },
     {
@@ -823,6 +870,11 @@
         "myanimelist",
         "kitsu",
         "tenrai",
+        "filler",
+        "skip filler",
+        "recap",
+        "skip recap",
+        "canon",
         "romaji",
         "seasons",
         "sezón",
@@ -1094,6 +1146,45 @@
       ]
     },
     {
+      "id": "downloads",
+      "title": "Downloads and recordings",
+      "file": "downloads.md",
+      "keywords": [
+        "download",
+        "downloads",
+        "downloaded",
+        "downloading",
+        "offline",
+        "stáhn",
+        "stahn",
+        "stahov",
+        "stažen",
+        "stazen",
+        "save to nas",
+        "nas",
+        "webdav",
+        "synology",
+        "qnap",
+        "record",
+        "recording",
+        "recordings",
+        "record tv",
+        "nahrá",
+        "nahra",
+        "nahráv",
+        "nahrav",
+        "dvr",
+        "pvr",
+        "timer",
+        "iptv recording",
+        "corner",
+        "v rohu",
+        "free up space",
+        "delete download",
+        "smazat stažen"
+      ]
+    },
+    {
       "id": "calendar",
       "title": "Calendar",
       "file": "calendar.md",
@@ -1308,6 +1399,46 @@
         "on hold",
         "completed",
         "dropped"
+      ]
+    },
+    {
+      "id": "voice",
+      "title": "Voice Control",
+      "file": "voice.md",
+      "keywords": [
+        "voice",
+        "voice search",
+        "siri",
+        "microphone",
+        "mikrofon",
+        "dictation",
+        "diktov",
+        "speak",
+        "mluvit",
+        "hlas",
+        "hlasov",
+        "talk",
+        "remote button",
+        "custom commands"
+      ]
+    },
+    {
+      "id": "voice-commands",
+      "title": "Voice Commands",
+      "file": "voice-commands.md",
+      "keywords": [
+        "voice commands",
+        "commands",
+        "command",
+        "povel",
+        "povely",
+        "příkaz",
+        "prikaz",
+        "příkazy",
+        "what can i say",
+        "phrases",
+        "say",
+        "siri"
       ]
     }
   ]

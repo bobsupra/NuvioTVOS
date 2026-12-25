@@ -27,6 +27,8 @@ final class CalendarViewModel: ObservableObject {
     @Published private(set) var state: State = .idle
     /// A newer calendar is loading while the last one stays on screen.
     @Published private(set) var isRefreshing = false
+    /// How old a calendar with titles missing an answer may be before it is loaded again.
+    static let incompleteMaxAge: TimeInterval = 5 * 60
     /// The inputs of the calendar shown, and of the one on its way.
     private var loaded: Inputs?
     private var pending: Inputs?
@@ -37,10 +39,14 @@ final class CalendarViewModel: ObservableObject {
     private var continueWatchingSourceSignature = ""
     private var manualFollowSourceSignature = ""
     private var sourceChangeSubscriptions = Set<AnyCancellable>()
+    private let sourceChanges = CalendarSourceChanges()
     private var sourceRefreshTask: Task<Void, Never>?
     private var sourceChangedDuringLoad = false
     private var pendingManualFollowSignature: String?
     private var forceSourceRefreshAfterDebounce = false
+    /// "Add to calendar" is open: its changes are loaded once, when it closes.
+    private var isEditingFollows = false
+    private var followsChangedWhileEditing = false
     private var observedSettingsSignature = ""
     private var restoreTask: Task<Void, Never>?
     private var didRestore = false
@@ -70,13 +76,29 @@ final class CalendarViewModel: ObservableObject {
             loadAfterRestore = min(loadAfterRestore ?? maxAge, maxAge)
             return
         }
+        takeInSourceChanges()
         let inputs = currentInputs()
         // The same calendar is on its way already.
         if loadTask != nil, pending == inputs { return }
-        if case .loaded(_, let loadedAt) = state, loaded == inputs,
-           Date().timeIntervalSince(loadedAt) < maxAge {
+        if case .loaded(let result, let loadedAt) = state, loaded == inputs,
+           Date().timeIntervalSince(loadedAt) < (result.isIncomplete ? min(maxAge, Self.incompleteMaxAge) : maxAge) {
             return
         }
+        load()
+    }
+
+    /// Titles are added and taken out one after another there; loading the
+    /// whole calendar for each of them only kept the viewer waiting.
+    func beginEditingFollows() {
+        isEditingFollows = true
+        followsChangedWhileEditing = false
+    }
+
+    func endEditingFollows() {
+        guard isEditingFollows else { return }
+        isEditingFollows = false
+        guard followsChangedWhileEditing else { return }
+        followsChangedWhileEditing = false
         load()
     }
 
@@ -88,7 +110,9 @@ final class CalendarViewModel: ObservableObject {
         return result
     }
 
-    func load() {
+    /// - Parameter refreshAll: the viewer asked for new data; otherwise TMDB
+    ///   is asked only for titles that may have changed (`CalendarTitleCache`).
+    func load(refreshAll: Bool = false) {
         restoreTask?.cancel()
         restoreTask = nil
         loadAfterRestore = nil
@@ -103,13 +127,17 @@ final class CalendarViewModel: ObservableObject {
             state = .notConfigured
             return
         }
+        takeInSourceChanges()
         let inputs = currentInputs()
         // Same profile and settings: the calendar stays on screen while the
         // new one loads (a new day, a refresh).
         let keepsShown: Bool
-        if case .loaded = state, loaded?.settings == inputs.settings {
+        /// What titles that get no answer this time keep showing.
+        var previous: CalendarResult?
+        if case .loaded(let shown, _) = state, loaded?.settings == inputs.settings {
             keepsShown = true
             isRefreshing = true
+            previous = shown
         } else {
             keepsShown = false
             isRefreshing = false
@@ -124,7 +152,7 @@ final class CalendarViewModel: ObservableObject {
         let manualFollows = CalendarManualFollowStore.items(profileID: profileContext.profileID)
         let manualFollowSignature = CalendarManualFollowStore.signature(profileID: profileContext.profileID)
         pendingManualFollowSignature = manualFollowSignature
-        loadTask = Task { [weak self] in
+        loadTask = Task { [weak self, previous] in
             guard !Task.isCancelled else { return }
             guard profileContext.isCurrent else {
                 self?.discardStaleProfileLoad(generation)
@@ -159,13 +187,15 @@ final class CalendarViewModel: ObservableObject {
             do {
                 // With nothing to show meanwhile, the few AniList requests go ahead of
                 // Home's: behind them they waited up to a minute.
-                let result = try await AniListClient.$isInteractive.withValue(!keepsShown) {
+                let found = try await AniListClient.$isInteractive.withValue(!keepsShown) {
                     try await service.load(
                         items: sources.items,
                         first: period.first,
                         last: period.last,
                         manualFollowItemIDs: sources.manualFollowItemIDs,
-                        automaticFollowItemIDs: sources.automaticFollowItemIDs
+                        automaticFollowItemIDs: sources.automaticFollowItemIDs,
+                        previous: previous,
+                        refreshAll: refreshAll
                     )
                 }
                 guard let self, !Task.isCancelled, self.loadGeneration == generation else { return }
@@ -192,12 +222,8 @@ final class CalendarViewModel: ObservableObject {
                 self.sourceChangedDuringLoad = false
                 self.forceSourceRefreshAfterDebounce = false
                 self.finish(generation)
-                if !manualInputsMatch {
-                    self.loaded = nil
-                    self.state = .idle
-                    self.scheduleSourceRefresh(force: true)
-                    return
-                }
+                // Titles taken out while it loaded.
+                let result = manualInputsMatch ? found : found.removingUnfollowed(CalendarManualFollowStore.items())
                 // Before the state: Home reads `loaded` when the state changes.
                 self.loaded = Inputs(
                     day: madeWith.day,
@@ -207,7 +233,9 @@ final class CalendarViewModel: ObservableObject {
                 self.state = .loaded(result, loadedAt: loadedAt)
                 self.saveSnapshot(result, loadedAt: loadedAt)
                 self.addAirTimes(to: result, generation: generation)
-                if needsSourceRefresh || Self.settingsSignature() != madeWith.settings {
+                if !manualInputsMatch, self.isEditingFollows {
+                    self.followsChangedWhileEditing = true
+                } else if needsSourceRefresh || !manualInputsMatch || Self.settingsSignature() != madeWith.settings {
                     self.scheduleSourceRefresh(force: true)
                 }
             } catch CalendarLoadError.tmdbNotConfigured {
@@ -219,6 +247,12 @@ final class CalendarViewModel: ObservableObject {
                 self?.failed(generation, keepsShown: false, message: L10n.string(
                     "calendar_error_tmdb_key",
                     fallback: "TMDB rejected the API key. Check it in Settings → Integrations → TMDB."
+                ))
+            } catch CalendarLoadError.unreachable {
+                guard !Task.isCancelled else { return }
+                self?.failed(generation, keepsShown: keepsShown, message: L10n.string(
+                    "calendar_error_unreachable",
+                    fallback: "The calendar couldn't reach TMDB. Check the internet connection and try again."
                 ))
             } catch {
                 guard !Task.isCancelled else { return }
@@ -308,9 +342,15 @@ final class CalendarViewModel: ObservableObject {
         finish(generation)
         forceSourceRefreshAfterDebounce = false
         if manualFollowsChanged {
-            loaded = nil
-            state = .idle
-            scheduleSourceRefresh(force: true)
+            if !keepsShown {
+                loaded = nil
+                state = .idle
+            }
+            if isEditingFollows {
+                followsChangedWhileEditing = true
+            } else {
+                scheduleSourceRefresh(force: true)
+            }
             return
         }
         if forceProgressRefresh {
@@ -330,14 +370,16 @@ final class CalendarViewModel: ObservableObject {
         scheduleSourceRefresh(force: true)
     }
 
-    /// Exact broadcast times for regular series (TVmaze), added once the
+    /// Exact broadcast times for regular series (TVmaze), then for what is
+    /// left without one (Simkl, with the viewer's client ID), added once the
     /// calendar is already on screen, a few shows at a time on the first
     /// run; a newer load discards them.
     private func addAirTimes(to result: CalendarResult, generation: Int) {
         airTimesTask?.cancel()
-        guard CalendarOptions.tvmazeTimes(), result.allEntries.contains(where: CalendarTvmazeTimes.isEligible) else {
-            return
-        }
+        guard CalendarOptions.tvmazeTimes() else { return }
+        let simklClientID = SimklConfig.clientID
+        guard result.allEntries.contains(where: CalendarTvmazeTimes.isEligible)
+            || !simklClientID.isEmpty && result.allEntries.contains(where: CalendarSimklTimes.isEligible) else { return }
         var ids: [Int: CalendarTvmazeTimes.ShowIds] = [:]
         let followedItems = result.manualFollowItems.merging(result.automaticFollowItems) { first, _ in first }
         for (key, item) in followedItems where item.kind == .series {
@@ -348,11 +390,13 @@ final class CalendarViewModel: ObservableObject {
         }
         let client = CalendarLibrarySource.makeClient()
         airTimesTask = Task { [weak self] in
-            let entries = await CalendarTvmazeTimes().apply(
+            var entries = await CalendarTvmazeTimes().apply(
                 to: result.allEntries,
                 ids: ids,
                 externalIds: { tmdb in
-                    guard let external = try? await client.externalIds(tmdbId: tmdb, kind: .series) else { return nil }
+                    var external = await CalendarTitleCache.shared.externalIds(tmdbShow: tmdb)
+                    if external == nil { external = try? await client.externalIds(tmdbId: tmdb, kind: .series) }
+                    guard let external else { return nil }
                     return CalendarTvmazeTimes.ShowIds(imdb: external.validImdbId, tvdb: external.tvdbId)
                 },
                 first: result.firstDay,
@@ -361,6 +405,12 @@ final class CalendarViewModel: ObservableObject {
                     await self?.showAirTimes(partial, generation: generation)
                 }
             )
+            guard !Task.isCancelled else { return }
+            if !simklClientID.isEmpty {
+                entries = await CalendarSimklTimes(clientID: simklClientID).apply(
+                    to: entries, imdbByTmdb: ids.compactMapValues(\.imdb), today: CalendarDay(date: Date())
+                )
+            }
             guard !Task.isCancelled else { return }
             self?.showAirTimes(entries, generation: generation, isFinal: true)
         }
@@ -415,7 +465,7 @@ final class CalendarViewModel: ObservableObject {
             TmdbDetailsService.currentApiKey ?? "",
             TmdbDetailsService.preferredLanguage,
             String(TraktSettingsStore.continueWatchingDaysCap),
-            CalendarOptions.tvmazeTimes() ? "tvmaze" : "",
+            CalendarOptions.tvmazeTimes() ? (SimklConfig.isConfigured ? "tvmaze+simkl" : "tvmaze") : "",
             CalendarOptions.aniListSignature(),
         ].joined(separator: "|")
     }
@@ -433,57 +483,45 @@ final class CalendarViewModel: ObservableObject {
     }
 
     private func observeSourceChanges() {
-        observe(ContinueWatchingStore.changedNotification, watched: false, continueWatching: true)
-        observe(WatchProgressLedger.changedNotification, watched: false, continueWatching: true)
-        observe(ContinueWatchingBuilder.itemsChangedNotification, watched: false, continueWatching: true)
-        observe(TraktSettingsStore.continueWatchingChangedNotification, watched: false, continueWatching: true)
-        observe(
-            TraktSettingsStore.continueWatchingSourceInvalidatedNotification,
-            watched: false,
-            continueWatching: true,
-            forceContinueWatchingRefresh: true
-        )
-        observe(TraktProgressService.continueWatchingSnapshotChangedNotification, watched: false, continueWatching: true)
-        observe(WatchedStore.changedNotification, watched: true, continueWatching: false)
-        observe(ProfileSettings.settingsChangedNotification, watched: true, continueWatching: true)
-        observe(CalendarManualFollowStore.changedNotification, watched: false, continueWatching: false, manualFollows: true)
+        observe(ContinueWatchingStore.changedNotification, .continueWatching)
+        observe(WatchProgressLedger.changedNotification, .continueWatching)
+        observe(ContinueWatchingBuilder.itemsChangedNotification, .continueWatching)
+        observe(TraktSettingsStore.continueWatchingChangedNotification, .continueWatching)
+        observe(TraktSettingsStore.continueWatchingSourceInvalidatedNotification, [.continueWatching, .refresh])
+        observe(TraktProgressService.continueWatchingSnapshotChangedNotification, .continueWatching)
+        observe(WatchedStore.changedNotification, .watched)
+        observe(ProfileSettings.settingsChangedNotification, [.watched, .continueWatching])
+        observe(CalendarManualFollowStore.changedNotification, .manualFollows)
+        sourceChanges.onDue = { [weak self] in self?.takeInSourceChanges() }
     }
 
-    private func observe(
-        _ notification: Notification.Name,
-        watched: Bool,
-        continueWatching: Bool,
-        manualFollows: Bool = false,
-        forceContinueWatchingRefresh: Bool = false
-    ) {
+    private func observe(_ notification: Notification.Name, _ kinds: CalendarSourceChanges.Kinds) {
         NotificationCenter.default.publisher(for: notification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.sourceDidChange(
-                        watched: watched,
-                        continueWatching: continueWatching,
-                        manualFollows: manualFollows,
-                        forceContinueWatchingRefresh: forceContinueWatchingRefresh
-                    )
+                    guard let self else { return }
+                    self.sourceChanges.add(kinds)
+                    // The viewer sees followed titles come and go.
+                    if kinds.contains(.manualFollows) { self.takeInSourceChanges() }
                 }
             }
             .store(in: &sourceChangeSubscriptions)
     }
 
-    private func sourceDidChange(
-        watched: Bool,
-        continueWatching: Bool,
-        manualFollows: Bool,
-        forceContinueWatchingRefresh: Bool
-    ) {
+    /// Loads the calendar again when what changed since the last time gives it other shows.
+    private func takeInSourceChanges() {
+        let changes = sourceChanges.take()
+        guard !changes.isEmpty else { return }
+        let manualFollows = changes.contains(.manualFollows)
+        let forcesRefresh = manualFollows || changes.contains(.refresh)
         var sourceItemsChanged = false
-        if watched {
+        if changes.contains(.watched) {
             let next = Self.currentWatchedSourceSignature()
             sourceItemsChanged = sourceItemsChanged || next != watchedSourceSignature
             watchedSourceSignature = next
         }
-        if continueWatching {
+        if changes.contains(.continueWatching) {
             let next = Self.currentContinueWatchingSourceSignature()
             sourceItemsChanged = sourceItemsChanged || next != continueWatchingSourceSignature
             continueWatchingSourceSignature = next
@@ -500,20 +538,26 @@ final class CalendarViewModel: ObservableObject {
         let inputChanged = loaded.map { $0.settings != settings || $0.sourceItems != sourceItemsSignature }
             ?? pending.map { $0.settings != settings || $0.sourceItems != sourceItemsSignature }
             ?? false
-        guard sourceItemsChanged || inputChanged || settingsChanged || forceContinueWatchingRefresh else { return }
+        guard sourceItemsChanged || inputChanged || settingsChanged || changes.contains(.refresh) else { return }
         if case .idle = state { return }
         if manualFollows && sourceItemsChanged {
-            loaded = nil
-            state = .idle
+            // What was taken out goes at once; what was added comes with the
+            // next load, behind the calendar shown.
+            if case .loaded(let result, let loadedAt) = state {
+                let shown = result.removingUnfollowed(CalendarManualFollowStore.items())
+                if shown.manualFollowItems != result.manualFollowItems { state = .loaded(shown, loadedAt: loadedAt) }
+            }
+            if isEditingFollows {
+                followsChangedWhileEditing = true
+                return
+            }
         }
         if loadTask != nil {
             sourceChangedDuringLoad = true
-            forceSourceRefreshAfterDebounce = forceSourceRefreshAfterDebounce
-                || manualFollows
-                || forceContinueWatchingRefresh
+            forceSourceRefreshAfterDebounce = forceSourceRefreshAfterDebounce || forcesRefresh
             return
         }
-        scheduleSourceRefresh(force: manualFollows || forceContinueWatchingRefresh)
+        scheduleSourceRefresh(force: forcesRefresh)
     }
 
     private func scheduleSourceRefresh(force: Bool) {
@@ -581,6 +625,8 @@ struct CalendarView: View {
 
     @State private var displayedMonth = CalendarDay(date: Date()).firstOfMonth
     @State private var selectedDay = CalendarDay(date: Date())
+    /// The day asked for by voice, until the focus is on it.
+    @State private var spokenDay: CalendarDay?
     @State private var showingSkipped = false
     @State private var showingSuggestions = false
     @State private var showingOptions = false
@@ -589,7 +635,14 @@ struct CalendarView: View {
     @State private var returnFocus: CalendarFocus?
     @FocusState private var focus: CalendarFocus?
 
-    private var today: CalendarDay { CalendarDay(date: Date()) }
+    /// Kept rather than worked out on each redraw: past midnight, or when the
+    /// Apple TV wakes up another day, `refreshToday` moves the screen along.
+    @State private var today = CalendarDay(date: Date())
+    @State private var isVisible = false
+    /// When a day was last clicked, which moves the focus to its list.
+    @State private var dayPressedAt: ContinuousClock.Instant?
+    private static let doubleClickInterval: Duration = .milliseconds(350)
+    @Environment(\.scenePhase) private var scenePhase
 
     private var isFocusInPanel: Bool {
         if case .entry = focus { return true }
@@ -637,7 +690,25 @@ struct CalendarView: View {
         #if os(tvOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
-        .onAppear { model.loadIfNeeded() }
+        .onAppear {
+            isVisible = true
+            refreshToday()
+            model.loadIfNeeded()
+        }
+        .onDisappear { isVisible = false }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, isVisible else { return }
+            refreshToday()
+            model.loadIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+            guard isVisible else { return }
+            refreshToday()
+            model.loadIfNeeded()
+        }
+        .onChange(of: showingSuggestions) { _, isShowing in
+            if isShowing { model.beginEditingFollows() } else { model.endEditingFollows() }
+        }
         .sheet(isPresented: $showingSkipped) {
             if case .loaded(let result, _) = model.state {
                 CalendarSkippedList(skipped: result.skipped)
@@ -652,9 +723,8 @@ struct CalendarView: View {
                 skipped: skippedByKey,
                 profileContext: CalendarManualFollowStore.captureProfileContext(),
                 accent: accent
-            ) { changed in
+            ) {
                 showingSuggestions = false
-                if changed > 0 { model.load() }
             }
         }
     }
@@ -727,16 +797,23 @@ struct CalendarView: View {
             monthEntries: shown.days.filter { $0.date.isSameMonth(as: displayedMonth) }.flatMap(\.entries),
             dayEntries: shown.entries(on: selectedDay),
             today: today,
-            checkAvailability: checkAvailability
+            checkAvailability: checkAvailability,
+            isCovered: isCovered
         ))
         .frame(maxHeight: .infinity, alignment: .top)
         // Use the screen's width: the system's side safe area (and the
         // collapsed sidebar) left a wide empty band on the left.
         .padding(.horizontal, 49)
-        .padding(.top, 56)
+        // Room for the tab bar, where it is at the top.
+        .padding(.top, useTopNavigation ? 56 : 12)
         .padding(.bottom, 30)
         .defaultFocusIfAvailable($focus, (useTopNavigation || didFocusToday) ? nil : .day(today))
         .onAppear(perform: focusTodayOnFirstOpen)
+        .onReceive(VoiceInbox.shared.$calendar.receive(on: RunLoop.main)) { _ in
+            guard let request = VoiceInbox.shared.calendar else { return }
+            VoiceInbox.shared.calendar = nil
+            showSpokenDay(request, in: result)
+        }
         // Back from the event panel returns to the day of the focused
         // event, which may differ from selectedDay after scrolling the list.
         // Other areas leave the Menu button to the native sidebar.
@@ -750,6 +827,10 @@ struct CalendarView: View {
     }
 
     private func openEntry(_ entry: CalendarEntry) {
+        // The second click of a double click on a day lands on the first title
+        // of its list while the focus is still on its way there. Opening the
+        // title at that moment crashed SwiftUI, and nobody asked for it.
+        if let dayPressedAt, dayPressedAt.duration(to: .now) < Self.doubleClickInterval { return }
         returnFocus = focus ?? .entry(entry.id)
         onOpenEntry(entry)
     }
@@ -791,6 +872,21 @@ struct CalendarView: View {
         }
     }
 
+    /// Another day has begun: a viewer who was on today goes on to the new
+    /// today, one who picked another day stays there.
+    private func refreshToday() {
+        let now = CalendarDay(date: Date())
+        guard now != today else { return }
+        let old = today
+        today = now
+        guard selectedDay == old else { return }
+        let followsFocus = focus == .day(old)
+        displayedMonth = now.firstOfMonth
+        selectedDay = now
+        // After the new month's cells are there.
+        if followsFocus { DispatchQueue.main.async { focus = .day(now) } }
+    }
+
     /// The first time the calendar shows, start on today's cell.
     private func focusTodayOnFirstOpen() {
         guard !didFocusToday else { return }
@@ -800,6 +896,30 @@ struct CalendarView: View {
         // After the focus engine's own first pass, as Details does for Play.
         if !useTopNavigation {
             DispatchQueue.main.async { focus = .day(today) }
+        }
+    }
+
+    /// "What's on tomorrow": that day, with its events beside the month.
+    private func showSpokenDay(_ request: VoiceCalendarRequest, in result: CalendarResult) {
+        showingSkipped = false
+        showingSuggestions = false
+        returnFocus = nil
+        didFocusToday = true
+        if let filter = request.filter { filterRaw = filter.rawValue }
+        let day = min(max(request.day, result.firstDay), result.lastDay)
+        spokenDay = day
+        displayedMonth = day.firstOfMonth
+        selectedDay = day
+        Task { @MainActor in
+            // After the focus engine's own pass on a screen that just appeared, which starts on
+            // today, and after the month's change, which selects the month's first day.
+            for delay in [50, 350, 400] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard spokenDay == day, !isCovered else { return }
+                if selectedDay != day { selectedDay = day }
+                if focus != .day(day) { focus = .day(day) }
+            }
+            spokenDay = nil
         }
     }
 
@@ -886,7 +1006,7 @@ struct CalendarView: View {
             }
 
             Button {
-                model.load()
+                model.load(refreshAll: true)
             } label: {
                 // The calendar stays on screen while a newer one loads.
                 Image(systemName: model.isRefreshing ? "hourglass" : "arrow.clockwise")
@@ -917,7 +1037,7 @@ struct CalendarView: View {
             checkAvailability.toggle()
         }
         Button(CalendarFormat.option(
-            L10n.string("calendar_option_tvmaze", fallback: "Exact air times (TVmaze)"), isOn: tvmazeTimes
+            CalendarFormat.airTimesOption(withSimkl: SimklConfig.isConfigured), isOn: tvmazeTimes
         )) {
             tvmazeTimes.toggle()
             model.airTimesChanged(enabled: tvmazeTimes)
@@ -1003,6 +1123,7 @@ struct CalendarView: View {
                 growth: CalendarDayCellGrowth(column: column, row: row, rows: rows)
             ) {
                 if let first = result.entries(on: day).first {
+                    dayPressedAt = .now
                     focus = .entry(first.id)
                 }
             }
@@ -1054,18 +1175,23 @@ private struct CalendarStatusUpdates: ViewModifier {
     let dayEntries: [CalendarEntry]
     let today: CalendarDay
     let checkAvailability: Bool
+    /// A title is open over the calendar: its own search comes first.
+    let isCovered: Bool
 
     private struct AvailabilityRequest: Equatable {
         let entries: [CalendarEntry]
         let enabled: Bool
+        let isCovered: Bool
     }
 
     func body(content: Content) -> some View {
         content
             .task(id: monthEntries) { status.updateWatched(for: monthEntries) }
             // Asked once the cursor rests on the day (the model waits).
-            .task(id: AvailabilityRequest(entries: dayEntries, enabled: checkAvailability)) {
-                if checkAvailability {
+            .task(id: AvailabilityRequest(entries: dayEntries, enabled: checkAvailability, isCovered: isCovered)) {
+                if isCovered {
+                    status.cancelAvailability()
+                } else if checkAvailability {
                     status.checkAvailability(for: dayEntries, today: today)
                 } else {
                     status.clearAvailability()
@@ -1216,6 +1342,7 @@ private struct CalendarDayCellBody: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.white.opacity(0.75))
                         .lineLimit(1)
+                        .padding(.trailing, 6)
                 }
             }
             if isExpanded {
@@ -1240,15 +1367,17 @@ private struct CalendarDayCellBody: View {
         // can't spill out of their own cell.
         .background(
             RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
-                .fill(Color(white: isExpanded ? 0.2 : (isToday ? 0.15 : (isSelected ? 0.12 : 0.09))))
+                .fill(Color(white: isExpanded || isFocused ? 0.22 : (isToday ? 0.15 : (isSelected ? 0.12 : 0.09))))
         )
         .clipShape(RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous))
         .shadow(color: .black.opacity(isExpanded ? 0.7 : 0), radius: 24)
         .overlay(
             RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
                 .strokeBorder(
-                    isFocused ? Color.white : (isToday ? accent : Color.clear),
-                    lineWidth: isFocused ? 4 : 3
+                    // Today's frame is faint: with the white accent it looked
+                    // just like the cursor's.
+                    isFocused ? Color.white : (isToday ? accent.opacity(0.45) : Color.clear),
+                    lineWidth: isFocused ? 4 : 2
                 )
         )
     }
@@ -1271,7 +1400,7 @@ private struct CalendarPosterRow: View {
                             CalendarImage(url: entry.posterURL, symbol: entry.kind == .movie ? "film" : "tv")
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: AppCardStyle.cornerRadius(for: cardCornerRadiusSetting), style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: CalendarFormat.tileCornerRadius(for: cardCornerRadiusSetting), style: .continuous))
             }
         }
     }
@@ -1305,13 +1434,13 @@ private struct CalendarPosterMosaic: View {
             CalendarImage(url: entry.posterURL, symbol: entry.kind == .movie ? "film" : "tv")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
-                .clipShape(RoundedRectangle(cornerRadius: AppCardStyle.cornerRadius(for: cardCornerRadiusSetting), style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: CalendarFormat.tileCornerRadius(for: cardCornerRadiusSetting), style: .continuous))
         } else if overflow > 0, index == shown {
             Text("+\(overflow)")
                 .font(.system(size: 18, weight: .bold))
                 .foregroundColor(.white.opacity(0.85))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(RoundedRectangle(cornerRadius: AppCardStyle.cornerRadius(for: cardCornerRadiusSetting), style: .continuous).fill(Color.white.opacity(0.08)))
+                .background(RoundedRectangle(cornerRadius: CalendarFormat.tileCornerRadius(for: cardCornerRadiusSetting), style: .continuous).fill(Color.white.opacity(0.08)))
         } else {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -1336,9 +1465,9 @@ private struct CalendarDayPanel: View {
         result.days.filter { $0.date.isSameMonth(as: month) }
     }
 
-    /// TVmaze's data has to be credited where its times are shown.
-    private var showsTvmazeTimes: Bool {
-        sections.contains { $0.entries.contains { $0.airTimeSource == .tvmaze } }
+    /// TVmaze and Simkl have to be credited where their times are shown.
+    private var airTimesCredit: String? {
+        CalendarFormat.airTimesCredit(for: Set(sections.flatMap { $0.entries.compactMap(\.airTimeSource) }))
     }
 
     /// The section to bring into view: the selected day, or the next day
@@ -1390,8 +1519,8 @@ private struct CalendarDayPanel: View {
                         )
                         .id(section.id)
                     }
-                    if showsTvmazeTimes {
-                        Text(L10n.string("calendar_tvmaze_credit", fallback: "Series air times: TVmaze (CC BY-SA)"))
+                    if let airTimesCredit {
+                        Text(airTimesCredit)
                             .font(.system(size: 17))
                             .foregroundColor(.white.opacity(0.5))
                             .padding(.top, 6)
@@ -1446,16 +1575,24 @@ private struct CalendarEntryCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 let time = entry.airTime.map(CalendarFormat.time)
                 if CalendarFormat.tag(entry) != nil || time != nil {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         if let time {
-                            Label(time, systemImage: "clock")
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.85))
+                            // Not a Label: it sets the icon far from the time.
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock")
+                                    .font(.system(size: 17, weight: .semibold))
+                                Text(time)
+                                    .font(.system(size: 20, weight: .semibold))
+                            }
+                            .foregroundColor(.white.opacity(0.85))
+                            .fixedSize()
                         }
                         if let tag = CalendarFormat.tag(entry) {
                             Text(tag)
                                 .font(.system(size: 20, weight: .bold))
                                 .foregroundColor(accent)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                         }
                     }
                 }
@@ -1495,15 +1632,15 @@ private struct CalendarEntryStatusLine: View {
         if watched || availability == .available || availability == .checking {
             HStack(spacing: 14) {
                 if watched {
-                    Label(L10n.string("calendar_watched", fallback: "Watched"), systemImage: "checkmark.circle.fill")
+                    item(L10n.string("calendar_watched", fallback: "Watched"), symbol: "checkmark.circle.fill")
                         .foregroundColor(.white.opacity(0.8))
                 }
                 switch availability {
                 case .available:
-                    Label(L10n.string("calendar_available", fallback: "Available"), systemImage: "play.circle.fill")
+                    item(L10n.string("calendar_available", fallback: "Available"), symbol: "play.circle.fill")
                         .foregroundColor(accent)
                 case .checking:
-                    Label(L10n.string("calendar_checking", fallback: "Checking…"), systemImage: "hourglass")
+                    item(L10n.string("calendar_checking", fallback: "Checking…"), symbol: "hourglass")
                         .foregroundColor(.white.opacity(0.5))
                 case .unavailable, nil:
                     EmptyView()
@@ -1511,6 +1648,14 @@ private struct CalendarEntryStatusLine: View {
             }
             .font(.system(size: 18, weight: .semibold))
             .lineLimit(1)
+        }
+    }
+
+    /// Not a Label: it sets the icon far from its text.
+    private func item(_ text: String, symbol: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+            Text(text)
         }
     }
 }
@@ -1583,6 +1728,19 @@ private struct CalendarSkippedList: View {
 }
 
 enum CalendarFormat {
+    /// The card corners of Settings, up to what suits a poster of a few dozen
+    /// points: the full radius turned the month's posters into ovals.
+    static func tileCornerRadius(for setting: String) -> CGFloat {
+        min(6, AppCardStyle.cornerRadius(for: setting))
+    }
+
+    /// Only the first letter: "Úterý 22. prosince", where `capitalized` writes
+    /// every word large ("Úterý 22. Prosince").
+    static func sentenceCased(_ text: String) -> String {
+        guard let first = text.first else { return text }
+        return String(first).uppercased(with: locale) + text.dropFirst()
+    }
+
     /// Local broadcast time, e.g. "16:00" or "4:00 PM" depending on the app locale.
     static func time(_ date: Date) -> String {
         let formatter = DateFormatter()
@@ -1597,6 +1755,27 @@ enum CalendarFormat {
         if count <= capacity { return (count, 0) }
         let shown = capacity - 1
         return (shown, count - shown)
+    }
+
+    private static let tvmazeCredit = "TVmaze (CC BY-SA)"
+    private static let simklCredit = "Simkl (simkl.com)"
+
+    /// "Series air times: TVmaze (CC BY-SA), Simkl (simkl.com)", with those
+    /// of the two whose times are shown; nil with neither.
+    static func airTimesCredit(for sources: Set<CalendarTimeSource>) -> String? {
+        let names = [
+            sources.contains(.tvmaze) ? tvmazeCredit : nil,
+            sources.contains(.simkl) ? simklCredit : nil,
+        ].compactMap { $0 }
+        guard !names.isEmpty else { return nil }
+        return L10n.string("calendar_tvmaze_credit", fallback: "Series air times: TVmaze (CC BY-SA)")
+            .replacingOccurrences(of: tvmazeCredit, with: names.joined(separator: ", "))
+    }
+
+    /// "Exact air times (TVmaze)", with Simkl too once it has a client ID.
+    static func airTimesOption(withSimkl: Bool) -> String {
+        let title = L10n.string("calendar_option_tvmaze", fallback: "Exact air times (TVmaze)")
+        return withSimkl ? title.replacingOccurrences(of: "TVmaze", with: "TVmaze, Simkl") : title
     }
 
     static func entryCount(_ count: Int) -> String {
@@ -1621,7 +1800,7 @@ enum CalendarFormat {
     }
 
     static func month(_ day: CalendarDay) -> String {
-        formatter("LLLL").string(from: day.noonDate).capitalized(with: locale)
+        sentenceCased(formatter("LLLL").string(from: day.noonDate))
     }
 
     static func year(_ day: CalendarDay) -> String {
@@ -1633,15 +1812,15 @@ enum CalendarFormat {
         calendar.locale = locale
         let symbols = calendar.standaloneWeekdaySymbols
         guard (1...symbols.count).contains(weekday) else { return "" }
-        return symbols[weekday - 1].capitalized(with: locale)
+        return sentenceCased(symbols[weekday - 1])
     }
 
     static func dayHeader(_ day: CalendarDay, today: CalendarDay) -> String {
-        let name = formatter("EEEE MMMM d").string(from: day.noonDate).capitalized(with: locale)
+        let name = formatter("EEEE MMMM d").string(from: day.noonDate)
         switch today.days(until: day) {
         case 0: return L10n.string("calendar_today", fallback: "Today") + " · " + name
         case 1: return L10n.string("calendar_tomorrow", fallback: "Tomorrow") + " · " + name
-        default: return name
+        default: return sentenceCased(name)
         }
     }
 
@@ -1684,6 +1863,7 @@ enum CalendarFormat {
         case .seasonPremiere: return L10n.string("calendar_season_premiere", fallback: "Season premiere")
         case .seriesPremiere: return L10n.string("calendar_series_premiere", fallback: "Series premiere")
         case .seasonFinale: return L10n.string("calendar_season_finale", fallback: "Season finale")
+        case .midSeasonFinale: return L10n.string("calendar_mid_season_finale", fallback: "Mid-season finale")
         case .theatrical: return L10n.string("calendar_in_theaters", fallback: "In theaters")
         case .digital: return L10n.string("calendar_digital", fallback: "Digital release")
         case .physical: return L10n.string("calendar_physical", fallback: "Blu-ray / DVD")

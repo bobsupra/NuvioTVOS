@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import NuvioTV
 
@@ -90,10 +91,36 @@ final class SettingsSearchIndexTests: XCTestCase {
         }
     }
 
+    /// A switch nobody touched shows its default: Settings and the list must show the one
+    /// Details plays with, or they say Off while trailers play behind every details page.
+    func testBackgroundTrailersShowTheDefaultDetailsPlaysWith() throws {
+        let entry = try XCTUnwrap(bundledIndex().entries.first { $0.valueKey == SettingsKey.backgroundTrailersEnabled })
+        let details = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("NuvioTV/Sources/UI/Details/DetailsScreen.swift"), encoding: .utf8)
+        let declaration = "@AppStorage(SettingsKey.backgroundTrailersEnabled) private var backgroundTrailersEnabled = "
+        let played = try XCTUnwrap(
+            details.range(of: declaration).flatMap { Bool(String(details[$0.upperBound...].prefix(while: \.isLetter))) },
+            "Details no longer declares the setting's default this way"
+        )
+        XCTAssertEqual(entry.valueDefault, .bool(played),
+                       "Settings shows another default than the one Details plays with; after fixing it, \(Self.regenerate)")
+    }
+
     func testTheRealListFindsASettingByItsEnglishName() throws {
         let results = SettingsSearchEngine.results(for: "ass ssa", in: try bundledIndex())
         XCTAssertEqual(results.first?.entry.titleText, "ASS/SSA Override")
         XCTAssertEqual(results.first?.entry.settingsCategory, .playback)
+    }
+
+    func testTheRealListFindsVoiceSearchByTheNameOfItsGuide() throws {
+        let index = try bundledIndex()
+        for query in ["voice control", "voice commands", "siri", "microphone", "hlasové povely"] {
+            let found = SettingsSearchEngine.results(for: query, in: index).map(\.entry.titleText)
+            XCTAssertTrue(found.contains("All Commands"), "expected All Commands for '\(query)'")
+            XCTAssertTrue(found.contains("Voice Search"), "expected the Voice Search group for '\(query)'")
+        }
     }
 
     func testTheRealListFindsLiveTVByIPTVAliases() throws {
@@ -123,6 +150,15 @@ final class SettingsSearchIndexTests: XCTestCase {
         XCTAssertEqual(embyFirst?.groupText, "Emby")
         XCTAssertTrue(SettingsSearchEngine.results(for: "cs3", in: index).map(\.entry.titleText).contains("CloudStream Plugins"))
         XCTAssertTrue(SettingsSearchEngine.results(for: "nzb", in: index).map(\.entry.titleText).contains("Usenet"))
+    }
+
+    func testTheRealListFindsDownloadsByWhatTheyDo() throws {
+        let index = try bundledIndex()
+        for query in ["download movie", "download to nas", "save to nas", "webdav", "record tv", "record iptv", "dvr", "free space", "nahrávání"] {
+            let found = SettingsSearchEngine.results(for: query, in: index).map(\.entry.titleText)
+            XCTAssertTrue(found.contains("Downloads"), "expected Downloads for '\(query)'")
+        }
+        XCTAssertEqual(SettingsSearchEngine.results(for: "nas", in: index).first?.entry.titleText, "Add Server")
     }
 
     // MARK: Matching
@@ -292,5 +328,58 @@ final class SettingsSearchIndexTests: XCTestCase {
         XCTAssertFalse(navigator.returnsToResults)
         XCTAssertTrue(navigator.isGoing(into: .integrations))
         navigator.cancel()
+    }
+
+    /// "Install Add-on via Browser" is the title of a row on What's New and of the row it opens.
+    /// The one on What's New is on screen first, and must not take the focus meant for the other.
+    @MainActor
+    func testARowOnWhatsNewIsNotTheOneItOpens() async throws {
+        let entry = try XCTUnwrap(WhatsNewSettings.searchEntry(
+            title: "tvos_settings_addon_install_browser_title", leaf: .addons, in: bundledIndex()
+        ))
+        let host = UIHostingController(rootView: WhatsNewSettingsView(
+            accentColor: .white, onOpenSetting: { _ in }, onOpenCategory: { _ in }, onDismiss: {}
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        let navigator = SettingsSearchNavigator.shared
+        navigator.go(to: entry, returnsToResults: false)
+        defer { navigator.cancel() }
+        // The rows on screen are asked right away and again after a quarter of a second.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertNotNil(navigator.target, "a row on What's New took the focus")
+        XCTAssertTrue(navigator.rowShown(title: entry.localizedTitle, group: nil), "the row on the Add-ons page takes it")
+    }
+
+    /// What's New finds the setting behind an Open button by its title and page. When no entry has
+    /// both, the button opens a whole category instead.
+    func testEverySettingWhatsNewOpensIsInTheIndex() throws {
+        let index = try bundledIndex()
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("NuvioTV/Sources/UI/Settings/WhatsNewSettingsView.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let link = try NSRegularExpression(
+            pattern: #"openSetting\(title: "([^"]+)"(?:, page: \.(\w+))?(?:, leaf: \.(\w+))?"#
+        )
+        let links = link.matches(in: source, range: NSRange(source.startIndex..., in: source))
+        XCTAssertFalse(links.isEmpty, "no links found in \(file.path)")
+        for match in links {
+            func name(_ group: Int) -> String? {
+                Range(match.range(at: group), in: source).map { String(source[$0]) }
+            }
+            let title = try XCTUnwrap(name(1))
+            let page = try name(2).map { try XCTUnwrap(SettingsSearchPage(rawValue: $0), $0) }
+            let leaf = try name(3).map { try XCTUnwrap(SettingsLeaf(rawValue: $0), $0) }
+            XCTAssertNotNil(
+                WhatsNewSettings.searchEntry(title: title, page: page, leaf: leaf, in: index),
+                "\(title): no setting with this title on this page"
+            )
+        }
     }
 }

@@ -1098,24 +1098,16 @@ enum MdbListProgressService {
         }
         guard let next else { return nil }
 
-        let seriesHasDated = EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
-        if next.released != nil {
-            guard EpisodeReleasePolicy.shouldSurfaceNextEpisode(
-                watchedSeason: seed.season,
-                candidateSeason: next.season,
-                released: next.released,
-                seriesHasDatedEpisodes: seriesHasDated
-            ) else {
-                return nil
-            }
-        }
-
         let enriched = await EpisodeMetadataEnrichment.fetch(
             meta: meta,
             season: next.season,
             episode: next.episode
         )
-        let effectiveReleased = enriched?.released ?? next.released
+        let effectiveReleased = EpisodeReleasePolicy.firstValidRelease(
+            enriched?.released,
+            next.released
+        )
+        let seriesHasDated = EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
         guard EpisodeReleasePolicy.shouldSurfaceNextEpisode(
             watchedSeason: seed.season,
             candidateSeason: next.season,
@@ -1126,8 +1118,13 @@ enum MdbListProgressService {
         }
 
         let duration = max(runtimeSeconds(for: meta) ?? 45 * 60, 120)
+        let resolvedMeta = meta.updatingEpisodeReleaseDate(
+            season: next.season,
+            episode: next.episode,
+            released: effectiveReleased
+        )
         return ContinueWatchingItem(
-            meta: meta,
+            meta: resolvedMeta,
             streamUrl: "",
             position: 1,
             duration: duration,

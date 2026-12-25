@@ -122,6 +122,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "appearance_language": ["locale", "translation", "translations"],
     "appearance_font": ["typeface", "typography"],
     "settings_top_navigation": ["tabs", "tab bar", "menu"],
+    "nav_downloads": ["offline", "downloading", "download to", "save to", "record tv", "dvr", "pvr", "webdav", "free space", "stahování", "stažené", "nahrávání", "nahrávky"],
     "settings_nuvio_rail": ["rail", "dock", "navigation"],
     "settings_desktop_layout": ["desktop", "grouped", "groups", "pages", "flat", "classic", "categories", "settings layout"],
     "tvos_settings_custom_poster_url": ["rpdb", "top posters", "pictorium", "artwork"],
@@ -133,7 +134,14 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_layout_layout": ["home screen", "poster grid", "default", "grid view", "modern", "compact", "tv app", "apple tv"],
     "tvos_layout_hero": ["banner", "featured"],
     "layout_ambient_mode": ["screensaver", "idle", "slideshow"],
+    # Voice Search
+    "tvos_voice": ["voice control", "voice commands", "talk", "hlasové ovládání", "hlasové povely", "mikrofon"],
+    "tvos_voice_commands": ["voice control", "siri", "microphone", "dictation", "speak", "talk", "phrases", "hlasové ovládání", "hlasové povely", "mikrofon"],
+    "tvos_voice_shortcuts": ["voice control", "siri", "microphone", "speak", "talk", "shortcuts", "hlasové ovládání", "vlastní povely", "mikrofon"],
+    "tvos_voice_mode": ["voice control", "siri", "microphone", "dictation", "speak", "talk", "hlasové ovládání", "mikrofon"],
+    "tvos_voice_same_name": ["voice control", "siri", "hlasové ovládání"],
     "tvos_layout_search_style": ["keyboard", "netflix", "classic", "native", "grid"],
+    "tvos_layout_discover_entry": ["discover", "sidebar", "tab", "navigation", "search", "catalogs", "browse"],
     "tvos_settings_topshelf_group": ["apple tv home", "dock", "shelf"],
     "tvos_settings_topshelf_enabled": ["top shelf", "apple tv home", "dock", "shelf"],
     "tmdb_collections_title": ["folders", "groups", "import", "export"],
@@ -170,6 +178,11 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "settings_ai_subtitles_title": ["translate", "translation", "gemini", "openrouter", "llm"],
     "settings_ai_subtitles_action_title": ["translate", "translation", "gemini", "openrouter", "llm"],
     "settings_anime_integrations": ["anilist", "mal", "myanimelist", "kitsu"],
+    "settings_anime_filler_tags": ["filler", "canon", "badge", "tag", "anime", "episodes"],
+    "settings_anime_skip_filler": ["skip filler", "filler", "auto skip", "canon", "anime", "next episode"],
+    "settings_anime_recap_tags": ["recap", "summary", "badge", "tag", "anime", "episodes"],
+    "settings_anime_skip_recap": ["skip recap", "recap", "auto skip", "summary", "anime", "next episode"],
+    "tvos_settings_tracking_addon_playback_heartbeat": ["playback heartbeat", "heartbeat", "tracking", "reelsignal", "keepalive", "resend", "30s"],
     "settings_mal_enable": ["mal", "anime"],
     "settings_tmdb_title": ["themoviedb", "metadata", "api key"],
     "settings_mdblist_ratings_title": ["imdb", "rotten tomatoes", "metacritic", "letterboxd", "trakt", "scores"],
@@ -177,6 +190,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "surprise_me_ai_provider": ["gemini", "deepseek", "openrouter", "aimlapi", "ai/ml", "ai/ml api", "llm"],
     "settings_assistant_guides_in_search": ["guides", "how-to", "help", "tutorial", "offline"],
     # Playback
+    "player_show_downloads": ["download progress", "recording progress", "pause screen", "průběh stahování"],
     "tvos_settings_player_engine": ["aether", "aetherengine", "mpv", "mpvkit", "avplayer", "decoder", "video player"],
     "tvos_settings_external_player": ["infuse", "vlc", "outplayer", "senplayer"],
     "tvos_settings_frame_rate_matching": ["fps", "hz", "24p", "refresh rate", "judder", "afr", "match content"],
@@ -203,6 +217,8 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_playback_player_buttons": ["transport controls", "osd", "pip", "picture in picture", "speed"],
     "tvos_settings_chapters_skip": ["skip intro", "skip credits", "introdb", "aniskip"],
     "auto_skip_intro": ["skip intro", "introdb", "aniskip"],
+    "tvos_settings_opening_ahead": ["skip intro", "skip opening", "skip ending", "second connection", "find ahead", "dopředu", "druhé spojení"],
+    "tvos_settings_opening_by_sound": ["skip intro", "skip opening", "skip ending", "fingerprint", "animethemes", "shazam", "podle zvuku", "znělka"],
     "auto_skip_movie_credits": ["skip credits"],
     "tvos_settings_auto_play_next_episode": ["binge", "up next"],
     "tvos_settings_still_watching_prompt": ["binge", "idle", "sleep", "auto pause", "countdown"],
@@ -236,6 +252,10 @@ SUBTITLE_OVERRIDES: dict[str, tuple[str, str]] = {
     "tvos_settings_generated_subtitles": (
         "tvos_settings_generated_subtitles_subtitle",
         "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (~230 MB–630 MB download on first use, AetherEngine only).",
+    ),
+    "tvos_settings_tracking_addon_playback_heartbeat": (
+        "tvos_settings_tracking_addon_playback_heartbeat_subtitle",
+        "Resend playback state every 30 seconds for an add-on so external trackers can recover after restarting",
     ),
 }
 

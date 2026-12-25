@@ -450,6 +450,44 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         return run
     }
 
+    /// The playhead, for a reader on another thread.
+    var playheadSeconds: Double {
+        condition.lock(); defer { condition.unlock() }
+        return sourceClock
+    }
+
+    /// The stored audio packets from `seconds` on, `span` seconds of them, or nil while the store
+    /// doesn't hold that much. `warmsUp` adds the packets a decoder that starts there needs before it;
+    /// without them, runs one after another share none and leave none out. Any thread except main; the
+    /// consumer's cursor isn't touched.
+    func audioRun(from seconds: Double, span: Double, warmsUp: Bool) -> [SoftwareStoredPacket]? {
+        guard seconds.isFinite, let audio else { return nil }
+        condition.lock()
+        let isUsable = !closed && !sourceRepositioning && !resetPending && retainedPacketsUsableLocked
+        let start = isUsable ? audioRestartPointLocked(for: seconds) : nil
+        var isWhole = ended
+        condition.unlock()
+        guard let start else { return nil }
+
+        var run: [SoftwareStoredPacket] = []
+        do {
+            try fifo.readHistory(from: start.cursor) { data in
+                let packet = try SoftwareStoredPacket.decode(data)
+                guard packet.streamIndex == audio.index else { return true }
+                guard let time = audioSeconds(pts: packet.pts) else { return true }
+                if time >= seconds + span {
+                    isWhole = true
+                    return false
+                }
+                if warmsUp || time >= seconds { run.append(packet) }
+                return true
+            }
+        } catch {
+            return nil
+        }
+        return isWhole && !run.isEmpty ? run : nil
+    }
+
     func endSeek(_ token: UInt64, sourceClock: Double) {
         condition.lock(); defer { condition.unlock() }
         guard token == generation, !closed else { return }

@@ -320,8 +320,16 @@ final class IPTVPanelFocusPolicyTests: XCTestCase {
         let none = IPTVLiveFocusPolicy.visibleSidebarTabs(hasVODMovies: false, hasVODSeries: false)
         XCTAssertFalse(none.contains(.movies))
         XCTAssertFalse(none.contains(.series))
+        XCTAssertFalse(none.contains(.sourceLoad))
         XCTAssertTrue(none.contains(.liveTV))
         XCTAssertTrue(none.contains(.sportsNow))
+
+        let withLoadStatus = IPTVLiveFocusPolicy.visibleSidebarTabs(
+            hasVODMovies: false,
+            hasVODSeries: false,
+            hasSourceLoadStatus: true
+        )
+        XCTAssertTrue(withLoadStatus.contains(.sourceLoad))
 
         let moviesOnly = IPTVLiveFocusPolicy.visibleSidebarTabs(hasVODMovies: true, hasVODSeries: false)
         XCTAssertTrue(moviesOnly.contains(.movies))
@@ -338,6 +346,7 @@ final class IPTVPanelFocusPolicyTests: XCTestCase {
 
     func testInlinePreviewPolicyDisablesPreviewOnSportsHubGuideAndVOD() {
         XCTAssertFalse(IPTVLiveFocusPolicy.showsInlinePreview(for: .sportsNow))
+        XCTAssertFalse(IPTVLiveFocusPolicy.showsInlinePreview(for: .sourceLoad))
         XCTAssertFalse(IPTVLiveFocusPolicy.showsInlinePreview(for: .guide))
         XCTAssertFalse(IPTVLiveFocusPolicy.showsInlinePreview(for: .movies))
         XCTAssertFalse(IPTVLiveFocusPolicy.showsInlinePreview(for: .series))

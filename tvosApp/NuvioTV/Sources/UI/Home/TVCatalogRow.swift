@@ -14,6 +14,21 @@ enum TVHomeLayout {
     static func isGrid(_ layout: String) -> Bool {
         layout == "Grid View" || TVAppHome.isActive(layout)
     }
+    /// Switching into TV App from another layout should land on the hero slideshow
+    /// instead of restoring the previous layout's saved card and scrolling down to it.
+    static func shouldResetToHeroOnLayoutSwitch(
+        from previousLayout: String?,
+        to newLayout: String,
+        heroEnabled: Bool,
+        hasHeroItems: Bool
+    ) -> Bool {
+        guard let previousLayout,
+              previousLayout != newLayout,
+              TVAppHome.isActive(newLayout),
+              heroEnabled,
+              hasHeroItems else { return false }
+        return true
+    }
     /// TV App: one row per catalog with every title, as the Apple TV app's Home.
     static func showsOneRowPerCatalog(_ layout: String) -> Bool {
         TVAppHome.isActive(layout)
@@ -98,6 +113,31 @@ enum TVAppHome {
     static let layout = "TV App"
 
     static func isActive(_ layout: String) -> Bool { layout == Self.layout }
+
+    /// TV App's rows move as the Apple TV app's do: focus crosses the cards on screen, and tvOS
+    /// scrolls the row once focus reaches its edge. The other layouts keep the focused card
+    /// under the row's title, which a row does by moving itself.
+    static func usesSystemRowScroll(_ layout: String) -> Bool { isActive(layout) }
+
+    /// TV App scrolls vertically with tvOS's native `UIScrollView` focus engine instead of
+    /// overriding hero/row transitions with SwiftUI `withAnimation { proxy.scrollTo(...) }`
+    /// and `settleGridPageScroll`. Returning to the top hero uses native UIKit
+    /// `setContentOffset(..., animated: true)` so the full hero stays visible.
+    static func usesSystemVerticalScroll(_ layout: String) -> Bool { isActive(layout) }
+
+    /// The room after a row's last card. A row tvOS scrolls ends at its own margin: with more
+    /// room, tvOS took the row a card past its end. A row that moves itself leaves room for the
+    /// last card to come under the title, and `buildRoom` to build cards past the screen.
+    static func rowTrailingRoom(
+        systemScroll: Bool,
+        titleLeading: CGFloat,
+        stripWidth: CGFloat,
+        cardWidth: CGFloat,
+        buildRoom: CGFloat
+    ) -> CGFloat {
+        guard !systemScroll else { return titleLeading }
+        return max(titleLeading, stripWidth - titleLeading - cardWidth) + buildRoom
+    }
 
     static let cardSpacing: CGFloat = 40
     /// A focused card grows by this much and casts a shadow.
@@ -766,6 +806,46 @@ enum TVHomeOverlayReturn: Equatable {
         }
         return .none
     }
+
+    static func hasGridHero(
+        homeLayout: String,
+        heroEnabled: Bool,
+        hasHeroItems: Bool
+    ) -> Bool {
+        TVHomeLayout.isGrid(homeLayout) && heroEnabled && hasHeroItems
+    }
+}
+
+/// What Home should do when returning from another tab.
+enum TVHomeTabReturnAction: Equatable {
+    case restoreCard(String)
+    case focusHero
+    case keepTopBarAtHero
+    case none
+}
+
+enum TVHomeTabReturn {
+    static func action(
+        useTopNavigation: Bool,
+        isGridLayout: Bool,
+        heroEnabled: Bool,
+        hasHeroItems: Bool,
+        lastFocusedCardID: String?
+    ) -> TVHomeTabReturnAction {
+        if useTopNavigation {
+            if lastFocusedCardID == nil, isGridLayout, heroEnabled, hasHeroItems {
+                return .keepTopBarAtHero
+            }
+            return .none
+        }
+        if let lastFocusedCardID {
+            return .restoreCard(lastFocusedCardID)
+        }
+        if isGridLayout, heroEnabled, hasHeroItems {
+            return .focusHero
+        }
+        return .none
+    }
 }
 
 /// Prevents upward focus from skipping unbuilt lazy rows in Home Grid / TV App
@@ -788,6 +868,28 @@ enum TVGridHeroUpwardEntry {
         in sections: [TVHomeSection]
     ) -> Bool {
         previousRowIndex(from: focusedSectionID, in: sections) == nil
+    }
+
+    /// Reuses an in-flight upward step task when holding Up generates repeated
+    /// blocked-entry callbacks for the same row/card instead of cancelling and starving it.
+    static func shouldReuseInFlightTask(
+        inFlightSectionID: String?,
+        inFlightCardID: String?,
+        currentSectionID: String,
+        currentCardID: String?
+    ) -> Bool {
+        inFlightSectionID == currentSectionID && inFlightCardID == currentCardID
+    }
+
+    /// Computes a single native upward `UIScrollView` step to materialize the previous
+    /// lazy row above the viewport without mixing in SwiftUI `withAnimation { proxy.scrollTo }`.
+    static func upwardScrollOffsetY(
+        currentOffsetY: CGFloat,
+        minOffsetY: CGFloat,
+        viewportHeight: CGFloat
+    ) -> CGFloat {
+        let step = max(360, viewportHeight * 0.44)
+        return max(minOffsetY, currentOffsetY - step)
     }
 }
 
@@ -1512,7 +1614,19 @@ struct TVCatalogRow: View {
         // Room after the last card, so it too comes under the title, as in Nuvio's rows. The
         // scroll view is `buildRoom` wider than the strip, so the room is too: the row still
         // stops with its last card under the title.
-        let trailingRoom = max(titleLeading, stripWidth - titleLeading - rowPosterWidth) + buildRoom
+        let systemScroll = TVAppHome.usesSystemRowScroll(rowHomeLayout)
+        // A row tvOS scrolls is as wide as the safe area: tvOS keeps the focused card inside the
+        // scroll view, so a wider one let that card touch the screen's edge. Its cards still
+        // draw past it, since the row does not clip.
+        let viewWidth = systemScroll ? UIScreen.main.bounds.width - horizontalEdgeInset * 2 : stripWidth
+        let contentLeading = systemScroll ? effectiveCardLeading : titleLeading
+        let trailingRoom = TVAppHome.rowTrailingRoom(
+            systemScroll: systemScroll,
+            titleLeading: contentLeading,
+            stripWidth: stripWidth,
+            cardWidth: rowPosterWidth,
+            buildRoom: buildRoom
+        )
         return ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: rowCardSpacing) {
                 ForEach(cards) { card in
@@ -1529,7 +1643,7 @@ struct TVCatalogRow: View {
                 }
             }
             .environment(\.tvAppContinueRow, usesContinueCardSize)
-            .padding(.leading, titleLeading)
+            .padding(.leading, contentLeading)
             .padding(.trailing, trailingRoom)
             .padding(.top, TVHomeLayout.stripVerticalPadding)
             .padding(.bottom, TVCollectionFolderCardLayout.stripBottomPadding(layoutMode: rowHomeLayout))
@@ -1549,16 +1663,19 @@ struct TVCatalogRow: View {
             }
         }
         // The row moves itself (below), so the focused card is always under the title, as in
-        // Nuvio's rows. tvOS's scroll for focus is off: it moves a row only once focus nears its
-        // edge, and at the last card it took the row a card past its end.
-        .scrollDisabled(true)
+        // Nuvio's rows. tvOS's scroll for focus is off there: it moves a row only once focus
+        // nears its edge. TV App wants exactly that, as the Apple TV app's rows move, so there
+        // tvOS scrolls the row and the row does not move itself.
+        .scrollDisabled(!systemScroll)
         .scrollClipDisabled()
         // The scroll view reaches `buildRoom` past the strip, so its lazy stack builds the
-        // cards there as well. The row itself still takes the strip's width.
-        .frame(width: stripWidth + buildRoom, height: stripHeight, alignment: .topLeading)
-        .frame(width: stripWidth, height: stripHeight, alignment: .topLeading)
-        .offset(x: -horizontalEdgeInset)
+        // cards there as well. The row itself still takes the strip's width. A row tvOS scrolls
+        // has no such room: tvOS would count a card in it as on screen and leave it there.
+        .frame(width: viewWidth + (systemScroll ? 0 : buildRoom), height: stripHeight, alignment: .topLeading)
+        .frame(width: viewWidth, height: stripHeight, alignment: .topLeading)
+        .offset(x: systemScroll ? 0 : -horizontalEdgeInset)
         .onChange(of: scrollIndex) { _, index in
+            guard !systemScroll else { return }
             guard restrictFocusToCardKey == nil, let index, cards.indices.contains(index) else { return }
             moveRow(
                 to: rowOffset(of: index, in: cards, spacing: rowCardSpacing),
@@ -1566,9 +1683,11 @@ struct TVCatalogRow: View {
             )
         }
         .onAppear {
-            // Where the row was left (or the card focus goes back to), without animation.
+            // Where the row was left (or the card focus goes back to), without animation. A row
+            // tvOS scrolls is left to it: this would put the focused card under the title, and
+            // tvOS brings a card into view itself when focus goes back to it.
             let index = effectiveScrollIndex
-            guard index > 0, cards.indices.contains(index) else { return }
+            guard !systemScroll, index > 0, cards.indices.contains(index) else { return }
             moveRowOnceFound(to: rowOffset(of: index, in: cards, spacing: rowCardSpacing))
         }
         .onChange(of: restrictedFocusIndex) { _, index in
@@ -1650,8 +1769,11 @@ struct TVCatalogRow: View {
         guard let scrollView = scrollBox.scrollView else { return false }
         let target = TVScrollMove.clamped(CGPoint(x: x, y: scrollView.contentOffset.y), in: scrollView)
         scrollBox.noteMove()
-        // Held before the move, which would otherwise be put back to the last offset held.
-        scrollBox.hold(target.x, for: Self.heldOffsetDuration)
+        // Held before the move, which would otherwise be put back to the last offset held. Not
+        // where tvOS scrolls the row: the hold would put its next scroll back too.
+        if !TVAppHome.usesSystemRowScroll(homeLayout) {
+            scrollBox.hold(target.x, for: Self.heldOffsetDuration)
+        }
         TVScrollMove.move(scrollView, to: target, animated: animated, duration: duration)
         return true
     }
@@ -2726,6 +2848,64 @@ struct TVCollectionFolderRow: View {
         }
     }
 
+    /// Every folder card, for the row tvOS scrolls: its lazy stack builds the ones near the screen.
+    private var allCardItems: [TVFolderMaterializedCard] {
+        folders.indices.map { index in
+            let folder = folders[index]
+            return TVFolderMaterializedCard(id: TVHomeCardIdentity.folderKey(rowID: id, folder: folder), index: index, folder: folder)
+        }
+    }
+
+    private func folderCard(_ card: TVFolderMaterializedCard) -> some View {
+        let rowHomeLayout = homeLayout
+        let rowPosterLabels = posterLabels
+        let rowSmoothFocus = smoothFocus
+        let rowFocusHighlighter = focusHighlighter
+        let index = card.index
+        let folder = card.folder
+        let cardKey = card.id
+        let shouldRequestInitialFocus = cardKey == initialFocusCardKey
+        return TVCollectionFolderCard(
+            folder: folder,
+            cardIndex: index,
+            shouldRequestInitialFocus: shouldRequestInitialFocus,
+            onInitialFocusRequested: shouldRequestInitialFocus ? onInitialFocusRequested : nil,
+            externalFocus: cardFocusBinding,
+            externalFocusValue: cardKey,
+            onFocus: {
+                let targetIndex = folders.firstIndex(where: {
+                    TVHomeCardIdentity.folderKey(rowID: id, folder: $0) == cardKey
+                }) ?? folders.firstIndex(where: { $0.id == folder.id }) ?? index
+
+                if let restrictFocusToCardKey {
+                    guard restrictFocusToCardKey == cardKey else { return }
+                    alignScrollIndexToRestrictedFocus()
+                } else if effectiveScrollIndex != targetIndex {
+                    scrollIndex = targetIndex
+                    onScrollIndexChange(targetIndex)
+                } else if scrollIndex != targetIndex {
+                    scrollIndex = targetIndex
+                    onScrollIndexChange(targetIndex)
+                }
+                onFocus(folder)
+            },
+            onBlur: { onBlur?(folder) },
+            layoutMode: rowHomeLayout,
+            showPosterLabels: rowPosterLabels,
+            smoothFocusAnimations: rowSmoothFocus && !fastNavigation,
+            focusHighlighterEnabled: rowFocusHighlighter,
+            retainFocusAppearance: retainFocusAppearanceForCardKey == cardKey,
+            allowsFocus: restrictFocusToCardKey == nil || restrictFocusToCardKey == cardKey,
+            focusCallbackContext: TVCardFocusCallbackContext(
+                restrictFocusToCardKey: restrictFocusToCardKey,
+                suppressFocusAnimations: suppressFocusAnimations
+            ),
+            onMove: onMove,
+            onSelect: { onSelect(folder) }
+        )
+        .equatable()
+    }
+
     private var cardStrip: some View {
         let stripWidth = max(1920, UIScreen.main.bounds.width + horizontalEdgeInset * 2)
         let rowHomeLayout = homeLayout
@@ -2752,75 +2932,57 @@ struct TVCollectionFolderRow: View {
             )
         )
 
-        return HStack(alignment: .top, spacing: rowSpacing) {
-            ForEach(materializedCards) { card in
-                let index = card.index
-                let folder = card.folder
-                let cardKey = card.id
-                let shouldRequestInitialFocus = cardKey == initialFocusCardKey
-                TVCollectionFolderCard(
-                    folder: folder,
-                    cardIndex: index,
-                    shouldRequestInitialFocus: shouldRequestInitialFocus,
-                    onInitialFocusRequested: shouldRequestInitialFocus ? onInitialFocusRequested : nil,
-                    externalFocus: cardFocusBinding,
-                    externalFocusValue: cardKey,
-                    onFocus: {
-                        let targetIndex = folders.firstIndex(where: {
-                            TVHomeCardIdentity.folderKey(rowID: id, folder: $0) == cardKey
-                        }) ?? folders.firstIndex(where: { $0.id == folder.id }) ?? index
-
-                        if let restrictFocusToCardKey {
-                            guard restrictFocusToCardKey == cardKey else { return }
-                            alignScrollIndexToRestrictedFocus()
-                        } else if effectiveScrollIndex != targetIndex {
-                            scrollIndex = targetIndex
-                            onScrollIndexChange(targetIndex)
-                        } else if scrollIndex != targetIndex {
-                            scrollIndex = targetIndex
-                            onScrollIndexChange(targetIndex)
+        let systemScroll = TVAppHome.usesSystemRowScroll(rowHomeLayout)
+        return Group {
+            if systemScroll {
+                // TV App: a scroll view tvOS scrolls for focus, as the Apple TV app's rows move.
+                // It is as wide as the safe area, so the focused card stays inside it.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: rowSpacing) {
+                        ForEach(allCardItems) { card in
+                            folderCard(card)
                         }
-                        onFocus(folder)
-                    },
-                    onBlur: { onBlur?(folder) },
-                    layoutMode: rowHomeLayout,
-                    showPosterLabels: rowPosterLabels,
-                    smoothFocusAnimations: rowSmoothFocus && !fastNavigation,
-                    focusHighlighterEnabled: rowFocusHighlighter,
-                    retainFocusAppearance: retainFocusAppearanceForCardKey == cardKey,
-                    allowsFocus: restrictFocusToCardKey == nil || restrictFocusToCardKey == cardKey,
-                    focusCallbackContext: TVCardFocusCallbackContext(
-                        restrictFocusToCardKey: restrictFocusToCardKey,
-                        suppressFocusAnimations: suppressFocusAnimations
-                    ),
-                    onMove: onMove,
-                    onSelect: { onSelect(folder) }
+                    }
+                    .padding(.horizontal, rowLeading)
+                    .padding(.top, stripPadding.top)
+                    .padding(.bottom, stripPadding.bottom)
+                }
+                .scrollClipDisabled()
+                .frame(
+                    width: UIScreen.main.bounds.width - horizontalEdgeInset * 2,
+                    height: stripHeight,
+                    alignment: .topLeading
                 )
-                .equatable()
+            } else {
+                HStack(alignment: .top, spacing: rowSpacing) {
+                    ForEach(materializedCards) { card in
+                        folderCard(card)
+                    }
+                }
+                .padding(
+                    .leading,
+                    TVCollectionFolderCardLayout.scrollOffset(
+                        to: materializedCards.first?.index ?? 0,
+                        folders: folders,
+                        layoutMode: rowHomeLayout,
+                        scale: cardSizeScale
+                    )
+                )
+                .padding(.top, stripPadding.top)
+                .padding(.bottom, stripPadding.bottom)
+                .offset(x: horizontalEdgeInset + rowLeading - scrollX)
+                .frame(
+                    width: stripWidth,
+                    height: stripHeight,
+                    alignment: .topLeading
+                )
+                .offset(x: -horizontalEdgeInset)
+                .animation(
+                    rowSmoothFocus && !suppressFocusAnimations && !fastNavigation ? TVHomeLayout.horizontalGlideAnimation : nil,
+                    value: effectiveScrollIndex
+                )
             }
         }
-        .padding(
-            .leading,
-            TVCollectionFolderCardLayout.scrollOffset(
-                to: materializedCards.first?.index ?? 0,
-                folders: folders,
-                layoutMode: rowHomeLayout,
-                scale: cardSizeScale
-            )
-        )
-        .padding(.top, stripPadding.top)
-        .padding(.bottom, stripPadding.bottom)
-        .offset(x: horizontalEdgeInset + rowLeading - scrollX)
-        .frame(
-            width: stripWidth,
-            height: stripHeight,
-            alignment: .topLeading
-        )
-        .offset(x: -horizontalEdgeInset)
-        .animation(
-            rowSmoothFocus && !suppressFocusAnimations && !fastNavigation ? TVHomeLayout.horizontalGlideAnimation : nil,
-            value: effectiveScrollIndex
-        )
         .onAppear {
             alignScrollIndexToRestrictedFocus()
         }

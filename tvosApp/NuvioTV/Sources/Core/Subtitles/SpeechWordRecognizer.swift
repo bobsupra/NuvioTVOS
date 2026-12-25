@@ -97,8 +97,14 @@ final class SpeechModelStore: ObservableObject {
     }
 
     private var download: Task<Void, Never>?
+    private let fetch: (URL, AsrModelVersion, @escaping ProgressHandler) async throws -> Void
 
-    private init() {
+    init(
+        fetch: @escaping (URL, AsrModelVersion, @escaping ProgressHandler) async throws -> Void = { directory, version, progress in
+            _ = try await AsrModels.download(to: directory, version: version, progressHandler: progress)
+        }
+    ) {
+        self.fetch = fetch
         let initialQuality = SpeechModelQuality.current
         quality = initialQuality
         state = AsrModels.modelsExist(
@@ -157,6 +163,11 @@ final class SpeechModelStore: ObservableObject {
             state = .ready
             return
         }
+        // A failed download waits before retrying on its own; a new request retries now.
+        if state == .failed {
+            download?.cancel()
+            download = nil
+        }
         guard download == nil else { return }
         state = .downloading(0)
         download = Task {
@@ -170,7 +181,7 @@ final class SpeechModelStore: ObservableObject {
                 }
             }
             do {
-                try await AsrModels.download(to: targetDir, version: version) { progress in
+                try await fetch(targetDir, version) { progress in
                     report(progress.fractionCompleted)
                 }
                 guard !Task.isCancelled, self.quality == targetQuality else { return }
@@ -208,9 +219,9 @@ final class SpeechModelStore: ObservableObject {
 
 /// Cohere Transcribe 2.0 Nano (Cohere Labs, Apache-2.0; Core ML INT8 conversion by
 /// FluidInference), for Sync by Audio on audio in the languages it hears other than English
-/// (`CohereSpeechLanguage`). It is downloaded into Caches/SpeechModels only when
-/// Settings › Playback › AutoSubSync › Sync by Non-English Audio is on, apart from the
-/// English model of Generated Subtitles.
+/// (`CohereSpeechLanguage`), where Apple's recognizer can't do it. It is downloaded into
+/// Caches/SpeechModels only when Settings › Playback › AutoSubSync › Sync by Non-English Audio is
+/// on, apart from the English model of Generated Subtitles.
 @MainActor
 final class CohereSpeechModelStore: ObservableObject {
     static let shared = CohereSpeechModelStore()
@@ -337,8 +348,9 @@ final class CohereSpeechModelStore: ObservableObject {
     }
 }
 
-/// Which audio Cohere hears for Sync by Audio: the languages Cohere Transcribe 2.0 Nano knows,
-/// English left to Parakeet (word anchors and the English bridge).
+/// Which audio Sync by Audio hears the speech of when it isn't English: the languages Cohere
+/// Transcribe 2.0 Nano knows, most of which Apple's recognizer (`AppleSpeechRecognizer`) knows
+/// too. English is left to Parakeet (word anchors and the English bridge).
 enum CohereSpeechLanguage {
     static let heard: [CohereAsrConfig.Language] = CohereAsrConfig.Language.allCases.filter { $0 != .english }
 
@@ -353,6 +365,26 @@ enum CohereSpeechLanguage {
             }
         }
         return nil
+    }
+
+    /// The locale to ask Apple's recognizer for (`AppleSpeechRecognizer.locale(for:)`): the
+    /// track's own code when it names a region (`pt-PT`, `zh-TW`), otherwise the usual one.
+    static func appleLocale(for language: CohereAsrConfig.Language, trackLanguage: String) -> String {
+        let parts = trackLanguage.replacingOccurrences(of: "_", with: "-").split(separator: "-")
+        if parts.count > 1, parts[0].lowercased() == language.rawValue {
+            return parts.joined(separator: "-")
+        }
+        switch language {
+        case .french: return "fr-FR"
+        case .german: return "de-DE"
+        case .spanish: return "es-ES"
+        case .italian: return "it-IT"
+        case .portuguese: return "pt-BR"
+        case .japanese: return "ja-JP"
+        case .chinese: return "zh-CN"
+        case .korean: return "ko-KR"
+        default: return language.rawValue
+        }
     }
 
     /// The language Cohere hears in an audio track: the one its label or name gives, or the
@@ -633,25 +665,85 @@ nonisolated enum SpeechWordRecognizer {
                 ), !Task.isCancelled else { return nil }
                 let words: [SpokenWord] = (result.wordTimings ?? []).compactMap { timing in
                     guard timing.word.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
-                    let start = cut.start + timing.startTime
                     return SpokenWord(
                         text: timing.word,
-                        start: start,
-                        end: max(start, cut.start + timing.endTime),
+                        start: timing.startTime,
+                        end: max(timing.startTime, timing.endTime),
                         confidence: 1
                     )
                 }
-                let hasLeftContext = cut.keeps.lowerBound > cut.start + 0.05
-                let leftContext: [SpokenWord]? = hasLeftContext
-                    ? words.filter { ($0.start + $0.end) / 2 <= cut.keeps.lowerBound }
-                    : nil
-                let kept = words.filter {
-                    SpokenWordAlignment.owns(midpoint: ($0.start + $0.end) / 2, in: cut.keeps)
-                }
-                return RecognizedSpeechWindow(words: kept, leftContext: leftContext)
+                return recognizedWindow(words, in: cut)
             },
             onWords: onWords
         )
+    }
+
+    /// Audio cut for Apple's recognizer: 15 s windows time subtitles as well as 30 s ones and bring
+    /// the words sooner.
+    static let appleWindow = SpeechWindowConfig(window: 15.0, context: 2.0, step: 11.0)
+
+    /// Windows in a row that may fail before `runApple` gives up.
+    static let appleFailuresAllowed = 2
+
+    /// Hears `audio` with Apple's recognizer (`transcribe`, `AppleSpeechRecognizer.words`), handing
+    /// each window's kept words to `onWords` as `run` does. Returns false when it keeps failing, so
+    /// that another model can take over; true when the audio ended or the task was cancelled.
+    static func runApple(
+        audio: AsyncStream<AudioTapBuffer>,
+        control: SpeechRecognitionControl? = nil,
+        transcribe: @escaping @Sendable ([Float], Double) async throws -> [SpokenWord],
+        onWords: @escaping @Sendable ([SpokenWord], ClosedRange<Double>, [SpokenWord]?, UInt64) async -> Void
+    ) async -> Bool {
+        let failures = OSAllocatedUnfairLock(initialState: 0)
+        let (gaveUp, giveUp) = AsyncStream.makeStream(of: Void.self)
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                await runPipeline(
+                    audio: audio,
+                    windowConfig: appleWindow,
+                    control: control,
+                    transcribeCut: { cut, sampleRate in
+                        let heard: [SpokenWord]
+                        do {
+                            heard = try await transcribe(cut.samples, sampleRate)
+                        } catch {
+                            // A seek cancels the window being heard: that is no failure.
+                            guard !Task.isCancelled else { return nil }
+                            print("[SpeechWordRecognizer] Apple's recognizer failed: \(error.localizedDescription)")
+                            let inARow = failures.withLock { $0 += 1; return $0 }
+                            if inARow >= appleFailuresAllowed { giveUp.yield() }
+                            return nil
+                        }
+                        guard !Task.isCancelled else { return nil }
+                        failures.withLock { $0 = 0 }
+                        return recognizedWindow(heard, in: cut)
+                    },
+                    onWords: onWords
+                )
+                return true
+            }
+            group.addTask {
+                for await _ in gaveUp { return false }
+                return true
+            }
+            let finished = await group.next() ?? true
+            group.cancelAll()
+            return finished
+        }
+    }
+
+    /// Words timed from the start of `cut`, placed in the video: the ones this window reports and
+    /// the ones heard in its left context.
+    private static func recognizedWindow(_ words: [SpokenWord], in cut: WindowBuffer.Cut) -> RecognizedSpeechWindow {
+        let placed = words.map {
+            SpokenWord(text: $0.text, start: cut.start + $0.start, end: cut.start + $0.end, confidence: $0.confidence)
+        }
+        let hasLeftContext = cut.keeps.lowerBound > cut.start + 0.05
+        return RecognizedSpeechWindow(
+            words: placed.filter { SpokenWordAlignment.owns(midpoint: ($0.start + $0.end) / 2, in: cut.keeps) },
+            leftContext: hasLeftContext
+                ? placed.filter { ($0.start + $0.end) / 2 <= cut.keeps.lowerBound }
+                : nil)
     }
 
     /// Mono samples at `sampleRate` as the 16 kHz mono Cohere expects.

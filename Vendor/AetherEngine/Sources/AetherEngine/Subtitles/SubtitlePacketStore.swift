@@ -56,6 +56,13 @@ final class SubtitlePacketStore: @unchecked Sendable {
     /// so a just-switched-away track stays warm for an instant switch-back.
     static let aggregateByteCap: Int = 96 * 1024 * 1024
 
+    /// Nuvio: how far past its per-stream cap a stream may grow with packets its drain has not
+    /// decoded yet. The cap was sized on text tracks staying far below it, and a typeset release
+    /// does not: one film has 33 MB of ASS in ten seconds and 42 MB inside the 75 s that are read
+    /// ahead of the playhead. Evicting oldest first then threw away lines nobody had decoded, and
+    /// nothing reads them again, so the signs and karaoke before that scene never showed.
+    static let undecodedCapFactor = 2
+
     /// Ceiling for one in-assembly PGS display set (a 4K set stays far below this); a pending
     /// buffer past it is malformed or mis-parsed and gets dropped rather than grown unbounded.
     /// Audit SUB-111: pending sets also count toward the aggregate cap, so 16 MiB per set was
@@ -120,6 +127,12 @@ final class SubtitlePacketStore: @unchecked Sendable {
     private var seededBytesByStream: [Int32: Int] = [:]
     private var lastTouchByStream: [Int32: UInt64] = [:]
     private var touchCounter: UInt64 = 0
+    /// Nuvio: where each drained stream still has to decode from. Its packets from here on are not
+    /// evicted at the per-stream cap, see `undecodedCapFactor`.
+    private var undecodedFromByStream: [Int32: Double] = [:]
+    /// Nuvio: the position a stream was last evicted up to without getting under its cap. Until the
+    /// drain moves there is nothing more to take, so the appends in between do not look again.
+    private var evictedUpToByStream: [Int32: Double] = [:]
 
     init(perStreamByteCap: Int = SubtitlePacketStore.perStreamByteCap,
          aggregateByteCap: Int = SubtitlePacketStore.aggregateByteCap) {
@@ -140,6 +153,13 @@ final class SubtitlePacketStore: @unchecked Sendable {
     func setProtectedStreams(_ indices: Set<Int32>) {
         lock.lock(); defer { lock.unlock() }
         protectedStreams = indices
+    }
+
+    /// Nuvio: the drains of these streams have decoded everything before these positions. Replaces the
+    /// previous answer, so a stream that is no longer drained is back to plain oldest-first eviction.
+    func setUndecodedPositions(_ positions: [Int32: Double]) {
+        lock.lock(); defer { lock.unlock() }
+        undecodedFromByStream = positions
     }
 
     /// AE#1127: store the events a muxer left in each track's header, as packets of their stream.
@@ -170,6 +190,9 @@ final class SubtitlePacketStore: @unchecked Sendable {
     func noteHarvestAnchor(_ writer: Writer, at seconds: Double) {
         lock.lock(); defer { lock.unlock() }
         coverage.noteAnchor(writer, at: seconds)
+        // Nuvio: a seek back reads in front of what the drain had reached, and the drain states its
+        // new position only after the landing. Until then those packets would be the first to go.
+        undecodedFromByStream = undecodedFromByStream.mapValues { min($0, seconds) }
     }
 
     /// #941: that reader repositioned and cannot say where it landed. See
@@ -263,16 +286,7 @@ final class SubtitlePacketStore: @unchecked Sendable {
         }
         bytes += payload.count
         if bytes > perStreamCap {
-            // Audit SUB-103: evict to a low-water mark in one move. Dropping just enough made every
-            // append at the cap shift the whole array for one packet.
-            let lowWater = perStreamCap - perStreamCap / 10
-            var dropped = 0
-            while bytes > lowWater, dropped < entries.count - 1 {
-                bytes -= entries[dropped].payload.count
-                dropped += 1
-            }
-            entries.removeFirst(dropped)
-            payloadHashesByRun[streamIndex] = nil
+            evictLocked(&entries, bytes: &bytes, streamIndex: streamIndex)
         }
         entriesByStream[streamIndex] = entries
         bytesByStream[streamIndex] = bytes
@@ -280,6 +294,37 @@ final class SubtitlePacketStore: @unchecked Sendable {
         touchCounter &+= 1
         lastTouchByStream[streamIndex] = touchCounter
         enforceAggregateCapLocked(justTouched: streamIndex)
+    }
+
+    /// Bring one stream that went over its cap back under it, oldest packets first.
+    ///
+    /// Audit SUB-103: down to a low-water mark in one move. Dropping just enough made every append at
+    /// the cap shift the whole array for one packet.
+    ///
+    /// Nuvio: of a stream that is being drained only what the drain has decoded goes, until the
+    /// undecoded packets alone pass `undecodedCapFactor` caps.
+    private func evictLocked(_ entries: inout [StoredSubtitlePacket], bytes: inout Int, streamIndex: Int32) {
+        var cap = perStreamCap
+        var evictable = entries.count - 1
+        if let undecodedFrom = undecodedFromByStream[streamIndex] {
+            if bytes > perStreamCap * Self.undecodedCapFactor {
+                cap = perStreamCap * Self.undecodedCapFactor
+            } else if evictedUpToByStream[streamIndex] == undecodedFrom {
+                return
+            } else {
+                evictable = min(evictable, Self.lowerBound(entries, undecodedFrom))
+            }
+        }
+        let lowWater = cap - cap / 10
+        var dropped = 0
+        while bytes > lowWater, dropped < evictable {
+            bytes -= entries[dropped].payload.count
+            dropped += 1
+        }
+        evictedUpToByStream[streamIndex] = bytes > perStreamCap ? undecodedFromByStream[streamIndex] : nil
+        guard dropped > 0 else { return }
+        entries.removeFirst(dropped)
+        payloadHashesByRun[streamIndex] = nil
     }
 
     /// Index within `run` of the packet `payload` duplicates, nil when it is new. A long run is
@@ -623,6 +668,8 @@ final class SubtitlePacketStore: @unchecked Sendable {
         payloadHashesByRun.removeAll()
         lastTouchByStream.removeAll()
         protectedStreams.removeAll()
+        undecodedFromByStream.removeAll()
+        evictedUpToByStream.removeAll()
         seededBytesByStream.removeAll()
         totalBytes = 0
         touchCounter = 0

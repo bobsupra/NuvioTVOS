@@ -2735,6 +2735,18 @@ struct TraktProgressService {
                 let remote = merged[index]
                 let sameEpisode = remote.season == local.season && remote.episode == local.episode
                 if sameEpisode {
+                    let remoteGuideReleased = remote.meta.videos?.first {
+                        $0.season == remote.season && $0.episode == remote.episode
+                    }?.released
+                    let localGuideReleased = local.meta.videos?.first {
+                        $0.season == local.season && $0.episode == local.episode
+                    }?.released
+                    let resolvedReleased = EpisodeReleasePolicy.firstValidRelease(
+                        remoteGuideReleased,
+                        remote.released,
+                        local.released,
+                        localGuideReleased
+                    )
                     let localProgress = local.duration > 0 ? (local.position / local.duration) : 0
                     let remoteProgress = remote.duration > 0 ? (remote.position / remote.duration) : 0
                     let remoteIsSubstantiallyNewer = remote.lastWatchedAt > local.lastWatchedAt.addingTimeInterval(30)
@@ -2746,14 +2758,18 @@ struct TraktProgressService {
                         let resolvedDuration = local.duration > 100 ? local.duration : remote.duration
                         let resolvedPosition = resolvedDuration * remoteProgress
                         merged[index] = ContinueWatchingItem(
-                            meta: remote.meta,
+                            meta: remote.meta.updatingEpisodeReleaseDate(
+                                season: remote.season,
+                                episode: remote.episode,
+                                released: resolvedReleased
+                            ),
                             streamUrl: local.streamUrl.isEmpty ? remote.streamUrl : local.streamUrl,
                             position: resolvedPosition,
                             duration: resolvedDuration,
                             lastWatchedAt: remote.lastWatchedAt,
                             season: remote.season,
                             episode: remote.episode,
-                            released: remote.released ?? local.released,
+                            released: resolvedReleased,
                             episodeTitleOverride: remote.episodeTitleOverride ?? local.episodeTitleOverride,
                             episodeOverviewOverride: remote.episodeOverviewOverride ?? local.episodeOverviewOverride,
                             episodeThumbnailOverride: remote.episodeThumbnailOverride ?? local.episodeThumbnailOverride,
@@ -2764,14 +2780,18 @@ struct TraktProgressService {
                         // Remote is the server-side confirmation of local playback.
                         // Preserve exact local playback position and duration measured from the player.
                         merged[index] = ContinueWatchingItem(
-                            meta: remote.meta,
+                            meta: remote.meta.updatingEpisodeReleaseDate(
+                                season: local.season,
+                                episode: local.episode,
+                                released: resolvedReleased
+                            ),
                             streamUrl: local.streamUrl.isEmpty ? remote.streamUrl : local.streamUrl,
                             position: local.position,
                             duration: local.duration,
                             lastWatchedAt: max(local.lastWatchedAt, remote.lastWatchedAt),
                             season: local.season,
                             episode: local.episode,
-                            released: local.released ?? remote.released,
+                            released: resolvedReleased,
                             episodeTitleOverride: local.episodeTitleOverride ?? remote.episodeTitleOverride,
                             episodeOverviewOverride: local.episodeOverviewOverride ?? remote.episodeOverviewOverride,
                             episodeThumbnailOverride: local.episodeThumbnailOverride ?? remote.episodeThumbnailOverride,
@@ -2783,7 +2803,37 @@ struct TraktProgressService {
                     if remoteIsNewer {
                         confirmedItems.append(local)
                     } else {
-                        merged[index] = local
+                        let remoteGuideReleased = remote.meta.videos?.first {
+                            $0.season == local.season && $0.episode == local.episode
+                        }?.released
+                        let localGuideReleased = local.meta.videos?.first {
+                            $0.season == local.season && $0.episode == local.episode
+                        }?.released
+                        let resolvedReleased = EpisodeReleasePolicy.firstValidRelease(
+                            remoteGuideReleased,
+                            local.released,
+                            localGuideReleased
+                        )
+                        let resolvedMeta = remote.meta.updatingEpisodeReleaseDate(
+                            season: local.season,
+                            episode: local.episode,
+                            released: resolvedReleased
+                        )
+                        merged[index] = ContinueWatchingItem(
+                            meta: resolvedMeta,
+                            streamUrl: local.streamUrl,
+                            position: local.position,
+                            duration: local.duration,
+                            lastWatchedAt: local.lastWatchedAt,
+                            season: local.season,
+                            episode: local.episode,
+                            released: resolvedReleased,
+                            episodeTitleOverride: local.episodeTitleOverride,
+                            episodeOverviewOverride: local.episodeOverviewOverride,
+                            episodeThumbnailOverride: local.episodeThumbnailOverride,
+                            isUpNext: false,
+                            upNextSeedSeason: local.upNextSeedSeason
+                        )
                     }
                 }
             } else {
@@ -3335,27 +3385,49 @@ struct TraktProgressService {
         var released: String?
 
         if seed.type == "series", let currentSeason = season, let currentEpisode = episode {
+            if TmdbDetailsService.useEpisodes,
+               let tmdbEpisodes = await TmdbDetailsService.fetchEpisodes(for: meta) {
+                let existingVideos = meta.videos
+                let parentId = meta.id
+                if let merged = await MainActor.run(body: {
+                    DetailsViewModel.mergeEpisodes(
+                        existing: existingVideos,
+                        fromTmdb: tmdbEpisodes,
+                        parentId: parentId
+                    )
+                }) {
+                    meta = meta.withVideos(merged)
+                }
+            }
             if seed.isUpNext {
-                guard let next = nextEpisode(after: (currentSeason, currentEpisode), in: meta),
-                      EpisodeReleasePolicy.shouldSurfaceNextEpisode(
-                        watchedSeason: currentSeason,
-                        candidateSeason: next.season,
-                        released: next.released,
-                        seriesHasDatedEpisodes: EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
-                      ) else { return nil }
+                guard let next = nextEpisode(after: (currentSeason, currentEpisode), in: meta) else {
+                    return nil
+                }
+                let nextReleased = EpisodeReleasePolicy.firstValidRelease(
+                    meta.videos?.first {
+                        $0.season == next.season && $0.episode == next.episode
+                    }?.released,
+                    next.released
+                )
+                guard EpisodeReleasePolicy.shouldSurfaceNextEpisode(
+                    watchedSeason: currentSeason,
+                    candidateSeason: next.season,
+                    released: nextReleased,
+                    seriesHasDatedEpisodes: EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
+                ) else { return nil }
                 season = next.season
                 episode = next.episode
                 episodeTitle = next.title
                 episodeOverview = next.overview
                 episodeThumbnail = next.thumbnail
-                released = next.released
+                released = nextReleased
             } else if let matched = meta.videos?.first(where: {
                 $0.season == currentSeason && $0.episode == currentEpisode
             }) {
                 episodeTitle = episodeTitle ?? matched.title
                 episodeOverview = matched.overview
                 episodeThumbnail = matched.thumbnail
-                released = matched.released
+                released = EpisodeReleasePolicy.firstValidRelease(matched.released)
             }
         }
 
@@ -3368,9 +3440,14 @@ struct TraktProgressService {
         let position = seed.isUpNext
             ? 1.0
             : max(1.0, duration * seed.progressPercent / 100.0)
+        let resolvedMeta = meta.updatingEpisodeReleaseDate(
+            season: season,
+            episode: episode,
+            released: released
+        )
 
         return ContinueWatchingItem(
-            meta: meta,
+            meta: resolvedMeta,
             streamUrl: "",
             position: position,
             duration: duration,

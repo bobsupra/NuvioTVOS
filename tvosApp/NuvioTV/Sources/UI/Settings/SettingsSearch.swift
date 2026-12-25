@@ -627,11 +627,22 @@ private struct SettingsSearchGroupKey: EnvironmentKey {
     static let defaultValue: String? = nil
 }
 
+private struct SettingsSearchTargetKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
 extension EnvironmentValues {
     /// The title of the `SettingsGroup` a row is in.
     var settingsSearchGroup: String? {
         get { self[SettingsSearchGroupKey.self] }
         set { self[SettingsSearchGroupKey.self] = newValue }
+    }
+
+    /// False on What's New: its rows have the titles of settings on other pages, and a jump
+    /// from there must not land on the row it started from.
+    var isSettingsSearchTarget: Bool {
+        get { self[SettingsSearchTargetKey.self] }
+        set { self[SettingsSearchTargetKey.self] = newValue }
     }
 }
 
@@ -658,6 +669,7 @@ private struct SettingsSearchAnchor: ViewModifier {
     let takeFocus: () -> Void
 
     @Environment(\.settingsSearchGroup) private var group
+    @Environment(\.isSettingsSearchTarget) private var isTarget
     @ObservedObject private var navigator = SettingsSearchNavigator.shared
 
     private var row: SettingsSearchNavigator.Row { .init(title: title, group: group) }
@@ -684,7 +696,7 @@ private struct SettingsSearchAnchor: ViewModifier {
     }
 
     private func check() {
-        guard navigator.isWaitingForRow, navigator.rowShown(title: title, group: group) else { return }
+        guard isTarget, navigator.isWaitingForRow, navigator.rowShown(title: title, group: group) else { return }
         focusSoon {}
     }
 

@@ -610,3 +610,176 @@ final class TopBarEntryFocusObserverView: UIView {
         return false
     }
 }
+
+/// Pure policy deciding whether an upward focus transition out of a vertical
+/// scroll view should be blocked until focus reaches the top row and scroll offset.
+enum TopBarUpwardScrollPolicy {
+    static let defaultTopOffsetTolerance: CGFloat = 8
+    static let defaultTopRowMaxY: CGFloat = 48
+
+    static func shouldBlockUpwardExit(
+        isEnabled: Bool,
+        isUpwardHeading: Bool,
+        previousInScrollView: Bool,
+        nextOutsideScrollView: Bool,
+        isScrollViewVerticallyScrollable: Bool,
+        scrollOffsetFromTop: CGFloat,
+        previousMinYInContent: CGFloat?,
+        topOffsetTolerance: CGFloat = defaultTopOffsetTolerance,
+        topRowMaxY: CGFloat = defaultTopRowMaxY
+    ) -> Bool {
+        guard isEnabled,
+              isUpwardHeading,
+              previousInScrollView,
+              nextOutsideScrollView,
+              isScrollViewVerticallyScrollable else {
+            return false
+        }
+        if scrollOffsetFromTop > topOffsetTolerance {
+            return true
+        }
+        if let previousMinYInContent, previousMinYInContent > topRowMaxY {
+            return true
+        }
+        return false
+    }
+}
+
+/// Wraps a top-bar tab's SwiftUI content in a `UIHostingController` so fast Up
+/// holds and double-taps cannot leap past unbuilt `LazyVGrid`/`LazyVStack` rows
+/// straight to filters or the native top `UITabBar` before reaching the top row.
+struct TopBarUpwardScrollGuard<Content: View>: View {
+    let isEnabled: Bool
+    let profileID: String?
+    @ViewBuilder let content: () -> Content
+
+    @Environment(\.cardAppearance) private var cardAppearance
+    @Environment(\.isEnabled) private var viewIsEnabled
+    @Environment(\.tvTopBarScrollEnabled) private var tvTopBarScrollEnabled
+    @Environment(\.onGlassPanel) private var onGlassPanel
+
+    var body: some View {
+        TopBarUpwardScrollGuardHost(
+            isGuardEnabled: isEnabled,
+            content: content()
+                .environment(\.cardAppearance, cardAppearance)
+                .environment(\.isEnabled, viewIsEnabled)
+                .environment(\.tvTopBarScrollEnabled, tvTopBarScrollEnabled)
+                .environment(\.onGlassPanel, onGlassPanel)
+                .defaultAppStorage(ProfileSettings.store(for: profileID))
+                .appliesAppLocale()
+        )
+        .ignoresSafeArea()
+    }
+}
+
+private struct TopBarUpwardScrollGuardHost<Content: View>: UIViewControllerRepresentable {
+    let isGuardEnabled: Bool
+    let content: Content
+
+    func makeUIViewController(context: Context) -> TopBarUpwardScrollGuardController<Content> {
+        TopBarUpwardScrollGuardController(rootView: content, isGuardEnabled: isGuardEnabled)
+    }
+
+    func updateUIViewController(
+        _ controller: TopBarUpwardScrollGuardController<Content>,
+        context: Context
+    ) {
+        controller.update(rootView: content, isGuardEnabled: isGuardEnabled)
+    }
+}
+
+private final class TopBarUpwardScrollGuardController<Content: View>: UIHostingController<Content> {
+    private var isGuardEnabled: Bool
+    private var lastBlockedScrollTime: CFTimeInterval = 0
+
+    init(rootView: Content, isGuardEnabled: Bool) {
+        self.isGuardEnabled = isGuardEnabled
+        super.init(rootView: rootView)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+    }
+
+    func update(rootView: Content, isGuardEnabled: Bool) {
+        self.isGuardEnabled = isGuardEnabled
+        self.rootView = rootView
+    }
+
+    override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+        if isGuardEnabled,
+           context.focusHeading.contains(.up),
+           let previous = context.previouslyFocusedItem,
+           let next = context.nextFocusedItem,
+           let scrollView = Self.enclosingScrollView(of: previous),
+           scrollView.isDescendant(of: view),
+           scrollView.contentSize.height > scrollView.bounds.height + 1 {
+            let nextOutsideScrollView = !Self.isDescendantFocusItem(next, of: scrollView)
+            let scrollOffsetFromTop = max(0, scrollView.contentOffset.y + scrollView.adjustedContentInset.top)
+            let previousMinY = Self.minYInContent(of: previous, in: scrollView)
+            if TopBarUpwardScrollPolicy.shouldBlockUpwardExit(
+                isEnabled: isGuardEnabled,
+                isUpwardHeading: true,
+                previousInScrollView: true,
+                nextOutsideScrollView: nextOutsideScrollView,
+                isScrollViewVerticallyScrollable: true,
+                scrollOffsetFromTop: scrollOffsetFromTop,
+                previousMinYInContent: previousMinY
+            ) {
+                nudgeScrollUpIfNeeded(scrollView, scrollOffsetFromTop: scrollOffsetFromTop)
+                return false
+            }
+        }
+        return super.shouldUpdateFocus(in: context)
+    }
+
+    private func nudgeScrollUpIfNeeded(_ scrollView: UIScrollView, scrollOffsetFromTop: CGFloat) {
+        guard scrollOffsetFromTop > TopBarUpwardScrollPolicy.defaultTopOffsetTolerance,
+              !scrollView.isDragging else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastBlockedScrollTime >= 0.10 else { return }
+        lastBlockedScrollTime = now
+        let minOffsetY = -scrollView.adjustedContentInset.top
+        let step = min(max(140, scrollView.bounds.height * 0.28), scrollOffsetFromTop)
+        let targetY = max(minOffsetY, scrollView.contentOffset.y - step)
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: targetY), animated: true)
+    }
+
+    private static func enclosingScrollView(of item: UIFocusItem?) -> UIScrollView? {
+        var env: UIFocusEnvironment? = item
+        while let current = env {
+            if let scrollView = current as? UIScrollView {
+                return scrollView
+            }
+            env = current.parentFocusEnvironment
+        }
+        return nil
+    }
+
+    private static func isDescendantFocusItem(_ item: UIFocusItem, of container: UIFocusEnvironment) -> Bool {
+        var env: UIFocusEnvironment? = item
+        while let current = env {
+            if current === container { return true }
+            env = current.parentFocusEnvironment
+        }
+        return false
+    }
+
+    private static func minYInContent(of item: UIFocusItem, in scrollView: UIScrollView) -> CGFloat? {
+        if let view = item as? UIView, let superview = view.superview {
+            let y = scrollView.convert(view.frame, from: superview).minY
+            return y.isFinite ? y : nil
+        }
+        guard let coordSpace = item.parentFocusEnvironment?.focusItemContainer?.coordinateSpace else {
+            return nil
+        }
+        let y = scrollView.convert(item.frame, from: coordSpace).minY
+        return y.isFinite ? y : nil
+    }
+}

@@ -28,6 +28,21 @@ enum MALEpisodeRatings {
 
     static var isEnabled: Bool { MALSettings.showsEpisodeRatings }
 
+    /// Both scores and episode flags returned by one Tenrai `/anime/{id}/episodes` page.
+    struct PageData: Sendable, Equatable {
+        let scores: [Int: Double]
+        let fillerEpisodes: Set<Int>
+        let recapEpisodes: Set<Int>
+
+        init(scores: [Int: Double], fillerEpisodes: Set<Int>, recapEpisodes: Set<Int> = []) {
+            self.scores = scores
+            self.fillerEpisodes = fillerEpisodes
+            self.recapEpisodes = recapEpisodes
+        }
+
+        static let empty = PageData(scores: [:], fillerEpisodes: [], recapEpisodes: [])
+    }
+
     // MARK: Ratings
 
     /// The score of every asked episode that has one, by the ids asked.
@@ -65,6 +80,57 @@ enum MALEpisodeRatings {
     /// As MAL shows it: two decimals, "4.76".
     static func formatted(_ value: Double) -> String {
         String(format: "%.2f", value)
+    }
+
+    // MARK: Filler & Recap
+
+    /// Episode ids from `ids` that MyAnimeList marks as filler and/or recap.
+    /// Uses the same cached Tenrai episode pages as `ratings(forEpisodeIDs:)`.
+    static func episodeFlags(
+        forEpisodeIDs ids: [String],
+        ignoreSettings: Bool = false
+    ) async -> (filler: Set<String>, recap: Set<String>) {
+        let wantsFiller = ignoreSettings || MALSettings.showsFillerTags || MALSettings.skipsFillerEpisodes
+        let wantsRecap = ignoreSettings || MALSettings.showsRecapTags || MALSettings.skipsRecapEpisodes
+        guard (wantsFiller || wantsRecap), !ids.isEmpty else { return ([], []) }
+
+        var targets: [String: Target] = [:]
+        for id in Set(ids) {
+            if let target = await target(forEpisodeID: id) { targets[id] = target }
+        }
+        guard !targets.isEmpty else { return ([], []) }
+
+        var pagesByKey: [PageKey: PageData] = [:]
+        let keys = Set(targets.values.map { PageKey(malID: $0.malID, page: page(of: $0.episode)) })
+        for key in keys.sorted(by: { ($0.malID, $0.page) < ($1.malID, $1.page) }) {
+            pagesByKey[key] = await MALEpisodeScoreStore.shared.pageData(for: key)
+        }
+
+        var filler: Set<String> = []
+        var recap: Set<String> = []
+        for (id, target) in targets {
+            let key = PageKey(malID: target.malID, page: page(of: target.episode))
+            guard let page = pagesByKey[key] else { continue }
+            if wantsFiller && page.fillerEpisodes.contains(target.episode) {
+                filler.insert(id)
+            }
+            if wantsRecap && page.recapEpisodes.contains(target.episode) {
+                recap.insert(id)
+            }
+        }
+        return (filler, recap)
+    }
+
+    /// Episode ids from `ids` that MyAnimeList marks as filler.
+    static func fillerEpisodeIDs(forEpisodeIDs ids: [String], ignoreSetting: Bool = false) async -> Set<String> {
+        guard ignoreSetting || MALSettings.showsFillerTags else { return [] }
+        return await episodeFlags(forEpisodeIDs: ids, ignoreSettings: true).filler
+    }
+
+    /// Episode ids from `ids` that MyAnimeList marks as recap.
+    static func recapEpisodeIDs(forEpisodeIDs ids: [String], ignoreSetting: Bool = false) async -> Set<String> {
+        guard ignoreSetting || MALSettings.showsRecapTags else { return [] }
+        return await episodeFlags(forEpisodeIDs: ids, ignoreSettings: true).recap
     }
 
     // MARK: Ids
@@ -145,23 +211,53 @@ enum MALEpisodeRatings {
         struct Episode: Decodable {
             let number: Int?
             let score: Double?
+            let filler: Bool?
+            let recap: Bool?
 
             enum CodingKeys: String, CodingKey {
                 case number = "mal_id"
                 case score
+                case filler
+                case recap
             }
         }
     }
 
-    /// Episode number → score; an episode nobody voted on (score 0) is left out.
-    static func scores(fromPage data: Data) -> [Int: Double]? {
+    /// Episode scores, filler episode numbers, and recap episode numbers from one Tenrai page.
+    /// Episodes nobody voted on (score 0) are omitted from `scores`.
+    static func pageData(fromPage data: Data) -> PageData? {
         guard let page = try? JSONDecoder().decode(EpisodesPage.self, from: data), let episodes = page.data else { return nil }
         var scores: [Int: Double] = [:]
+        var fillerEpisodes: Set<Int> = []
+        var recapEpisodes: Set<Int> = []
         for episode in episodes {
-            guard let number = episode.number, let score = episode.score, score > 0, score <= maxScore else { continue }
-            scores[number] = score
+            guard let number = episode.number, number > 0 else { continue }
+            if let score = episode.score, score > 0, score <= maxScore {
+                scores[number] = score
+            }
+            if episode.filler == true {
+                fillerEpisodes.insert(number)
+            }
+            if episode.recap == true {
+                recapEpisodes.insert(number)
+            }
         }
-        return scores
+        return PageData(scores: scores, fillerEpisodes: fillerEpisodes, recapEpisodes: recapEpisodes)
+    }
+
+    /// Episode number → score; an episode nobody voted on (score 0) is left out.
+    static func scores(fromPage data: Data) -> [Int: Double]? {
+        pageData(fromPage: data)?.scores
+    }
+
+    /// Episode numbers marked as filler on this page.
+    static func fillerEpisodes(fromPage data: Data) -> Set<Int>? {
+        pageData(fromPage: data)?.fillerEpisodes
+    }
+
+    /// Episode numbers marked as recap on this page.
+    static func recapEpisodes(fromPage data: Data) -> Set<Int>? {
+        pageData(fromPage: data)?.recapEpisodes
     }
 }
 
@@ -180,41 +276,73 @@ actor MALEpisodeScoreStore {
         case failed
     }
 
-    typealias Fetch = @Sendable (URL) async -> Answer
-
-    private var pages: [MALEpisodeRatings.PageKey: (scores: [Int: Double], until: Date)] = [:]
-    private var inFlight: [MALEpisodeRatings.PageKey: Task<Answer, Never>] = [:]
-    private var waitUntil: Date?
-    private let fetch: Fetch
-
-    init(fetch: @escaping Fetch = MALEpisodeScoreStore.live) {
-        self.fetch = fetch
+    enum PageAnswer: Sendable, Equatable {
+        case page(MALEpisodeRatings.PageData)
+        case wait(TimeInterval)
+        case failed
     }
 
-    func scores(for key: MALEpisodeRatings.PageKey, now: Date = Date()) async -> [Int: Double] {
-        if let kept = pages[key], kept.until > now { return kept.scores }
-        if let waitUntil, waitUntil > now { return pages[key]?.scores ?? [:] }
-        if let running = inFlight[key] { return Self.scores(in: await running.value) ?? pages[key]?.scores ?? [:] }
+    typealias Fetch = @Sendable (URL) async -> Answer
+    typealias FetchPage = @Sendable (URL) async -> PageAnswer
+
+    private var pages: [MALEpisodeRatings.PageKey: (data: MALEpisodeRatings.PageData, until: Date)] = [:]
+    private var inFlight: [MALEpisodeRatings.PageKey: Task<PageAnswer, Never>] = [:]
+    private var waitUntil: Date?
+    private let fetchPage: FetchPage
+
+    init(fetchPage: @escaping FetchPage = MALEpisodeScoreStore.livePage) {
+        self.fetchPage = fetchPage
+    }
+
+    init(fetch: @escaping Fetch) {
+        self.fetchPage = { url in
+            switch await fetch(url) {
+            case .scores(let scores):
+                return .page(MALEpisodeRatings.PageData(scores: scores, fillerEpisodes: []))
+            case .wait(let seconds):
+                return .wait(seconds)
+            case .failed:
+                return .failed
+            }
+        }
+    }
+
+    func pageData(for key: MALEpisodeRatings.PageKey, now: Date = Date()) async -> MALEpisodeRatings.PageData {
+        if let kept = pages[key], kept.until > now { return kept.data }
+        if let waitUntil, waitUntil > now { return pages[key]?.data ?? .empty }
+        if let running = inFlight[key] { return Self.pageData(in: await running.value) ?? pages[key]?.data ?? .empty }
 
         let url = MALEpisodeRatings.url(for: key)
-        let fetch = self.fetch
-        let task = Task { await fetch(url) }
+        let fetchPage = self.fetchPage
+        let task = Task { await fetchPage(url) }
         inFlight[key] = task
         let answer = await task.value
         inFlight[key] = nil
 
         switch answer {
-        case .scores(let scores):
-            pages[key] = (scores, now.addingTimeInterval(Self.keepFor))
-            return scores
+        case .page(let data):
+            pages[key] = (data, now.addingTimeInterval(Self.keepFor))
+            return data
         case .wait(let seconds):
             waitUntil = now.addingTimeInterval(seconds)
-            return pages[key]?.scores ?? [:]
+            return pages[key]?.data ?? .empty
         case .failed:
-            let earlier = pages[key]?.scores ?? [:]
+            let earlier = pages[key]?.data ?? .empty
             pages[key] = (earlier, now.addingTimeInterval(Self.keepFailureFor))
             return earlier
         }
+    }
+
+    func scores(for key: MALEpisodeRatings.PageKey, now: Date = Date()) async -> [Int: Double] {
+        await pageData(for: key, now: now).scores
+    }
+
+    func fillerEpisodes(for key: MALEpisodeRatings.PageKey, now: Date = Date()) async -> Set<Int> {
+        await pageData(for: key, now: now).fillerEpisodes
+    }
+
+    func recapEpisodes(for key: MALEpisodeRatings.PageKey, now: Date = Date()) async -> Set<Int> {
+        await pageData(for: key, now: now).recapEpisodes
     }
 
     func forget() {
@@ -222,36 +350,52 @@ actor MALEpisodeScoreStore {
         waitUntil = nil
     }
 
-    private static func scores(in answer: Answer) -> [Int: Double]? {
-        if case .scores(let scores) = answer { return scores }
+    private static func pageData(in answer: PageAnswer) -> MALEpisodeRatings.PageData? {
+        if case .page(let data) = answer { return data }
         return nil
     }
 
-    static let live: Fetch = { url in
+    static let livePage: FetchPage = { url in
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         guard let reply = try? await URLSession.shared.data(for: request),
               let http = reply.1 as? HTTPURLResponse else { return .failed }
-        return MALEpisodeScoreStore.answer(
+        return MALEpisodeScoreStore.pageAnswer(
             status: http.statusCode,
             retryAfter: http.value(forHTTPHeaderField: "Retry-After"),
             data: reply.0
         )
     }
 
-    static func answer(status: Int, retryAfter: String?, data: Data) -> Answer {
+    static let live: Fetch = { url in
+        switch await livePage(url) {
+        case .page(let data): return .scores(data.scores)
+        case .wait(let seconds): return .wait(seconds)
+        case .failed: return .failed
+        }
+    }
+
+    static func pageAnswer(status: Int, retryAfter: String?, data: Data) -> PageAnswer {
         switch status {
         case 200..<300:
-            return MALEpisodeRatings.scores(fromPage: data).map(Answer.scores) ?? .failed
+            return MALEpisodeRatings.pageData(fromPage: data).map(PageAnswer.page) ?? .failed
         case 404:
             // MAL has no episode list for it: nothing to show, no need to ask again soon.
-            return .scores([:])
+            return .page(.empty)
         case 429, 503:
             let seconds = retryAfter.flatMap { TimeInterval($0.trimmingCharacters(in: .whitespaces)) } ?? defaultWait
             return .wait(min(max(seconds, 1), 3600))
         default:
             return .failed
+        }
+    }
+
+    static func answer(status: Int, retryAfter: String?, data: Data) -> Answer {
+        switch pageAnswer(status: status, retryAfter: retryAfter, data: data) {
+        case .page(let page): return .scores(page.scores)
+        case .wait(let seconds): return .wait(seconds)
+        case .failed: return .failed
         }
     }
 }

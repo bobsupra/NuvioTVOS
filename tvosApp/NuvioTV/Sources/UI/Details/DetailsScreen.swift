@@ -19,6 +19,8 @@ struct DetailsScreen: View {
     let type: String
     let libraryWatchedContext: LibraryWatchedContext?
     let initialPlaybackRequestID: UInt?
+    /// The requested playback starts the best source even when the viewer chooses sources by hand.
+    let initialPlaybackPicksSource: Bool
     let onInitialPlaybackRequestConsumed: ((UInt) -> Void)?
     /// (streamURL, httpHeaders, meta, episodeSubtitleLine, streamSubtitles, currentEpisode, orderedEpisodes, actionSession).
     /// The last two carry series context for the player's next-episode auto-play;
@@ -78,6 +80,7 @@ struct DetailsScreen: View {
     @State private var startupBenchmarkToken: UUID?
     @State private var pendingInitialPlaybackRequestID: UInt?
     @State private var readyInitialPlaybackRequestID: UInt?
+    @State private var picksNextSource = false
     @State private var initialPlaybackPreparationTask: Task<Void, Never>?
     @State private var initialPlaybackPreparationError: String?
     @State private var streamPickerAvailabilityMessage: String?
@@ -221,6 +224,7 @@ struct DetailsScreen: View {
         initialFocusTarget: DetailsFocusTarget? = nil,
         onFocusRequestFinished: ((DetailsFocusTarget) -> Void)? = nil,
         initialPlaybackRequestID: UInt? = nil,
+        initialPlaybackPicksSource: Bool = false,
         onInitialPlaybackRequestConsumed: ((UInt) -> Void)? = nil,
         initiallyPresentStreamPicker: Bool = false,
         initialStreamPickerEpisode: NuvioVideo? = nil,
@@ -261,6 +265,7 @@ struct DetailsScreen: View {
         self.initialFocusTarget = initialFocusTarget
         self.onFocusRequestFinished = onFocusRequestFinished
         self.initialPlaybackRequestID = initialPlaybackRequestID
+        self.initialPlaybackPicksSource = initialPlaybackPicksSource
         self.onInitialPlaybackRequestConsumed = onInitialPlaybackRequestConsumed
         self.onPlayClick = onPlayClick
         self.onBack = onBack
@@ -330,6 +335,7 @@ struct DetailsScreen: View {
                     onFocusRequestFinished: onFocusRequestFinished,
                     openedID: id,
                     onInitialPlayRequestConsumed: { requestID in
+                        picksNextSource = initialPlaybackPicksSource
                         finishInitialPlaybackRequest(requestID)
                     },
                     onPlayClick: {
@@ -472,6 +478,11 @@ struct DetailsScreen: View {
                 // A CloudStream extension updated since it was converted is converted again
                 // as it searches: its progress over the picker, not behind it.
                 .cs3BusyGate()
+                .modifier(VoiceNote(top: -34))  // Above the filters.
+                .overlay { DownloadCorner() }
+                .onReceive(NotificationCenter.default.publisher(for: StreamsRepository.downloadsChanged)) { _ in
+                    viewModel.showChangedDownloads()
+                }
             } else {
                 Color.black.ignoresSafeArea()
             }
@@ -875,6 +886,8 @@ struct DetailsScreen: View {
     }
 
     private func startStreamFlow(streamId: String, type: String, reload: Bool, forceManualPicker: Bool = false) {
+        let picksSource = smartStreamSelection || picksNextSource
+        picksNextSource = false
         guard let meta = viewModel.uiState.meta else { return }
         streamPickerAvailabilityMessage = nil
         let targetStreamId = pendingEpisode.map { canonicalEpisodeStreamId(for: $0, meta: meta) }
@@ -916,7 +929,7 @@ struct DetailsScreen: View {
             return
         }
 
-        if forceManualPicker || !smartStreamSelection {
+        if forceManualPicker || !picksSource {
             if forceManualPicker {
                 resetPreResolutionCandidate()
             }
@@ -1569,10 +1582,18 @@ struct DetailsScreen: View {
             isLiveOrSports: isLiveOrSports
         )
         if eligible {
+            let continueItem = RemoteTrackingState.isProgressSourceAuthenticated
+                ? TraktProgressService.currentContinueWatchingItem(for: meta)
+                : (ContinueWatchingStore.item(for: meta) ?? ContinueWatchingStore.item(for: meta.id))
+            let startPosition = DetailsPlaybackPrewarmer.resolvedPrewarmStartPosition(
+                episode: episode,
+                continueItem: continueItem
+            )
             playbackPrewarmer.warm(
                 url: url,
                 headers: headers,
-                hybridProfileID: hybridDiskCacheEnabled ? (ProfileSettings.activeProfileID ?? "") : nil
+                hybridProfileID: hybridDiskCacheEnabled ? (ProfileSettings.activeProfileID ?? "") : nil,
+                startPosition: startPosition
             )
         } else {
             playbackPrewarmer.discardCurrent()
@@ -1613,10 +1634,18 @@ struct DetailsScreen: View {
             isSavedPlaybackTarget: true
         )
         if eligible {
+            let continueItem = RemoteTrackingState.isProgressSourceAuthenticated
+                ? TraktProgressService.currentContinueWatchingItem(for: meta)
+                : (ContinueWatchingStore.item(for: meta) ?? ContinueWatchingStore.item(for: meta.id))
+            let startPosition = DetailsPlaybackPrewarmer.resolvedPrewarmStartPosition(
+                episode: episode,
+                continueItem: continueItem
+            )
             playbackPrewarmer.warm(
                 url: target.url,
                 headers: target.httpHeaders,
-                hybridProfileID: hybridDiskCacheEnabled ? (ProfileSettings.activeProfileID ?? "") : nil
+                hybridProfileID: hybridDiskCacheEnabled ? (ProfileSettings.activeProfileID ?? "") : nil,
+                startPosition: startPosition
             )
         } else {
             playbackPrewarmer.discardCurrent()
@@ -4989,8 +5018,8 @@ enum StreamPickerListBuilder {
         return result
     }
 
-    /// The viewer's own libraries: network shares, Jellyfin, Emby, and Plex.
-    static let ownedLibraryAddonIds: Set<String> = ["local.smb", "local.jellyfin", "local.emby", "local.plex"]
+    /// The viewer's own libraries: downloads, network shares, Jellyfin, Emby, and Plex.
+    static let ownedLibraryAddonIds: Set<String> = ["local.downloads", "local.smb", "local.jellyfin", "local.emby", "local.plex"]
 
     /// Add-on names of the library groups in `groups`.
     static func ownedLibraryNames(in groups: [AddonStreamGroup]) -> Set<String> {
@@ -6624,6 +6653,8 @@ struct TvDetailsContent: View {
             let playTarget = episodePresentation.playTarget
             let detailsPosterURL = detailsShowPoster ? posterURLString(for: meta) : nil
 
+            let isTVApp = TVAppHome.isActive(homeLayout)
+
             GeometryReader { proxy in
                 let showsDetailsPoster = detailsPosterURL != nil && proxy.size.width >= 1280
                 ZStack(alignment: .topLeading) {
@@ -6645,10 +6676,15 @@ struct TvDetailsContent: View {
 
                             VStack(alignment: .leading, spacing: 0) {
                                 HStack(alignment: .bottom, spacing: 56) {
-                                    VStack(alignment: .leading, spacing: 32) {
+                                    VStack(alignment: .leading, spacing: isTVApp ? 24 : 32) {
                                         Spacer(minLength: 0)
 
-                                        TvDetailsLogo(meta: meta)
+                                        TvDetailsLogo(
+                                            meta: meta,
+                                            width: isTVApp ? 420 : 560,
+                                            height: isTVApp ? 100 : 162,
+                                            isTVApp: isTVApp
+                                        )
 
                                         if showsActionsBelowInfo {
                                             TvDetailsSummary(
@@ -6656,10 +6692,12 @@ struct TvDetailsContent: View {
                                                 creators: DetailsCreditLine.creators(in: uiState.people),
                                                 simkl: uiState.simklRatings,
                                                 isBackgroundTrailerPlaying: isTrailerPlaying && isTrailerRenderReady,
-                                                isSynopsisFocused: false
+                                                isSynopsisFocused: false,
+                                                isTVApp: isTVApp
                                             )
 
                                             actionRowView(meta: meta, playTarget: playTarget, episodes: episodes)
+                                                .padding(.top, isTVApp ? 10 : 0)
                                         } else {
                                             actionRowView(meta: meta, playTarget: playTarget, episodes: episodes)
 
@@ -6668,7 +6706,8 @@ struct TvDetailsContent: View {
                                                 creators: DetailsCreditLine.creators(in: uiState.people),
                                                 simkl: uiState.simklRatings,
                                                 isBackgroundTrailerPlaying: isTrailerPlaying && isTrailerRenderReady,
-                                                isSynopsisFocused: false
+                                                isSynopsisFocused: false,
+                                                isTVApp: isTVApp
                                             )
                                         }
                                     }
@@ -6684,8 +6723,8 @@ struct TvDetailsContent: View {
                                             .offset(y: -3)
                                     }
                                 }
-                                .padding(.trailing, TVAppHome.isActive(homeLayout) ? 0 : -90)
-                                .padding(.bottom, 52)
+                                .padding(.trailing, isTVApp ? 0 : -90)
+                                .padding(.bottom, isTVApp ? 58 : 52)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .frame(height: max(proxy.size.height, 800), alignment: .bottomLeading)
 
@@ -7110,7 +7149,14 @@ struct TvDetailsContent: View {
                       consumedInitialPlayRequestID != requestID else { return }
                 consumedInitialPlayRequestID = requestID
                 onInitialPlayRequestConsumed?(requestID)
-                handlePlayClick(playTarget: playTarget)
+                // Opened to play one episode, not the next one to watch.
+                if let episode = initialFocusEpisode?.pick(from: uiState.meta?.videos ?? []) {
+                    cancelFocusRestoration()
+                    stopBackgroundTrailer(manual: false)
+                    onEpisodeSelected(episode)
+                } else {
+                    handlePlayClick(playTarget: playTarget)
+                }
             }
             #endif
         } else {
@@ -7265,10 +7311,7 @@ struct TvDetailsContent: View {
 
         let section = detailsSection(for: target)
         focusedDetailsSection = section
-        moveDetails(to: section)
-        withAnimation(.easeOut(duration: TvDetailsScrollTiming.duration)) {
-            scrollProxy.scrollTo(scrollID(for: section), anchor: .top)
-        }
+        moveDetails(to: section, animated: false)
         if focusRestoreSectionIsMounted {
             scheduleFocusRestore(using: scrollProxy)
         }
@@ -7332,12 +7375,7 @@ struct TvDetailsContent: View {
                   isEnabled,
                   focusedDetailsSection == section,
                   focusedItemID(for: target.kind) == focusedCardID else { return }
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                scrollProxy.scrollTo(scrollID(for: section), anchor: .top)
-            }
-            moveDetails(to: section)
+            moveDetails(to: section, animated: false)
         }
     }
 
@@ -7468,7 +7506,7 @@ struct TvDetailsContent: View {
     /// (metadata still loading, the main thread held up) is moved to once its place is known
     /// (`TVScrollTops`); Details' scroll view not on screen yet (just after it opened), tried
     /// again while focus stays in the section.
-    private func moveDetails(to section: TvDetailsFocusSection, attempt: Int = 0) {
+    private func moveDetails(to section: TvDetailsFocusSection, animated: Bool = true, attempt: Int = 0) {
         let key: String
         if section == .actions {
             key = "actions"
@@ -7477,14 +7515,14 @@ struct TvDetailsContent: View {
         } else {
             return
         }
-        let moved = detailsSectionTops.move(to: key, margin: 0, toTop: section == .actions)
+        let moved = detailsSectionTops.move(to: key, margin: 0, toTop: section == .actions, animated: animated)
         guard !moved,
               detailsSectionTops.scrollView == nil,
               attempt < 40 else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(50))
             guard focusedDetailsSection == section else { return }
-            moveDetails(to: section, attempt: attempt + 1)
+            moveDetails(to: section, animated: animated, attempt: attempt + 1)
         }
     }
 
@@ -8378,6 +8416,7 @@ private struct TvDetailsLogo: View {
     var alignment: Alignment = .leading
     var width: CGFloat = 560
     var height: CGFloat = 162
+    var isTVApp: Bool = false
 
     var body: some View {
         Group {
@@ -8391,9 +8430,9 @@ private struct TvDetailsLogo: View {
                                 image
                                     .resizable()
                                     .scaledToFit()
-                                    .frame(maxHeight: 84, alignment: alignment)
+                                    .frame(maxHeight: isTVApp ? 76 : 84, alignment: alignment)
                                 Text(nameBelow)
-                                    .font(.appFont(size: 26, weight: .semibold))
+                                    .font(.appFont(size: isTVApp ? 22 : 26, weight: .semibold))
                                     .foregroundColor(.white.opacity(0.92))
                                     .lineLimit(2)
                                     .minimumScaleFactor(0.75)
@@ -8401,7 +8440,7 @@ private struct TvDetailsLogo: View {
                                     .shadow(color: .black.opacity(0.65), radius: 10, y: 4)
                                     .multilineTextAlignment(alignment == .center ? .center : .leading)
                             }
-                            .frame(maxWidth: 560, alignment: alignment)
+                            .frame(maxWidth: width, alignment: alignment)
                         } else {
                             image
                                 .resizable()
@@ -8420,7 +8459,7 @@ private struct TvDetailsLogo: View {
 
     private var titleFallback: some View {
         Text(meta.name)
-            .font(.appFont(size: max(30, (58 * height / 162).rounded()), weight: .bold))
+            .font(.appFont(size: isTVApp ? 48 : max(30, (58 * height / 162).rounded()), weight: .bold))
             .foregroundColor(.white)
             .lineLimit(2)
             .minimumScaleFactor(0.74)
@@ -9533,6 +9572,7 @@ private struct TvDetailsSummary: View {
     var simkl: SimklTitleRatings? = nil
     var isBackgroundTrailerPlaying: Bool = false
     var isSynopsisFocused: Bool = false
+    var isTVApp: Bool = false
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var textOpacity: Double {
@@ -9543,72 +9583,73 @@ private struct TvDetailsSummary: View {
     }
 
     var body: some View {
+        let separator = isTVApp ? " · " : "  •  "
         VStack(alignment: .leading, spacing: 0) {
             if let creatorLine {
                 Text(creatorLine)
-                    .font(.appFont(size: 28, weight: .regular))
+                    .font(.appFont(size: isTVApp ? 22 : 28, weight: .regular))
                     .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(0.65)))
-                    .padding(.bottom, 24)
+                    .padding(.bottom, isTVApp ? 14 : 24)
             }
 
             if !externalRatingBadges.isEmpty {
-                TvDetailsRatingsRow(badges: externalRatingBadges)
-                    .padding(.bottom, 28)
+                TvDetailsRatingsRow(badges: externalRatingBadges, isTVApp: isTVApp)
+                    .padding(.bottom, isTVApp ? 16 : 28)
             }
 
             if let description = meta.description, !description.isEmpty {
                 Text(description)
-                    .font(.appFont(size: 30, weight: .regular))
-                    .foregroundColor(.white)
-                    .lineSpacing(8)
+                    .font(.appFont(size: isTVApp ? 24 : 30, weight: .regular))
+                    .foregroundColor(isTVApp ? .white.opacity(0.75) : .white)
+                    .lineSpacing(isTVApp ? 2 : 8)
                     .lineLimit(5)
-                    .frame(maxWidth: 960, alignment: .leading)
-                    .padding(.bottom, 24)
+                    .frame(maxWidth: isTVApp ? 720 : 960, alignment: .leading)
+                    .padding(.bottom, isTVApp ? 16 : 24)
             }
 
             if !primaryMetaItems.isEmpty || certificationLabel != nil || statusLabel != nil || !secondaryMetaItems.isEmpty {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: isTVApp ? 10 : 16) {
                     if !primaryMetaItems.isEmpty {
-                        Text(primaryMetaItems.joined(separator: "  •  "))
-                            .font(.appFont(size: 27, weight: .medium))
-                            .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(0.60)))
+                        Text(primaryMetaItems.joined(separator: separator))
+                            .font(.appFont(size: isTVApp ? 24 : 27, weight: .medium))
+                            .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(isTVApp ? 0.92 : 0.60)))
                             .lineLimit(2)
                     }
 
                     if certificationLabel != nil || statusLabel != nil || !secondaryMetaItems.isEmpty {
-                        HStack(spacing: 14) {
+                        HStack(spacing: isTVApp ? 10 : 14) {
                             if certificationLabel != nil || statusLabel != nil {
-                                HStack(spacing: 10) {
+                                HStack(spacing: isTVApp ? 8 : 10) {
                                     if let certificationLabel {
                                         Text(certificationLabel)
-                                            .font(.appFont(size: 22, weight: .semibold))
-                                            .foregroundColor(.white.opacity(0.88))
+                                            .font(.appFont(size: isTVApp ? 16 : 22, weight: .semibold))
+                                            .foregroundColor(.white.opacity(isTVApp ? 0.95 : 0.88))
                                     }
 
                                     if certificationLabel != nil && statusLabel != nil {
                                         Rectangle()
                                             .fill(Color.white.opacity(0.35))
-                                            .frame(width: 1.5, height: 18)
+                                            .frame(width: 1.5, height: isTVApp ? 14 : 18)
                                     }
 
                                     if let statusLabel {
                                         Text(statusLabel)
-                                            .font(.appFont(size: 22, weight: .semibold))
-                                            .foregroundColor(.white.opacity(0.88))
+                                            .font(.appFont(size: isTVApp ? 16 : 22, weight: .semibold))
+                                            .foregroundColor(.white.opacity(isTVApp ? 0.95 : 0.88))
                                     }
                                 }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
+                                .padding(.horizontal, isTVApp ? 6 : 14)
+                                .padding(.vertical, isTVApp ? 2 : 6)
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .stroke(Color.white.opacity(0.45), lineWidth: 1.5)
+                                    RoundedRectangle(cornerRadius: isTVApp ? 4 : 9, style: .continuous)
+                                        .stroke(Color.white.opacity(isTVApp ? 0.8 : 0.45), lineWidth: 1.5)
                                 )
                             }
 
                             if !secondaryMetaItems.isEmpty {
-                                Text(((certificationLabel != nil || statusLabel != nil) ? "•  " : "") + secondaryMetaItems.joined(separator: "  •  "))
+                                Text(((certificationLabel != nil || statusLabel != nil) ? (isTVApp ? "· " : "•  ") : "") + secondaryMetaItems.joined(separator: separator))
                                     .font(.appFont(size: 24, weight: .medium))
-                                    .foregroundColor(.white.opacity(0.88))
+                                    .foregroundColor(.white.opacity(isTVApp ? 0.92 : 0.88))
                                     .lineLimit(1)
                             }
                         }
@@ -9685,23 +9726,24 @@ private struct TvDetailsSummary: View {
     }
 
     private var externalRatingBadges: [TvRatingBadge] {
-        TvRatingBadge.badges(from: meta.externalRatings ?? [])
+        TvRatingBadge.badges(from: AddonRatingsService.detailsDisplayRatings(for: meta))
     }
 }
 
 private struct TvDetailsRatingsRow: View {
     let badges: [TvRatingBadge]
+    var isTVApp: Bool = false
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 26) {
+            HStack(spacing: isTVApp ? 18 : 26) {
                 ForEach(badges) { badge in
-                    HStack(spacing: 9) {
-                        TvRatingIcon(visual: badge.visual, height: 38)
+                    HStack(spacing: isTVApp ? 6 : 9) {
+                        TvRatingIcon(visual: badge.visual, height: isTVApp ? 22 : 38)
 
                         Text(badge.formattedValue)
-                            .font(.appFont(size: 28, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.62))
+                            .font(.appFont(size: isTVApp ? 19 : 28, weight: .semibold))
+                            .foregroundColor(.white.opacity(isTVApp ? 0.85 : 0.62))
                     }
                 }
             }
@@ -12449,14 +12491,23 @@ enum TvDetailsPlayTargetBuilder {
                 isPlayable: true
             )
         }
+        let seriesHasDatedEpisodes = EpisodeReleasePolicy.hasDatedEpisodes(in: episodes)
 
         if let continueItem,
            let numbers = continueItem.episodeNumbers,
            let target = episodes.first(where: { $0.season == numbers.season && $0.episode == numbers.episode }) {
-            if continueItem.isUpNextEntry, !continueItem.hasAired {
-                let label = continueItem.airDateText.map { L10n.format("details_airs_date", fallback: "Airs %@", $0) }
-                    ?? L10n.string("details_upcoming", fallback: "Upcoming")
-                return TvDetailsPlayTarget(episode: target, label: label, isPlayable: false)
+            if continueItem.isUpNextEntry {
+                let effectiveReleased = EpisodeReleasePolicy.firstValidRelease(
+                    target.released,
+                    continueItem.episodeVideo?.released,
+                    continueItem.released
+                )
+                if !EpisodeReleasePolicy.hasAired(effectiveReleased, seriesHasDatedEpisodes: seriesHasDatedEpisodes) {
+                    let label = EpisodeReleasePolicy.airDateText(for: effectiveReleased).map {
+                        L10n.format("details_airs_date", fallback: "Airs %@", $0)
+                    } ?? L10n.string("details_upcoming", fallback: "Upcoming")
+                    return TvDetailsPlayTarget(episode: target, label: label, isPlayable: false)
+                }
             }
             let verb = continueItem.isUpNextEntry
                 ? L10n.string("details_next", fallback: "Next")
@@ -12481,13 +12532,14 @@ enum TvDetailsPlayTargetBuilder {
                        && ($0.season, $0.episode) > (latestWatched.season, latestWatched.episode)
                        && !watched.contains("\($0.season):\($0.episode)")
                }) {
-                let verb = EpisodeReleasePolicy.hasAired(next.released, in: episodes)
+                let nextHasAired = EpisodeReleasePolicy.hasAired(next.released, seriesHasDatedEpisodes: seriesHasDatedEpisodes)
+                let verb = nextHasAired
                     ? L10n.string("details_next", fallback: "Next")
                     : L10n.string("details_upcoming", fallback: "Upcoming")
                 return TvDetailsPlayTarget(
                     episode: next,
                     label: "\(verb) \(AniListMetaBuilder.episodeCode(next))",
-                    isPlayable: EpisodeReleasePolicy.hasAired(next.released, in: episodes)
+                    isPlayable: nextHasAired
                 )
             }
             if let firstUnwatched = episodes.first(where: {
@@ -12721,10 +12773,14 @@ private struct TvDetailsEpisodes: View {
     @State private var seasonIsWatched: Bool
     @State private var userDidSelectSeason = false
     @State private var episodeRatings: [String: [NuvioExternalRating]] = [:]
+    @State private var fillerEpisodeIDs: Set<String> = []
+    @State private var recapEpisodeIDs: Set<String> = []
     @State private var ratingOrderRevision: UInt64 = 0
     @AppStorage(SettingsKey.smartStreamSelection) private var smartStreamSelection = false
     @AppStorage(SettingsKey.reuseLastLink) private var reuseLastLink = false
     @AppStorage(SettingsKey.revealNextEpisodeSpoilers) private var revealNextEpisodeSpoilers = false
+    @AppStorage(SettingsKey.animeFillerTags) private var showFillerTags = true
+    @AppStorage(SettingsKey.animeRecapTags) private var showRecapTags = true
     @State private var revealableNextEpisodeKey: String?
     @State private var completedLedgerEpisodeKeysByContentID: [String: Set<String>] = [:]
     @State private var hasCachedCompletedLedgerEvidence = false
@@ -13073,7 +13129,7 @@ private struct TvDetailsEpisodes: View {
                 stripEdgeInset = edgeInset
             }
         }
-        .task(id: "\(selectedSeason)-\((materializedEpisodeIndices(visibleCardCount: 6).first ?? 0) / 6)") {
+        .task(id: "\(selectedSeason)-\((materializedEpisodeIndices(visibleCardCount: 6).first ?? 0) / 6)-\(showFillerTags)-\(showRecapTags)-\(AddonRatingsService.episodeVideosSignature(meta.videos))") {
             // Debounce to keep rapid D-pad navigation butter-smooth without spamming network/state passes
             do {
                 try await Task.sleep(nanoseconds: 180_000_000)
@@ -13091,7 +13147,7 @@ private struct TvDetailsEpisodes: View {
                 }
             }
             let ids = episodes.map { meta.canonicalEpisodeStreamId(for: $0) }
-            let results = await AddonRatingsService.fetchRatingsForEpisodes(episodeIds: ids)
+            let results = await AddonRatingsService.fetchRatingsForEpisodes(episodeIds: ids, seriesVideos: meta.videos)
             if !results.isEmpty {
                 var hasNew = false
                 for (id, ratings) in results {
@@ -13102,6 +13158,15 @@ private struct TvDetailsEpisodes: View {
                 }
                 if hasNew {
                     episodeRatings.merge(results) { _, new in new }
+                }
+            }
+            if meta.isAnime && (showFillerTags || showRecapTags) {
+                let flags = await MALEpisodeRatings.episodeFlags(forEpisodeIDs: ids, ignoreSettings: true)
+                if showFillerTags && !flags.filler.isEmpty && !flags.filler.isSubset(of: fillerEpisodeIDs) {
+                    fillerEpisodeIDs.formUnion(flags.filler)
+                }
+                if showRecapTags && !flags.recap.isEmpty && !flags.recap.isSubset(of: recapEpisodeIDs) {
+                    recapEpisodeIDs.formUnion(flags.recap)
                 }
             }
         }
@@ -13281,7 +13346,10 @@ private struct TvDetailsEpisodes: View {
         let watchKey = "\(video.season):\(video.episode)"
         let episodeWatchCount = episodeWatchCounts[watchKey]
             ?? (watchedEpisodeKeys.contains(watchKey) ? 1 : 0)
-        let epRating = episodeRatings[meta.canonicalEpisodeStreamId(for: video)] ?? []
+        let canonicalID = meta.canonicalEpisodeStreamId(for: video)
+        let epRating = episodeRatings[canonicalID] ?? []
+        let isFiller = showFillerTags && fillerEpisodeIDs.contains(canonicalID)
+        let isRecap = showRecapTags && recapEpisodeIDs.contains(canonicalID)
         return TvEpisodeCard(
             video: video,
             fallbackArtworkURL: meta.backdropUrl,
@@ -13292,6 +13360,8 @@ private struct TvDetailsEpisodes: View {
             watchCount: episodeWatchCount,
             isSeasonWatched: isSeasonWatched,
             episodeRatings: epRating,
+            isFiller: isFiller,
+            isRecap: isRecap,
             onFocus: {
                 // Read when focus lands: the card may keep this closure across renders (it is
                 // compared without it, see TvEpisodeCard's ==).
@@ -13380,42 +13450,67 @@ private struct TvDetailsEpisodes: View {
     @ViewBuilder
     private var seasonSelector: some View {
         if seasons.count > 1 {
-            ScrollViewReader { scrollProxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 22) {
-                        ForEach(seasons, id: \.self) { season in
-                            TvSeasonPill(
-                                title: seasonTitle(season),
-                                detail: seasonDetail(season),
-                                isSelected: season == selectedSeason,
-                                onFocus: onFocus,
-                                onMoveUp: onMoveUpFromSeason,
-                                onBack: onBack,
-                                action: {
-                                    userDidSelectSeason = true
-                                    selectedSeason = season
-                                    episodeScrollIndex = 0
+            // Match `episodeCardStrip`'s full-bleed scroll frame + explicit leading inset so
+            // UIKit's horizontal safe-area inset cannot shift Season 1 out of alignment with
+            // the watched summary, episodes, and headings when `padding(.leading, 0)` touches
+            // the safe-area edge (TV App layout).
+            GeometryReader { geo in
+                let globalFrame = geo.frame(in: .global)
+                let edgeInset = stripEdgeInset ?? max(0, globalFrame.minX)
+                let trailingInset = max(0, UIScreen.main.bounds.width - globalFrame.maxX)
+                let stripWidth = geo.size.width + edgeInset + trailingInset
+                ScrollViewReader { scrollProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 0) {
+                            Color.clear
+                                .frame(width: 0, height: 1)
+                                .id("season-strip-leading")
+                            LazyHStack(spacing: 22) {
+                                ForEach(seasons, id: \.self) { season in
+                                    TvSeasonPill(
+                                        title: seasonTitle(season),
+                                        detail: seasonDetail(season),
+                                        isSelected: season == selectedSeason,
+                                        onFocus: onFocus,
+                                        onMoveUp: onMoveUpFromSeason,
+                                        onBack: onBack,
+                                        action: {
+                                            userDidSelectSeason = true
+                                            selectedSeason = season
+                                            episodeScrollIndex = 0
+                                        }
+                                    )
+                                    .id(season)
                                 }
-                            )
-                            .id(season)
+                            }
+                            .padding(.leading, edgeInset)
+                            .padding(.trailing, max(96, trailingInset))
+                            .padding(.vertical, 8)
                         }
                     }
-                    .padding(.trailing, 96)
-                    .padding(.vertical, 8)
-                }
-                .scrollClipDisabledIfAvailable()
-                // The pills are the strip's other focus target, and the one the
-                // engine picked when an episode's picker closed.
-                .disabled(seasonPillsLocked)
-                .onAppear {
-                    scrollProxy.scrollTo(selectedSeason, anchor: .center)
-                }
-                .onChange(of: selectedSeason) { _, newSeason in
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        scrollProxy.scrollTo(newSeason, anchor: .center)
+                    .scrollClipDisabledIfAvailable()
+                    .frame(width: stripWidth, height: 86, alignment: .leading)
+                    .offset(x: -edgeInset)
+                    // The pills are the strip's other focus target, and the one the
+                    // engine picked when an episode's picker closed.
+                    .disabled(seasonPillsLocked)
+                    .onAppear {
+                        if selectedSeason != seasons.first {
+                            scrollProxy.scrollTo(selectedSeason, anchor: .center)
+                        }
+                    }
+                    .onChange(of: selectedSeason) { _, newSeason in
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            if newSeason == seasons.first {
+                                scrollProxy.scrollTo("season-strip-leading", anchor: .leading)
+                            } else {
+                                scrollProxy.scrollTo(newSeason, anchor: .center)
+                            }
+                        }
                     }
                 }
             }
+            .frame(height: 86)
         } else {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(seasonTitle(selectedSeason))
@@ -13759,6 +13854,8 @@ private struct TvEpisodeCard: View {
     let watchCount: Int
     let isSeasonWatched: Bool
     var episodeRatings: [NuvioExternalRating] = []
+    var isFiller: Bool = false
+    var isRecap: Bool = false
     let onFocus: () -> Void
     let onToggleWatched: () -> Void
     let onMarkWatchedUpTo: () -> Void
@@ -13843,23 +13940,57 @@ private struct TvEpisodeCard: View {
                 )
 
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(L10n.format("details_episode_number", fallback: "EPISODE %d", video.episode))
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background {
-                            if liquidGlassCards {
-                                // No live glass, and no thin gradient border either: inside the
-                                // card's scale effect, as the strip moved, both shimmered and
-                                // swam. A translucent fill, a little brighter on focus.
-                                Capsule()
-                                    .fill(Color.white.opacity(isFocused ? 0.22 : 0.14))
-                            } else {
-                                Capsule()
-                                    .fill(Color.black.opacity(0.52))
+                    HStack(spacing: 10) {
+                        Text(L10n.format("details_episode_number", fallback: "EPISODE %d", video.episode))
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background {
+                                if liquidGlassCards {
+                                    // No live glass, and no thin gradient border either: inside the
+                                    // card's scale effect, as the strip moved, both shimmered and
+                                    // swam. A translucent fill, a little brighter on focus.
+                                    Capsule()
+                                        .fill(Color.white.opacity(isFocused ? 0.22 : 0.14))
+                                } else {
+                                    Capsule()
+                                        .fill(Color.black.opacity(0.52))
+                                }
                             }
+
+                        if isFiller {
+                            Text(L10n.string("details_episode_filler", fallback: "FILLER"))
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background {
+                                    Capsule()
+                                        .fill(Color(red: 0.96, green: 0.62, blue: 0.04).opacity(isFocused ? 0.32 : 0.24))
+                                }
+                                .overlay {
+                                    Capsule()
+                                        .stroke(Color(red: 1.0, green: 0.78, blue: 0.28).opacity(0.55), lineWidth: 1)
+                                }
                         }
+
+                        if isRecap {
+                            Text(L10n.string("details_episode_recap", fallback: "RECAP"))
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background {
+                                    Capsule()
+                                        .fill(Color(red: 0.23, green: 0.51, blue: 0.96).opacity(isFocused ? 0.34 : 0.26))
+                                }
+                                .overlay {
+                                    Capsule()
+                                        .stroke(Color(red: 0.45, green: 0.68, blue: 1.0).opacity(0.55), lineWidth: 1)
+                                }
+                        }
+                    }
 
                     MarqueeText(displayTitle, size: 30, weight: .bold, color: .white, isActive: isFocused)
 
@@ -14167,7 +14298,11 @@ private struct TvEpisodeCard: View {
     }
 
     private var ratingText: String? {
-        guard let r = video.rating?.trimmingCharacters(in: .whitespaces), !r.isEmpty else {
+        guard let r = video.rating?.trimmingCharacters(in: .whitespaces),
+              !r.isEmpty,
+              let parsed = Double(r),
+              parsed.isFinite,
+              parsed > 0 else {
             return nil
         }
         return r
@@ -14191,6 +14326,8 @@ extension TvEpisodeCard: Equatable {
             && lhs.watchCount == rhs.watchCount
             && lhs.isSeasonWatched == rhs.isSeasonWatched
             && lhs.episodeRatings == rhs.episodeRatings
+            && lhs.isFiller == rhs.isFiller
+            && lhs.isRecap == rhs.isRecap
             && lhs.smartStreamSelection == rhs.smartStreamSelection
             && (lhs.onPlayManually == nil) == (rhs.onPlayManually == nil)
             && (lhs.onBack == nil) == (rhs.onBack == nil)
@@ -14339,6 +14476,8 @@ private struct TvStreamPickerOverlay: View {
     @AppStorage(SettingsKey.preferAV1Sources) private var preferAV1Sources = false
     @AppStorage(SettingsKey.hideUnwatchedEpisodeTitles) private var hideUnwatchedEpisodeTitles = false
     @AppStorage(SettingsKey.revealNextEpisodeSpoilers) private var revealNextEpisodeSpoilers = false
+    @AppStorage(SettingsKey.animeFillerTags) private var showFillerTags = true
+    @AppStorage(SettingsKey.animeRecapTags) private var showRecapTags = true
     @State private var revealableNextEpisodeKey: String?
     @State private var strictWatchedEpisodeKeys: Set<String> = []
     @State private var completedLedgerEpisodeKeysByContentID: [String: Set<String>] = [:]
@@ -14408,6 +14547,8 @@ private struct TvStreamPickerOverlay: View {
     @State private var unavailableAlertMessage: String?
     @State private var didPresentInitialAvailabilityMessage = false
     @State private var episodeRatings: [NuvioExternalRating] = []
+    @State private var isFillerEpisode = false
+    @State private var isRecapEpisode = false
     @State private var ratingOrderRevision: UInt64 = 0
     @State private var showingP2PConsent = false
     @State private var pendingTorrentSelection: (stream: NuvioStream, player: ExternalPlayer?)? = nil
@@ -14427,6 +14568,8 @@ private struct TvStreamPickerOverlay: View {
     /// the list's current `select` (`TvStreamCard` is Equatable).
     @State private var cardActions = TvStreamCardActions()
     @State private var cachedOnlyHidAllStreams = false
+    /// Whether torrents can be downloaded.
+    @State private var hasDebrid = false
 
 
     private let filterAllKey = "filter::all"
@@ -14570,6 +14713,7 @@ private struct TvStreamPickerOverlay: View {
             // first card once results exist.
             .onAppear {
                 refreshSpoilerEvidence()
+                hasDebrid = DebridResolver(store: ProfileSettings.current).isEnabled
                 pickerIsVisible = true
                 pickerProfileID = ProfileSettings.activeProfileID
                 refreshDisplayedStreamsIfNeeded()
@@ -14582,6 +14726,9 @@ private struct TvStreamPickerOverlay: View {
             // Progressive add-on results, filter chips, sort, and debrid toggle
             // all flow through this cache key. Focus is excluded.
             .onChange(of: listCacheKey) { _, _ in
+                // The last downloaded file was deleted, and its filter went with it.
+                if selectedAddonId == StreamsRepository.downloadsGroupID, !isLoading,
+                   !groups.contains(where: { $0.addonId == selectedAddonId }) { selectedAddonId = nil }
                 refreshDisplayedStreamsIfNeeded()
                 seedStreamFocusIfNeeded()
             }
@@ -14620,7 +14767,7 @@ private struct TvStreamPickerOverlay: View {
                 // range probe can cause an add-on to add or download a release.
                 guard newValue == nil else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    if focusedItem == nil {
+                    if focusedItem == nil, !DownloadCorner.hasFocus {
                         seedInitialFocus()
                     }
                 }
@@ -14653,14 +14800,24 @@ private struct TvStreamPickerOverlay: View {
             usenetOrderRevision = revision
             refreshDisplayedStreamsIfNeeded()
         }
-        .task(id: episode?.id) {
+        .task(id: "\(episode?.id ?? "")-\(showFillerTags)-\(showRecapTags)-\(AddonRatingsService.episodeVideosSignature(meta.videos))") {
             guard let episode else {
                 episodeRatings = []
+                isFillerEpisode = false
+                isRecapEpisode = false
                 return
             }
             let episodeId = meta.canonicalEpisodeStreamId(for: episode)
-            let ratings = await AddonRatingsService.fetchRatingsForEpisode(episodeId: episodeId)
+            let ratings = await AddonRatingsService.fetchRatingsForEpisode(episodeId: episodeId, seriesVideos: meta.videos)
             episodeRatings = ratings
+            if meta.isAnime && (showFillerTags || showRecapTags) {
+                let flags = await MALEpisodeRatings.episodeFlags(forEpisodeIDs: [episodeId], ignoreSettings: true)
+                isFillerEpisode = showFillerTags && flags.filler.contains(episodeId)
+                isRecapEpisode = showRecapTags && flags.recap.contains(episodeId)
+            } else {
+                isFillerEpisode = false
+                isRecapEpisode = false
+            }
         }
         .task(id: streamCardPresentationCacheKey, priority: .utility) {
             await rebuildStreamCardPresentations()
@@ -15124,10 +15281,44 @@ private struct TvStreamPickerOverlay: View {
 
             if let episode {
                 VStack(spacing: 12) {
-                    Text(AniListMetaBuilder.episodeHeading(episode))
-                        .font(.system(size: 36, weight: .semibold))
-                        .foregroundColor(.white)
-                        .multilineTextAlignment(.center)
+                    HStack(spacing: 12) {
+                        Text(AniListMetaBuilder.episodeHeading(episode))
+                            .font(.system(size: 36, weight: .semibold))
+                            .foregroundColor(.white)
+                            .multilineTextAlignment(.center)
+
+                        if showFillerTags && isFillerEpisode {
+                            Text(L10n.string("details_episode_filler", fallback: "FILLER"))
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background {
+                                    Capsule()
+                                        .fill(Color(red: 0.96, green: 0.62, blue: 0.04).opacity(0.24))
+                                }
+                                .overlay {
+                                    Capsule()
+                                        .stroke(Color(red: 1.0, green: 0.78, blue: 0.28).opacity(0.55), lineWidth: 1)
+                                }
+                        }
+
+                        if showRecapTags && isRecapEpisode {
+                            Text(L10n.string("details_episode_recap", fallback: "RECAP"))
+                                .font(.system(size: 18, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background {
+                                    Capsule()
+                                        .fill(Color(red: 0.23, green: 0.51, blue: 0.96).opacity(0.26))
+                                }
+                                .overlay {
+                                    Capsule()
+                                        .stroke(Color(red: 0.45, green: 0.68, blue: 1.0).opacity(0.55), lineWidth: 1)
+                                }
+                        }
+                    }
 
                     Text(displayEpisodeTitle(for: episode))
                         .font(.system(size: 30, weight: .regular))
@@ -15252,7 +15443,11 @@ private struct TvStreamPickerOverlay: View {
             items.append(TvEpisodeRatingItem(rating))
         }
 
-        if let ratingText = episode.rating?.trimmingCharacters(in: .whitespaces), !ratingText.isEmpty,
+        if let ratingText = episode.rating?.trimmingCharacters(in: .whitespaces),
+           !ratingText.isEmpty,
+           let parsed = Double(ratingText),
+           parsed.isFinite,
+           parsed > 0,
            AddonRatingsService.isHeroRatingSourceEnabled(MdbListDetailsService.providerIMDb),
            !items.contains(where: { AddonRatingsService.normalizedSourceKey($0.source) == "imdb" }) {
             items.append(
@@ -15433,8 +15628,13 @@ private struct TvStreamPickerOverlay: View {
         selected ? "\(title) ✓" : title
     }
 
+    private func canDownload(_ stream: NuvioStream) -> Bool {
+        DownloadLink.url(for: stream) != nil || (hasDebrid && DownloadItem.Torrent(stream) != nil)
+    }
+
     private var streamPanel: some View {
         cardActions.select = { stream, player in select(stream, player: player) }
+        cardActions.download = { stream, toNAS in DownloadManager.shared.start(stream, meta: meta, episode: episode, toNAS: toNAS) }
         let actions = cardActions
         // Resolve once per panel body — focus changes hit the cache path only.
         let style = streamListStyle
@@ -15530,7 +15730,9 @@ private struct TvStreamPickerOverlay: View {
                                         lastPlayedAt: lastPlayedAt,
                                         externalFocus: $focusedItem,
                                         action: { actions.select(lastPlayedStream, nil) },
-                                        onSelectPlayer: { player in actions.select(lastPlayedStream, player) },
+                                        onSelectPlayer: lastPlayedStream.isDownload ? nil : { player in actions.select(lastPlayedStream, player) },
+                                        onDownload: canDownload(lastPlayedStream) ? { actions.download(lastPlayedStream, $0) } : nil,
+                                        managesDownload: true,
                                         availability: availability
                                     )
                                     .equatable()
@@ -15600,7 +15802,9 @@ private struct TvStreamPickerOverlay: View {
                                         lastPlayedAt: lastPlayedAt,
                                         externalFocus: $focusedItem,
                                         action: { actions.select(stream, nil) },
-                                        onSelectPlayer: { player in actions.select(stream, player) },
+                                        onSelectPlayer: stream.isDownload ? nil : { player in actions.select(stream, player) },
+                                        onDownload: canDownload(stream) ? { actions.download(stream, $0) } : nil,
+                                        managesDownload: true,
                                         availability: availability
                                     )
                                     .equatable()
@@ -15947,7 +16151,9 @@ private struct TvStreamPickerOverlay: View {
     /// it stops the moment focus lands.
     private func grabFocus(_ id: String, attempt: Int) {
         guard pickerIsVisible else { return }
-        if attempt > 0, let current = focusedItem, current != id { return }
+        // The filter has the focus only until there is a source: a slow opening can give it the
+        // focus while the first source is already asking.
+        if attempt > 0, let current = focusedItem, current != id, current != filterAllKey { return }
         if focusedItem == id { return }
         focusedItem = id
         guard attempt < 12 else { return }
@@ -16442,11 +16648,39 @@ actor TvStreamCardPresentationBuilder {
 /// The Play with menu of a stream card, only where a player can be picked. The player's
 /// Sources panel passes no `onSelectPlayer`, so its cards have no menu.
 private struct TvStreamCardPlayWithMenu: ViewModifier {
+    /// A file from Downloads, with what Downloads can do with it instead of the players.
+    let downloaded: NuvioStream?
+    let onPlay: () -> Void
     let onSelectPlayer: ((ExternalPlayer) -> Void)?
+    let onDownload: ((Bool) -> Void)?
+    /// Shown, greyed out, instead of Download.
+    let obstacle: String?
 
     func body(content: Content) -> some View {
-        if let onSelectPlayer {
+        if let downloaded {
             content.contextMenu {
+                DownloadedSourceChoices(source: downloaded) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: onPlay)
+                }
+            }
+        } else if let onSelectPlayer {
+            content.contextMenu {
+                if let onDownload {
+                    Button {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { onDownload(false) }
+                    } label: {
+                        Label(L10n.string("downloads_download", fallback: "Download"), systemImage: "arrow.down.circle")
+                    }
+                    if let nas = DownloadManager.shared.nas {
+                        Button {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { onDownload(true) }
+                        } label: {
+                            Label(L10n.format("downloads_download_to", fallback: "Download to %@", nas.title), systemImage: "externaldrive.badge.plus")
+                        }
+                    }
+                } else if let obstacle {
+                    Button {} label: { Label(obstacle, systemImage: "arrow.down.circle") }.disabled(true)
+                }
                 Section(L10n.string("details_play_with", fallback: "Play with")) {
                     // Every player with its app icon. The ones not installed on
                     // this Apple TV are greyed out and can't be picked.
@@ -16480,6 +16714,7 @@ private struct TvStreamCardPlayWithMenu: ViewModifier {
 @MainActor
 private final class TvStreamCardActions {
     var select: (NuvioStream, ExternalPlayer?) -> Void = { _, _ in }
+    var download: (NuvioStream, _ toNAS: Bool) -> Void = { _, _ in }
 }
 
 /// Internal, not private: the player's Sources panel draws the same cards.
@@ -16506,6 +16741,7 @@ struct TvStreamCard: View, Equatable {
             && lhs.primaryName == rhs.primaryName
             && lhs.secondaryName == rhs.secondaryName
             && lhs.descriptionText == rhs.descriptionText
+            && (lhs.onDownload == nil) == (rhs.onDownload == nil)
     }
 
     let stream: NuvioStream
@@ -16526,6 +16762,11 @@ struct TvStreamCard: View, Equatable {
     let externalFocus: FocusState<String?>.Binding
     let action: () -> Void
     var onSelectPlayer: ((ExternalPlayer) -> Void)? = nil
+    /// nil for a source tvOS can't download (`DownloadLink`).
+    /// Told whether it goes on to the NAS.
+    var onDownload: ((Bool) -> Void)? = nil
+    /// Whether a downloaded file has its menu. Not in the player, which may be playing it.
+    var managesDownload = false
     /// A Usenet stream's check on the servers (`UsenetAvailabilityChecker`); nil for other
     /// streams and before one.
     var availability: UsenetAvailabilityChecker.State? = nil
@@ -16550,6 +16791,8 @@ struct TvStreamCard: View, Equatable {
         externalFocus: FocusState<String?>.Binding,
         action: @escaping () -> Void,
         onSelectPlayer: ((ExternalPlayer) -> Void)? = nil,
+        onDownload: ((Bool) -> Void)? = nil,
+        managesDownload: Bool = false,
         availability: UsenetAvailabilityChecker.State? = nil
     ) {
         self.stream = stream
@@ -16569,6 +16812,8 @@ struct TvStreamCard: View, Equatable {
         self.externalFocus = externalFocus
         self.action = action
         self.onSelectPlayer = onSelectPlayer
+        self.onDownload = onDownload
+        self.managesDownload = managesDownload
         let hasBadges = !presentation.importedBadges.isEmpty
             || !presentation.nuvioBadges.isEmpty
             || resolvedFileSizeLabel != nil
@@ -16744,7 +16989,10 @@ struct TvStreamCard: View, Equatable {
         .scaleEffect(looksFocused ? 1.025 : 1)
         .animation(.easeOut(duration: 0.14), value: isFocused)
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .modifier(TvStreamCardPlayWithMenu(onSelectPlayer: onSelectPlayer))
+        .modifier(TvStreamCardPlayWithMenu(
+            downloaded: managesDownload && stream.isDownload ? stream : nil, onPlay: action, onSelectPlayer: onSelectPlayer, onDownload: onDownload,
+            obstacle: onSelectPlayer == nil || onDownload != nil ? nil : DownloadLink.obstacle(for: stream)
+        ))
     }
 
     /// The source add-on's real logo, falling back to a neutral stream glyph

@@ -1,0 +1,246 @@
+# Openings and Endings by Sound
+
+Where: Settings › Playback › Chapters & Skip › [Recognize Openings and Endings by Sound](setting:tvos_settings_opening_by_sound), on by default. Nuvio recognizes the opening and ending of a series or an anime movie by their music, so the Skip button fits the file you play, even when nobody has marked them. There is nothing to set up.
+
+**The main advantage: the times fit the very file you play.** Nuvio doesn't rely on a time somebody wrote down for another release. It looks for the song in your file, so the Skip button is where the opening really is, whichever release you have.
+
+**It works for anime and for ordinary series.** The difference is only where the first fingerprint comes from:
+- **Anime** have theirs ready in the database, so it works from the first episode.
+- **Ordinary series** have no such collection anywhere we know of. Nuvio learns the opening from the episodes you watch, and with [sharing](setting:tvos_settings_share_openings) on it passes it on, so the next viewer has it from the first episode. Until then the times come from IntroDB, if it has them. Which time goes first is under "Anime and ordinary series" below.
+
+![Settings › Playback › Chapters & Skip › Recognize Openings and Endings by Sound](images/playback-chapters-skip-recognize-openings-and-endings-by-sound.jpg)
+
+## What you get
+- **Skip Intro** and **Skip Ending** in episodes and anime movies that had no button before.
+- Automatic skipping works with them as well: [Intro / Opening](setting:auto_skip_intro) and [Outro / Ending](setting:auto_skip_outro) (both off). An opening only two episodes have told so far gets just the button: they can share a scene too, so nothing is skipped by itself until a third episode has it.
+- So do the colors on the timeline: [Opening & Ending on the Timeline](setting:tvos_settings_timeline_segments) (off).
+- By voice: "skip intro", and "go to the opening" to hear it after all, even after it was skipped.
+
+## How it works
+
+![The same opening in two releases of one episode: a time written down for one is off in the other, the song is found in both](images/openings-how-it-works.png)
+
+Releases of the same episode often start differently: a studio logo, a recap, a few seconds of black. A time somebody wrote down for one of them is then off in another. The song is the same in all of them, so Nuvio looks for the song:
+1. You play an episode. If Nuvio knows this very file already, because you played it before or another viewer shared it, the opening and the ending are marked right away. Another viewer's times are still checked by the sound.
+2. If not, it gets the fingerprints of this anime's songs: one small file, usually about 50 KB.
+3. While you watch, the Apple TV compares the episode's sound with them, up to a minute and a half ahead of the picture, and minutes ahead when more of the file is downloaded. The button is usually ready long before the song begins.
+4. The times it finds are remembered. The next time you play the file, they are there from the start.
+
+**A fingerprint** is a short description of how a song sounds, made with Apple's ShazamKit. The song can't be played back from it. The comparing happens on your Apple TV, and nothing you play is recorded.
+
+## What it knows
+| What you watch | Where the fingerprint comes from | Works from |
+|---|---|---|
+| Anime | Nuvio's database: over 5,000 anime with over 14,000 openings and endings | The first episode |
+| Anime that isn't in the database yet, such as a new season | AnimeThemes.moe: Nuvio downloads the short song once, makes the fingerprint itself and deletes the song | The first episode |
+| Anime movies | The same database: over 400 movies | The first time |
+| Another series somebody shared | Nuvio's database | The first episode |
+| Any other series, and an anime so new that AnimeThemes has no song yet | Your own Apple TV learns the opening from the episodes you watch | The second or third episode |
+
+- **Openings** are looked for in the first 15 minutes.
+- **Endings** are looked for in the last 8 minutes of an episode and the last 15 of a movie, and only for anime whose ending has a fingerprint. They aren't learned from episodes, so in a new season they come once AnimeThemes has the song.
+- Other movies, specials (season 0), trailers and live TV are left out.
+- In a movie only the song is skipped. When the credits go on after it, or a scene follows, that plays.
+- An anime is found by its number at AniList, Kitsu, AniDB or MyAnimeList, which most anime catalogs give. The database knows all four, so nothing has to be converted. With an IMDb number Nuvio looks the anime up in its own tables.
+
+### How it learns an opening
+- When two episodes of a season share the same music for at least 30 seconds, Nuvio takes it for the opening. Often that already helps during the second episode, otherwise from the third on.
+- **A third episode confirms it.** Two episodes can share another scene as well, such as a recap or a flashback. The button is there from the second episode, but the opening is shared with others only after a third one had the same music too.
+- An episode with a marked opening teaches it right away. No third one is needed then.
+- **The middle may change.** Some title sequences are a few seconds longer or shorter from episode to episode, with the same music before and after. Nuvio knows the opening by both parts and puts the end of the button right as soon as it hears the second one, up to 15 seconds earlier or later.
+- Every season is learned on its own, because the opening often changes. The order you watch in doesn't matter.
+
+## See what's in the database
+[The database's page](https://david325345.github.io/nuvio-openings/) shows every anime Nuvio knows with its poster, its openings and endings, and which episodes somebody has already checked in Nuvio. Search for a title or a song to see whether yours is there.
+
+![Scan the code with your phone, or open the address on a computer](images/openings-database-qr.png)
+
+## Which time is used
+Several sources can know the opening. Nuvio takes the first of these that has it:
+1. **Plex's markers**, when you play from Plex: measured on that very file.
+2. **The file's own chapters**, when one is named like an opening or an ending ("OP", "Opening", "Intro", "Ending").
+3. **The sound**, recognized in this very file: now, or when you played it before.
+4. **Another viewer's times** for the very same file, shared with a GitHub account.
+5. **Another viewer's times** for the very same file, shared without an account.
+6. **IntroDB**: times people entered. They fit when your file starts the same way as theirs.
+7. **Anime Skip**, when it's on: times people entered at anime-skip.com, for the parts IntroDB has none for.
+8. A guess from the season's other episodes.
+
+So a time from another viewer or from IntroDB is there from the start, and when Nuvio hears the song somewhere else, it moves the button there by itself. That needs a fingerprint of the song. In a series without one, or when the episode plays another song, the marked time stays until you say it's wrong.
+
+### Anime and ordinary series
+The order above is the same for everything. But an ordinary series has no fingerprint at first, so in practice it looks like this:
+
+| | Anime | Ordinary series |
+|---|---|---|
+| **The first episode** | The sound: the fingerprint is ready | Another viewer's times or fingerprint if somebody shared them, otherwise IntroDB |
+| **The second episode** | The sound | The same. If nobody has a time, the opening the first two episodes share |
+| **From the third episode on** | The sound | The sound, once Nuvio has learned the opening; IntroDB where it hasn't |
+| **The ending** | The sound | The file's chapters, another viewer's times or IntroDB |
+
+- **IntroDB comes last, but it isn't switched off.** Its time is there from the start of the episode, and it stays until Nuvio hears the song somewhere else in this very file.
+- **Two episodes aren't enough to overrule IntroDB.** When the music that only two episodes share is somewhere else than IntroDB says, IntroDB's time stays. A third episode with the same music decides.
+- **The file's own chapters go before all of it**, in anime and in ordinary series alike.
+- **The order can't be changed in Settings**, and there is no separate switch for anime. To use only chapters and IntroDB, turn [Recognize Openings and Endings by Sound](setting:tvos_settings_opening_by_sound) off; that goes for anime as well, and nothing is shared then.
+
+### Recaps and previews
+These have no song of their own, so the sound can't tell them. A recap comes from IntroDB or from the file's chapters, the preview of the next episode only from the chapters:
+- A chapter named "Recap", "Previously on", "Last Time" or the same in another language gives you **Skip Recap**. With [Recap](setting:auto_skip_recap) on, it's skipped by itself.
+- A chapter named "Preview", "Next Episode", "Next Time" or the same in another language gives you **Skip Preview**. There is only the button: nothing skips a preview by itself.
+- By voice: "skip recap" and "skip preview".
+
+The credits of other movies aren't recognized by sound either.
+
+## How far ahead it listens
+As far as your Apple TV has downloaded the video. So how early the button is ready depends on what you play:
+
+| What you play | How far ahead |
+|---|---|
+| A video you played before, or another viewer shared | Everything, from the start |
+| An ordinary link | Up to about 100 seconds with the larger choices of [Buffer Profile](setting:tvos_settings_buffer_profile), about 16 seconds with the smallest |
+| A link with [Hybrid Disk Cache](setting:tvos_settings_hybrid_disk_cache) on | As far as the disk cache has got, up to 10 minutes |
+| Usenet | As far as its read-ahead has got: with [Read Ahead on Disk](setting:usenet_disk_read_ahead_title) on, often the whole episode after a while |
+
+It doesn't matter whether the Apple TV has a hardware decoder for the video. Nothing more is downloaded for it: Nuvio listens to what is loaded anyway. The button is there as soon as the song is recognized. Nuvio then hears the opening to its end, in case it is longer or shorter in this episode, and stops.
+
+Resuming in the middle of an opening works too: the button appears after a few seconds of the song.
+
+### Look Through the Whole File
+
+![Settings › Playback › Chapters & Skip › Look Through the Whole File](images/playback-chapters-skip-look-through-the-whole-file.jpg)
+
+[Look Through the Whole File](setting:tvos_settings_opening_ahead) (off) finds the opening and the ending of an ordinary link sooner, often within the first minute. Nuvio then doesn't wait until the song is loaded: it reads a few seconds of sound here and there in the file, until it hears the song.
+- **It needs a fingerprint**, so it helps with anime, with series somebody shared, and from the second or third episode of the others.
+- **It opens a second connection** to the file, just like [Previews Beyond the Buffer](setting:tvos_settings_seeking_preview_beyond_buffer), and only while enough of the video is loaded. If the service refuses it, Nuvio stops trying.
+- **It downloads a bit more**: about 10 MB for each place in a 1080p episode, usually a few places.
+- **When it's off**, Nuvio reads ahead like this only while you have paused.
+
+Leave it off if your service allows only one connection at a time, or if you pay for the data. Torrents and HLS streams are never read this way.
+
+## When the button is in the wrong place
+Tell Nuvio, and it looks for the right one. While the episode plays:
+1. Open the player's settings (the gear) and choose **Speed**.
+2. In the **Options** column press **Opening Doesn't Fit** or **Ending Doesn't Fit**. The row is there only when the episode has such a time.
+
+![The player's settings, Speed: Opening Doesn't Fit in the Options column](images/openings-does-not-fit.jpg)
+
+What happens then:
+- The wrong time is gone, and Nuvio won't use it for this file again.
+- If another source has a time, that one is used, and you can refuse it in the same way. If there is none, the row has a check mark.
+- Nuvio goes through the sound it has heard so far and goes on listening. In a series without a fingerprint, two episodes of the season tell the opening together, once it's over.
+- What it finds is remembered for this file, and with sharing on it's sent as a correction.
+
+Pressed by mistake? While the row has a check mark, press it again and everything you refused in this episode is back.
+
+## Share what your Apple TV found
+
+![Settings › Playback › Chapters & Skip › Share Found Openings and Endings](images/playback-chapters-skip-share-found-openings-and-endings.jpg)
+
+**Please share, whoever you are.** Every opening in the database is there because somebody's Nuvio found it and passed it on. It costs you nothing, you don't have to do anything for it, and the next person who plays the same file has the Skip button right from the start. The more of us share, the better it works for everyone, you included.
+
+[Share Found Openings and Endings](setting:tvos_settings_share_openings) sends what your Apple TV found to Nuvio's [public database on GitHub](https://github.com/david325345/nuvio-openings), where every Nuvio can use it. Nuvio asks you about it when you turn on [Recognize Openings and Endings by Sound](setting:tvos_settings_opening_by_sound). If you never touch that switch, it asks once, after the first episode in which it found something. **Nothing is sent before you have answered.**
+
+### How it helps everybody
+In short:
+1. Somebody plays a file nobody has shared yet. Nuvio looks for the opening and the ending as it plays.
+2. When they leave the episode, Nuvio sends the times together with what tells the file: its size, length, languages and the hash of its name. The song's fingerprint goes with them if the database has none. The file itself is never sent, nor its sound.
+3. Whoever plays the same file after that sees both right away.
+4. Whoever plays another file of that episode starts at step 1, and then that file is known as well.
+
+What that brings:
+- **The same file**: whoever plays it after you has the button right from the start, without waiting for the sound.
+- **Another file of the same episode**: the opening's fingerprint you sent finds the song there too, wherever it is.
+- **The next episodes**: one fingerprint is enough for the whole season, as long as the opening stays the same.
+- **Series that aren't anime**: nobody has their openings ready. The first viewer who shares one saves the others from learning it. It's sent once three episodes had the same music, so a scene that only two of them share doesn't get to the others.
+
+You don't have to do anything for it. You watch, and Nuvio sends what is new.
+
+### Two ways to share
+| | With a GitHub account (recommended) | Without an account |
+|---|---|---|
+| **What you need** | A GitHub account, which is free | Nothing |
+| **Whom Nuvio believes** | These times first | These after them; the sound still checks them |
+| **What others see** | The name of your GitHub account next to what you sent | Nobody's name |
+| **Which way it goes** | Straight to GitHub | Through an inbox at Cloudflare, usually within a few hours |
+
+**The GitHub account is the better way**, because everybody can see that a time comes from somebody. If you don't have an account, or don't want to use it for any reason, share without one: it helps just as well.
+
+![The window that asks: Share Anonymously, Share with GitHub, Don't Share](images/openings-share.jpg)
+
+- **Share Anonymously** shares without an account. That's all.
+- **Share with GitHub** opens a window with a QR code and a short code:
+  1. Scan the QR code with your phone, or open **github.com/login/device** on a computer.
+  2. Sign in to GitHub there and enter the code from the TV.
+  3. Allow the app **Nuvio Openings** (**Authorize**). The window on the TV closes by itself, and Settings shows **Signed in to GitHub as** with your name.
+- **Don't Share** sends nothing. You can change your mind at any time in Settings.
+
+![The sign-in window with the QR code, the code to enter and the address](images/openings-sign-in.jpg)
+
+To change from one way to the other, turn **Share Found Openings and Endings** off and on again: the window opens.
+
+From then on just watch. Nuvio sends what the database doesn't have yet when an episode ends or you leave it. If it can't be sent right then, Nuvio tries again after a later episode. Each profile chooses on its own.
+
+### What is sent
+| Sent | Why |
+|---|---|
+| The show, season and episode, with their numbers at IMDb, TMDB, TheTVDB, MyAnimeList, AniList, AniDB and Kitsu | To find the episode again |
+| The file's size and length, and the languages of its audio and subtitles | To tell the same file from another release |
+| The file's name as a hash | To tell the same file when an add-on doesn't say its exact size |
+| Where the opening and the ending are, and what told it | So the button is right for the others |
+| That a shared time doesn't fit, if you said so and no other was found | So the others stop getting it |
+| The fingerprint of an opening or ending the database doesn't have | So it's recognized in other releases and episodes |
+| Nuvio's version and the language of the audio you played | A dub can have a different opening |
+
+**All of this is public**: with a GitHub account under the account's name, without one under no name at all. Nuvio may only write to that one database. It can do nothing else with your GitHub account.
+
+### Who can see what
+| Nobody can read | Anybody can see |
+|---|---|
+| The file's name: it's sent only as a hash, a row of 64 letters and digits it can't be turned back from | The name of your GitHub account, if you share with one |
+| Where the file comes from: no link, add-on, service or key is sent | Which show and episode somebody sent something about, and when |
+| Your Nuvio profile, your history, and what you watch without finding anything new | The file's size, length and languages |
+
+The hash is there to recognize a file, not to hide it from somebody who has it: whoever has a file with the very same name gets the same hash.
+
+GitHub shows an account's name, not yours: it can be any name you choose. If you don't want it next to an episode, share without an account.
+
+**Without an account** something is kept so that false entries can be found and removed, if somebody ever sends them on purpose. It stays in the private inbox and is never published:
+- **A random number** your Nuvio made for this. It has nothing to do with your Apple TV, your Apple Account or your Nuvio profile. The inbox keeps only a hash of it. With it the inbox can tell that two entries came from the same Nuvio, but not whose it is. Turn sharing off and the number is gone; turned on again, you get another one.
+- **Your IP address as a hash** made with a secret key, for about 90 days. The address itself isn't written down.
+
+In the public database two episodes you sent can't be connected with each other.
+
+### Other releases of the same episode
+Every episode comes in several releases, and the database keeps the times of each one on its own.
+- **How a release is told**: by its size and length. If the size isn't known, by the name's hash, the length and the audio languages.
+- **When yours isn't there**: the times of the other releases aren't used for it, because they could be off. Nuvio finds the opening by its sound instead: the fingerprint is the same for all releases.
+- **What is sent then**: the times for your release, as a new record next to the others. Nothing is overwritten, and there is room for thousands of releases of a show.
+- **A dub with its own song**: the original's fingerprint doesn't fit it. Two episodes in the same language teach Nuvio the dub's song, and its fingerprint is sent too. Each language has its own place in the database, up to four openings a season.
+- **A release that runs a little faster** (25 instead of 24 pictures a second, common on European discs): the song is still recognized, but the end can be a few seconds off.
+
+### Corrections, and when two viewers disagree
+Each account has one vote for each file, and so has each Nuvio that shares without one. The two kinds are kept apart and never change each other's times.
+- When two disagree about the times, nobody's are used until a third one decides. So one mistake can't spoil the button for everyone.
+- **Opening Doesn't Fit** is a vote as well. If Nuvio then finds the right place, that is sent as a correction. If it doesn't, it sends that the shared time is wrong, so the others stop getting it too.
+
+### Turn it off
+Turn **Share Found Openings and Endings** off: Nuvio signs out of GitHub, forgets its random number and throws away what is waiting to be sent. What was sent already stays public. To take Nuvio's permission back at GitHub too, open github.com › **Settings** › **Applications**.
+
+## Privacy without sharing
+With sharing off, nothing about you or your files is sent. Nuvio only downloads a list of anime numbers and the show's file from GitHub and, when the show isn't there, the songs from AnimeThemes.moe. Like any website, those two see your IP address and which show's file was asked for. Turn off [Recognize Openings and Endings by Sound](setting:tvos_settings_opening_by_sound) and neither is asked; sharing stops with it.
+
+## Problems
+- **The button came after the song had begun**: too little of the video was loaded ahead, or you jumped right before the opening. The next time you play the file, it's there from the start. A larger [Buffer Profile](setting:tvos_settings_buffer_profile) helps, and so does [Look Through the Whole File](setting:tvos_settings_opening_ahead).
+- **No button in an anime**: the episode may use another version of the song or talk over it, the opening may be too new for AnimeThemes, or the add-on's numbers may point to another season.
+- **No button in another series**: Nuvio needs two episodes of the season first. Openings under 30 seconds or with different music every time can't be learned.
+- **No button at all**: it needs AetherEngine, so check [Player Engine](setting:tvos_settings_player_engine). It doesn't work in an external player, or while a Plex, Jellyfin or Emby server converts the video.
+- **The button is in the wrong place**: the time most likely comes from IntroDB and was made for another release. Press **Opening Doesn't Fit**, see "When the button is in the wrong place".
+- **There is no Opening Doesn't Fit**: this episode has no opening marked, or [Recognize Openings and Endings by Sound](setting:tvos_settings_opening_by_sound) is off.
+- **"Nothing is sent from this Apple TV yet"**: you haven't chosen how to share on this Apple TV, or the sign-in at GitHub has ended. Turn sharing off and on again.
+- **"The code has expired"**: the code works for 15 minutes. Choose **Retry** for a new one.
+- **"GitHub isn't answering"**: check the internet connection and choose **Retry**.
+- **What you shared isn't in the database**: with a GitHub account it takes a few minutes, without one usually a few hours. Times that didn't match another viewer's wait for a third one, and an opening your Apple TV learned by itself is sent only after a third episode had it too.
+- **There is no Skip Preview**: the file has no chapter named like one. Many releases don't.
+
+## Thanks
+The anime openings and endings, and everything known about them, come from [AnimeThemes.moe](https://animethemes.moe), a community that has collected them for years.

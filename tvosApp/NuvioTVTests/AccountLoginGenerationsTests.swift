@@ -6,6 +6,7 @@ import XCTest
 final class AccountLoginGenerationsTests: XCTestCase {
     private var savedAniList: AniListTokenStorage!
     private var savedMAL: MALLoginStorage!
+    private var savedOpeningGitHubKeychain: ProviderCredentialKeychain!
     private var profile = ""
     private var otherProfile = ""
 
@@ -13,8 +14,10 @@ final class AccountLoginGenerationsTests: XCTestCase {
         super.setUp()
         savedAniList = AniListAccount.storage
         savedMAL = MALKeychain.storage
+        savedOpeningGitHubKeychain = OpeningGitHub.keychain
         AniListAccount.storage = AniListMemoryTokenStorage()
         MALKeychain.storage = MALMemoryLoginStorage()
+        OpeningGitHub.keychain = InMemoryProviderCredentialKeychain()
         profile = "login-a-\(UUID().uuidString)"
         otherProfile = "login-b-\(UUID().uuidString)"
     }
@@ -22,6 +25,7 @@ final class AccountLoginGenerationsTests: XCTestCase {
     override func tearDown() {
         AniListAccount.storage = savedAniList
         MALKeychain.storage = savedMAL
+        OpeningGitHub.keychain = savedOpeningGitHubKeychain
         super.tearDown()
     }
 
@@ -197,10 +201,14 @@ final class AccountLoginGenerationsTests: XCTestCase {
         defer { cleanUp() }
         logInOtherProfile()
         MALKeychain.save(mal("old"), ifCurrent: MALKeychain.beginLogin(for: profile), for: profile)
+        OpeningGitHub.Store.keychain.write(.init(userName: "old", token: "old"), profile)
+        XCTAssertNotNil(OpeningGitHub.login(for: profile))
         let aniListPending = AniListAccount.beginLogin(for: profile)
         let malPending = MALKeychain.beginLogin(for: profile)
 
         try manager.deleteProfile(id: profile)
+
+        XCTAssertNil(OpeningGitHub.login(for: profile))
 
         XCTAssertNil(MALKeychain.login(for: profile))
         XCTAssertFalse(AniListAccount.save(aniList("late"), ifCurrent: aniListPending, for: profile))

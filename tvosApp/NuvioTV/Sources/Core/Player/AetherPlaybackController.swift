@@ -3075,6 +3075,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private var activeASSHeader: String?
     private var activeSecondaryASSTrackID: Int?
     private var activeSecondaryASSHeader: String?
+    private var resolvedASSHeaders = ASSHeaderResolver()
     private var secondarySubtitleCues: [SubtitleCue] = []
     private var generatedSubtitleChannel: GeneratedSubtitleChannel = .none
     private var generatedSubtitleCues: [SubtitleCue] = []
@@ -3125,6 +3126,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private var currentReduceLoud: Bool = false
     private let hybridThumbnailIndex = HybridSeekThumbnailIndex()
     private let seekPreviewLaneHost = SeekPreviewLaneHost()
+    private weak var openingSampler: SoundSampler?
+    /// The fastest the playing file has come so far.
+    private var openingLinkMbps = 0.0
     /// When the current pause began; Aether releases its held source connection 5 s into one.
     private var previewPausedSince: Date?
     private var thumbnailSourceContext: PlaybackThumbnailSourceContext?
@@ -3221,6 +3225,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private(set) var currentAspectMode: PlayerAspectMode = .fit
     /// Subtitle evaluation clock (Aether `sourceTime`).
     private(set) var sourceTimeSeconds: Double = 0
+    /// AVPlayer loads this stream by itself, so whoever listens to its sound downloads it again.
+    private(set) var playsRemoteHLS = false
+
     private(set) var subtitleCues: [SubtitleCue] = []
     
     func currentSubtitleText(at time: Double) -> String? {
@@ -3888,6 +3895,58 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return image
     }
 
+    /// The playing file's sound in samples: a local file's directly, a Usenet stream's and a cached one's
+    /// from what is downloaded already (a Usenet stream's up to `loadedUntil`, in seconds), another remote
+    /// one's over a connection of its own, never the one playback holds. Nil for a torrent, whose pieces come in the
+    /// order they are played, and for HLS.
+    func makeOpeningSampler(loadedUntil: @escaping @MainActor () -> Double) async -> OpeningSampler? {
+        guard !isAwaitingEngineLoad, let context = thumbnailSourceContext, !context.isLive, !context.isKnownHLS else { return nil }
+        if context.playbackURL?.isFileURL == true {
+            return SoundSampler { [weak self] in self?.engine.makeAudioSampler().map { ($0, nil) } }
+        }
+        if !OpeningSound.readsAhead(in: ProfileSettings.current), let url = context.playbackURL,
+           let cached = await PlaybackStreamCacheManager.shared.thumbnailSource(for: url) {
+            guard thumbnailSourceContext == context, durationMs > 0 else { return nil }
+            let bytesPerSecond = Double(cached.fileLength) / (Double(durationMs) / 1000)
+            return SoundSampler { [weak self] in
+                self?.engine.makeAudioSampler(reader: PlaybackStreamCacheIOReader(source: cached)).map { ($0, nil) }
+            } mayRead: { [weak self] place in
+                let ranges = await PlaybackStreamCacheManager.shared.currentCachedRanges()
+                return self?.thumbnailSourceContext == context
+                    && OpeningSamples.isCached(place, in: ranges, of: cached.fileLength, bytesPerSecond: bytesPerSecond)
+            }
+        }
+        guard let origin = await SeekPreviewLaneHost.origin(of: context), thumbnailSourceContext == context else { return nil }
+        let transport = SeekPreviewRangeTransport(originURL: origin.url, headers: origin.headers)
+        let isUsenet = UsenetStreamServer.isStreamURL(context.playbackURL)
+        let sampler = SoundSampler(over: transport) { [weak self] in
+            let reader = SeekPreviewRangeReader(
+                transport: transport, maximumFetchBytes: OpeningSamples.requestBytes, cacheLimitBytes: OpeningSamples.keptBytes
+            )
+            return self?.engine.makeAudioSampler(reader: reader).map { ($0, reader) }
+        } mayRead: { [weak self] place in
+            guard let self, self.thumbnailSourceContext == context else { return false }
+            return (isUsenet && OpeningSamples.isLoaded(place, playing: self.engine.sourceTime, until: loadedUntil()))
+                || self.mayReadBesidePlayback(context)
+        }
+        openingSampler = sampler
+        openingLinkMbps = 0
+        return sampler
+    }
+
+    /// The seek previews' rule for a second connection, with an option of its own.
+    private func mayReadBesidePlayback(_ context: PlaybackThumbnailSourceContext) -> Bool {
+        guard thumbnailSourceContext == context else { return false }
+        // With its buffer full, the software route reads no faster than it plays, and then that speed
+        // is measured. When the link itself gets slow, the buffer tells.
+        openingLinkMbps = max(openingLinkMbps, engine.liveTelemetry?.networkThroughputMbps ?? 0)
+        return secondConnectionDecision(
+            duringPlayback: OpeningSound.readsAhead(in: ProfileSettings.current), linkMbps: openingLinkMbps,
+            // The software route reports what it has loaded as a position.
+            forwardBufferSeconds: engine.liveTelemetry?.forwardBufferSeconds ?? engine.bufferedPosition - engine.currentTime
+        ) == .allowed
+    }
+
     private var previewDuration: Double {
         durationMs > 0 ? Double(durationMs) / 1000.0 : 0
     }
@@ -3913,17 +3972,26 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     private func seekPreviewNetworkDecision(for purpose: SeekPreviewLane.Purpose) -> SeekPreviewNetworkPolicy.Decision {
         guard !isAwaitingEngineLoad else { return .busy }
+        if purpose == .chapter { return SeekPreviewNetworkPolicy.chapterThumbnails() }
+        return secondConnectionDecision(
+            duringPlayback: SeekPreviewNetworkPolicy.beyondBufferEnabled,
+            forwardBufferSeconds: engine.liveTelemetry?.forwardBufferSeconds)
+    }
+
+    private func secondConnectionDecision(
+        duringPlayback: Bool, linkMbps: Double = 0, forwardBufferSeconds: Double?
+    ) -> SeekPreviewNetworkPolicy.Decision {
+        guard !isAwaitingEngineLoad else { return .busy }
         let telemetry = engine.liveTelemetry
         let phase = engine.playbackPhase
-        if purpose == .chapter { return SeekPreviewNetworkPolicy.chapterThumbnails() }
         let containerBitrate = engine.sourceVideoBitrate > 0 ? Double(engine.sourceVideoBitrate) / 1_000_000 : nil
         return SeekPreviewNetworkPolicy.aether(
-            beyondBuffer: SeekPreviewNetworkPolicy.beyondBufferEnabled,
+            beyondBuffer: duringPlayback,
             isPaused: phase == .paused && !isTransportPlaying,
             pausedFor: previewPausedSince.map { Date().timeIntervalSince($0) },
             isPlaying: phase == .playing,
-            forwardBufferSeconds: telemetry?.forwardBufferSeconds,
-            throughputMbps: telemetry?.networkThroughputMbps,
+            forwardBufferSeconds: forwardBufferSeconds,
+            throughputMbps: telemetry?.networkThroughputMbps.map { max($0, linkMbps) },
             bitrateMbps: telemetry?.averageBitrateMbps ?? containerBitrate,
             playbackHoldsConnection: !UsenetStreamServer.isStreamURL(thumbnailSourceContext?.playbackURL))
     }
@@ -4195,6 +4263,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         suspendCoarseThumbnailWork()
         // Playback takes the source back; the lane re-checks admission on its next request.
         seekPreviewLaneHost.revokeNetwork()
+        openingSampler?.revokeNetwork()
         let generation = loadGeneration
         let sourceContext = thumbnailSourceContext
         let cleanupEngine = engine
@@ -4592,7 +4661,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             dynamicRange: range,
             resolution: resolutionStr,
             frameRate: fpsStr,
-            videoUpscaling: Self.upscaleSummary(engine.activeUpscale),
+            videoUpscaling: Self.upscaleSummary(
+                engine.activeUpscale,
+                holdsSoftwarePath: engine.upscalerHoldsSoftwarePath
+            ),
             videoToneMapping: Self.videoProcessingSummary(
                 engine.activeVideoProcessing,
                 skipReason: engine.videoProcessingSkipReason,
@@ -5294,6 +5366,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
+        engine.$isLoadingSubtitles
+            .removeDuplicates()
+            .filter { !$0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.reportFailedExternalSubtitleIfNeeded() }
+            .store(in: &cancellables)
+
         engine.$sidecarASSHeader
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -5647,6 +5726,28 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         refreshSecondaryASSRenderer(for: tracks)
     }
 
+    /// Runs one main-queue hop after a load ended, so it reads the engine again: a newer
+    /// selection may already have replaced the one that ended.
+    private func reportFailedExternalSubtitleIfNeeded() {
+        let active = engine.subtitleTracks.first { $0.id == engine.activeSubtitleTrackIndex }
+        guard let id = active?.id, let url = externalSubtitleURLsByTrackID[id],
+              Self.externalSubtitleLoadFailed(
+                  isLoadingSubtitles: engine.isLoadingSubtitles,
+                  activeTrack: active,
+                  sidecarURL: URL(string: url),
+                  mediaURL: currentHTTPHeaderSourceURL,
+                  hasCues: !engine.subtitleCues.isEmpty,
+                  hasASSHeader: engine.sidecarASSHeader != nil,
+                  videoRoute: engine.videoRoute
+              ) else { return }
+        // The engine keeps a failed sidecar listed and selected, and the automatic pick would
+        // keep it too. MPV never lists a file it could not add.
+        engine.removeExternalSubtitleTrack(id: id)
+        externalSubtitleURLsByTrackID[id] = nil
+        mapSubtitleTracks(engine.subtitleTracks)
+        onExternalSubtitleLoadFailed?(url)
+    }
+
     private var activeASSDialogueFontScale: Double? {
         guard activePlaybackRequest?.assMode == .scale else { return nil }
         return SubtitleStyle.current.subScale
@@ -5722,8 +5823,6 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         subtitleOverlayState.updateSecondaryASS(renderer: secondaryASSCoordinator.renderer, isActive: true)
     }
 
-    /// CodecPrivate occasionally omits PlayRes, which leaves libass on its
-    /// legacy 384×288 canvas and scales authored font sizes too large at 1080p.
     private func resolvedASSHeader(_ header: String?) -> String {
         let measuredSourceSize = videoFrameSize.width > 1 && videoFrameSize.height > 1
             ? videoFrameSize
@@ -5731,35 +5830,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let sourceSize = measuredSourceSize.width > 1 && measuredSourceSize.height > 1
             ? measuredSourceSize
             : CGSize(width: 1920, height: 1080)
-        let cleanHeader = header?.replacingOccurrences(of: "\0", with: "") ?? ""
-        func declaredPlayRes(_ key: String) -> Double? {
-            for line in cleanHeader.split(whereSeparator: \.isNewline) {
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard trimmed.lowercased().hasPrefix(key.lowercased() + ":"),
-                      let value = Double(trimmed.dropFirst(key.count + 1).trimmingCharacters(in: .whitespacesAndNewlines)),
-                      value.isFinite, value > 0 else { continue }
-                return value
-            }
-            return nil
-        }
-        let declaredX = declaredPlayRes("PlayResX")
-        let declaredY = declaredPlayRes("PlayResY")
-        let sourceAspect = sourceSize.width / sourceSize.height
-        let playResX = Int((declaredX ?? declaredY.map { $0 * sourceAspect } ?? sourceSize.width).rounded())
-        let playResY = Int((declaredY ?? declaredX.map { $0 / sourceAspect } ?? sourceSize.height).rounded())
-        let needsPlayResX = declaredX == nil
-        let needsPlayResY = declaredY == nil
-        guard needsPlayResX || needsPlayResY else { return cleanHeader }
-
-        var additions = ""
-        if needsPlayResX { additions += "\nPlayResX: \(playResX)" }
-        if needsPlayResY { additions += "\nPlayResY: \(playResY)" }
-        if let marker = cleanHeader.range(of: "[Script Info]", options: .caseInsensitive) {
-            var result = cleanHeader
-            result.insert(contentsOf: additions, at: marker.upperBound)
-            return result
-        }
-        return "[Script Info]\nScriptType: v4.00+\nPlayResX: \(playResX)\nPlayResY: \(playResY)\n\n\(cleanHeader)"
+        return resolvedASSHeaders.resolved(header ?? "", sourceSize: sourceSize)
     }
 
     nonisolated static func dolbyVisionRouteDescription(
@@ -6430,12 +6501,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             isLive: isLive,
             isTrailer: isTrailer
         )
+        playsRemoteHLS = useNativeRemoteHLS
         let referenceForwardBufferSegments = request.cacheProfile.aetherForwardBufferSegments(
             isBackedByHybridDiskCache: isLocalPlaybackCache)
         let forwardBufferSegments = PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
             referenceSegments: referenceForwardBufferSegments,
-            vodSegmentDuration: fastVODOptions.vodSegmentDuration,
-            isBackedByHybridDiskCache: isLocalPlaybackCache
+            vodSegmentDuration: fastVODOptions.vodSegmentDuration
         )
         var builtOptions = LoadOptions(
             httpHeaders: request.httpHeaders,
@@ -6515,6 +6586,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             nativeVideoFrameRecovery: isLive
         )
         builtOptions.lineArt = lineArtSettings
+        // Preserve native DD+ Atmos instead of silently dropping it for SDR upscaling when
+        // Spatial Audio isn't decoding E-AC-3 JOC to a bed (UpscaleRouteDecision.costsAtmos).
+        builtOptions.upscaleYieldsToAtmos = true
         builtOptions.audioBitstreamPassthroughCodecs = bitstreamCodecs
         builtOptions.audioBitstreamDTSHDHighBitRate = bitstreamDTSHDHighBitRate
         builtOptions.audioBitstreamDecodesDTSX = bitstreamDecodeDTSX
@@ -7896,7 +7970,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return true
     }
 
-    nonisolated static func upscaleSummary(_ status: UpscaleStatus?) -> String? {
+    nonisolated static func upscaleSummary(
+        _ status: UpscaleStatus?,
+        holdsSoftwarePath: Bool = false
+    ) -> String? {
         guard let status else { return nil }
         return formatUpscaleSummary(
             scaler: status.scaler,
@@ -7905,7 +7982,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             sourceSize: status.sourceSize,
             targetSize: status.targetSize,
             degraded: status.degraded,
-            disabledReason: status.disabledReason
+            disabledReason: status.disabledReason,
+            holdsSoftwarePath: holdsSoftwarePath
         )
     }
 
@@ -7916,7 +7994,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         sourceSize: CGSize,
         targetSize: CGSize,
         degraded: Bool,
-        disabledReason: String?
+        disabledReason: String?,
+        holdsSoftwarePath: Bool = false
     ) -> String {
         if let disabledReason, !disabledReason.isEmpty {
             return "Disabled (\(disabledReason))"
@@ -7940,14 +8019,15 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             scalerName = mlScale != nil ? "VT Super Res + MetalFX" : "MetalFX"
         }
         let fallbackSuffix = degraded ? " (Fallback)" : ""
+        let routeSuffix = holdsSoftwarePath ? " · SW Path" : ""
         let srcW = Int(sourceSize.width)
         let srcH = Int(sourceSize.height)
         let dstW = Int(targetSize.width)
         let dstH = Int(targetSize.height)
         if srcW > 0, srcH > 0, dstW > 0, dstH > 0 {
-            return "\(scalerName)\(fallbackSuffix) · \(srcW)×\(srcH) → \(dstW)×\(dstH)"
+            return "\(scalerName)\(fallbackSuffix) · \(srcW)×\(srcH) → \(dstW)×\(dstH)\(routeSuffix)"
         }
-        return "\(scalerName)\(fallbackSuffix)"
+        return "\(scalerName)\(fallbackSuffix)\(routeSuffix)"
     }
 
     nonisolated static var supportsHDR10ToneMapping: Bool {
@@ -8249,6 +8329,28 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return false
     }
 
+    /// AetherEngine publishes no failure for a sidecar: it clears the loading flag and leaves the
+    /// track active with nothing to draw. Picture subtitles and tracks AVPlayer draws look the
+    /// same after a successful load, so only the text formats on the overlay are judged. A link
+    /// without a known extension is listed as "subrip" whatever it holds, and Plex puts none on
+    /// its sidecars: those on the media's own origin, where its headers go, are not judged either.
+    static func externalSubtitleLoadFailed(
+        isLoadingSubtitles: Bool,
+        activeTrack: TrackInfo?,
+        sidecarURL: URL?,
+        mediaURL: URL?,
+        hasCues: Bool,
+        hasASSHeader: Bool,
+        videoRoute: VideoRoute
+    ) -> Bool {
+        guard let activeTrack, activeTrack.isExternal, !activeTrack.isNativelyRenderedSubtitle,
+              ["subrip", "ass", "webvtt"].contains(activeTrack.codec),
+              videoRoute != .remoteBypass, let sidecarURL,
+              AetherExternalSubtitleRegistration.headers(for: sidecarURL, matching: mediaURL, from: ["Origin": ""]).isEmpty
+        else { return false }
+        return !isLoadingSubtitles && !hasCues && !hasASSHeader
+    }
+
     nonisolated static func nativeRefusedTrackTitle(
         ordinal: Int,
         nativeTracks: [NativeSubtitleTrack],
@@ -8358,5 +8460,60 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             let candidatePrimary = candidate.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? candidate
             return !candidatePrimary.isEmpty && candidatePrimary == requestedPrimary
         })?.id
+    }
+}
+
+/// What `makeOpeningSampler` hands out.
+@MainActor
+private final class SoundSampler: OpeningSampler {
+    typealias Source = (sampler: AudioSampler, reader: SeekPreviewRangeReader?)
+
+    private let transport: SeekPreviewRangeTransport?
+    private let open: @MainActor () -> Source?
+    private let mayRead: @MainActor (_ place: Double) async -> Bool
+    private var source: Source?
+    private var isReading = false
+    private var isClosed = false
+
+    init(over transport: SeekPreviewRangeTransport? = nil, open: @escaping @MainActor () -> Source?,
+         mayRead: @escaping @MainActor (_ place: Double) async -> Bool = { _ in true }) {
+        (self.transport, self.open, self.mayRead) = (transport, open, mayRead)
+    }
+
+    func sample(at place: Double) async -> AudioSampler.Outcome {
+        guard !isClosed, transport?.trippedReason == nil else { return .unavailable }
+        guard await mayRead(place) else { return .yielded }
+        guard !isClosed, let current = source ?? open() else { return .unavailable }
+        source = current
+        current.reader?.setNetworkPermitted(true)
+        isReading = true
+        // The next file doesn't wait for a read of this one.
+        let outcome = await withTaskCancellationHandler {
+            await current.sampler.sample(at: place, length: OpeningSamples.seconds)
+        } onCancel: {
+            current.sampler.close()
+            current.reader?.close()
+        }
+        isReading = false
+        return isClosed || source != nil ? outcome : .yielded
+    }
+
+    /// Playback goes on and takes the connection back: a read under way ends now. The next one, once it
+    /// is allowed, opens the file again.
+    func revokeNetwork() {
+        guard isReading, source?.reader != nil else { return }
+        closeSource()
+    }
+
+    func close() {
+        isClosed = true
+        closeSource()
+        transport?.invalidate()
+    }
+
+    private func closeSource() {
+        source?.sampler.close()
+        source?.reader?.close()
+        source = nil
     }
 }

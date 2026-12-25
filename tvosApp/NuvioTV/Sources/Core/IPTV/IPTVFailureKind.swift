@@ -3,7 +3,7 @@ import Foundation
 /// Presentation categories deliberately omit raw URLs, response bodies and
 /// transport error descriptions, which can contain account credentials.
 enum IPTVFailureKind: Equatable {
-    case invalidAddress, authentication, invalidContent, tooLarge, storage, network, other
+    case invalidAddress, authentication, rateLimited, blockedRedirect, invalidContent, tooLarge, storage, network, other
 
     static func classify(_ error: Error) -> Self {
         if let error = error as? IPTVPlaylistLoadError {
@@ -21,6 +21,7 @@ enum IPTVFailureKind: Equatable {
             case .invalidResponse: return .invalidContent
             case .tooLarge: return .tooLarge
             case .httpStatus(let code): return status(code)
+            case .blockedRedirect: return .blockedRedirect
             }
         }
         if let error = error as? IPTVStalkerError {
@@ -36,7 +37,7 @@ enum IPTVFailureKind: Equatable {
             case .invalidManifestURL, .invalidCatalog: return .invalidAddress
             case .catalogNotFound, .invalidResponse, .noPlayableStream: return .invalidContent
             case .tooLarge: return .tooLarge
-            case .rateLimited: return .network
+            case .rateLimited: return .rateLimited
             case .httpStatus(let code): return status(code)
             }
         }
@@ -55,6 +56,8 @@ enum IPTVFailureKind: Equatable {
         switch self {
         case .invalidAddress: return "iptv_error_address"
         case .authentication: return "iptv_error_auth"
+        case .rateLimited: return "iptv_error_rate_limited"
+        case .blockedRedirect: return "iptv_error_redirect"
         case .invalidContent: return "iptv_error_content"
         case .tooLarge: return "iptv_error_size"
         case .storage: return "iptv_error_storage"
@@ -67,6 +70,8 @@ enum IPTVFailureKind: Equatable {
         switch self {
         case .invalidAddress: return "Check the source address and account details."
         case .authentication: return "The provider rejected access. Check your account details."
+        case .rateLimited: return "The provider is temporarily limiting requests. Wait a moment and try again."
+        case .blockedRedirect: return "This source redirected to another server and was blocked for security."
         case .invalidContent: return "The provider returned data that Live TV could not read."
         case .tooLarge: return "This source is too large to load."
         case .storage: return "Could not save this source securely on this device."
@@ -75,7 +80,17 @@ enum IPTVFailureKind: Equatable {
         }
     }
 
+    /// Safe user-facing detail when an error carries sanitized redirect context.
+    static func detailMessage(for error: Error) -> String? {
+        guard case IPTVXtreamError.blockedRedirect(let status, let detail) = error else {
+            return nil
+        }
+        return "Blocked HTTP \(status) redirect to \(detail). Enter that server URL directly if you trust it."
+    }
+
     private static func status(_ code: Int) -> Self {
-        code == 401 || code == 403 ? .authentication : .network
+        if code == 401 || code == 403 { return .authentication }
+        if code == 429 { return .rateLimited }
+        return .network
     }
 }

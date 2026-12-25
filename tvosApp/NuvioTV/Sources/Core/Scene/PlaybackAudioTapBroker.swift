@@ -11,6 +11,9 @@ final class PlaybackAudioTapBroker {
     private struct Subscriber {
         let continuation: AsyncStream<AudioTapBuffer>.Continuation
         let preferredChannels: AudioTapChannels
+        /// Listens along to whatever the others need.
+        let yieldsToOthers: Bool
+        let leadSeconds: Double?
     }
 
     private final class BroadcastState: @unchecked Sendable {
@@ -68,6 +71,7 @@ final class PlaybackAudioTapBroker {
     private var consumerTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var activeTapChannels: AudioTapChannels?
+    private var activeLeadSeconds: Double?
     /// Identifies the current consumer task. `installAudioTap()` finishes the previous tap's
     /// stream, so a replaced consumer still reaches its end handler; it must not tear down
     /// or reinstall the tap that replaced it. Nor may its buffers reach subscribers: one can
@@ -96,14 +100,31 @@ final class PlaybackAudioTapBroker {
         engine?.audioTapHasDeliverySource ?? false
     }
 
-    private var resolvedChannels: AudioTapChannels {
-        subscribers.values.contains(where: { $0.preferredChannels == .downmix }) ? .downmix : .dialogue
+    var resolvedChannels: AudioTapChannels {
+        let deciding = subscribers.values.filter { !$0.yieldsToOthers }
+        return (deciding.isEmpty ? Array(subscribers.values) : deciding)
+            .contains(where: { $0.preferredChannels == .downmix }) ? .downmix : .dialogue
     }
     
+    /// Nobody needs the sound at the playhead.
+    var isOnlyListenedAlong: Bool { !subscribers.isEmpty && subscribers.values.allSatisfy(\.yieldsToOthers) }
+
+    /// How far ahead of the picture the sound is wanted. Speech and music are followed at the
+    /// playhead, so nobody else's wish counts while they are.
+    var resolvedLeadSeconds: Double? {
+        guard subscribers.values.allSatisfy(\.yieldsToOthers) else { return nil }
+        return subscribers.values.compactMap(\.leadSeconds).max()
+    }
+
     /// Adds a subscriber and returns an AsyncStream of AudioTapBuffers with source PTS timestamps.
+    /// One that `yieldsToOthers` has no say in the channels, and doesn't cost the others anything:
+    /// the first of them still hears the sound from the playhead on, not from where the tap got to.
+    /// Alone, it may have the sound `leadSeconds` ahead, as far as the video is loaded.
     func subscribe(
         preferredChannels: AudioTapChannels = .downmix,
-        bufferingCapacity: Int = 50
+        bufferingCapacity: Int = 50,
+        yieldsToOthers: Bool = false,
+        leadSeconds: Double? = nil
     ) -> (id: UUID, stream: AsyncStream<AudioTapBuffer>) {
         let id = UUID()
         print("[AudioTapBroker] New subscriber \(id) added (total: \(subscribers.count + 1))")
@@ -111,7 +132,13 @@ final class PlaybackAudioTapBroker {
             of: AudioTapBuffer.self,
             bufferingPolicy: .bufferingNewest(max(1, bufferingCapacity))
         )
-        subscribers[id] = Subscriber(continuation: continuation, preferredChannels: preferredChannels)
+        let startsOver = !yieldsToOthers && isOnlyListenedAlong
+        subscribers[id] = Subscriber(
+            continuation: continuation,
+            preferredChannels: preferredChannels,
+            yieldsToOthers: yieldsToOthers,
+            leadSeconds: leadSeconds
+        )
         broadcastState.addSubscriber(id: id, continuation: continuation)
         continuation.onTermination = { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -119,7 +146,7 @@ final class PlaybackAudioTapBroker {
             }
         }
         let targetChannels = resolvedChannels
-        if consumerTask != nil, activeTapChannels != targetChannels {
+        if consumerTask != nil, startsOver || activeTapChannels != targetChannels {
             teardownEngineTap()
         }
         ensureEngineTapActive()
@@ -134,7 +161,7 @@ final class PlaybackAudioTapBroker {
         subscriber.continuation.finish()
         if subscribers.isEmpty {
             teardownEngineTap()
-        } else if consumerTask != nil, activeTapChannels != resolvedChannels {
+        } else if consumerTask != nil, activeTapChannels != resolvedChannels || activeLeadSeconds != resolvedLeadSeconds {
             teardownEngineTap()
             ensureEngineTapActive()
         }
@@ -162,13 +189,15 @@ final class PlaybackAudioTapBroker {
         retryTask = nil
 
         let channels = resolvedChannels
-        let engineStream = engine.installAudioTap(channels: channels)
+        let leadSeconds = resolvedLeadSeconds
+        let engineStream = engine.installAudioTap(channels: channels, leadSeconds: leadSeconds)
         guard engine.audioTapHasDeliverySource else {
             print("[AudioTapBroker] ⚠️ engine.installAudioTap: audioTapHasDeliverySource is false (no active audio pipeline)")
             scheduleRetryIfNeeded()
             return
         }
         activeTapChannels = channels
+        activeLeadSeconds = leadSeconds
         print("[AudioTapBroker] ✅ Installed audio tap on AetherEngine (channels: \(channels), live delivery source: true)")
         
         consumerGeneration &+= 1

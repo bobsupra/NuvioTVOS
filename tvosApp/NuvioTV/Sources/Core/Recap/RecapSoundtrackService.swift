@@ -181,7 +181,7 @@ actor RecapSoundtrackService {
     }
 
     private func searchITunes(term: String, sourceTitle: String, fallbackArtwork: URL?) async -> RecapSoundtrackTrack? {
-        guard let encoded = term.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+        guard let encoded = term.addingPercentEncoding(withAllowedCharacters: .urlQueryValueAllowed),
               let url = URL(string: "https://itunes.apple.com/search?term=\(encoded)&entity=song&limit=6") else {
             return nil
         }

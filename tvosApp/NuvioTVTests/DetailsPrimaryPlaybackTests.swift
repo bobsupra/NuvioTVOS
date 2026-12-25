@@ -349,6 +349,146 @@ final class DetailsPrimaryPlayTargetTests: XCTestCase {
         XCTAssertFalse(target.isPlayable)
     }
 
+    func testUpNextUsesGuideReleaseDateWhenContinueItemDateIsStale() {
+        let guideEpisodes = [
+            episode("s1e7", season: 1, number: 7, released: "2020-01-01"),
+            episode("s1e8", season: 1, number: 8, released: "2020-01-08")
+        ]
+        let staleMeta = NuvioMeta(
+            id: "series",
+            name: "Series",
+            type: "series",
+            videos: [
+                episode("s1e7", season: 1, number: 7, released: "2020-01-01"),
+                episode("s1e8", season: 1, number: 8, released: "2999-12-25")
+            ]
+        )
+        let upNext = ContinueWatchingItem(
+            meta: staleMeta,
+            streamUrl: "",
+            position: 1,
+            duration: 1800,
+            lastWatchedAt: Date(timeIntervalSince1970: 1),
+            season: 1,
+            episode: 8,
+            released: "2999-12-25",
+            isUpNext: true
+        )
+
+        let target = TvDetailsPlayTargetBuilder.makePlayTarget(
+            episodes: guideEpisodes,
+            continueItem: upNext,
+            watchedKeys: ["1:7"]
+        )
+
+        XCTAssertEqual(target.episode?.id, "s1e8")
+        XCTAssertEqual(target.label, "\(L10n.string("details_next", fallback: "Next")) S1 E8")
+        XCTAssertTrue(target.isPlayable)
+    }
+
+    func testUpNextUsesGuideUnairedReleaseDateOverStaleAiredContinueItemDate() {
+        let guideEpisodes = [
+            episode("s1e7", season: 1, number: 7, released: "2020-01-01"),
+            episode("s1e8", season: 1, number: 8, released: "2999-12-25")
+        ]
+        let staleMeta = NuvioMeta(
+            id: "series",
+            name: "Series",
+            type: "series",
+            videos: [
+                episode("s1e7", season: 1, number: 7, released: "2020-01-01"),
+                episode("s1e8", season: 1, number: 8, released: "2020-01-08")
+            ]
+        )
+        let upNext = ContinueWatchingItem(
+            meta: staleMeta,
+            streamUrl: "",
+            position: 1,
+            duration: 1800,
+            lastWatchedAt: Date(timeIntervalSince1970: 1),
+            season: 1,
+            episode: 8,
+            released: "2020-01-08",
+            isUpNext: true
+        )
+
+        let target = TvDetailsPlayTargetBuilder.makePlayTarget(
+            episodes: guideEpisodes,
+            continueItem: upNext,
+            watchedKeys: ["1:7"]
+        )
+
+        XCTAssertEqual(target.episode?.id, "s1e8")
+        XCTAssertEqual(
+            target.label,
+            L10n.format("details_airs_date", fallback: "Airs %@", "December 25, 2999")
+        )
+        XCTAssertFalse(target.isPlayable)
+    }
+
+    func testUpNextFallsBackToContinueItemReleaseDateWhenGuideDateMissing() {
+        let guideEpisodes = [
+            episode("s1e7", season: 1, number: 7, released: "2020-01-01"),
+            episode("s1e8", season: 1, number: 8, released: "  ")
+        ]
+        let metaWithoutVideos = NuvioMeta(id: "series", name: "Series", type: "series", videos: nil)
+        let upNext = ContinueWatchingItem(
+            meta: metaWithoutVideos,
+            streamUrl: "",
+            position: 1,
+            duration: 1800,
+            lastWatchedAt: Date(timeIntervalSince1970: 1),
+            season: 1,
+            episode: 8,
+            released: "2999-12-25",
+            isUpNext: true
+        )
+
+        let target = TvDetailsPlayTargetBuilder.makePlayTarget(
+            episodes: guideEpisodes,
+            continueItem: upNext,
+            watchedKeys: ["1:7"]
+        )
+
+        XCTAssertEqual(target.episode?.id, "s1e8")
+        XCTAssertEqual(
+            target.label,
+            L10n.format("details_airs_date", fallback: "Airs %@", "December 25, 2999")
+        )
+        XCTAssertFalse(target.isPlayable)
+    }
+
+    func testUpNextFallsBackToContinueItemDateWhenGuideDateIsInvalid() {
+        let guideEpisodes = [
+            episode("s1e8", season: 1, number: 8, released: "TBA")
+        ]
+        let meta = NuvioMeta(id: "series", name: "Series", type: "series", videos: nil)
+        let upNext = ContinueWatchingItem(
+            meta: meta,
+            streamUrl: "",
+            position: 1,
+            duration: 1800,
+            lastWatchedAt: Date(timeIntervalSince1970: 1),
+            season: 1,
+            episode: 8,
+            released: "2999-12-25",
+            isUpNext: true
+        )
+
+        let target = TvDetailsPlayTargetBuilder.makePlayTarget(
+            episodes: guideEpisodes,
+            continueItem: upNext,
+            watchedKeys: []
+        )
+
+        XCTAssertEqual(target.episode?.id, "s1e8")
+        XCTAssertEqual(
+            target.label,
+            L10n.format("details_airs_date", fallback: "Airs %@", "December 25, 2999")
+        )
+        XCTAssertFalse(target.isPlayable)
+    }
+
     private func continueItem(
         for meta: NuvioMeta,
         season: Int? = nil,
@@ -815,6 +955,41 @@ final class DetailsPlaybackPrewarmerTests: XCTestCase {
         XCTAssertTrue(retained)
         XCTAssertTrue(recorder.sourceDiscardURLs.isEmpty)
         XCTAssertTrue(recorder.discardedRangeTokens.isEmpty)
+    }
+
+    func testPrewarmStartPositionForwardsValidResumePointAndFiltersMismatchOrEnd() async {
+        let meta = NuvioMeta(id: "tt1234567", name: "Example", type: "series")
+        let ep1 = NuvioVideo(id: "tt1234567:1:1", title: "Ep 1", season: 1, episode: 1, released: nil)
+        let ep2 = NuvioVideo(id: "tt1234567:1:2", title: "Ep 2", season: 1, episode: 2, released: nil)
+        let midItem = ContinueWatchingItem(
+            meta: meta, streamUrl: "https://cdn.example/ep1.mkv",
+            position: 420.5, duration: 2400, lastWatchedAt: Date(), season: 1, episode: 1
+        )
+        let nearEndItem = ContinueWatchingItem(
+            meta: meta, streamUrl: "https://cdn.example/ep1.mkv",
+            position: 2398, duration: 2400, lastWatchedAt: Date(), season: 1, episode: 1
+        )
+
+        XCTAssertEqual(DetailsPlaybackPrewarmer.resolvedPrewarmStartPosition(episode: ep1, continueItem: midItem), 420.5)
+        XCTAssertNil(DetailsPlaybackPrewarmer.resolvedPrewarmStartPosition(episode: ep2, continueItem: midItem))
+        XCTAssertNil(DetailsPlaybackPrewarmer.resolvedPrewarmStartPosition(episode: ep1, continueItem: nearEndItem))
+        XCTAssertEqual(DetailsPlaybackPrewarmer.resolvedPrewarmStartPosition(episode: nil, continueItem: midItem), 420.5)
+
+        final class StartRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var positions: [Double?] = []
+            func record(_ p: Double?) { lock.lock(); positions.append(p); lock.unlock() }
+        }
+        let recorder = StartRecorder()
+        let url = URL(string: "https://cdn.example/resume.mkv")!
+        let prewarmer = DetailsPlaybackPrewarmer(
+            warm: { _, _ in XCTFail("expected warmWithStart to be invoked") },
+            warmWithStart: { _, _, start in recorder.record(start) },
+            discard: { _ in }
+        )
+        prewarmer.warm(url: url, headers: [:], startPosition: 420.5)
+        await prewarmer.waitForCurrentOperation()
+        XCTAssertEqual(recorder.positions, [420.5])
     }
 
     func testHybridBackCleanupDiscardsProbeByItsOperationToken() async {

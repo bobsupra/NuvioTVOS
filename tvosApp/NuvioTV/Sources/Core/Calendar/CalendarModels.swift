@@ -145,6 +145,7 @@ struct CalendarItem: Codable, Hashable, Identifiable, Sendable {
 enum CalendarTimeSource: String, Codable, Hashable, Sendable {
     case anilist
     case tvmaze
+    case simkl
 }
 
 enum CalendarReleaseKind: String, Codable, Hashable, Sendable {
@@ -152,6 +153,7 @@ enum CalendarReleaseKind: String, Codable, Hashable, Sendable {
     case seasonPremiere
     case seriesPremiere
     case seasonFinale
+    case midSeasonFinale
     case theatrical
     case digital
     case physical
@@ -180,7 +182,7 @@ struct CalendarEntry: Codable, Hashable, Identifiable, Sendable {
     /// Japanese anime, eligible for broadcast times from AniList.
     var isAnime: Bool = false
     /// Exact broadcast time when known (anime from AniList, other series
-    /// from TVmaze).
+    /// from TVmaze, what neither has from Simkl).
     var airTime: Date?
     /// Where `airTime` came from, to credit it.
     var airTimeSource: CalendarTimeSource?
@@ -255,13 +257,19 @@ struct CalendarSkippedItem: Codable, Hashable, Identifiable, Sendable {
 struct CalendarResult: Codable, Sendable {
     let firstDay: CalendarDay
     let lastDay: CalendarDay
-    let days: [CalendarDaySection]
+    var days: [CalendarDaySection]
     let skipped: [CalendarSkippedItem]
     /// Manually followed titles matched on TMDB, keyed as "series:1396".
     var manualFollowKeys: Set<String> = []
     var manualFollowItems: [String: CalendarItem] = [:]
     /// Watched or in-progress titles followed automatically, keyed on TMDB.
     var automaticFollowItems: [String: CalendarItem] = [:]
+    /// Titles that got no answer this time and show what was known before.
+    /// Optional, so calendars saved by older versions can still be read.
+    var unansweredCount: Int? = nil
+
+    /// Some titles are missing or out of date: worth loading again soon.
+    var isIncomplete: Bool { (unansweredCount ?? 0) > 0 }
 
     var entryCount: Int { days.reduce(0) { $0 + $1.entries.count } }
 

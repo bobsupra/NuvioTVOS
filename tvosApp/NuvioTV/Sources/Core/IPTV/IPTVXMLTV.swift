@@ -221,9 +221,50 @@ enum IPTVXMLTV {
         }
 
         private func parseDate(_ text: String) -> Date? {
+            if let date = Self.fixedWidthDate(text) { return date }
             let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
             // XMLTV timestamps without an offset use UTC.
             return formatter.date(from: value.contains(" ") ? value : value + " +0000")
+        }
+
+        /// Reads `YYYYMMDDhhmm[ss]`, optional spaces, then `+hhmm` or `-hhmm` without the formatter,
+        /// which costs about 100 µs per timestamp, twice per programme. Any other form, a field
+        /// out of range or a year before 1970 gives nil and is left to the strict formatter.
+        private static func fixedWidthDate(_ text: String) -> Date? {
+            let bytes = Array(text.utf8)
+            var index = 0
+            func number(_ count: Int) -> Int? {
+                guard index + count <= bytes.count else { return nil }
+                var value = 0
+                for byte in bytes[index..<index + count] {
+                    guard byte >= UInt8(ascii: "0"), byte <= UInt8(ascii: "9") else { return nil }
+                    value = value * 10 + Int(byte - UInt8(ascii: "0"))
+                }
+                index += count
+                return value
+            }
+            guard let year = number(4), let month = number(2), let day = number(2),
+                  let hour = number(2), let minute = number(2) else { return nil }
+            let second = number(2) ?? 0
+            while index < bytes.count, bytes[index] == UInt8(ascii: " ") { index += 1 }
+            var offset = 0
+            if index < bytes.count {
+                let sign = bytes[index]
+                index += 1
+                guard sign == UInt8(ascii: "+") || sign == UInt8(ascii: "-"),
+                      let hours = number(2), let minutes = number(2), index == bytes.count,
+                      hours < 24, minutes < 60 else { return nil }
+                offset = (hours * 3_600 + minutes * 60) * (sign == UInt8(ascii: "-") ? -1 : 1)
+            }
+            let leapYear = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+            let monthLength = month == 2 ? (leapYear ? 29 : 28) : [4, 6, 9, 11].contains(month) ? 30 : 31
+            guard year >= 1970, (1...12).contains(month), (1...monthLength).contains(day),
+                  hour < 24, minute < 60, second < 60 else { return nil }
+            // Days since 1970, counting the year from March so that a leap day comes last.
+            let marchYear = month > 2 ? year : year - 1
+            let dayOfYear = (153 * (month > 2 ? month - 3 : month + 9) + 2) / 5 + day - 1
+            let days = marchYear * 365 + marchYear / 4 - marchYear / 100 + marchYear / 400 + dayOfYear - 719_468
+            return Date(timeIntervalSince1970: TimeInterval(days * 86_400 + hour * 3_600 + minute * 60 + second - offset))
         }
 
         private func matchedChannelIDs(_ rawID: String) -> [String] {

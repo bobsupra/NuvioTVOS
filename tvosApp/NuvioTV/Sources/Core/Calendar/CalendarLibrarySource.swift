@@ -284,7 +284,8 @@ enum CalendarLibrarySource {
             uniquingKeysWith: { first, _ in first }
         )
         return CalendarService(
-            client: makeClient(), region: region, animeTimes: CalendarAnimeTimes(), aniList: CalendarAniList.live()
+            client: makeClient(), region: region, animeTimes: CalendarAnimeTimes(), aniList: CalendarAniList.live(),
+            titles: .shared
         ) { item in
             guard let meta = byKey["\(item.kind.rawValue):\(item.id)"] else { return nil }
             return await TmdbDetailsService.resolveTmdbId(for: meta)?.id

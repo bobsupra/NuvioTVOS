@@ -25,7 +25,7 @@ There are two ways debrid gets into your streams:
 - **Through Nuvio's own account** (the accounts here): for torrent streams an add-on gives without debrid (just the torrent), Nuvio asks your debrid service which ones are already cached there. Cached ones show as instant with the service's mark ("1080p TB Instant", RD for Real-Debrid, PM for Premiumize); uncached ones are left out while [Resolve playable links](setting:debrid_enable_title) is on. When you play one, Nuvio adds it to your account and plays the direct link (for a season pack, the right episode's file).
 So with Nuvio's account you can use simple torrent add-ons without putting your key into each of them. AllDebrid and Debrid-Link work only through add-ons that take their key, not as Nuvio's own account.
 
-[Cloud library](setting:debrid_cloud_library) shows what's already in your TorBox or Premiumize account in Library › Cloud (see the library guide). You can also customize how debrid streams are formatted (**Debrid Stream Templates** with live preview) from your phone via Settings › Appearance › [Set Up From Phone (QR)](setting:settings_phone_setup_title).
+[Cloud library](setting:debrid_cloud_library) shows what's already in your TorBox or Premiumize account in Library › Cloud (see the library guide). You can also customize how debrid streams are formatted (**Debrid Stream Templates** with live preview) from your phone via Settings › Account › [Set Up From Phone (QR)](setting:settings_phone_setup_title).
 
 ## P2P BitTorrent
 Plays raw torrents (Torrentio, TPB+ and similar add-ons without debrid) directly on the Apple TV, without a server or debrid.

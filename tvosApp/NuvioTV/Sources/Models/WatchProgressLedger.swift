@@ -778,6 +778,8 @@ enum WatchProgressLedger {
             .sorted { $0.lastWatchedAt > $1.lastWatchedAt }
             .filter { seenSeries.insert($0.contentId).inserted }
         let latestEpisodeKeys = Set(latestEpisodeBySeries.map(\.progressKey))
+        // One snapshot for all records: getting it looks up every connected service.
+        let watched = WatchedStore.currentSnapshot()
         let inProgress = allRecords.filter { record in
             guard !record.isEpisode || latestEpisodeKeys.contains(record.progressKey) else {
                 return false
@@ -793,13 +795,13 @@ enum WatchProgressLedger {
             // An episode or movie already marked watched in WatchedStore has been completed
             // and should not be offered as an in-progress resume row.
             if record.isEpisode, let season = record.season, let episode = record.episode {
-                if let watchedAt = WatchedStore.watchedAt(metaId: record.contentId, season: season, episode: episode),
+                if let watchedAt = watched.watchedAt(metaId: record.contentId, season: season, episode: episode),
                    watchedAt >= record.lastWatchedAt {
                     ledgerLog("[WatchProgressLedger] continueWatchingCandidates: rejected episode \(record.progressKey) - already in WatchedStore")
                     return false
                 }
             } else if !record.isEpisode {
-                if let watchedAt = WatchedStore.watchedAt(metaId: record.contentId),
+                if let watchedAt = watched.watchedAt(metaId: record.contentId),
                    watchedAt >= record.lastWatchedAt {
                     ledgerLog("[WatchProgressLedger] continueWatchingCandidates: rejected movie \(record.progressKey) - already in WatchedStore")
                     return false
@@ -820,12 +822,13 @@ enum WatchProgressLedger {
     static func upNextSeeds(
         preferFurthestEpisode: Bool = UpNextEpisodeSelectionPolicy.prefersFurthestEpisode
     ) -> [WatchProgressRecord] {
+        let watched = WatchedStore.currentSnapshot()
         let completedEpisodes = records()
             .filter { $0.isEpisode && $0.isSeries && ($0.season ?? 0) > 0 }
             .filter { record in
                 if isComplete(record) { return true }
                 if let season = record.season, let episode = record.episode,
-                   let watchedAt = WatchedStore.watchedAt(
+                   let watchedAt = watched.watchedAt(
                        metaId: record.contentId,
                        season: season,
                        episode: episode

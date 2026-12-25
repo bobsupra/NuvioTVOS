@@ -24,6 +24,7 @@ final class SearchHistoryTests: XCTestCase {
             } else {
                 ProfileSettings.clearActiveProfile()
             }
+            forgetClearedProviderCredentials(profileScope: "default")
         }
         UserDefaults.standard.set(["previous account search"], forKey: SearchHistoryStore.storageKey)
 

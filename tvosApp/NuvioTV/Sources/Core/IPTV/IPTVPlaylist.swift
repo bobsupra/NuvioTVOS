@@ -201,7 +201,9 @@ struct IPTVPlaylistParser {
                 stop = true
                 return
             }
-            currentPlaylist?.streams.append(resolvedStream.resolve(url: line))
+            // Kodi-style lists append request headers after "|"; they are not part of the address.
+            let address = String(line.prefix { $0 != "|" })
+            currentPlaylist?.streams.append(resolvedStream.resolve(url: address))
             streamCount += 1
             pendingStream = nil
         }

@@ -42,6 +42,182 @@ final class IPTVXtreamClientTests: XCTestCase {
         XCTAssertNil(returned)
     }
 
+    func testAccountRedirectAllowsOnlyDefaultPortHTTPSUpgradeOnSameHost() throws {
+        let http = try XCTUnwrap(URL(string: "http://example.test/player_api.php?username=fixture"))
+        let http80 = try XCTUnwrap(URL(string: "http://example.test:80/player_api.php?username=fixture"))
+        let https = try XCTUnwrap(URL(string: "https://example.test/player_api.php?username=fixture"))
+        let https443 = try XCTUnwrap(URL(string: "https://example.test:443/player_api.php?username=fixture"))
+        let otherHost = try XCTUnwrap(URL(string: "https://other.test/player_api.php?username=fixture"))
+        let http8080 = try XCTUnwrap(URL(string: "http://example.test:8080/player_api.php?username=fixture"))
+        let https8443 = try XCTUnwrap(URL(string: "https://example.test:8443/player_api.php?username=fixture"))
+
+        XCTAssertTrue(IPTVAuthenticatedSession.allowsRedirect(from: http, to: https))
+        XCTAssertTrue(IPTVAuthenticatedSession.allowsRedirect(from: http80, to: https443))
+        XCTAssertFalse(IPTVAuthenticatedSession.allowsRedirect(from: https, to: http))
+        XCTAssertFalse(IPTVAuthenticatedSession.allowsRedirect(from: http, to: otherHost))
+        XCTAssertFalse(IPTVAuthenticatedSession.allowsRedirect(from: http8080, to: https8443))
+        XCTAssertFalse(IPTVAuthenticatedSession.allowsRedirect(from: http, to: https8443))
+        XCTAssertFalse(IPTVAuthenticatedSession.allowsRedirect(from: http8080, to: https))
+
+        let task = URLSession.shared.dataTask(with: http)
+        let response = try XCTUnwrap(HTTPURLResponse(url: http, statusCode: 302, httpVersion: nil, headerFields: nil))
+        var returned: URLRequest?
+        IPTVAuthenticatedSession.RedirectGuard().urlSession(
+            URLSession.shared,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: URLRequest(url: https)
+        ) { returned = $0 }
+        XCTAssertEqual(returned?.url, https)
+    }
+
+    func testDiagnosticSummaryIncludesSafeFixedStepAndRedirectResults() throws {
+        let source = try XCTUnwrap(URL(string: "https://example.test/player_api.php?username=secret"))
+        let destination = try XCTUnwrap(URL(string: "https://example.test/next"))
+        let task = URLSession.shared.dataTask(with: source)
+        let response = try XCTUnwrap(HTTPURLResponse(url: source, statusCode: 302, httpVersion: nil, headerFields: nil))
+        var returned: URLRequest?
+        IPTVAuthenticatedSession.RedirectGuard().urlSession(
+            URLSession.shared,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: URLRequest(url: destination)
+        ) { returned = $0 }
+        XCTAssertEqual(returned?.url, destination)
+
+        let diagnostic = IPTVXtreamLoadDiagnostic()
+        diagnostic.record(step: "Login", result: "HTTP 401")
+        diagnostic.recordRedirect(step: "Login", status: 302, followed: false)
+        let summary = diagnostic.summary
+        XCTAssertTrue(summary.contains("HTTP 401"))
+        XCTAssertTrue(summary.contains("HTTP 302, blocked"))
+        XCTAssertFalse(summary.contains("secret"))
+        XCTAssertFalse(summary.contains("example.test"))
+    }
+
+    func testBlockedRedirectDetailShowsOnlySafeOriginReasonAndCredentialPresence() throws {
+        let httpsSource = try XCTUnwrap(URL(string: "https://example.test/player_api.php?username=alice&password=secret"))
+        let httpSource = try XCTUnwrap(URL(string: "http://example.test:8080/player_api.php?username=alice&password=secret"))
+
+        let crossHostNoCreds = try XCTUnwrap(URL(string: "https://cdn.other.test:443/private/streams.json?sig=abc123"))
+        XCTAssertEqual(
+            IPTVAuthenticatedSession.blockedRedirectDetail(from: httpsSource, to: crossHostNoCreds),
+            "https://cdn.other.test (different host; credentials: no)"
+        )
+
+        let crossHostWithCreds = try XCTUnwrap(URL(string: "https://u:p@upstream.other.test:8443/player_api.php?username=alice&password=secret"))
+        XCTAssertEqual(
+            IPTVAuthenticatedSession.blockedRedirectDetail(from: httpsSource, to: crossHostWithCreds),
+            "https://upstream.other.test:8443 (different host; credentials: yes)"
+        )
+
+        let downgrade = try XCTUnwrap(URL(string: "http://example.test/player_api.php?username=alice&password=secret"))
+        XCTAssertEqual(
+            IPTVAuthenticatedSession.blockedRedirectDetail(from: httpsSource, to: downgrade),
+            "http://example.test (https→http downgrade; credentials: yes)"
+        )
+
+        let crossHostDowngrade = try XCTUnwrap(URL(string: "http://other.test/path"))
+        XCTAssertEqual(
+            IPTVAuthenticatedSession.blockedRedirectDetail(from: httpsSource, to: crossHostDowngrade),
+            "http://other.test (different host, https→http downgrade; credentials: no)"
+        )
+
+        let portChange = try XCTUnwrap(URL(string: "https://example.test:8443/streams.json"))
+        XCTAssertEqual(
+            IPTVAuthenticatedSession.blockedRedirectDetail(from: httpsSource, to: portChange),
+            "https://example.test:8443 (different port; credentials: no)"
+        )
+        XCTAssertEqual(
+            IPTVAuthenticatedSession.blockedRedirectDetail(from: httpSource, to: portChange),
+            "https://example.test:8443 (different port; credentials: no)"
+        )
+
+        let nonHTTP = try XCTUnwrap(URL(string: "file:///etc/passwd"))
+        XCTAssertEqual(
+            IPTVAuthenticatedSession.blockedRedirectDetail(from: httpsSource, to: nonHTTP),
+            "unsupported scheme"
+        )
+
+        let ipv6 = try XCTUnwrap(URL(string: "https://[::1]:8443/live?username=alice"))
+        XCTAssertEqual(
+            IPTVAuthenticatedSession.blockedRedirectDetail(from: httpsSource, to: ipv6),
+            "https://[::1]:8443 (different host; credentials: yes)"
+        )
+
+        let detail = IPTVAuthenticatedSession.blockedRedirectDetail(from: httpsSource, to: crossHostWithCreds)
+        XCTAssertFalse(detail.contains("alice"))
+        XCTAssertFalse(detail.contains("secret"))
+        XCTAssertFalse(detail.contains("u:p"))
+        XCTAssertFalse(detail.contains("player_api.php"))
+    }
+
+    func testLoadChannelsThrowsBlockedRedirectWithSafeDetailEvenWithoutDiagnostic() async throws {
+        final class XtreamRedirectStubProtocol: URLProtocol, @unchecked Sendable {
+            static let lock = NSLock()
+            nonisolated(unsafe) static var handler: ((URLRequest, URLProtocolClient, URLProtocol) -> Void)?
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+            override func startLoading() {
+                let handler = Self.lock.withLock { Self.handler }
+                guard let client, let handler else { return }
+                handler(request, client, self)
+            }
+
+            override func stopLoading() {}
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [XtreamRedirectStubProtocol.self]
+        let session = URLSession(configuration: config, delegate: IPTVAuthenticatedSession.RedirectGuard(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        let target = try XCTUnwrap(URL(string: "https://other.test/player_api.php?username=alice&password=secret"))
+        XtreamRedirectStubProtocol.lock.withLock {
+            XtreamRedirectStubProtocol.handler = { request, client, proto in
+                let query = request.url?.query ?? ""
+                if query.contains("action=") {
+                    let response = HTTPURLResponse(
+                        url: request.url!,
+                        statusCode: 302,
+                        httpVersion: nil,
+                        headerFields: ["Location": target.absoluteString]
+                    )!
+                    client.urlProtocol(proto, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+                    client.urlProtocol(proto, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client.urlProtocolDidFinishLoading(proto)
+                } else {
+                    let body = Data(#"{"user_info":{"auth":1}}"#.utf8)
+                    let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    client.urlProtocol(proto, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client.urlProtocol(proto, didLoad: body)
+                    client.urlProtocolDidFinishLoading(proto)
+                }
+            }
+        }
+
+        let credentials = IPTVXtreamCredentials(
+            server: try XCTUnwrap(URL(string: "https://example.test")),
+            username: "alice",
+            password: "secret"
+        )
+        let client = IPTVXtreamClient(session: session)
+        do {
+            _ = try await client.loadChannels(credentials: credentials, sourceID: "src-1", diagnostic: nil)
+            XCTFail("Expected blockedRedirect error")
+        } catch let error as IPTVXtreamError {
+            XCTAssertEqual(
+                error,
+                .blockedRedirect(
+                    status: 302,
+                    detail: "https://other.test (different host; credentials: yes)"
+                )
+            )
+        }
+    }
+
     func testTransportPreferenceRewritesCompatibleURLsAndPreservesCredentials() throws {
         let tsURL = try XCTUnwrap(URL(string: "https://example.test/base/live/user%2Fname/p%3Fword/42.ts"))
         let hlsURL = try XCTUnwrap(URL(string: "https://example.test/base/live/user%2Fname/p%3Fword/42.m3u8"))

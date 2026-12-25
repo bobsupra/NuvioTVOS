@@ -2,6 +2,8 @@
 
 Where: Settings › Integrations › Metadata Providers › Anime Integrations. Anime catalogs, search, details and ratings straight from AniList, MyAnimeList (MAL) or Kitsu, your lists from those sites on Home, and episodes you watch written back to them. Each service is opened from Services. Their answers are kept for a while (rows 6 hours, airing titles an hour, finished ones a week).
 
+- Episodes (work with AniList, MyAnimeList and Kitsu off): [Filler Episode Tags](setting:settings_anime_filler_tags) (on; shows a Filler badge on anime filler episodes in Details and the player, read from MyAnimeList via Tenrai), [Skip Filler Episodes](setting:settings_anime_skip_filler) (off; automatically skips anime filler episodes when advancing to the next episode or shuffling), [Recap Episode Tags](setting:settings_anime_recap_tags) (on; shows a Recap badge on anime recap episodes in Details and the player), [Skip Recap Episodes](setting:settings_anime_skip_recap) (off; automatically skips anime recap episodes when advancing to the next episode or shuffling).
+
 ## AniList
 
 ![Settings › Integrations › Anime Integrations › AniList › Enable AniList](images/integrations-anime-integrations-anilist-anilist-enable-anilist.jpg)
@@ -103,7 +105,7 @@ AniList, MAL and Kitsu keep every season (and often every cour) as a separate en
 Progress is kept per choice, so switching later shows the other view's progress.
 
 ## Anime in the calendar
-The calendar can show anime straight from AniList's broadcast schedule at the exact time (Anime from AniList, Premieres from Planning), and Add to calendar has **Anime today** and **Anime this season**. See the calendar guide.
+The calendar can show anime straight from AniList's broadcast schedule at the exact time (Anime from AniList, Premieres from Planning), and **Add to calendar** › **Anime** lists what airs today and this season. See the calendar guide.
 
 ## Common tasks
 - Anime rows from AniList on Home: Enable AniList, then choose rows in AniList Catalogs and order them in Home Catalogs.

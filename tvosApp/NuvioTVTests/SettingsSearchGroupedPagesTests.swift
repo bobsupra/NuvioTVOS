@@ -16,6 +16,53 @@ final class SettingsSearchGroupedPagesTests: XCTestCase {
         XCTAssertEqual(SettingsLeaf.firstPage(showing: .subtitles), .pbSubStyle)
     }
 
+    /// A page draws a row only under a section it lists, by exactly that name. Under any other name
+    /// search finds the row and no page shows it.
+    func testEverySettingIsInASectionItsPageDraws() throws {
+        for entry in try bundledIndex().entries {
+            let leaf = try XCTUnwrap(entry.settingsLeaf, "\(entry.titleText): placed on no page")
+            let drawn = leaf.sections + leaf.sections(essentialMode: true)
+            XCTAssertTrue(
+                drawn.contains(entry.section),
+                "\(entry.titleText): \(leaf) draws no section \"\(entry.section ?? "without a name")\""
+            )
+        }
+    }
+
+    /// A page draws a section's heading and card only when a row in it has a `.settingsLeaf` tag of
+    /// its own. With a tag on the group alone, the group's rows show without either.
+    func testEverySectionHasARowThatBringsItsHeading() throws {
+        let folder = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("NuvioTV/Sources/UI/Settings")
+        let tag = try NSRegularExpression(
+            pattern: #"\.settingsLeaf\(\s*\.(\w+),\s*section:\s*("[^"]*"|[\w.]+)\s*\)"#
+        )
+        var tagged: [String: Set<String>] = [:]
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        where file.pathExtension == "swift" {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            for match in tag.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
+                guard let page = Range(match.range(at: 1), in: source),
+                      let section = Range(match.range(at: 2), in: source) else { continue }
+                tagged[String(source[page]), default: []].insert(String(source[section]))
+            }
+        }
+        XCTAssertFalse(tagged.isEmpty, "no tags found in \(folder.path)")
+        var pages = SettingsPageGroup.allCases.flatMap(\.pages)
+        while let leaf = pages.popLast() {
+            pages += leaf.subpages
+            let names = tagged["\(leaf)"] ?? []
+            // A view that names its section with a constant covers the ones it is drawn in.
+            guard names.allSatisfy({ $0.hasPrefix("\"") }) else { continue }
+            let drawn = Set(leaf.sections + leaf.sections(essentialMode: true))
+            for case let section? in drawn where leaf.children(in: section).isEmpty {
+                XCTAssertTrue(names.contains("\"\(section)\""), "\(leaf): no row brings the heading \"\(section)\"")
+            }
+        }
+    }
+
     func testAPageOpensWithThePagesAboveIt() {
         XCTAssertEqual(SettingsPageGroup.route(to: .home)?.group, .look)
         XCTAssertEqual(SettingsPageGroup.route(to: .home)?.pages, [.lay, .home])

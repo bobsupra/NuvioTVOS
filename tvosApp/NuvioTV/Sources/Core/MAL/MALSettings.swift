@@ -14,6 +14,10 @@ extension SettingsKey {
     static let malSeriesScore = "nuvio.tv.settings.integrations.malSeriesScore"
     static let aniListScore = "nuvio.tv.settings.integrations.aniListScore"
     static let aniListPlusStatus = "nuvio.tv.settings.integrations.aniListPlusStatus"
+    static let animeFillerTags = "nuvio.tv.settings.integrations.animeFillerTags"
+    static let animeSkipFillerEpisodes = "nuvio.tv.settings.integrations.animeSkipFillerEpisodes"
+    static let animeRecapTags = "nuvio.tv.settings.integrations.animeRecapTags"
+    static let animeSkipRecapEpisodes = "nuvio.tv.settings.integrations.animeSkipRecapEpisodes"
 }
 
 /// Settings → Integrations → Anime Integrations → MyAnimeList. MAL titles open as the AniList
@@ -33,6 +37,34 @@ enum MALSettings {
 
     /// Each anime episode's MAL score (1–5) on episode cards. Works with MyAnimeList off too.
     static var showsEpisodeRatings: Bool { followingMAL(SettingsKey.malEpisodeRatings) }
+
+    /// Show a Filler badge on anime filler episodes in Details and the player. On by default.
+    static func showsFillerTags(in store: UserDefaults = ProfileSettings.current) -> Bool {
+        bool(SettingsKey.animeFillerTags, default: true, in: store)
+    }
+
+    static var showsFillerTags: Bool { showsFillerTags(in: ProfileSettings.current) }
+
+    /// Automatically skip anime filler episodes when picking the next episode to play. Off by default.
+    static func skipsFillerEpisodes(in store: UserDefaults = ProfileSettings.current) -> Bool {
+        bool(SettingsKey.animeSkipFillerEpisodes, default: false, in: store)
+    }
+
+    static var skipsFillerEpisodes: Bool { skipsFillerEpisodes(in: ProfileSettings.current) }
+
+    /// Show a Recap badge on anime recap episodes in Details and the player. On by default.
+    static func showsRecapTags(in store: UserDefaults = ProfileSettings.current) -> Bool {
+        bool(SettingsKey.animeRecapTags, default: true, in: store)
+    }
+
+    static var showsRecapTags: Bool { showsRecapTags(in: ProfileSettings.current) }
+
+    /// Automatically skip anime recap episodes when picking the next episode to play. Off by default.
+    static func skipsRecapEpisodes(in store: UserDefaults = ProfileSettings.current) -> Bool {
+        bool(SettingsKey.animeSkipRecapEpisodes, default: false, in: store)
+    }
+
+    static var skipsRecapEpisodes: Bool { skipsRecapEpisodes(in: ProfileSettings.current) }
 
     /// The series' MAL score straight from MAL instead of MDBList's copy. Works with MyAnimeList
     /// off too.

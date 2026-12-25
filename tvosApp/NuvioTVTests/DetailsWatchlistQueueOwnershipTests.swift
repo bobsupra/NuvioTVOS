@@ -120,6 +120,9 @@ private final class QueueOwnershipFixture {
                                                 store: store, tokenStorage: tokens)
             }
         case .mdbAPIKey:
+            // Activating a secondary profile marks its MDBList key as cleared, and the store
+            // ignores the legacy mirror seeded here for as long as the marker stays.
+            forgetClearedProviderCredentials(profileScope: profile)
             store.set("api-key-\(suffix)", forKey: SettingsKey.mdbListApiKey)
         }
         store.set(mode.source.rawValue, forKey: SettingsKey.traktLibrarySourceMode)

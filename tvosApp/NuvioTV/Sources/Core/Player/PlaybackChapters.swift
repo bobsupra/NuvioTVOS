@@ -130,16 +130,20 @@ enum PlaybackChapters {
     static let maxOpeningSeconds: Double = 180
     static let maxEndingSeconds: Double = 240
     static let minSegmentSeconds: Double = 15
+    /// How long a recap or a preview runs.
+    static let extraSeconds: ClosedRange<Double> = 10...300
 
     /// Skip Intro / Skip Ending intervals from chapter names (see `named(_:in:)`): the first
-    /// opening and the first ending.
-    static func skipIntervals(from chapters: [PlaybackChapter]) -> [SkipInterval] {
+    /// opening and the first ending. In an episode also its recap and the preview of the next one;
+    /// a film's or a concert's "Next" or "Last Time" can be a scene or a song.
+    static func skipIntervals(from chapters: [PlaybackChapter], isEpisode: Bool = true) -> [SkipInterval] {
         func interval(_ kind: Kind, type: String) -> SkipInterval? {
             named(kind, in: chapters).first.map {
                 SkipInterval(startTime: $0.startSeconds, endTime: $0.endSeconds, type: type, provider: "chapters")
             }
         }
-        return [interval(.opening, type: "intro"), interval(.ending, type: "outro")].compactMap { $0 }
+        return ([interval(.opening, type: "intro"), interval(.ending, type: "outro")].compactMap { $0 }
+            + (isEpisode ? extras(in: chapters) : [])).sorted { $0.startTime < $1.startTime }
     }
 
     /// Where the opening and the ending sit on the timeline, as fractions of
@@ -301,7 +305,7 @@ enum PlaybackChapters {
     /// another release (or the season's template), so they can sit seconds off this file.
     /// - An opening or ending chapter by name (`chapters`, from `skipIntervals(from:)`) takes
     ///   the place of IntroDB's segment of that kind, but for an "Intro" at the start of the
-    ///   file when IntroDB has the opening after it (`isSceneBeforeOpening`).
+    ///   file when IntroDB has the opening after it (`isSceneBeforeOpening`). So does a recap.
     /// - IntroDB's other segments take the start and end of the chapter they line up with
     ///   (`chapterList`, see `aligned(_:to:)`).
     static func merged(
@@ -312,8 +316,9 @@ enum PlaybackChapters {
         let chapters = chapters.filter { !isSceneBeforeOpening($0, chapters: chapterList, introDB: introDB) }
         let namedIntro = chapters.contains(where: \.isIntro)
         let namedEnding = chapters.contains(where: \.isEnding)
+        let namedRecap = chapters.contains(where: \.isRecap)
         let fromIntroDB = introDB
-            .filter { !($0.isIntro && namedIntro) && !($0.isEnding && namedEnding) }
+            .filter { !($0.isIntro && namedIntro) && !($0.isEnding && namedEnding) && !($0.isRecap && namedRecap) }
             .map { aligned($0, to: chapterList) }
         return (fromIntroDB + chapters).sorted { $0.startTime < $1.startTime }
     }

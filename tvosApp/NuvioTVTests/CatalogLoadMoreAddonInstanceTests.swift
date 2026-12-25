@@ -112,4 +112,34 @@ final class CatalogLoadMoreAddonInstanceTests: XCTestCase {
         let requests = try await nextPage(catalogId: "list-a", manifestURL: removed)
         XCTAssertEqual(requests, ["lists-a.invalid/token-a/catalog/movie/list-a/skip=20.json"])
     }
+
+    private func page(_ numbers: ClosedRange<Int>) -> Data {
+        let metas = numbers.map { #"{"id":"list-a-\#($0)","type":"movie","name":"Movie \#($0)"}"# }
+        return Data("{\"metas\":[\(metas.joined(separator: ","))]}".utf8)
+    }
+
+    /// `skip` is the number of items already received, not a multiple of 100:
+    /// Discover asked for `skip=100` after a 20-item page and never showed items 21 to 100.
+    @MainActor
+    func testDiscoverAsksForTheNextPageAfterTheItemsItReceived() async throws {
+        FixtureURLProtocol.replies["lists-a.invalid/token-a/catalog/movie/list-a.json"] = page(1...20)
+        FixtureURLProtocol.replies["lists-a.invalid/token-a/catalog/movie/list-a/skip=20.json"] = page(21...35)
+        FixtureURLProtocol.replies["lists-a.invalid/token-a/catalog/movie/list-a/skip=35.json"] = Data(#"{"metas":[]}"#.utf8)
+
+        let viewModel = DiscoverViewModel(repository: CinemetaCatalogRepository())
+        for _ in 0..<200 where viewModel.items.count < 20 { try await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 1...2 {
+            viewModel.loadMoreIfNeeded(currentItem: try XCTUnwrap(viewModel.items.last))
+            for _ in 0..<200 where viewModel.isLoadingMore { try await Task.sleep(nanoseconds: 10_000_000) }
+        }
+
+        let requests = FixtureURLProtocol.catalogRequests
+        XCTAssertEqual(requests.map { "\($0.host ?? "")\($0.path)" }, [
+            "lists-a.invalid/token-a/catalog/movie/list-a.json",
+            "lists-a.invalid/token-a/catalog/movie/list-a/skip=20.json",
+            "lists-a.invalid/token-a/catalog/movie/list-a/skip=35.json",
+        ])
+        XCTAssertEqual(viewModel.items.count, 35)
+        requests.forEach { AddonHTTPCache.discard($0) }
+    }
 }

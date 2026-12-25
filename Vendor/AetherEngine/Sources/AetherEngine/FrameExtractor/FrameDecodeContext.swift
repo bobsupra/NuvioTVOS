@@ -54,6 +54,7 @@ final class FrameDecodeContext: @unchecked Sendable {
     private var hardwareDeviceContext: UnsafeMutablePointer<AVBufferRef>?
     private var hardwareDecodeDisabled = false
     private var loggedHardwareFallback = false
+    private var loggedMissingHardwareDVMetadata = false
     private var swsContext: UnsafeMutablePointer<SwsContext>?
     private var videoStreamIndex: Int32 = -1
     private var timeBase = AVRational(num: 1, den: 90000)
@@ -123,12 +124,26 @@ final class FrameDecodeContext: @unchecked Sendable {
         !dolbyVisionNoBaseLayer || AetherEngine.OptionalComponent.dolbyVisionStillReshaping.isBuiltIn
     }
 
+    /// Whether a no-base-layer Dolby Vision stream may use VideoToolbox: requires the
+    /// `DolbyVisionStillReshaping` converter (which accepts `P010LE`) and a full-range VUI flag
+    /// (`AVCOL_RANGE_JPEG`). Without the flag, VideoToolbox stretches values and clips black
+    /// (see `HEVCDolbyVision`).
+    static func dvNoBaseLayerAllowsHardware(
+        colorRange: AVColorRange,
+        reshapingBuiltIn: Bool = AetherEngine.OptionalComponent.dolbyVisionStillReshaping.isBuiltIn
+    ) -> Bool {
+        reshapingBuiltIn && colorRange == AVCOL_RANGE_JPEG
+    }
+
     /// Whether this open may ask VideoToolbox. A no-base-layer Dolby Vision title stays on software
-    /// (audit BIT-102): VideoToolbox hands 10-bit 4:2:0 over as P010, `DolbyVisionStillConverter` accepts
-    /// only `yuv420p10le`, and the IPT-PQ-C2 planes then went through the BT.2020 tone map, which is the
-    /// green / magenta cast #103 fixed.
-    static func stillUsesHardware(allows: Bool, disabled: Bool, dvNoBaseLayer: Bool) -> Bool {
-        allows && !disabled && !dvNoBaseLayer
+    /// unless `dvHardwareAllowed` is true (reshaping built in and full-range VUI declared).
+    static func stillUsesHardware(
+        allows: Bool,
+        disabled: Bool,
+        dvNoBaseLayer: Bool,
+        dvHardwareAllowed: Bool = false
+    ) -> Bool {
+        allows && !disabled && (!dvNoBaseLayer || dvHardwareAllowed)
     }
 
     /// Thread budget for the disposable still/thumbnail decoder. Capped well below the
@@ -408,8 +423,10 @@ final class FrameDecodeContext: @unchecked Sendable {
             throw Self.sourceFailure(.unsupportedCodec, probe: demuxer.probeReport)
         }
         var openedWithHardware = false
+        let dvHardwareAllowed = Self.dvNoBaseLayerAllowsHardware(colorRange: codecpar.pointee.color_range)
         if Self.stillUsesHardware(allows: allowsHardwareDecode, disabled: hardwareDecodeDisabled,
-                                  dvNoBaseLayer: isDolbyVisionNoBaseLayer) {
+                                  dvNoBaseLayer: isDolbyVisionNoBaseLayer,
+                                  dvHardwareAllowed: dvHardwareAllowed) {
             let deviceResult = av_hwdevice_ctx_create(
                 &hardwareDeviceContext, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nil, nil, 0)
             if deviceResult >= 0, hardwareDeviceContext != nil {
@@ -686,22 +703,23 @@ final class FrameDecodeContext: @unchecked Sendable {
         guard frame != nil else { return nil }
         defer { av_frame_free(&frame) }
 
-        var hardwareTransferFailure: Int32?
+        var hardwareFallbackReason: String?
         func makeImage(_ decodedFrame: UnsafeMutablePointer<AVFrame>) -> CGImage? {
             var transferredFrame: UnsafeMutablePointer<AVFrame>?
+            let usedHardware = decodedFrame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
             let f: UnsafeMutablePointer<AVFrame>
-            if decodedFrame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
+            if usedHardware {
                 transferredFrame = av_frame_alloc()
                 guard let transferTarget = transferredFrame else { return nil }
                 let transferResult = av_hwframe_transfer_data(transferTarget, decodedFrame, 0)
                 guard transferResult >= 0 else {
-                    hardwareTransferFailure = transferResult
+                    hardwareFallbackReason = "frame transfer failed ret=\(transferResult)"
                     av_frame_free(&transferredFrame)
                     return nil
                 }
                 let propertyResult = av_frame_copy_props(transferTarget, decodedFrame)
                 guard propertyResult >= 0 else {
-                    hardwareTransferFailure = propertyResult
+                    hardwareFallbackReason = "frame props copy failed ret=\(propertyResult)"
                     av_frame_free(&transferredFrame)
                     return nil
                 }
@@ -736,6 +754,20 @@ final class FrameDecodeContext: @unchecked Sendable {
                 if let img = DolbyVisionStillConverter.makeImage(
                     frame: f, targetWidth: width, sar: sar, isCancelled: isCancelled) {
                     return img
+                }
+                if usedHardware, !isCancelled() {
+                    let hasDoViMeta = av_frame_get_side_data(f, AV_FRAME_DATA_DOVI_METADATA) != nil
+                    if !loggedMissingHardwareDVMetadata {
+                        loggedMissingHardwareDVMetadata = true
+                        EngineLog.emit(
+                            "[FrameDecode] hardware DV reshape returned nil (format=\(f.pointee.format), "
+                            + "hasDoViMeta=\(hasDoViMeta))",
+                            category: .swPlayback)
+                    }
+                    if !hasDoViMeta {
+                        hardwareFallbackReason = "hardware DV frame missing RPU metadata"
+                        return nil
+                    }
                 }
                 // A required reshaping capture must never publish IPT planes as ordinary YCbCr/HDR.
                 if requiredDolbyVisionReshaping { return nil }
@@ -845,9 +877,8 @@ final class FrameDecodeContext: @unchecked Sendable {
 
                 if isCancelled() { return nil }
                 let image = makeImage(f)
-                if let hardwareTransferFailure {
-                    guard replaceHardwareDecoderWithSoftware(
-                        reason: "frame transfer failed ret=\(hardwareTransferFailure)") else {
+                if let hardwareFallbackReason {
+                    guard replaceHardwareDecoderWithSoftware(reason: hardwareFallbackReason) else {
                         return nil
                     }
                     return decodeFrame(

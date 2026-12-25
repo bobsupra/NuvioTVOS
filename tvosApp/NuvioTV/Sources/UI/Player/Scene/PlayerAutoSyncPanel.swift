@@ -173,7 +173,9 @@ struct PlayerAutoSyncPanel: View {
                 let engineText: String = {
                     guard isOnAether else { return "MPV" }
                     var detector = audio.usesSileroVad ? "Silero VAD v5" : "energy band"
-                    if let language = audio.asrCohereLanguage { detector += " + Cohere Nano (\(language))" }
+                    if let model = audio.asrSpeechModel, let language = audio.asrSpeechLanguage {
+                        detector += " + \(model.rawValue) (\(language))"
+                    }
                     return audio.isAutoFallback
                         ? "Aether · \(detector) (auto)"
                         : "Aether · \(detector)"
@@ -188,7 +190,7 @@ struct PlayerAutoSyncPanel: View {
                     row("Speech model", note)
                 }
                 if audio.asrActive || audio.asrMatchedByWords {
-                    let mode = audio.asrCohereLanguage.map { "\($0) speech" }
+                    let mode = audio.asrSpeechLanguage.map { "\($0) speech" }
                         ?? audio.asrUltraTimingLanguage.map { "Ultra timing (\($0))" }
                         ?? (audio.asrUsesLiveGeneratedBridge
                             ? "Live EN bridge"

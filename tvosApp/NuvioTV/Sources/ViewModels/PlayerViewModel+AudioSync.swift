@@ -3,6 +3,15 @@ import AetherEngine
 import FluidAudio
 import UIKit
 
+/// What hears speech that isn't English for Sync by Audio.
+enum SpeechTimingModel: String, Equatable, Sendable {
+    /// `AppleSpeechRecognizer`: first choice, where the Apple TV has it for the language.
+    case apple = "Apple Speech"
+    /// Cohere Transcribe 2.0 Nano: older Apple TVs, tvOS before 26, languages Apple lacks, and
+    /// whenever Apple's recognizer fails.
+    case cohere = "Cohere Nano"
+}
+
 /// What Sync by Audio is doing, for the AutoSubSync tab.
 struct AudioSyncStatus: Equatable {
     enum Phase: Equatable {
@@ -47,8 +56,9 @@ struct AudioSyncStatus: Equatable {
     var asrUsedBridge = false
     var asrUsesLiveGeneratedBridge = false
     var asrUltraTimingLanguage: String? = nil
-    /// The language Cohere hears in the audio (nil: Parakeet or no speech model).
-    var asrCohereLanguage: String?
+    /// The model hearing speech that isn't English, and its language (nil: Parakeet or none).
+    var asrSpeechModel: SpeechTimingModel?
+    var asrSpeechLanguage: String?
     /// The speech model is downloading, so word timing waits.
     var asrModelNote: String?
     /// A change waiting for a moment without a line on screen.
@@ -152,11 +162,12 @@ final class AudioSyncRun {
     var asrTargetCues: [SubtitleTimingCue]?
     var asrIsBridged = false
     var asrUsesLiveGeneratedBridge = false
-    /// The speech is heard by Cohere (audio in a language it knows other than English).
-    var asrCohere = false
+    /// The speech isn't English and is lined up by its timing (`SpeechTimingModel`).
+    var asrByTiming = false
+    var asrTimingModel: SpeechTimingModel?
     /// The heard speech has set the shift, or won't: its model is let go for good.
     var asrDone = false
-    /// Waits for tvOS' memory warning while Cohere listens.
+    /// Waits for tvOS' memory warning while speech that isn't English is heard.
     var asrMemoryWatch: Task<Void, Never>?
     /// All the audio heard when the speech model started, in seconds.
     var asrHeardFrom: Double?
@@ -408,9 +419,9 @@ extension PlayerViewModel {
             stopAudioSync(reason: reason)
             return
         }
-        if run.asrCohere, run.asrSubscription != nil,
+        if run.asrByTiming, run.asrSubscription != nil,
            !CohereMemoryGuard.canGoOn(freeMB: CohereMemoryGuard.freeMB) {
-            stopCohereForMemory(run)
+            stopSpeechTimingForMemory(run)
         }
         applyPendingAudioShift(run)
         let now = ProcessInfo.processInfo.systemUptime
@@ -474,8 +485,8 @@ extension PlayerViewModel {
         guard audioSyncRun === run else { return }
         audioSyncStatus?.heard = reading.heard
         // If ASR word-anchor or live generated-cue bridge can lock from already-heard words, check now.
-        // (Cohere's words are checked as they come.)
-        if run.tracker.applied == nil, !run.asrCohere,
+        // (Speech that isn't English is checked as it comes.)
+        if run.tracker.applied == nil, !run.asrByTiming,
            (run.asrMatcher != nil || run.asrUsesLiveGeneratedBridge) {
             let bestWords = (generatedSubtitleRun?.heardWords.words.count ?? 0) >= run.asrWords.words.count
                 ? (generatedSubtitleRun?.heardWords.words ?? run.asrWords.words)
@@ -739,21 +750,24 @@ extension PlayerViewModel {
         }
     }
 
-    /// Lets Cohere go, or doesn't load it, because the app is short of memory. The voice estimate
-    /// goes on; the speech is heard again the next time Sync by Audio starts.
-    private func stopCohereForMemory(_ run: AudioSyncRun) {
-        guard run.asrCohere, !run.asrDone else { return }
-        print("[AudioSync] Cohere let go: \(CohereMemoryGuard.freeMB.map { "\($0) MB" } ?? "unknown") free")
+    /// Lets the model hearing speech that isn't English go, or doesn't load it, because the app is
+    /// short of memory. The voice estimate goes on; the speech is heard again the next time Sync by
+    /// Audio starts.
+    private func stopSpeechTimingForMemory(_ run: AudioSyncRun) {
+        guard run.asrByTiming, !run.asrDone else { return }
+        print("[AudioSync] Speech model let go: \(CohereMemoryGuard.freeMB.map { "\($0) MB" } ?? "unknown") free")
         run.asrDone = true
         stopAudioSyncASR(run)
         guard audioSyncRun === run else { return }
-        audioSyncStatus?.asrCohereLanguage = nil
+        audioSyncStatus?.asrSpeechModel = nil
+        audioSyncStatus?.asrSpeechLanguage = nil
         audioSyncStatus?.asrModelNote = "Low memory, voice only"
     }
 
-    /// The language Cohere hears in the selected audio (its label or name, or the title's language
-    /// when neither names one); nil for English and for languages Cohere doesn't know. With the
-    /// setting on, it is asked before `AudioSyncLanguageRouter`, which decides about the rest.
+    /// The language of the selected audio (its label or name, or the title's language when neither
+    /// names one) when its speech can be heard for timing; nil for English and other languages.
+    /// With the setting on, it is asked before `AudioSyncLanguageRouter`, which decides about the
+    /// rest.
     var selectedAudioCohereLanguage: CohereAsrConfig.Language? {
         let audio = audioTracks.first(where: { $0.isSelected }) ?? audioTracks.first
         return CohereSpeechLanguage.inAudio(
@@ -770,7 +784,7 @@ extension PlayerViewModel {
               let subtitle = activeAddonSubtitle,
               subtitle.url == run.subtitleURL else { return }
         if CohereSpeechModelStore.isWanted, let language = selectedAudioCohereLanguage {
-            startCohereAudioSyncASR(run, language: language, text: text, format: format)
+            startSpeechTiming(run, language: language, text: text, format: format)
             return
         }
 
@@ -908,38 +922,120 @@ extension PlayerViewModel {
         }
     }
 
-    /// Audio in a language Cohere hears (not English): Cohere hears when lines are spoken, and the
-    /// subtitle is lined up with those heard lines by timing alone (as with live Generated
-    /// English), whatever the subtitle's language. Words can't be compared across languages.
-    private func startCohereAudioSyncASR(
+    /// Audio that isn't English: a speech model hears when lines are spoken, and the subtitle is
+    /// lined up with those heard lines by timing alone (as with live Generated English), whatever
+    /// the subtitle's language. Words can't be compared across languages. Apple's recognizer does
+    /// the hearing where this Apple TV has it for the language, Cohere everywhere else.
+    private func startSpeechTiming(
         _ run: AudioSyncRun,
         language: CohereAsrConfig.Language,
         text: String,
         format: SubtitleTextFormat
     ) {
-        guard CohereSpeechModelStore.shared.state == .ready else {
-            waitForCohereModel(run, language: language, text: text, format: format)
-            return
-        }
         run.asrTargetCues = SubtitleTiming.cues(in: text, format: format)
         run.asrIsBridged = true
         run.asrUsesLiveGeneratedBridge = true
-        run.asrCohere = true
+        run.asrByTiming = true
         audioSyncStatus?.asrUsedBridge = true
         audioSyncStatus?.asrUsesLiveGeneratedBridge = true
         audioSyncStatus?.asrUltraTimingLanguage = nil
-        audioSyncStatus?.asrCohereLanguage = language.englishName
-        audioSyncStatus?.asrModelNote = nil
 
-        // Speech heard earlier in this playback may do, without loading the model again.
+        // Speech heard earlier in this playback may do, without loading a model again.
         if !run.asrWords.words.isEmpty {
             evaluateASRWordAnchors(words: run.asrWords.words, run: run)
             guard audioSyncRun === run, !run.asrDone else { return }
         }
-        guard CohereMemoryGuard.canLoad(freeMB: CohereMemoryGuard.freeMB) else {
-            stopCohereForMemory(run)
+        guard #available(tvOS 26.0, *) else {
+            startCohereSpeechTiming(run, language: language)
             return
         }
+        let audio = audioTracks.first(where: { $0.isSelected }) ?? audioTracks.first
+        let identifier = CohereSpeechLanguage.appleLocale(for: language, trackLanguage: audio?.language ?? "")
+        run.asrTask = Task { @MainActor [weak self, weak run] in
+            var recognizer: AppleSpeechRecognizer?
+            if let locale = await AppleSpeechRecognizer.locale(for: identifier) {
+                do {
+                    recognizer = try await AppleSpeechRecognizer.prepare(locale) { [weak self, weak run] fraction in
+                        await self?.showSpeechModelDownload(run, language: language, fraction: fraction)
+                    }
+                } catch {
+                    print("[AudioSync] Apple's speech model isn't ready: \(error.localizedDescription)")
+                }
+            }
+            guard let self, let run, !Task.isCancelled, self.audioSyncRun === run, !run.asrDone else { return }
+            run.asrTask = nil
+            self.audioSyncStatus?.asrModelNote = nil
+            if let recognizer {
+                self.startAppleSpeechTiming(run, language: language, recognizer: recognizer)
+            } else {
+                self.startCohereSpeechTiming(run, language: language)
+            }
+        }
+    }
+
+    private func showSpeechModelDownload(_ run: AudioSyncRun?, language: CohereAsrConfig.Language, fraction: Double) {
+        guard let run, audioSyncRun === run, !run.asrDone else { return }
+        let status = L10n.format("player_generated_subs_downloading", fallback: "Downloading %d%%", Int((fraction * 100).rounded()))
+        audioSyncStatus?.asrModelNote = "\(language.englishName) · \(status)"
+    }
+
+    @available(tvOS 26.0, *)
+    private func startAppleSpeechTiming(
+        _ run: AudioSyncRun,
+        language: CohereAsrConfig.Language,
+        recognizer: AppleSpeechRecognizer
+    ) {
+        hearSpeechForTiming(run, model: .apple, language: language) { audio, control, onWords in
+            let isDone = await SpeechWordRecognizer.runApple(
+                audio: audio,
+                control: control,
+                transcribe: { try await recognizer.words(in: $0, sampleRate: $1) },
+                onWords: onWords)
+            await AppleSpeechRecognizer.letGo()
+            return isDone
+        } onFailure: { [weak self, weak run] in
+            guard let self, let run, self.audioSyncRun === run, !run.asrDone else { return }
+            self.startCohereSpeechTiming(run, language: language)
+        }
+    }
+
+    private func startCohereSpeechTiming(_ run: AudioSyncRun, language: CohereAsrConfig.Language) {
+        guard CohereSpeechModelStore.shared.state == .ready else {
+            waitForCohereModel(run, language: language)
+            return
+        }
+        guard CohereMemoryGuard.canLoad(freeMB: CohereMemoryGuard.freeMB) else {
+            stopSpeechTimingForMemory(run)
+            return
+        }
+        hearSpeechForTiming(run, model: .cohere, language: language) { audio, control, onWords in
+            guard let models = await CohereSpeechModelStore.load() else { return false }
+            await SpeechWordRecognizer.runCohere(
+                models: models,
+                language: language,
+                audio: audio,
+                control: control,
+                onWords: onWords)
+            return true
+        } onFailure: {}
+    }
+
+    private typealias SpeechWordHandler = @Sendable ([SpokenWord], ClosedRange<Double>, [SpokenWord]?, UInt64) async -> Void
+
+    /// Hands the playing audio to `hear` and lines the subtitle up with the words it brings. When
+    /// `hear` returns false, the model couldn't do it: it is stopped and `onFailure` may start
+    /// another.
+    private func hearSpeechForTiming(
+        _ run: AudioSyncRun,
+        model: SpeechTimingModel,
+        language: CohereAsrConfig.Language,
+        hear: @escaping @Sendable (AsyncStream<AudioTapBuffer>, SpeechRecognitionControl, @escaping SpeechWordHandler) async -> Bool,
+        onFailure: @escaping @MainActor () -> Void
+    ) {
+        run.asrTimingModel = model
+        audioSyncStatus?.asrSpeechModel = model
+        audioSyncStatus?.asrSpeechLanguage = language.englishName
+        audioSyncStatus?.asrModelNote = nil
         audioSyncStatus?.asrActive = true
         run.asrMemoryWatch = Task { @MainActor [weak self, weak run] in
             let warnings = NotificationCenter.default
@@ -947,7 +1043,7 @@ extension PlayerViewModel {
                 .map { _ in () }
             for await _ in warnings {
                 guard !Task.isCancelled, let self, let run, self.audioSyncRun === run else { return }
-                self.stopCohereForMemory(run)
+                self.stopSpeechTimingForMemory(run)
                 return
             }
         }
@@ -960,7 +1056,7 @@ extension PlayerViewModel {
             bufferingCapacity: 256
         )
         run.asrSubscription = subID
-        let handleWords: @Sendable ([SpokenWord], ClosedRange<Double>, [SpokenWord]?, UInt64) async -> Void = { [weak self, weak run] words, range, leftContext, invalidationEpoch in
+        let handleWords: SpeechWordHandler = { [weak self, weak run] words, range, leftContext, invalidationEpoch in
             guard invalidationEpoch == control.invalidationEpoch,
                   let owner = self,
                   let activeRun = run else { return }
@@ -971,31 +1067,20 @@ extension PlayerViewModel {
             }
         }
         run.asrTask = Task.detached(priority: .utility) { [weak self, weak run] in
-            guard let models = await CohereSpeechModelStore.load() else {
-                await MainActor.run { [weak self, weak run] in
-                    if let self, let run { self.stopAudioSyncASR(run) }
-                }
-                return
+            guard await !hear(tapStream, control, handleWords) else { return }
+            await MainActor.run { [weak self, weak run] in
+                // Stopped, or listening anew, in the meantime.
+                guard let self, let run, run.asrControl === control, run.asrSubscription == subID else { return }
+                self.stopAudioSyncASR(run)
+                onFailure()
             }
-            await SpeechWordRecognizer.runCohere(
-                models: models,
-                language: language,
-                audio: tapStream,
-                control: control,
-                onWords: handleWords
-            )
         }
     }
 
-    /// The model isn't on the Apple TV yet: it downloads now, the first time audio in a language
-    /// Cohere hears is synced, the panel shows how far it got, and listening starts once it's
-    /// there. The voice estimate keeps working meanwhile; stopping Sync by Audio ends the wait.
-    private func waitForCohereModel(
-        _ run: AudioSyncRun,
-        language: CohereAsrConfig.Language,
-        text: String,
-        format: SubtitleTextFormat
-    ) {
+    /// The model isn't on the Apple TV yet: it downloads now, the first time audio only Cohere
+    /// hears is synced, the panel shows how far it got, and listening starts once it's there. The
+    /// voice estimate keeps working meanwhile; stopping Sync by Audio ends the wait.
+    private func waitForCohereModel(_ run: AudioSyncRun, language: CohereAsrConfig.Language) {
         let store = CohereSpeechModelStore.shared
         store.prepare()
         run.asrTask?.cancel()
@@ -1006,11 +1091,12 @@ extension PlayerViewModel {
                 case .ready:
                     run.asrTask = nil
                     self.audioSyncStatus?.asrModelNote = nil
-                    self.startCohereAudioSyncASR(run, language: language, text: text, format: format)
+                    self.startCohereSpeechTiming(run, language: language)
                     return
                 case .absent:
                     // The download was stopped (the setting was turned off).
                     run.asrTask = nil
+                    run.asrDone = true
                     self.audioSyncStatus?.asrModelNote = nil
                     return
                 case .downloading, .failed:
@@ -1021,9 +1107,10 @@ extension PlayerViewModel {
     }
 
     private func evaluateASRWordAnchors(words: [SpokenWord], run: AudioSyncRun) {
-        // Speech Cohere hears still lines up a subtitle the voice already moved: it is the closer
-        // of the two (about 0.1 s against 0.3 s). Otherwise the first shift ends the speech check.
-        guard run.tracker.applied == nil || (run.asrCohere && !run.asrDone) else { return }
+        // Speech that isn't English still lines up a subtitle the voice already moved: it is the
+        // closer of the two (about 0.1 s against 0.3 s). Otherwise the first shift ends the speech
+        // check.
+        guard run.tracker.applied == nil || (run.asrByTiming && !run.asrDone) else { return }
         audioSyncStatus?.asrWordsHeard = words.count
 
         let finalMapping: SubtitleSyncMapping
@@ -1032,12 +1119,18 @@ extension PlayerViewModel {
 
         if run.asrUsesLiveGeneratedBridge {
             guard let targetCues = run.asrTargetCues else { return }
-            let generatedCues = run.asrCohere
+            let generatedCues = run.asrByTiming
                 ? SpeechUtterances.cues(from: words)
                 : SpeechCaptions.lines(from: words).map { SubtitleTimingCue(start: $0.start, end: $0.end) }
             guard let bridged = SubtitleASRBridge.alignAgainstLiveReference(
                 targetCues: targetCues,
                 generatedCues: generatedCues) else {
+                return
+            }
+            if run.asrByTiming, run.asrTimingModel != .cohere,
+               !SubtitleASRBridge.heardSpeechHolds(
+                   bridged.mapping, words: words, targetCues: targetCues,
+                   from: run.tracker.applied ?? Double(run.expectedDelayMs) / 1000) {
                 return
             }
             finalMapping = bridged.mapping
@@ -1052,7 +1145,7 @@ extension PlayerViewModel {
                 scale: finalMapping.scale,
                 peakScore: bridged.fit.coverage,
                 isProvisional: false)
-            if run.asrCohere {
+            if run.asrByTiming {
                 toastTag = "Synced by heard speech"
             } else {
                 toastTag = audioSyncStatus?.asrUltraTimingLanguage != nil
@@ -1127,9 +1220,10 @@ extension PlayerViewModel {
         run.pending = nil
         run.tracker.didApply(shift, provisional: isProvisional)
         // Heard words only count until a shift is applied: let the speech model go, whichever of
-        // the two found it, instead of transcribing the rest of the video for nothing. Cohere goes
-        // on until its own words have lined the subtitle up (see `evaluateASRWordAnchors`).
-        if !run.asrCohere { stopAudioSyncASR(run) }
+        // the two found it, instead of transcribing the rest of the video for nothing. Speech that
+        // isn't English is heard until its own words have lined the subtitle up (see
+        // `evaluateASRWordAnchors`).
+        if !run.asrByTiming { stopAudioSyncASR(run) }
         if !isProvisional, run.lockedAt == nil {
             run.lockedAt = ProcessInfo.processInfo.systemUptime
         }

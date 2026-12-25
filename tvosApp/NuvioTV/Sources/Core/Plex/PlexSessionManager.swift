@@ -434,6 +434,15 @@ final class PlexSessionManager: ObservableObject {
         syncStates[server.id] = .idle
     }
 
+    func setClientForTesting(_ client: PlexClient, forServerID serverID: String) {
+        clients[serverID] = client
+        connectionProfileIDs[serverID] = activeProfileID
+    }
+
+    func setConnectionStateForTesting(_ state: PlexConnectionState, forServerID serverID: String) {
+        connectionStates[serverID] = state
+    }
+
     // MARK: - Watch state
 
     /// Reads what was played on the server since the last read: one small
@@ -490,6 +499,13 @@ final class PlexSessionManager: ObservableObject {
 
         syncTasks[server.id] = Task { [weak self] in
             guard let self else { return }
+            defer {
+                // Given up for a profile switch: left as syncing, the server
+                // would be skipped by every automatic sync from then on.
+                if !Task.isCancelled, case .syncing = self.syncStates[server.id] {
+                    self.syncStates[server.id] = .idle
+                }
+            }
             do {
                 // Fresh change markers; the connected list can be hours old.
                 let libraries = (try? await client.libraries()) ?? connectedLibraries

@@ -103,7 +103,7 @@ enum AniListSettings {
 
     /// The offline tables are needed: for AniList's or MAL's titles, or only for their scores.
     static var needsOfflineTables: Bool {
-        opensTitles || showsScore || KitsuSettings.showsScore || MALSettings.usesOwnScore || MALSettings.showsEpisodeRatings
+        opensTitles || showsScore || KitsuSettings.showsScore || MALSettings.usesOwnScore || MALSettings.showsEpisodeRatings || MALSettings.showsFillerTags || MALSettings.skipsFillerEpisodes || MALSettings.showsRecapTags || MALSettings.skipsRecapEpisodes
             // Anime Skip finds an episode's AniList entry in them.
             || AnimeSkipSettings.isActive()
     }

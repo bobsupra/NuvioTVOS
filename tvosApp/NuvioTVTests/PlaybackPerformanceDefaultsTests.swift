@@ -164,32 +164,33 @@ final class PlaybackPerformanceDefaultsTests: XCTestCase {
         XCTAssertEqual(AetherPlaybackController.sessionCacheFreeReserveBytes, 512 * mib)
     }
 
-    func testHybridForwardBufferUsesFastVODSegmentDuration() {
+    func testForwardBufferCoversTheSameSecondsAtAFinerCut() {
         XCTAssertNil(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
             referenceSegments: 10,
-            vodSegmentDuration: 2,
-            isBackedByHybridDiskCache: true
+            vodSegmentDuration: 2
         ))
         XCTAssertEqual(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
             referenceSegments: 4,
-            vodSegmentDuration: 2,
-            isBackedByHybridDiskCache: true
+            vodSegmentDuration: 2
         ), 8)
         XCTAssertEqual(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
             referenceSegments: 10,
-            vodSegmentDuration: 4,
-            isBackedByHybridDiskCache: true
+            vodSegmentDuration: 4
         ), 10)
         XCTAssertEqual(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
             referenceSegments: 4,
-            vodSegmentDuration: 0.5,
-            isBackedByHybridDiskCache: true
+            vodSegmentDuration: 0.5
         ), 16)
+        // Without the disk cache the profile's own count applies: 25 segments of 4 s are 50 of 2 s.
+        let direct = PlaybackCacheProfile.max.aetherForwardBufferSegments(isBackedByHybridDiskCache: false)
         XCTAssertEqual(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
-            referenceSegments: 10,
-            vodSegmentDuration: 2,
-            isBackedByHybridDiskCache: false
-        ), 10)
+            referenceSegments: direct,
+            vodSegmentDuration: 2
+        ), 50)
+        XCTAssertEqual(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
+            referenceSegments: direct,
+            vodSegmentDuration: nil
+        ), 25)
 
         let liveOptions = AetherPlaybackController.resolvedFastVODStartOptions(
             enabled: true,
@@ -199,8 +200,7 @@ final class PlaybackPerformanceDefaultsTests: XCTestCase {
         XCTAssertNil(liveOptions.vodSegmentDuration)
         XCTAssertEqual(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
             referenceSegments: 10,
-            vodSegmentDuration: liveOptions.vodSegmentDuration,
-            isBackedByHybridDiskCache: true
+            vodSegmentDuration: liveOptions.vodSegmentDuration
         ), 10)
     }
 

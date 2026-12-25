@@ -57,6 +57,7 @@ final class SceneViewModel: ObservableObject {
         overview: String?,
         runtime: String?,
         nextEpisode: NuvioVideo?,
+        seriesEpisodes: [NuvioVideo]? = nil,
         isNextEpisodePlayable: Bool? = nil,
         playbackInfo: ScenePlaybackInfo? = nil,
         hasChapters: Bool = false,
@@ -72,7 +73,9 @@ final class SceneViewModel: ObservableObject {
             self.infoRuntime = nil
         }
         self.nextEpisode = nextEpisode
-        self.isNextEpisodePlayable = isNextEpisodePlayable ?? nextEpisode.map { EpisodeReleasePolicy.hasAired($0.released) } ?? false
+        self.isNextEpisodePlayable = isNextEpisodePlayable
+            ?? nextEpisode.map { EpisodeReleasePolicy.hasAired($0.released, in: seriesEpisodes) }
+            ?? false
         if let playbackInfo {
             self.playbackInfo = playbackInfo
         }
