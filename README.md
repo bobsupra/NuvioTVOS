@@ -49,20 +49,20 @@ Download the latest Apple TV `.ipa` from [Releases](https://github.com/bobsupra/
 ## Latest tvOS Beta
 
 <!-- BEGIN LATEST_BETA -->
-**Beta 3.6.0** is the latest tvOS release.
+**Beta 3.6.1** is the latest tvOS release.
 
-[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.6.0/NuvioTV-3.6.0-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.6.0) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
+[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.6.1/NuvioTV-3.6.1-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.6.1) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
 <!-- END LATEST_BETA -->
 
 The IPA requires a compatible tvOS development or sideloading signing workflow before installation.
 
-### New in Beta 3.6.0
+### New in Beta 3.6.1
 
-- **HDMI Bitstream, Adaptive Buffering & Audio Controls:** Added **TrueHD+Compressed** and **DTS-HD HBR** HDMI bitstream options, live audio format/shaping HUD telemetry, per-device audio delay, **Still Watching** prompt, and adaptive VOD buffering with Hybrid Disk Cache improvements.
-- **Frame-Accurate ASS Subtitles & AutoSubSync:** Synchronized `libass` ASS subtitles to the video clock with blink-free skips (#969), kept top subtitles anchored with controls (#957), upgraded AutoSubSync for MP4 + Silero VAD v5, and repaired Arabic/RTL subtitle artifacts.
-- **YouTube Trailers Restored (#962):** Resolved YouTube trailers through the visionOS HLS client with selectable auto-generated captions and automatic HD fallback from sub-720p localized trailers.
-- **Essential Mode, Phone Setup QR & What's New:** Added **Essential Mode** filtering across Settings, a Liquid Glass **Phone Setup** QR sheet, deep-linked **What's New** entries, and relocated **Fast VOD Start & Seeking** under **Audio & Video Processing**.
-- **Usenet, Library, Sports Hub & Stability:** Added **Usenet Fallback** & **More Settings**, anime-to-IMDb conversion for plugins (#964), Library watch statuses, **Continue Watching → On Select** (#963), Trakt/Simkl credential sync, **PDC Darts** & **TheSportsDB v2**, AIOStreams safe rollback (#960), and localized Top Shelf **Featured** titles (#959).
+- **Recognize Openings & Endings by Sound (#1071):** On-device ShazamKit matching for 14,600+ anime songs and learned TV intros/outros so Skip buttons fit every release with zero extra bandwidth, plus anime **filler** and **recap** tags/auto-skip.
+- **Downloads, NAS (WebDAV) & Live TV Recording (#1051):** Background `URLSession` downloads (direct, plugin/AIOStreams, and cached RD/PM/TorBox torrents), optional WebDAV NAS offloading, dedicated **Downloads** tab with progress indicators, and TV guide recording.
+- **Voice Search, Browser & Desktop Settings (#995, #971, #650):** Hold the Siri Remote mic button for voice search and commands, configure add-ons or open `atvloadly` in the built-in browser, and try the optional grouped **Desktop Settings Layout**.
+- **AetherEngine 7.86+, FFmpegBuild 4.2.2 & Audio:** Default `7.1.4` Atmos/DTS:X spatial layout, **DTS-HD + Compressed** preset, **Decode DTS:X**, **Anime4K Line Art** options, Fast VOD Start read-ahead fix (#1069), MPV bridge fix (#1068), and non-English **Sync by Audio** (#987, #1008).
+- **IPTV, Calendar, Streams & Stability:** IPTV Source Load Status tab and faster XMLTV parsing (#1038), Calendar crash & TMDB-reduction overhaul (#1009), Usenet season-pack file matching (#981), 200 MB poster cache cap (#1059), Discover sidebar tab, and 403 localized strings across all 38 languages.
 
 ### Built-in Player
 
