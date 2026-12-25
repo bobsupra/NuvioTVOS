@@ -140,6 +140,7 @@ final class StreamsRepository: ObservableObject {
     /// while add-ons still answer.
     nonisolated static let downloadsChanged = Notification.Name("nuvio.tv.streams.downloadsChanged")
     static let downloadsGroupID = "local.downloads"
+    nonisolated static let iptvVODGroupID = "local.iptv.vod"
 
     /// Groups from the viewer's own libraries, which come before the add-ons.
     private static let libraryGroupIDs: Set<String> = [downloadsGroupID, "local.smb", "local.jellyfin", "local.emby"]
@@ -504,6 +505,15 @@ final class StreamsRepository: ObservableObject {
         streams.contains { !$0.isNotPlayable && ($0.url != nil || $0.infoHash != nil) }
     }
 
+    /// Whether any group's playable streams should start `collectStreams`'s grace
+    /// countdown. The IPTV Portal copy is resolved locally right away and sits after
+    /// add-ons as a fallback, so it must not cut off slower add-ons after 2.5 s.
+    nonisolated static func hasGraceTriggeringStream(in groups: [AddonStreamGroup]) -> Bool {
+        groups.contains { group in
+            group.addonId != iptvVODGroupID && hasPlayableStream(in: group.streams)
+        }
+    }
+
     /// One-shot collect for player source switching / next-episode resolve.
     /// Reuses an in-flight or completed request for the same key.
     /// When `earlyMatch` returns true for the accumulated streams, returns immediately
@@ -562,7 +572,7 @@ final class StreamsRepository: ObservableObject {
                     }
                 }
 
-                let hasPlayable = Self.hasPlayableStream(in: snapshot.allStreams)
+                let hasPlayable = Self.hasGraceTriggeringStream(in: snapshot.groups)
                 if hasPlayable {
                     if firstPlayableTime == nil {
                         firstPlayableTime = Date()
@@ -738,7 +748,7 @@ final class StreamsRepository: ObservableObject {
         }
         guard !streams.isEmpty else { return nil }
         return AddonStreamGroup(
-            addonId: "local.iptv.vod",
+            addonId: Self.iptvVODGroupID,
             displayName: L10n.string("iptv_vod_stream_group_title", fallback: "IPTV Portal"),
             streams: streams,
             isLoading: false
@@ -781,18 +791,19 @@ final class StreamsRepository: ObservableObject {
             localStreamGroup(videoId: videoId),
             jellyfinStreamGroup(videoId: videoId),
             embyStreamGroup(videoId: videoId),
-            plexStreamGroup(videoId: videoId, tracks: plexTracks),
-            iptvGroup
+            plexStreamGroup(videoId: videoId, tracks: plexTracks)
         ]
             .compactMap { $0 }
+        let trailingGroups = iptvGroup.map { [$0] } ?? []
         // The owned groups as shown now, with Plex streams a slow lookup added.
         func currentOwnedGroups() -> [AddonStreamGroup] {
-            state.requestKey == requestKey ? state.groups : ownedGroups
+            (state.requestKey == requestKey ? state.groups : ownedGroups)
+                .filter { $0.addonId != Self.iptvVODGroupID }
         }
         state = StreamsDiscoveryState(
             requestKey: requestKey,
             revision: state.revision &+ 1,
-            groups: ownedGroups,
+            groups: ownedGroups + trailingGroups,
             isAnyLoading: true
         )
 
@@ -807,12 +818,13 @@ final class StreamsRepository: ObservableObject {
         let pluginTargets = PluginStreamDiscovery.targets(type: type, videoID: pluginVideoId)
 
         guard !enabledURLs.isEmpty || !pluginTargets.isEmpty || startingAIO else {
+            let finalGroups = currentOwnedGroups() + trailingGroups
             state = StreamsDiscoveryState(
                 requestKey: requestKey,
                 revision: state.revision &+ 1,
-                groups: currentOwnedGroups(),
+                groups: finalGroups,
                 isAnyLoading: false,
-                emptyStateReason: currentOwnedGroups().isEmpty ? .noAddonsConfigured : nil,
+                emptyStateReason: finalGroups.isEmpty ? .noAddonsConfigured : nil,
                 hasResolvedTargets: true
             )
             return
@@ -864,17 +876,18 @@ final class StreamsRepository: ObservableObject {
             )
         }
 
+        let resolvedLocalGroups = currentOwnedGroups() + trailingGroups
         let hasExternalSubtitleCandidates = Self.hasExternalSubtitleCandidates(
-            ownedGroups: currentOwnedGroups(),
+            ownedGroups: resolvedLocalGroups,
             manifests: Array(manifestsByURL.values)
         )
         guard !targets.isEmpty || !pluginTargets.isEmpty || startingAIO || hasExternalSubtitleCandidates else {
             state = StreamsDiscoveryState(
                 requestKey: requestKey,
                 revision: state.revision &+ 1,
-                groups: currentOwnedGroups(),
+                groups: resolvedLocalGroups,
                 isAnyLoading: false,
-                emptyStateReason: currentOwnedGroups().isEmpty ? .noCompatibleAddons : nil,
+                emptyStateReason: resolvedLocalGroups.isEmpty ? .noCompatibleAddons : nil,
                 hasResolvedTargets: true
             )
             return
@@ -903,7 +916,7 @@ final class StreamsRepository: ObservableObject {
         }
         let initialGroups = currentOwnedGroups() + addonGroups + pluginTargets.map {
             AddonStreamGroup(addonId: $0.groupID, displayName: $0.displayName, streams: [], isLoading: true, error: nil)
-        } + lastGroups
+        } + lastGroups + trailingGroups
         state = StreamsDiscoveryState(
             requestKey: requestKey,
             revision: state.revision &+ 1,
