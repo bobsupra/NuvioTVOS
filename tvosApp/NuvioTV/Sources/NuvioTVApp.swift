@@ -20987,6 +20987,24 @@ enum TVAppHeroButtonLook {
     /// A button taking focus grows, and the chevron slides out, on a spring of this response.
     static let moveInResponse: Double = 0.35
 
+    /// Keeps the hero slideshow's main button label short and uniform across slides
+    /// (movies, episodes, upcoming) so the button row stays stationary while browsing.
+    static func heroTitle(
+        label: String?,
+        isPlayable: Bool,
+        playLabel: String = L10n.string("action_play", fallback: "Play"),
+        resumeLabel: String = L10n.string("action_resume", fallback: "Resume"),
+        nextLabel: String = L10n.string("details_next", fallback: "Next"),
+        upcomingLabel: String = L10n.string("details_upcoming", fallback: "Upcoming")
+    ) -> String {
+        guard let label, !label.isEmpty else { return playLabel }
+        if !isPlayable { return upcomingLabel }
+        if label == resumeLabel || label.hasPrefix("\(resumeLabel) ") { return resumeLabel }
+        if label == nextLabel || label.hasPrefix("\(nextLabel) ") { return nextLabel }
+        if label == playLabel || label.hasPrefix("\(playLabel) ") { return playLabel }
+        return playLabel
+    }
+
     /// Only the main button has a name, and it keeps it while another button has focus.
     static func showsTitle(_ kind: Kind) -> Bool { kind == .main }
 
@@ -21030,6 +21048,7 @@ private struct TVAppHeroButtonLabel: View {
     var title = ""
     let kind: TVAppHeroButtonLook.Kind
     let isFocused: Bool
+    var fixedMainWidth = false
 
     private var showsTitle: Bool { TVAppHeroButtonLook.showsTitle(kind) }
     private var hasGlassAtRest: Bool { TVAppHeroButtonLook.hasGlassAtRest(kind) }
@@ -21041,18 +21060,29 @@ private struct TVAppHeroButtonLabel: View {
                 .font(.system(size: TVAppHeroButtonLook.glyphSize(kind), weight: .bold))
                 .accessibilityHidden(true)
             if showsTitle {
-                Text(title)
-                    .font(.appFont(size: 28, weight: .semibold))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityHidden(true)
+                if fixedMainWidth {
+                    Text(title)
+                        .font(.appFont(size: 28, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .accessibilityHidden(true)
+                } else {
+                    Text(title)
+                        .font(.appFont(size: 28, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityHidden(true)
+                }
             }
         }
         .foregroundColor(isFocused ? .black : .white)
         .animation(.linear(duration: TVAppHeroButtonLook.glyphColourDuration), value: isFocused)
         .padding(.horizontal, showsTitle ? 30 : 0)
-        .frame(minWidth: showsTitle ? TVAppHeroButtonLook.mainMinWidth : side, maxWidth: showsTitle ? nil : side, minHeight: side)
-        .frame(height: side)
+        .frame(
+            width: showsTitle ? (fixedMainWidth ? TVAppHeroButtonLook.mainMinWidth : nil) : side,
+            height: side
+        )
+        .frame(minWidth: showsTitle && !fixedMainWidth ? TVAppHeroButtonLook.mainMinWidth : nil)
         // The Apple TV app's resting glass is nearly black and doesn't lighten the art.
         .background(Color.black.opacity(hasGlassAtRest && !isFocused ? 0.5 : 0), in: Capsule())
         .clipShape(Capsule())
@@ -21101,11 +21131,68 @@ private struct TvHeroActionButtonStyle: ButtonStyle {
 /// Apple TV native page slider pill matching the tvOS system carousel indicator:
 /// dark frosted capsule container with proportional dots and an elongated
 /// active track with a bright white indicator.
+/// Holds hero slideshow progress outside `TVGridHeroSlideshowView` state so 0.25s ticks
+/// only redraw `AppleTvPageSlider` instead of rebuilding the hero, backdrop, and trailer layer.
+@Observable
+final class TVHeroSliderProgressModel {
+    private(set) var trailerProgress: Double = 0
+    private(set) var countdownProgress: Double = 0
+
+    func setTrailerProgress(_ value: Double) {
+        let clamped = min(max(value, 0), 1)
+        guard abs(trailerProgress - clamped) > 0.001 else { return }
+        trailerProgress = clamped
+    }
+
+    func setCountdownProgress(_ value: Double) {
+        let clamped = min(max(value, 0), 1)
+        guard abs(countdownProgress - clamped) > 0.001 else { return }
+        countdownProgress = clamped
+    }
+
+    func reset() {
+        if trailerProgress != 0 { trailerProgress = 0 }
+        if countdownProgress != 0 { countdownProgress = 0 }
+    }
+}
+
+/// Mirrors `PosterCard`'s settle-then-prepare trailer timing for the hero slideshow.
+enum TVHeroTrailerPreviewTiming {
+    static let settleDelay: Double = 0.35
+
+    static func remainingDelay(trailerDelay: Int, waited: Double = settleDelay) -> Double {
+        max(0, Double(min(15, max(0, trailerDelay))) - waited)
+    }
+
+    static func shouldMountPlayer(
+        isEligible: Bool,
+        previewIdentity: String,
+        currentIdentity: String?,
+        armedIdentity: String?,
+        finishedIdentity: String?,
+        unavailableIdentity: String?
+    ) -> Bool {
+        isEligible
+            && currentIdentity == previewIdentity
+            && armedIdentity == previewIdentity
+            && finishedIdentity != previewIdentity
+            && unavailableIdentity != previewIdentity
+    }
+}
+
 private struct AppleTvPageSlider: View {
     let totalCount: Int
     let selectedIndex: Int
     var isFocused: Bool = false
-    var progress: Double = 0
+    var showsTrailerProgress: Bool = false
+    var showsCountdownProgress: Bool = false
+    let progressModel: TVHeroSliderProgressModel
+
+    private var progress: Double {
+        if showsTrailerProgress { return progressModel.trailerProgress }
+        if showsCountdownProgress { return progressModel.countdownProgress }
+        return 0
+    }
 
     var body: some View {
         let trackWidth: CGFloat = isFocused ? 46 : 40
@@ -21216,12 +21303,12 @@ private struct TVGridHeroSlideshowView: View {
     @State private var heroRatingConfigurationIdentity = AddonRatingsService.heroRatingsConfigurationIdentity()
     @State private var heroRatingConfigurationRevision = 0
     @State private var lastFocusChangeTime: CFTimeInterval = 0
+    @State private var armedTrailerPreviewIdentity: String?
     @State private var activeTrailerPreviewIdentity: String?
     @State private var finishedTrailerPreviewIdentity: String?
     @State private var unavailableTrailerPreviewIdentity: String?
     @State private var readyTrailerPreviewIdentity: String?
-    @State private var trailerPlaybackProgress = 0.0
-    @State private var fallbackCountdownProgress = 0.0
+    @State private var sliderProgressModel = TVHeroSliderProgressModel()
     @State private var nativeFocusTracker = GridHeroNativeFocusTracker()
     @State private var resolvedSeriesMetadata: NuvioMeta?
     @State private var resolvedSeriesMetadataIdentity: String?
@@ -21286,12 +21373,8 @@ private struct TVGridHeroSlideshowView: View {
         "\(index)\u{1f}\(currentTrailerPreviewIdentity ?? "none")\u{1f}\(isFallbackCountdownEligible)\u{1f}\(unavailableTrailerPreviewIdentity ?? "none")"
     }
 
-    private var sliderProgress: Double {
-        if isTrailerPreviewEligible, activeTrailerPreviewIdentity == currentTrailerPreviewIdentity {
-            return trailerPlaybackProgress
-        }
-        if isFallbackCountdownEligible { return fallbackCountdownProgress }
-        return 0
+    private var showsTrailerSliderProgress: Bool {
+        isTrailerPreviewEligible && activeTrailerPreviewIdentity == currentTrailerPreviewIdentity
     }
 
     private func trailerPreviewIdentity(for item: NuvioMeta) -> String {
@@ -21400,9 +21483,14 @@ private struct TVGridHeroSlideshowView: View {
 
             #if os(tvOS)
             let previewIdentity = currentTrailerPreviewIdentity ?? trailerPreviewIdentity(for: item)
-            if isTrailerPreviewEligible,
-               currentTrailerPreviewIdentity == previewIdentity,
-               finishedTrailerPreviewIdentity != previewIdentity {
+            if TVHeroTrailerPreviewTiming.shouldMountPlayer(
+                isEligible: isTrailerPreviewEligible,
+                previewIdentity: previewIdentity,
+                currentIdentity: currentTrailerPreviewIdentity,
+                armedIdentity: armedTrailerPreviewIdentity,
+                finishedIdentity: finishedTrailerPreviewIdentity,
+                unavailableIdentity: unavailableTrailerPreviewIdentity
+            ) {
                 TrailerPreviewPlayer(
                     meta: item,
                     isActive: activeTrailerPreviewIdentity == previewIdentity,
@@ -21418,9 +21506,10 @@ private struct TVGridHeroSlideshowView: View {
                               currentTrailerPreviewIdentity == previewIdentity,
                               activeTrailerPreviewIdentity == previewIdentity else { return }
                         finishedTrailerPreviewIdentity = previewIdentity
+                        armedTrailerPreviewIdentity = nil
                         activeTrailerPreviewIdentity = nil
                         readyTrailerPreviewIdentity = nil
-                        trailerPlaybackProgress = 1
+                        sliderProgressModel.setTrailerProgress(1)
                         if items.count > 1 {
                             setIndex((index + 1) % items.count)
                         }
@@ -21429,7 +21518,7 @@ private struct TVGridHeroSlideshowView: View {
                         guard isTrailerPreviewEligible,
                               currentTrailerPreviewIdentity == previewIdentity,
                               activeTrailerPreviewIdentity == previewIdentity else { return }
-                        trailerPlaybackProgress = min(max(elapsed / duration, 0), 1)
+                        sliderProgressModel.setTrailerProgress(elapsed / duration)
                     },
                     onPlaybackUnavailable: {
                         markTrailerPreviewUnavailable(previewIdentity)
@@ -21484,7 +21573,8 @@ private struct TVGridHeroSlideshowView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             if let activeItem {
-                gridHeroContent(activeItem)
+                gridHeroTextContent(activeItem)
+                gridHeroButtons(activeItem)
             }
 
             // Apple TV native slider pill
@@ -21493,7 +21583,9 @@ private struct TVGridHeroSlideshowView: View {
                     totalCount: items.count,
                     selectedIndex: index,
                     isFocused: isAnyFocused,
-                    progress: sliderProgress
+                    showsTrailerProgress: showsTrailerSliderProgress,
+                    showsCountdownProgress: isFallbackCountdownEligible,
+                    progressModel: sliderProgressModel
                 )
                 // Centred 12 pt above the first row's title, as in the Apple TV app.
                 // Once a row has focus the art ends at 860, so the dots move up above that edge.
@@ -21560,8 +21652,7 @@ private struct TVGridHeroSlideshowView: View {
         }
         .onChange(of: index) { _, _ in
             updateLibraryStatus()
-            trailerPlaybackProgress = 0
-            fallbackCountdownProgress = 0
+            sliderProgressModel.reset()
         }
         .onReceive(NotificationCenter.default.publisher(for: LibraryStore.changedNotification)) { _ in
             updateLibraryStatus()
@@ -21617,21 +21708,21 @@ private struct TVGridHeroSlideshowView: View {
             refreshHeroPlayTargetFromCurrentData()
         }
         .onChange(of: currentTrailerPreviewIdentity) { _, _ in
+            armedTrailerPreviewIdentity = nil
             activeTrailerPreviewIdentity = nil
             finishedTrailerPreviewIdentity = nil
             unavailableTrailerPreviewIdentity = nil
             readyTrailerPreviewIdentity = nil
-            trailerPlaybackProgress = 0
-            fallbackCountdownProgress = 0
+            sliderProgressModel.reset()
         }
         .onChange(of: isTrailerPreviewEligible) { _, eligible in
             guard !eligible else { return }
+            armedTrailerPreviewIdentity = nil
             activeTrailerPreviewIdentity = nil
             finishedTrailerPreviewIdentity = nil
             unavailableTrailerPreviewIdentity = nil
             readyTrailerPreviewIdentity = nil
-            trailerPlaybackProgress = 0
-            fallbackCountdownProgress = 0
+            sliderProgressModel.reset()
         }
         .task(id: trailerPreviewTaskIdentity) {
             await activateTrailerPreviewAfterDelay()
@@ -21642,23 +21733,38 @@ private struct TVGridHeroSlideshowView: View {
         .onChange(of: items.count) { _, count in
             if count == 0 { selectedIndex = 0 }
             else if selectedIndex >= count { selectedIndex = count - 1 }
-            trailerPlaybackProgress = 0
-            fallbackCountdownProgress = 0
+            sliderProgressModel.reset()
         }
     }
 
     @MainActor
     private func activateTrailerPreviewAfterDelay() async {
+        armedTrailerPreviewIdentity = nil
         activeTrailerPreviewIdentity = nil
         guard let identity = currentTrailerPreviewIdentity,
               isTrailerPreviewEligible,
               finishedTrailerPreviewIdentity != identity,
               unavailableTrailerPreviewIdentity != identity else { return }
 
-        let delay = min(15, max(0, trailerDelay))
-        if delay > 0 {
+        // Match `PosterCard`: wait 350ms after focus/slide settles before mounting
+        // `TrailerPreviewPlayer` so rapid browsing never spawns throwaway AVPlayers.
+        let settleNanoseconds = UInt64(TVHeroTrailerPreviewTiming.settleDelay * 1_000_000_000)
+        do {
+            try await Task.sleep(nanoseconds: settleNanoseconds)
+        } catch {
+            return
+        }
+        guard !Task.isCancelled,
+              isTrailerPreviewEligible,
+              currentTrailerPreviewIdentity == identity,
+              finishedTrailerPreviewIdentity != identity,
+              unavailableTrailerPreviewIdentity != identity else { return }
+        armedTrailerPreviewIdentity = identity
+
+        let remaining = TVHeroTrailerPreviewTiming.remainingDelay(trailerDelay: trailerDelay)
+        if remaining > 0 {
             do {
-                try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
+                try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
             } catch {
                 return
             }
@@ -21674,13 +21780,13 @@ private struct TVGridHeroSlideshowView: View {
 
     @MainActor
     private func runFallbackCountdown() async {
-        fallbackCountdownProgress = 0
+        sliderProgressModel.setCountdownProgress(0)
         guard isFallbackCountdownEligible else { return }
 
         let startTime = CACurrentMediaTime()
         while !Task.isCancelled {
             let elapsed = max(0, CACurrentMediaTime() - startTime)
-            fallbackCountdownProgress = min(elapsed / 10, 1)
+            sliderProgressModel.setCountdownProgress(elapsed / 10)
             guard elapsed < 10 else {
                 guard !Task.isCancelled, isFallbackCountdownEligible else { return }
                 setIndex((index + 1) % items.count)
@@ -21722,12 +21828,13 @@ private struct TVGridHeroSlideshowView: View {
         unavailableTrailerPreviewIdentity = identity
         finishedTrailerPreviewIdentity = identity
         readyTrailerPreviewIdentity = nil
+        armedTrailerPreviewIdentity = nil
         activeTrailerPreviewIdentity = nil
-        trailerPlaybackProgress = 0
+        sliderProgressModel.setTrailerProgress(0)
     }
 
     @ViewBuilder
-    private func gridHeroContent(_ item: NuvioMeta) -> some View {
+    private func gridHeroTextContent(_ item: NuvioMeta) -> some View {
         // Apple TV app's sizes (logo about 420 × 100, 24 pt text, 64 pt buttons).
         VStack(alignment: .leading, spacing: 24) {
             // 1. Logo or Title
@@ -21780,8 +21887,20 @@ private struct TVGridHeroSlideshowView: View {
                     .id("hero-desc-\(item.id)")
                     .transition(.opacity)
             }
+        }
+        .animation(.easeInOut(duration: 0.28), value: item.id)
+        .frame(maxWidth: 960, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        // Sits 34 pt (24 spacing + 10 top padding) above the 64 pt buttons ending at y 772.
+        .padding(.bottom, TVAppHeroButtonLook.side + 34 + 58)
+        .allowsHitTesting(false)
+    }
 
-            // 4. Apple TV Action Buttons Row (Mounted without dynamic ID so focus is preserved)
+    @ViewBuilder
+    private func gridHeroButtons(_ item: NuvioMeta) -> some View {
+        // Apple TV Action Buttons Row — kept outside the animated text stack and without
+        // dynamic ID so both focus and button positions stay stationary across slide changes.
+        Group {
             #if os(tvOS)
             GridHeroActionFocusBoundary(
                 shouldConsumeArrow: { arrow in
@@ -21815,18 +21934,13 @@ private struct TVGridHeroSlideshowView: View {
             ) {
                 heroActionButtons(item, playTarget: currentPlayTarget)
             }
-                .padding(.top, 10)
             #else
             heroActionButtons(item, playTarget: currentPlayTarget)
-                .padding(.top, 10)
             #endif
         }
-        .animation(.easeInOut(duration: 0.28), value: item.id)
         .frame(maxWidth: 960, alignment: .leading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         // Starts at the safe area's edge, and its buttons end at y 772 as in the Apple TV app.
-        .padding(.leading, 0)
-        .padding(.trailing, 0)
         .padding(.bottom, 58)
     }
 
@@ -21903,9 +22017,13 @@ private struct TVGridHeroSlideshowView: View {
             } label: {
                 TVAppHeroButtonLabel(
                     systemName: "play.fill",
-                    title: playTarget?.label ?? L10n.string("action_play", fallback: "Play"),
+                    title: TVAppHeroButtonLook.heroTitle(
+                        label: playTarget?.label,
+                        isPlayable: playTarget?.isPlayable ?? true
+                    ),
                     kind: .main,
-                    isFocused: focusedTarget == .play
+                    isFocused: focusedTarget == .play,
+                    fixedMainWidth: true
                 )
             }
             .buttonStyle(TvHeroActionButtonStyle(onNativeFocusChange: { isFocused in
