@@ -89,10 +89,36 @@ final class SettingsSearchIndexTests: XCTestCase {
         }
     }
 
+    /// A switch nobody touched shows its default: Settings and the list must show the one
+    /// Details plays with, or they say Off while trailers play behind every details page.
+    func testBackgroundTrailersShowTheDefaultDetailsPlaysWith() throws {
+        let entry = try XCTUnwrap(bundledIndex().entries.first { $0.valueKey == SettingsKey.backgroundTrailersEnabled })
+        let details = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("NuvioTV/Sources/UI/Details/DetailsScreen.swift"), encoding: .utf8)
+        let declaration = "@AppStorage(SettingsKey.backgroundTrailersEnabled) private var backgroundTrailersEnabled = "
+        let played = try XCTUnwrap(
+            details.range(of: declaration).flatMap { Bool(String(details[$0.upperBound...].prefix(while: \.isLetter))) },
+            "Details no longer declares the setting's default this way"
+        )
+        XCTAssertEqual(entry.valueDefault, .bool(played),
+                       "Settings shows another default than the one Details plays with; after fixing it, \(Self.regenerate)")
+    }
+
     func testTheRealListFindsASettingByItsEnglishName() throws {
         let results = SettingsSearchEngine.results(for: "ass ssa", in: try bundledIndex())
         XCTAssertEqual(results.first?.entry.titleText, "ASS/SSA Override")
         XCTAssertEqual(results.first?.entry.settingsCategory, .playback)
+    }
+
+    func testTheRealListFindsVoiceSearchByTheNameOfItsGuide() throws {
+        let index = try bundledIndex()
+        for query in ["voice control", "voice commands", "siri", "microphone", "hlasové povely"] {
+            let found = SettingsSearchEngine.results(for: query, in: index).map(\.entry.titleText)
+            XCTAssertTrue(found.contains("All Commands"), "expected All Commands for '\(query)'")
+            XCTAssertTrue(found.contains("Voice Search"), "expected the Voice Search group for '\(query)'")
+        }
     }
 
     func testTheRealListFindsLiveTVByIPTVAliases() throws {
@@ -122,6 +148,15 @@ final class SettingsSearchIndexTests: XCTestCase {
         XCTAssertEqual(embyFirst?.groupText, "Emby")
         XCTAssertTrue(SettingsSearchEngine.results(for: "cs3", in: index).map(\.entry.titleText).contains("CloudStream Plugins"))
         XCTAssertTrue(SettingsSearchEngine.results(for: "nzb", in: index).map(\.entry.titleText).contains("Usenet"))
+    }
+
+    func testTheRealListFindsDownloadsByWhatTheyDo() throws {
+        let index = try bundledIndex()
+        for query in ["download movie", "download to nas", "save to nas", "webdav", "record tv", "record iptv", "dvr", "free space", "nahrávání"] {
+            let found = SettingsSearchEngine.results(for: query, in: index).map(\.entry.titleText)
+            XCTAssertTrue(found.contains("Downloads"), "expected Downloads for '\(query)'")
+        }
+        XCTAssertEqual(SettingsSearchEngine.results(for: "nas", in: index).first?.entry.titleText, "Add Server")
     }
 
     // MARK: Matching

@@ -29,6 +29,7 @@ struct SkipInterval: Identifiable, Equatable {
     /// Credits with a scene after them (Plex marks these): skippable, but not
     /// the ending.
     static let creditsBeforeSceneType = "credits-before-scene"
+    static let previewType = "preview"
 
     var id: String { "\(provider):\(type):\(startTime):\(endTime)" }
     let startTime: Double
@@ -76,12 +77,25 @@ struct SkipInterval: Identifiable, Equatable {
         }
     }
 
+    /// A look at the next episode.
+    var isPreview: Bool { type == Self.previewType }
+
+    /// Whether nothing but a last moment comes after it.
+    func reachesEnd(of duration: Double) -> Bool {
+        duration > 0 && duration - endTime <= Self.lastMoment
+    }
+
+    /// Less than this after the credits is no scene.
+    private static let lastMoment: Double = 5
+
     func label(targetsPostCredits: Bool = false) -> String {
         switch type.lowercased() {
         case "intro", "op", "opening", "mixed-op":
             return L10n.string("skip_intro", fallback: "Skip Intro")
         case "recap":
             return L10n.string("skip_recap", fallback: "Skip Recap")
+        case Self.previewType:
+            return L10n.string("skip_preview", fallback: "Skip Preview")
         case "credits-before-scene":
             return L10n.string("skip_movie_credits", fallback: "Skip Credits")
         case "movie-credits":
@@ -101,6 +115,7 @@ struct SkipInterval: Identifiable, Equatable {
         label(targetsPostCredits: false)
     }
 
+    /// What to go on with after the credits: a scene, or the preview of the next episode.
     func followingPostCreditsScene(intervals: [SkipInterval], duration: Double) -> SkipInterval? {
         guard isMovieCredits || isEnding else { return nil }
         // Explicit post-credits scene from IntroDb
@@ -110,10 +125,14 @@ struct SkipInterval: Identifiable, Equatable {
                 (duration <= 0 || $0.startTime < duration)
         }.min { $0.startTime < $1.startTime }
         if let explicit { return explicit }
+        // Only the preview comes after them: that is no scene.
+        if let preview = intervals.first(where: {
+            $0.isPreview && abs($0.startTime - endTime) <= Self.lastMoment && $0.reachesEnd(of: duration)
+        }) { return preview }
         // Heuristic: significant content after credits/outro suggests a post-credits scene (> 5 seconds).
         if duration > 0 {
             let gap = duration - endTime
-            if gap > 5.0 {
+            if gap > Self.lastMoment {
                 return SkipInterval(
                     startTime: endTime,
                     endTime: duration,

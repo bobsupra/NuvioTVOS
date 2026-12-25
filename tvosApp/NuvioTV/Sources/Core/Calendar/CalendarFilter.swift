@@ -22,7 +22,7 @@ enum CalendarFilter: String, CaseIterable, Identifiable, Sendable {
         case .all:
             return true
         case .premieres:
-            return [.seriesPremiere, .seasonPremiere, .seasonFinale].contains(entry.releaseKind)
+            return [.seriesPremiere, .seasonPremiere, .seasonFinale, .midSeasonFinale].contains(entry.releaseKind)
         case .series:
             return entry.kind == .series && !entry.isAnime
         case .anime:
@@ -99,29 +99,36 @@ extension CalendarResult {
             let entries = section.entries.filter(filter.includes)
             return entries.isEmpty ? nil : CalendarDaySection(date: section.date, entries: entries)
         }
-        return CalendarResult(
-            firstDay: firstDay,
-            lastDay: lastDay,
-            days: kept,
-            skipped: skipped,
-            manualFollowKeys: manualFollowKeys,
-            manualFollowItems: manualFollowItems,
-            automaticFollowItems: automaticFollowItems
-        )
+        var result = self
+        result.days = kept
+        return result
     }
 
     /// The same result with its entries replaced (after air times moved some
     /// of them to another day).
     func replacingEntries(_ entries: [CalendarEntry]) -> CalendarResult {
-        CalendarResult(
-            firstDay: firstDay,
-            lastDay: lastDay,
-            days: CalendarBuilder.groupByDay(entries),
-            skipped: skipped,
-            manualFollowKeys: manualFollowKeys,
-            manualFollowItems: manualFollowItems,
-            automaticFollowItems: automaticFollowItems
-        )
+        var result = self
+        result.days = CalendarBuilder.groupByDay(entries)
+        return result
+    }
+
+    /// The same result without the titles that were followed by hand and no
+    /// longer are, so taking one out shows at once. A title also followed
+    /// automatically stays.
+    func removingUnfollowed(_ stillFollowed: [String: CalendarItem]) -> CalendarResult {
+        let unfollowed = manualFollowItems.filter { _, item in
+            !stillFollowed.values.contains { CalendarManualFollowStore.sameTitle($0, item) }
+        }
+        guard !unfollowed.isEmpty else { return self }
+        var result = replacingEntries(allEntries.filter { entry in
+            let key = "\(entry.kind.rawValue):\(entry.tmdbId)"
+            return unfollowed[key] == nil || automaticFollowItems[key] != nil
+        })
+        for key in unfollowed.keys {
+            result.manualFollowItems[key] = nil
+            result.manualFollowKeys.remove(key)
+        }
+        return result
     }
 
     var allEntries: [CalendarEntry] { days.flatMap(\.entries) }

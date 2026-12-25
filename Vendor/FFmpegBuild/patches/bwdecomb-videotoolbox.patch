@@ -20,26 +20,35 @@ bwdif.
 
 FFmpegBuild: the compute encoder is ended before a texture failure
 leaves the field, as bwdif_videotoolbox does.
----
- configure                                     |   1 +
- libavfilter/Makefile                          |   6 +
- libavfilter/aarch64/Makefile                  |   2 +
- libavfilter/allfilters.c                      |   2 +
- libavfilter/bwdecomb_clock.h                  |  87 +++
- libavfilter/bwdecomb_template.c               | 186 +++++
- .../metal/vf_bwdecomb_videotoolbox.metal      | 412 +++++++++++
- libavfilter/vf_bwdecomb.c                     | 660 ++++++++++++++++++
- libavfilter/vf_bwdecomb_videotoolbox.m        | 609 ++++++++++++++++
- libavfilter/x86/Makefile                      |   1 +
- 10 files changed, 1966 insertions(+)
- create mode 100644 libavfilter/bwdecomb_clock.h
- create mode 100644 libavfilter/bwdecomb_template.c
- create mode 100644 libavfilter/metal/vf_bwdecomb_videotoolbox.metal
- create mode 100644 libavfilter/vf_bwdecomb.c
- create mode 100644 libavfilter/vf_bwdecomb_videotoolbox.m
 
+Review round (AetherEngine #1230): the counts a decision reads are taken
+whenever it reads them (psf_frame=0 no longer divides by zero, psf_cut=0
+no longer reads unfilled counts), the frame clock needs three sightings
+to lower its step and raises it again, the gpu_failed latch is gone
+(libavfilter ends the stream on the first error), the size check is
+vf_bwdif.c's, and init refuses a GPU without Apple7 or Mac2.
+
+Speed round: luma of even width is counted and interpolated two columns
+per thread through two-channel views at half width, and one weave kernel
+per plane writes the output in one pass, running bwdif's interpolation
+(deint_missing, split out of vf_bwdif_videotoolbox.metal and included
+here) only where it is kept. Output unchanged, 29 to 47% less GPU time
+per field on an M1 Max.
+
+FFmpegBuild review: the GPU filter counts on every first field instead
+of trusting the three buffer addresses (yadif skips filter() for frames
+it passes through, and the pool can hand the same three buffers to a
+later triple), and the frame clock ignores pts pairs whose difference
+would overflow.
+
+Layouts round (AetherEngine #1193): the weave kernels exist with the
+NV12 and P010 sample layouts fixed at compile time (weave_uv_8/_10,
+weave_pairs_8/_10), as bwdif_videotoolbox's deint_uv_8/_10, picked per
+plane in config_output. Output unchanged, 8 to 12% less GPU time per
+1080i NV12 field on an M1 Max.
+---
 diff --git a/configure b/configure
-index 62d0cbc..f016cc2 100755
+index 62d0cbc0..f016cc24 100755
 --- a/configure
 +++ b/configure
 @@ -4134,6 +4134,7 @@ blend_vulkan_filter_deps="vulkan spirv_compiler"
@@ -51,10 +60,10 @@ index 62d0cbc..f016cc2 100755
  bwdif_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
  bwdif_videotoolbox_filter_deps="metal corevideo videotoolbox"
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 1a2f3c4..0d75adb 100644
+index 1a2f3c41..cbfb9544 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
-@@ -220,6 +220,12 @@ OBJS-$(CONFIG_BM3D_FILTER)                   += vf_bm3d.o framesync.o
+@@ -220,6 +220,14 @@ OBJS-$(CONFIG_BM3D_FILTER)                   += vf_bm3d.o framesync.o
  OBJS-$(CONFIG_BOXBLUR_FILTER)                += vf_boxblur.o boxblur.o
  OBJS-$(CONFIG_BOXBLUR_OPENCL_FILTER)         += vf_avgblur_opencl.o opencl.o \
                                                  opencl/avgblur.o boxblur.o
@@ -64,11 +73,13 @@ index 1a2f3c4..0d75adb 100644
 +                                                metal/vf_bwdif_videotoolbox.metallib.o \
 +                                                metal/utils.o \
 +                                                yadif_common.o
++# vf_bwdecomb_videotoolbox.metal includes vf_bwdif_videotoolbox.metal.
++$(SUBDIR)metal/vf_bwdecomb_videotoolbox.metal.air: $(SUBDIR)metal/vf_bwdif_videotoolbox.metal
  OBJS-$(CONFIG_BWDIF_FILTER)                  += vf_bwdif.o bwdifdsp.o yadif_common.o
  OBJS-$(CONFIG_BWDIF_CUDA_FILTER)             += vf_bwdif_cuda.o vf_bwdif_cuda.ptx.o \
                                                  yadif_common.o cuda/load_helper.o
 diff --git a/libavfilter/aarch64/Makefile b/libavfilter/aarch64/Makefile
-index c7b7e18..8d4294d 100644
+index c7b7e184..8d4294d1 100644
 --- a/libavfilter/aarch64/Makefile
 +++ b/libavfilter/aarch64/Makefile
 @@ -1,7 +1,9 @@
@@ -82,7 +93,7 @@ index c7b7e18..8d4294d 100644
  NEON-OBJS-$(CONFIG_COLORDETECT_FILTER)       += aarch64/vf_colordetect_neon.o
  NEON-OBJS-$(CONFIG_NLMEANS_FILTER)           += aarch64/vf_nlmeans_neon.o
 diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
-index b2c6293..833d0aa 100644
+index b2c62939..833d0aa9 100644
 --- a/libavfilter/allfilters.c
 +++ b/libavfilter/allfilters.c
 @@ -202,6 +202,8 @@ extern const FFFilter ff_vf_blurdetect;
@@ -96,10 +107,10 @@ index b2c6293..833d0aa 100644
  extern const FFFilter ff_vf_bwdif_videotoolbox;
 diff --git a/libavfilter/bwdecomb_clock.h b/libavfilter/bwdecomb_clock.h
 new file mode 100644
-index 0000000..3f555b5
+index 00000000..8045900e
 --- /dev/null
 +++ b/libavfilter/bwdecomb_clock.h
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,178 @@
 +/*
 + * bwdecomb frame clock: whether neighboring source frames are one frame apart.
 + *
@@ -124,8 +135,9 @@ index 0000000..3f555b5
 +
 +/**
 + * @file
-+ * Whether two neighboring source frames are really one frame apart, shared
-+ * by vf_bwdecomb.c and vf_bwdecomb_videotoolbox.m.
++ * Whether two neighboring source frames are really one frame apart, and
++ * which per-tile counts the decisions read, shared by vf_bwdecomb.c and
++ * vf_bwdecomb_videotoolbox.m.
 + *
 + * The frame vote and field matching compare cur's fields with its
 + * neighbors' fields, and assume those are one frame period away. After a
@@ -137,24 +149,94 @@ index 0000000..3f555b5
 +#define AVFILTER_BWDECOMB_CLOCK_H
 +
 +#include <stdint.h>
++#include "libavutil/common.h"
 +#include "libavutil/frame.h"
 +
++/* How the frame duration is learned and changed, in counted pairs. */
++#define BWDECOMB_CLOCK_LEARN   8  ///< first pairs: lower step at once down to half, rise sooner
++#define BWDECOMB_CLOCK_CONFIRM 3  ///< sightings a much smaller step needs; pairs a rise needs at first
++#define BWDECOMB_CLOCK_EXPIRE  8  ///< pairs without a sighting that drop such a candidate
++#define BWDECOMB_CLOCK_RISE   32  ///< pairs without one close to step that raise it
++
 +typedef struct BWDecombClock {
-+    int64_t step;              ///< frame duration: the smallest pts step seen (0: none yet)
++    int64_t step;              ///< frame duration (0: none yet)
 +    int64_t held;              ///< statistics: frames not counted
++    int64_t last_a[2], last_b[2]; ///< the last two pairs counted: each pair is seen more than once
++    int     pairs;             ///< pairs counted, up to BWDECOMB_CLOCK_LEARN
++    int64_t cand;              ///< a much smaller step, waiting for its sightings (0: none)
++    int     cand_seen, cand_age;
++    int64_t since_min;         ///< smallest longer step since one close to step was last seen
++    int     since;             ///< pairs since then
 +} BWDecombClock;
 +
 +/* Learn the frame duration from a pair of neighboring frames. A lost
 + * picture makes a longer step and a reorder a negative one, so the smallest
-+ * positive step is the frame duration. */
++ * positive step is the frame duration. One pts glitch can make a tiny step,
++ * though (a splice), and a stream can change its frame rate. So a step under
++ * 7/8 of the current one is adopted at once only in the first pairs, and only
++ * down to half of it (a soft telecine start at 3 fields, then 2; a lost first
++ * picture). Otherwise it needs BWDECOMB_CLOCK_CONFIRM sightings, no more
++ * than BWDECOMB_CLOCK_EXPIRE pairs apart (soft telecine alternates 2 and 3
++ * field steps, so not in a row). And step rises to the smallest longer step
++ * seen when none within 1/8 of it has come for BWDECOMB_CLOCK_RISE pairs, or
++ * for BWDECOMB_CLOCK_CONFIRM in the first pairs (the first pair was the
++ * glitch). */
 +static inline void bwdecomb_clock_see(BWDecombClock *c, const AVFrame *a, const AVFrame *b)
 +{
 +    int64_t d;
 +    if (!a || !b || a->pts == AV_NOPTS_VALUE || b->pts == AV_NOPTS_VALUE)
 +        return;
++    // Garbage pts far apart would overflow the subtraction or the products below.
++    if ((a->pts < 0 && b->pts > INT64_MAX + a->pts) || (a->pts > 0 && b->pts < INT64_MIN + a->pts))
++        return;
 +    d = b->pts - a->pts;
-+    if (d > 0 && (!c->step || d < c->step))
++    if (d <= 0 || d > INT64_MAX / 16)
++        return;
++    for (int i = 0; i < 2; i++)
++        if (a->pts == c->last_a[i] && b->pts == c->last_b[i])
++            return;
++    c->last_a[1] = c->last_a[0];
++    c->last_b[1] = c->last_b[0];
++    c->last_a[0] = a->pts;
++    c->last_b[0] = b->pts;
++
++    if (!c->step || (d < c->step && (8 * d >= 7 * c->step ||
++                                     (c->pairs < BWDECOMB_CLOCK_LEARN && 2 * d >= c->step)))) {
 +        c->step = d;
++        c->cand = 0;
++    } else if (d < c->step) {
++        if (c->cand && 8 * FFABS(d - c->cand) <= c->cand) {
++            c->cand = FFMIN(c->cand, d);
++            c->cand_seen++;
++        } else {
++            c->cand = d;
++            c->cand_seen = 1;
++        }
++        c->cand_age = 0;
++        if (c->cand_seen >= BWDECOMB_CLOCK_CONFIRM) {
++            c->step = c->cand;
++            c->cand = 0;
++        }
++    } else if (c->cand && ++c->cand_age >= BWDECOMB_CLOCK_EXPIRE) {
++        c->cand = 0;
++    }
++    if (c->pairs < BWDECOMB_CLOCK_LEARN)
++        c->pairs++;
++
++    if (8 * FFABS(d - c->step) <= c->step) {
++        c->since = 0;
++        c->since_min = 0;
++    } else {
++        if (d > c->step)
++            c->since_min = c->since_min ? FFMIN(c->since_min, d) : d;
++        if (++c->since >= (c->pairs < BWDECOMB_CLOCK_LEARN ? BWDECOMB_CLOCK_CONFIRM : BWDECOMB_CLOCK_RISE) &&
++            c->since_min) {
++            c->step = c->since_min;
++            c->cand = 0;
++            c->since = 0;
++            c->since_min = 0;
++        }
++    }
 +}
 +
 +/* Is b the frame right after a? The same buffer (yadif repeats the first
@@ -168,10 +250,12 @@ index 0000000..3f555b5
 +        return 0;
 +    if (a->buf[0] && b->buf[0] && a->buf[0]->buffer == b->buf[0]->buffer)
 +        return 1;
-+    if (a->pts == AV_NOPTS_VALUE || b->pts == AV_NOPTS_VALUE || !c->step)
++    if (a->pts == AV_NOPTS_VALUE || b->pts == AV_NOPTS_VALUE || !c->step || b->pts <= a->pts)
++        return 0;
++    if (a->pts < 0 && b->pts > INT64_MAX + a->pts)
 +        return 0;
 +    d = b->pts - a->pts;
-+    return d > 0 && 4 * d < 7 * c->step;
++    return d < 2 * c->step && 4 * d < 7 * c->step;
 +}
 +
 +/* Should cur's frame count toward the frame vote's run and the field
@@ -186,10 +270,28 @@ index 0000000..3f555b5
 +           !bwdecomb_clock_adjacent(c, prev, cur) || !bwdecomb_clock_adjacent(c, cur, next);
 +}
 +
++/* The combing of prev's field against cur's (pcount): psf_cut takes the
++ * smaller cross side, matching reads it as the cross pairing of the first
++ * field, psf_arepeat takes the larger side, and psf_hratio the best and
++ * worst pairing. A count nobody computes reads as 0, which passes as "does
++ * not comb", so it must be computed whenever one of them is on. */
++static inline int bwdecomb_need_pcount(int psf_cut, int match, int psf_arepeat,
++                                       int psf_frame, int psf_hratio)
++{
++    return psf_cut || match || psf_arepeat || (psf_frame && psf_hratio);
++}
++
++/* The changed samples against next and prev (mcount, mpcount): the frame
++ * vote, and the moving tiles behind matching's running mean. */
++static inline int bwdecomb_need_mcount(int psf_frame, int match, int match_smooth)
++{
++    return psf_frame || (match && match_smooth);
++}
++
 +#endif /* AVFILTER_BWDECOMB_CLOCK_H */
 diff --git a/libavfilter/bwdecomb_template.c b/libavfilter/bwdecomb_template.c
 new file mode 100644
-index 0000000..65a34af
+index 00000000..65a34af4
 --- /dev/null
 +++ b/libavfilter/bwdecomb_template.c
 @@ -0,0 +1,186 @@
@@ -381,14 +483,15 @@ index 0000000..65a34af
 +}
 diff --git a/libavfilter/metal/vf_bwdecomb_videotoolbox.metal b/libavfilter/metal/vf_bwdecomb_videotoolbox.metal
 new file mode 100644
-index 0000000..6123164
+index 00000000..1c5bc1dd
 --- /dev/null
 +++ b/libavfilter/metal/vf_bwdecomb_videotoolbox.metal
-@@ -0,0 +1,412 @@
+@@ -0,0 +1,492 @@
 +/*
 + * bwdecomb for VideoToolbox frames: the tile analysis and the weave as
-+ * Metal compute kernels. The interpolated rows are bwdif_videotoolbox's own
-+ * deint kernel, run by the host from that filter's library.
++ * Metal compute kernels. The interpolated samples are bwdif_videotoolbox's
++ * own: its shader is included here, and without psf the host runs its deint
++ * kernels from that filter's library.
 + *
 + * Copyright (c) 2026 Michael Connelly
 + *
@@ -419,6 +522,9 @@ index 0000000..6123164
 +
 +using namespace metal;
 +
++// bwdif_videotoolbox's shader: deint_missing, the interpolated sample.
++#include "vf_bwdif_videotoolbox.metal"
++
 +#define TILE 16
 +
 +/* Must match struct BWDecombVTParams in vf_bwdecomb_videotoolbox.m. The
@@ -438,6 +544,7 @@ index 0000000..6123164
 +    int pw_thresh, pw_dilate, pw_cont;   // post-weave check, as vf_bwdecomb.c
 +    int shift;                 // the sample sits this far above bit 0 (6 for P010)
 +    int scale;                 // the largest container value (255 or 65535)
++    int need_p, need_m;        // C_P, and C_M / C_MP, are read (bwdecomb_clock.h)
 +};
 +
 +/* Kept across fields in a GPU buffer. */
@@ -453,14 +560,8 @@ index 0000000..6123164
 + * arrive scaled to the sample depth. */
 +typedef texture2d<uint, access::read> int_tex;
 +
-+/* One sample as an integer. */
-+static inline int ld(int_tex t, int x, int y, int shift)
-+{
-+    return int(t.read(uint2(uint(x), uint(y))).x >> uint(shift));
-+}
-+
 +/* ------------------------------------------------------------------------ */
-+/* comb: one threadgroup of 16x16 per tile.                                 */
++/* comb: one threadgroup per 16x16 tile.                                    */
 +
 +/* The five counts per tile, in this order in the counts buffer (each a
 + * plane of tiles_x * tiles_y): cur's own combing, the cross pairings with
@@ -477,37 +578,67 @@ index 0000000..6123164
 +    return abs(p - a1) > ct && abs(p - b1) > ct && abs(4 * p - 3 * (a1 + b1) + (a2 + b2)) > ct * 6;
 +}
 +
-+kernel void comb(int_tex prev [[texture(0)]],
-+                 int_tex cur  [[texture(1)]],
-+                 int_tex next [[texture(2)]],
-+                 texture2d<uint, access::read> ccur [[texture(3)]],
-+                 device int *counts [[buffer(0)]],
-+                 constant Params& p [[buffer(1)]],
-+                 uint2 tg [[threadgroup_position_in_grid]],
-+                 uint2 lt [[thread_position_in_threadgroup]],
-+                 uint li [[thread_index_in_threadgroup]],
-+                 uint sl [[thread_index_in_simdgroup]])
++/* A sample, or two neighboring luma samples read through a two-channel view
++ * of the plane at half its width (the comb test only looks up and down, so
++ * neighboring columns are independent). S is ushort or ushort2. */
++template <typename S> static inline S rd(int_tex t, int x, int y, uint shift);
++template <> inline ushort rd<ushort>(int_tex t, int x, int y, uint shift)
++{
++    return ushort(t.read(uint2(uint(x), uint(y))).x >> shift);
++}
++template <> inline ushort2 rd<ushort2>(int_tex t, int x, int y, uint shift)
++{
++    return ushort2(t.read(uint2(uint(x), uint(y))).xy >> shift);
++}
++
++/* How many of the one or two samples a test held for. */
++static inline int nb(bool b)  { return int(b); }
++static inline int nb(bool2 b) { return int(b.x) + int(b.y); }
++
++/* The comb test of combed(), on one or two samples at once. */
++template <typename I>
++static inline int combed_n(I p0, I a1, I b1, I a2, I b2, int ct)
++{
++    return nb(abs(p0 - a1) > ct && abs(p0 - b1) > ct && abs(4 * p0 - 3 * (a1 + b1) + (a2 + b2)) > ct * 6);
++}
++
++/* One threadgroup per tile: TILE / N columns of threads, N luma columns
++ * each (S is ushort for N = 1, ushort2 for N = 2), and TILE rows. I is int
++ * or int2. */
++template <typename S, typename I, int N>
++[[kernel]] void comb_tile(int_tex prev [[texture(0)]],
++                          int_tex cur  [[texture(1)]],
++                          int_tex next [[texture(2)]],
++                          texture2d<uint, access::read> ccur [[texture(3)]],
++                          device int *counts [[buffer(0)]],
++                          constant Params& p [[buffer(1)]],
++                          uint2 tg [[threadgroup_position_in_grid]],
++                          uint2 lt [[thread_position_in_threadgroup]],
++                          uint li [[thread_index_in_threadgroup]],
++                          uint sl [[thread_index_in_simdgroup]])
 +{
 +    /* The tile's rows -2 .. 17 of each frame, read once: slot s holds row
 +     * clamp(y0 - 2 + s). Every mirrored row index below lies in that range.
 +     * ushort holds 8- and 10-bit samples. */
-+    threadgroup ushort tc[TILE + 4][TILE], tn[TILE + 4][TILE], tq[TILE + 4][TILE];
-+    threadgroup atomic_int acc[NB_COUNTS];
-+    const int y0 = int(tg.y) * TILE, x = int(tg.x) * TILE + int(lt.x), y = y0 + int(lt.y);
-+    const int w = p.w, h = p.h, ct = p.cthresh;
++    threadgroup S tc[TILE + 4][TILE / N], tn[TILE + 4][TILE / N], tq[TILE + 4][TILE / N];
++    threadgroup atomic_int acc[2];
++    const int y0 = int(tg.y) * TILE, x = int(tg.x) * (TILE / N) + int(lt.x), y = y0 + int(lt.y);
++    const int w = p.w / N, h = p.h, ct = p.cthresh;
++    const uint sh = uint(p.shift);
 +    const bool cross = p.psf_motion >= 0;
++    const bool want_p = cross && p.need_p, want_m = cross && p.need_m;
 +    int v[NB_COUNTS] = { 0, 0, 0, 0, 0, 0 };
 +
-+    if (li < NB_COUNTS)
++    if (li < 2)
 +        atomic_store_explicit(&acc[li], 0, memory_order_relaxed);
 +    if (x < w) {
 +        for (int sr = int(lt.y); sr < TILE + 4; sr += TILE) {
 +            const int r = clamp(y0 - 2 + sr, 0, h - 1);
-+            tc[sr][lt.x] = ushort(ld(cur, x, r, p.shift));
-+            if (cross) {
-+                tn[sr][lt.x] = ushort(ld(next, x, r, p.shift));
-+                tq[sr][lt.x] = ushort(ld(prev, x, r, p.shift));
-+            }
++            tc[sr][lt.x] = rd<S>(cur, x, r, sh);
++            if (cross)
++                tn[sr][lt.x] = rd<S>(next, x, r, sh);
++            if (want_p || want_m)
++                tq[sr][lt.x] = rd<S>(prev, x, r, sh);
 +        }
 +    }
 +    threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -518,9 +649,9 @@ index 0000000..6123164
 +        const int ym2 = y > 1 ? y - 2 : y + 2;
 +        const int yp2 = y < h - 2 ? y + 2 : y - 2;
 +        const int o = 2 - y0, cx = int(lt.x);
-+#define C(t, r) int(t[(r) + o][cx])
-+        const int c0 = C(tc, y), c1 = C(tc, ym1), c2 = C(tc, yp1), c3 = C(tc, ym2), c4 = C(tc, yp2);
-+        v[C_OWN] = combed(c0, c1, c2, c3, c4, ct);
++#define C(t, r) I(t[(r) + o][cx])
++        const I c0 = C(tc, y), c1 = C(tc, ym1), c2 = C(tc, yp1), c3 = C(tc, ym2), c4 = C(tc, yp2);
++        v[C_OWN] = combed_n(c0, c1, c2, c3, c4, ct);
 +        if (cross) {
 +            // Rows of parity `first` from next, the rest from cur; and the
 +            // other parity from prev (vf_bwdecomb.c comb_slice).
@@ -528,52 +659,68 @@ index 0000000..6123164
 +            #define PICK(t, r, cv) (((r) & 1) == par ? C(t, r) : (cv))
 +            {
 +                const int par = first;
-+                v[C_X] = combed(PICK(tn, y, c0), PICK(tn, ym1, c1), PICK(tn, yp1, c2),
-+                                PICK(tn, ym2, c3), PICK(tn, yp2, c4), ct);
++                v[C_X] = combed_n(PICK(tn, y, c0), PICK(tn, ym1, c1), PICK(tn, yp1, c2),
++                                  PICK(tn, ym2, c3), PICK(tn, yp2, c4), ct);
 +            }
-+            if (p.psf_cut) {
++            if (want_p) {
 +                const int par = first ^ 1;
-+                v[C_P] = combed(PICK(tq, y, c0), PICK(tq, ym1, c1), PICK(tq, yp1, c2),
-+                                PICK(tq, ym2, c3), PICK(tq, yp2, c4), ct);
++                v[C_P] = combed_n(PICK(tq, y, c0), PICK(tq, ym1, c1), PICK(tq, yp1, c2),
++                                  PICK(tq, ym2, c3), PICK(tq, yp2, c4), ct);
 +            }
 +            #undef PICK
-+            if (p.psf_frame) {
-+                v[C_M]  = abs(c0 - C(tn, y)) > ct;
-+                v[C_MP] = abs(c0 - C(tq, y)) > ct;
++            if (want_m) {
++                v[C_M]  = nb(abs(c0 - C(tn, y)) > ct);
++                v[C_MP] = nb(abs(c0 - C(tq, y)) > ct);
 +            }
 +        }
 +#undef C
 +    }
 +    /* psf_chroma (bwdecomb_template.c comb_rows_uv): the tile's 8x8 CbCr positions
-+     * (NV12, 4:2:0), one per thread of the top-left quarter. A position where
-+     * Cb or Cr combs counts as the four luma samples it covers. */
++     * (NV12, 4:2:0), one per thread of the first 8 rows and columns. A position
++     * where Cb or Cr combs counts as the four luma samples it covers. */
 +    if (p.psf_chroma && lt.x < TILE / 2 && lt.y < TILE / 2) {
-+        const int cw = (w + 1) >> 1, ch = (h + 1) >> 1;
++        const int cw = (p.w + 1) >> 1, ch = (h + 1) >> 1;
 +        const int cx = int(tg.x) * (TILE / 2) + int(lt.x), cy = int(tg.y) * (TILE / 2) + int(lt.y);
 +        if (cx < cw && cy < ch) {
 +            const int ym1 = cy > 0 ? cy - 1 : cy + 1;
 +            const int yp1 = cy < ch - 1 ? cy + 1 : cy - 1;
 +            const int ym2 = cy > 1 ? cy - 2 : cy + 2;
 +            const int yp2 = cy < ch - 2 ? cy + 2 : cy - 2;
-+            const uint sh = uint(p.shift);
 +            const int2 c0 = int2(ccur.read(uint2(cx, cy)).rg >> sh),  c1 = int2(ccur.read(uint2(cx, ym1)).rg >> sh);
 +            const int2 c2 = int2(ccur.read(uint2(cx, yp1)).rg >> sh), c3 = int2(ccur.read(uint2(cx, ym2)).rg >> sh);
 +            const int2 c4 = int2(ccur.read(uint2(cx, yp2)).rg >> sh);
 +            v[C_CC] = (combed(c0.x, c1.x, c2.x, c3.x, c4.x, ct) || combed(c0.y, c1.y, c2.y, c3.y, c4.y, ct)) ? 4 : 0;
 +        }
 +    }
-+    // Sum each count per SIMD group, then across the threadgroup.
-+    for (int k = 0; k < NB_COUNTS; k++) {
-+        const int s = simd_sum(v[k]);
-+        if (sl == 0 && s)
-+            atomic_fetch_add_explicit(&acc[k], s, memory_order_relaxed);
++    /* Sum per SIMD group, then across the threadgroup, three counts to an
++     * int in 10 bits each: a tile's count is at most 256, so no field
++     * carries into the next. */
++    const int lo = simd_sum(v[C_OWN] | v[C_X] << 10 | v[C_P] << 20);
++    const int hi = simd_sum(v[C_M] | v[C_MP] << 10 | v[C_CC] << 20);
++    if (sl == 0) {
++        if (lo)
++            atomic_fetch_add_explicit(&acc[0], lo, memory_order_relaxed);
++        if (hi)
++            atomic_fetch_add_explicit(&acc[1], hi, memory_order_relaxed);
 +    }
 +    threadgroup_barrier(mem_flags::mem_threadgroup);
 +    if (li < NB_COUNTS) {
 +        const int t = int(tg.y) * p.tiles_x + int(tg.x);
-+        counts[int(li) * p.tiles_x * p.tiles_y + t] = atomic_load_explicit(&acc[li], memory_order_relaxed);
++        const int word = atomic_load_explicit(&acc[li / 3], memory_order_relaxed);
++        counts[int(li) * p.tiles_x * p.tiles_y + t] = (word >> (10 * (li % 3))) & 1023;
 +    }
 +}
++
++#define COMB_KERNEL(name, S, I, N)                                               \
++template [[host_name(#name)]] [[kernel]] void comb_tile<S, I, N>(                \
++    int_tex, int_tex, int_tex, texture2d<uint, access::read>, device int *,      \
++    constant Params&, uint2, uint2, uint, uint);
++
++/* comb: luma of any width, read through one-channel views. comb_pairs: luma
++ * of even width, read through two-channel views at half width, two columns
++ * per thread. */
++COMB_KERNEL(comb,       ushort,  int,  1)
++COMB_KERNEL(comb_pairs, ushort2, int2, 2)
 +
 +/* ------------------------------------------------------------------------ */
 +/* decide: the tile decisions of vf_bwdecomb.c decide_tiles, one thread   */
@@ -704,7 +851,7 @@ index 0000000..6123164
 +    const int worst  = atomic_exchange_explicit(&vote[V_WORST], 0, memory_order_relaxed);
 +    int prog = 0;
 +
-+    if (p.psf && p.match_smooth && mmov >= p.psf_frame && !p.hold)
++    if (p.psf && p.match_smooth && mmov > 0 && mmov >= p.psf_frame && !p.hold)
 +        st->match_avg += (256 * mcand / mmov - st->match_avg) >> p.match_smooth;
 +
 +    if (p.psf && p.psf_frame && p.psf_motion >= 0) {
@@ -724,85 +871,211 @@ index 0000000..6123164
 +}
 +
 +/* ------------------------------------------------------------------------ */
-+/* weave: after bwdif's deint has written the plane, the woven tiles' missing */
-+/* samples are replaced by the other field's (vf_bwdecomb.c weave_row).     */
-+/* One thread per WEAVE_RUN columns of one missing row, all in one tile;      */
-+/* R8/RG8 or R16/RG16 integer sources. pw_thresh: a weave that would comb keeps */
-+/* bwdif's sample, already in dst. Each column is tested once and pw_dilate   */
-+/* reuses the columns either side. Cb and Cr are judged together.             */
++/* weave: the output of one plane in one pass, as vf_bwdecomb.c gets it from  */
++/* bwdif and then weave_row. A missing sample of a woven tile is the other    */
++/* field's; elsewhere, and where pw_thresh keeps it, it is bwdif's, which is  */
++/* computed only there. Kept rows are copied. One thread per texel of the     */
++/* view bwdif would use: XS = 1 is luma of even width through two-channel     */
++/* views at half width (two columns, judged apart); XS = 0 is one column per  */
++/* texel, luma (CH = 1) or CbCr judged together (CH = 2).                     */
 +
-+/* pw_thresh, as pw_sign / pw_combed in bwdecomb_template.c: the woven
-+ * sample against cur's kept rows y - 1 and y + 1, on two rows with pw_cont.
-+ * ch picks Cb (0) or Cr (1) of a CbCr view; luma has only channel 0. */
-+static inline int ldc(int_tex t, int x, int y, int ch, int shift)
++/* One sample of column x: lane x & 1 of a two-column texel (XS = 1), or
++ * channel ch of the texel at x (XS = 0). */
++template <int XS> static inline int smp(int_tex t, int x, int y, int ch, int shift)
 +{
-+    const uint4 v = t.read(uint2(uint(x), uint(y))) >> uint(shift);
-+    return int(ch ? v.y : v.x);
++    const uint4 v = t.read(uint2(uint(x >> XS), uint(y))) >> uint(shift);
++    return int((XS ? (x & 1) : ch) ? v.y : v.x);
 +}
 +
++/* pw_thresh, as pw_sign / pw_combed in bwdecomb_template.c: the woven
++ * sample against cur's kept rows y - 1 and y + 1, on two rows with pw_cont. */
++template <int XS>
 +static inline int pw_sign(int_tex src, int_tex cur, int x, int y, int h, int t, int ch, int sh)
 +{
 +    if (y < 1 || y + 1 >= h)
 +        return 0;
-+    const int w = ldc(src, x, y, ch, sh), du = w - ldc(cur, x, y - 1, ch, sh), dd = w - ldc(cur, x, y + 1, ch, sh);
++    const int w = smp<XS>(src, x, y, ch, sh), du = w - smp<XS>(cur, x, y - 1, ch, sh),
++              dd = w - smp<XS>(cur, x, y + 1, ch, sh);
 +    return du > t && dd > t ? 1 : du < -t && dd < -t ? -1 : 0;
 +}
 +
-+static inline bool pw_combed(int_tex src, int_tex cur, int x, int y, int h, int t, int ch, int cont, int sh)
++/* Column x combs when woven from src; columns outside the plane do not.
++ * SH is the sample layout as in bwdif's shader (SH < 0: read from p). */
++template <int XS, int CH, int SH>
++static inline bool pw_combed(int_tex src, int_tex cur, int x, int y, constant Params& p)
 +{
-+    const int c = pw_sign(src, cur, x, y, h, t, ch, sh);
-+    return c && (!cont || pw_sign(src, cur, x, y - 2, h, t, ch, sh) == c ||
-+                 pw_sign(src, cur, x, y + 2, h, t, ch, sh) == c);
++    if (x < 0 || x >= p.pw)
++        return false;
++    const int sh = SH < 0 ? p.shift : SH;
++    for (int ch = 0; ch < CH; ch++) {
++        const int c = pw_sign<XS>(src, cur, x, y, p.ph, p.pw_thresh, ch, sh);
++        if (c && (!p.pw_cont || pw_sign<XS>(src, cur, x, y - 2, p.ph, p.pw_thresh, ch, sh) == c ||
++                  pw_sign<XS>(src, cur, x, y + 2, p.ph, p.pw_thresh, ch, sh) == c))
++            return true;
++    }
++    return false;
 +}
 +
-+#define WEAVE_RUN 4   // divides TILE >> log2_w for 4:2:0 and 4:4:4
-+
-+kernel void weave(texture2d<float, access::write> dst [[texture(0)]],
-+                  texture2d<uint, access::read> prev2 [[texture(1)]],
-+                  texture2d<uint, access::read> next2 [[texture(2)]],
-+                  device const uchar *tiles [[buffer(0)]],
-+                  device const State *st [[buffer(1)]],
-+                  constant Params& p [[buffer(2)]],
-+                  uint2 pos [[thread_position_in_grid]])
++template <typename V, int XS, int CH, int SH>
++[[kernel]] void weave_tile(texture2d<float, access::write> dst [[texture(0)]],
++                           src_tex prev [[texture(1)]],
++                           src_tex cur  [[texture(2)]],
++                           src_tex next [[texture(3)]],
++                           device const uchar *tiles [[buffer(0)]],
++                           device const State *st [[buffer(1)]],
++                           constant Params& p [[buffer(2)]],
++                           constant deintParams& bp [[buffer(4)]],
++                           src_tex prev2 [[texture(4)]],
++                           src_tex next2 [[texture(5)]],
++                           uint2 pos [[thread_position_in_grid]])
 +{
-+    const int x0 = int(pos.x) * WEAVE_RUN, y = 2 * int(pos.y) + (p.parity ^ 1);
++    const int h = int(dst.get_height()), x = int(pos.x), y = int(pos.y);
++    if (x >= int(dst.get_width()) || y >= h)
++        return;
++    if (uint(y) % 2 == bp.parity) {
++        dst.write(float4(cur.read(pos)) / lay_scale<SH>(bp), pos);
++        return;
++    }
 +    const int n = p.tiles_x * p.tiles_y;
-+    if (x0 >= p.pw || y >= p.ph)
++    const int t = ((y << p.log2_h) / TILE) * p.tiles_x + ((x << XS) << p.log2_w) / TILE;
++    if (!tiles[T_WEAVE * n + t] && !(st->frame_prog && tiles[T_FWEAVE * n + t])) {
++        dst.write(store_value<SH>(deint_missing<V, SH>(prev, cur, next, bp, x, y, h), bp), pos);
 +        return;
-+    const int t = ((y << p.log2_h) / TILE) * p.tiles_x + (x0 << p.log2_w) / TILE;
-+    if (!tiles[T_WEAVE * n + t] && !(st->frame_prog && tiles[T_FWEAVE * n + t]))
-+        return;
-+    int_tex src = tiles[T_SIDE * n + t] ? next2 : prev2;
-+    const int len = min(WEAVE_RUN, p.pw - x0);
-+    uint c = 0;   // bit j: column x0 - 1 + j combs
++    }
++    // prev2 and next2, the fields before and after cur's missing one as in
++    // bwdifdsp.c, are bound apart: picking one of prev, cur and next here
++    // made the kernel up to twice as slow on an M1 Max, woven or not.
++    src_tex src = tiles[T_SIDE * n + t] ? next2 : prev2;
++    // Bit j: column (x << XS) - 1 + j combs; then a sample keeps bwdif's if
++    // its column, or with pw_dilate a column either side, combs.
++    uint c = 0;
 +    if (p.pw_thresh) {
-+        int_tex cur = p.p2_is_prev ? next2 : prev2;
-+        for (int j = p.pw_dilate ? 0 : 1; j < len + (p.pw_dilate ? 2 : 1); j++) {
-+            const int x = x0 - 1 + j;
-+            if (x < 0 || x >= p.pw)
-+                continue;
-+            for (int ch = 0; ch < (p.log2_w ? 2 : 1); ch++)
-+                if (pw_combed(src, cur, x, y, p.ph, p.pw_thresh, ch, p.pw_cont, p.shift)) {
-+                    c |= 1u << j;
-+                    break;
-+                }
-+        }
++        const int x0 = x << XS, cols = 1 << XS;
++        for (int j = p.pw_dilate ? 0 : 1; j < cols + (p.pw_dilate ? 2 : 1); j++)
++            c |= uint(pw_combed<XS, CH, SH>(src, cur, x0 - 1 + j, y, p)) << j;
 +        if (p.pw_dilate)
 +            c |= (c << 1) | (c >> 1);
 +    }
-+    for (int i = 0; i < len; i++)
-+        if (!(c & (2u << i))) {
-+            const uint2 q = uint2(uint(x0 + i), uint(y));
-+            // The texel as it is: the container value over its largest value.
-+            dst.write(float4(src.read(q)) / float(p.scale), q);
-+        }
++    // The woven texel as it is: the container value over its largest value.
++    float4 out = float4(src.read(pos)) / lay_scale<SH>(bp);
++    if (c & (XS ? 6u : 2u)) {
++        const float4 b = store_value<SH>(deint_missing<V, SH>(prev, cur, next, bp, x, y, h), bp);
++        out = XS ? float4(c & 2u ? b.x : out.x, c & 4u ? b.y : out.y, out.zw) : b;
++    }
++    dst.write(out, pos);
 +}
++
++#define WEAVE_KERNEL(name, V, XS, CH, SH)                                        \
++template [[host_name(#name)]] [[kernel]] void weave_tile<V, XS, CH, SH>(         \
++    texture2d<float, access::write>, src_tex, src_tex, src_tex,                  \
++    device const uchar *, device const State *, constant Params&,                \
++    constant deintParams&, src_tex, src_tex, uint2);
++
++WEAVE_KERNEL(weave,          float,  0, 1, -1)   // luma of odd width
++WEAVE_KERNEL(weave_uv,       float2, 0, 2, -1)   // CbCr
++WEAVE_KERNEL(weave_pairs,    float2, 1, 1, -1)   // luma of even width, two columns
++// The same with the layout of NV12 and P010 fixed, as bwdif's deint_uv_8 and deint_uv_10.
++WEAVE_KERNEL(weave_uv_8,     float2, 0, 2,  0)
++WEAVE_KERNEL(weave_uv_10,    float2, 0, 2,  6)
++WEAVE_KERNEL(weave_pairs_8,  float2, 1, 1,  0)
++WEAVE_KERNEL(weave_pairs_10, float2, 1, 1,  6)
+diff --git a/libavfilter/metal/vf_bwdif_videotoolbox.metal b/libavfilter/metal/vf_bwdif_videotoolbox.metal
+index 6229f00d..cb9d2685 100644
+--- a/libavfilter/metal/vf_bwdif_videotoolbox.metal
++++ b/libavfilter/metal/vf_bwdif_videotoolbox.metal
+@@ -123,11 +123,11 @@ template <int SH> static inline float lay_clip(constant deintParams& p)
+     return SH < 0 ? float(p.clip_max) : (SH ? 1023.0f : 255.0f);
+ }
+ 
+-template <int SH> static inline float4 store_value(float v, constant deintParams& p)
++template <int SH = -1> static inline float4 store_value(float v, constant deintParams& p)
+ {
+     return float4(v * float(1u << lay_shift<SH>(p)) / lay_scale<SH>(p));
+ }
+-template <int SH> static inline float4 store_value(float2 v, constant deintParams& p)
++template <int SH = -1> static inline float4 store_value(float2 v, constant deintParams& p)
+ {
+     return (v * float(1u << lay_shift<SH>(p)) / lay_scale<SH>(p)).xyyy;
+ }
+@@ -138,26 +138,13 @@ template <typename V> static inline V shr(V x, int n)
+     return floor(x * (1.0f / float(1 << n)));
+ }
+ 
+-template <typename V, int SH>
+-static inline void deint_plane(texture2d<float, access::write> dst, src_tex prev, src_tex cur,
+-                               src_tex next, constant deintParams& p, uint2 pos)
++/* The interpolated texel at (x, y), a row of the missing field, in a plane
++ * h rows high. Also used by bwdecomb_videotoolbox, which includes this file. */
++template <typename V, int SH = -1>
++static inline V deint_missing(src_tex prev, src_tex cur, src_tex next, constant deintParams& p,
++                              int x, int y, int h)
+ {
+-    const int w = int(dst.get_width());
+-    const int h = int(dst.get_height());
+-    const int x = int(pos.x);
+-    const int y = int(pos.y);
+     const uint s = lay_shift<SH>(p);
+-
+-    if (x >= w || y >= h)
+-        return;
+-
+-    // The kept field passes through unchanged, container bits below the
+-    // sample included.
+-    if (uint(y) % 2 == p.parity) {
+-        dst.write(float4(cur.read(pos)) / lay_scale<SH>(p), pos);
+-        return;
+-    }
+-
+     const V zero = V(0.0f);
+     const V cmax = V(lay_clip<SH>(p));
+ 
+@@ -170,8 +157,7 @@ static inline void deint_plane(texture2d<float, access::write> dst, src_tex prev
+         const int ym3 = y > 2 ? y - 3 : y + 1;
+         const V interpol = shr(coef_sp[0] * (load<V>(cur, x, ym1, s) + load<V>(cur, x, yp1, s))
+                              - coef_sp[1] * (load<V>(cur, x, ym3, s) + load<V>(cur, x, yp3, s)), 13);
+-        dst.write(store_value<SH>(clamp(interpol, zero, cmax), p), pos);
+-        return;
++        return clamp(interpol, zero, cmax);
+     }
+ 
+     // In bwdifdsp.c's names, prev2 / next2 are the frames holding this row's
+@@ -230,7 +216,29 @@ static inline void deint_plane(texture2d<float, access::write> dst, src_tex prev
+ 
+     interpol = clamp(interpol, d - diff, d + diff);
+     interpol = clamp(interpol, zero, cmax);
+-    dst.write(store_value<SH>(select(interpol, d, still), p), pos);
++    return select(interpol, d, still);
++}
++
++template <typename V, int SH>
++static inline void deint_plane(texture2d<float, access::write> dst, src_tex prev, src_tex cur,
++                               src_tex next, constant deintParams& p, uint2 pos)
++{
++    const int w = int(dst.get_width());
++    const int h = int(dst.get_height());
++    const int x = int(pos.x);
++    const int y = int(pos.y);
++
++    if (x >= w || y >= h)
++        return;
++
++    // The kept field passes through unchanged, container bits below the
++    // sample included.
++    if (uint(y) % 2 == p.parity) {
++        dst.write(float4(cur.read(pos)) / lay_scale<SH>(p), pos);
++        return;
++    }
++
++    dst.write(store_value<SH>(deint_missing<V, SH>(prev, cur, next, p, x, y, h), p), pos);
+ }
+ 
+ template <typename V, int SH>
 diff --git a/libavfilter/vf_bwdecomb.c b/libavfilter/vf_bwdecomb.c
 new file mode 100644
-index 0000000..b7d6ae3
+index 00000000..77f655e5
 --- /dev/null
 +++ b/libavfilter/vf_bwdecomb.c
-@@ -0,0 +1,660 @@
+@@ -0,0 +1,664 @@
 +/*
 + * bwdecomb: bwdif with block weave and field matching
 + *
@@ -921,6 +1194,8 @@ index 0000000..b7d6ae3
 +    uint8_t *tile_ok, *tile_weave, *tile_evid, *tile_agree, *tile_side;
 +    int tiles_x, tiles_y;
 +    int tile_ccount_on;        ///< tile_ccount holds this field's counts
++    int need_pcount;           ///< some decision reads tile_pcount (bwdecomb_need_pcount)
++    int need_mcount;           ///< some decision reads tile_mcount and tile_mpcount
 +} BWDecombContext;
 +
 +typedef struct ThreadData {
@@ -968,21 +1243,21 @@ index 0000000..b7d6ae3
 +        comb_rows_16(&td->pl, td->pl.cur, 0, s->tile_count, s->tiles_x, cthresh, ty0, ty1);
 +        if (s->psf_motion >= 0)
 +            comb_rows_16(&td->pl, td->pl.next, first, s->tile_xcount, s->tiles_x, cthresh, ty0, ty1);
-+        if (s->psf_motion >= 0 && s->psf_cut)
++        if (s->psf_motion >= 0 && s->need_pcount)
 +            comb_rows_16(&td->pl, td->pl.prev, first ^ 1, s->tile_pcount, s->tiles_x, cthresh, ty0, ty1);
-+        if (s->psf_motion >= 0 && s->psf_frame)
++        if (s->psf_motion >= 0 && s->need_mcount)
 +            change_rows_16(&td->pl, td->pl.next, s->tile_mcount, s->tiles_x, cthresh, ty0, ty1);
-+        if (s->psf_motion >= 0 && s->psf_frame)
++        if (s->psf_motion >= 0 && s->need_mcount)
 +            change_rows_16(&td->pl, td->pl.prev, s->tile_mpcount, s->tiles_x, cthresh, ty0, ty1);
 +    } else {
 +        comb_rows_8(&td->pl, td->pl.cur, 0, s->tile_count, s->tiles_x, cthresh, ty0, ty1);
 +        if (s->psf_motion >= 0)
 +            comb_rows_8(&td->pl, td->pl.next, first, s->tile_xcount, s->tiles_x, cthresh, ty0, ty1);
-+        if (s->psf_motion >= 0 && s->psf_cut)
++        if (s->psf_motion >= 0 && s->need_pcount)
 +            comb_rows_8(&td->pl, td->pl.prev, first ^ 1, s->tile_pcount, s->tiles_x, cthresh, ty0, ty1);
-+        if (s->psf_motion >= 0 && s->psf_frame)
++        if (s->psf_motion >= 0 && s->need_mcount)
 +            change_rows_8(&td->pl, td->pl.next, s->tile_mcount, s->tiles_x, cthresh, ty0, ty1);
-+        if (s->psf_motion >= 0 && s->psf_frame)
++        if (s->psf_motion >= 0 && s->need_mcount)
 +            change_rows_8(&td->pl, td->pl.prev, s->tile_mpcount, s->tiles_x, cthresh, ty0, ty1);
 +    }
 +    if (td->chroma) {
@@ -1170,7 +1445,7 @@ index 0000000..b7d6ae3
 +
 +    /* Update the running mean only on fields with enough motion to judge;
 +     * a still field says nothing about the cadence. */
-+    if (s->match_smooth && mmoving >= s->psf_frame && !hold) {
++    if (s->match_smooth && mmoving > 0 && mmoving >= s->psf_frame && !hold) {
 +        const int share = 256 * mcand / mmoving;    // 1/256ths
 +        s->match_avg += (share - s->match_avg) >> s->match_smooth;
 +    }
@@ -1260,6 +1535,8 @@ index 0000000..b7d6ae3
 +    if (!field_end)
 +        s->clock.held += s->hold;
 +    if (s->psf) {
++        s->need_pcount = bwdecomb_need_pcount(s->psf_cut, s->match, s->psf_arepeat, s->psf_frame, s->psf_hratio);
++        s->need_mcount = bwdecomb_need_mcount(s->psf_frame, s->match, s->match_smooth);
 +        setup_plane(s, &td.pl, dstpic, 0, parity, tff);
 +        td.tff = tff;
 +        memset(s->tile_count,   0, sizeof(*s->tile_count)   * n);
@@ -1465,10 +1742,10 @@ index 0000000..b7d6ae3
 +};
 diff --git a/libavfilter/vf_bwdecomb_videotoolbox.m b/libavfilter/vf_bwdecomb_videotoolbox.m
 new file mode 100644
-index 0000000..2268f05
+index 00000000..39f0376e
 --- /dev/null
 +++ b/libavfilter/vf_bwdecomb_videotoolbox.m
-@@ -0,0 +1,609 @@
+@@ -0,0 +1,714 @@
 +/*
 + * bwdecomb for VideoToolbox frames, with Metal
 + *
@@ -1497,12 +1774,17 @@ index 0000000..2268f05
 +/*
 + * Per output field, one command buffer:
 + *   1. comb: the per-tile counts, once per frame triple (both fields share
-+ *      them).
++ *      them); comb_pairs, two columns per thread, for luma of even width.
 + *   2. decide and vote: the tile decisions and the frame vote, whose run
 + *      stays in a GPU buffer.
-+ *   3. bwdif_videotoolbox's own deint (luma) and deint_uv (CbCr) kernels,
-+ *      from that filter's metallib.
-+ *   4. weave: the woven tiles' missing samples on top.
++ *   3. per plane, weave: kept rows copied, a woven tile's missing samples
++ *      from the other field, the rest bwdif_videotoolbox's interpolation
++ *      (its shader is included in this filter's), computed only where it
++ *      is kept. Without psf, bwdif_videotoolbox's own deint (luma) and
++ *      deint_uv (CbCr) kernels, from that filter's metallib.
++ *   Luma of even width runs two columns per thread, through two-channel
++ *   views at half width. For NV12 and P010 the weave and bwdif kernels have
++ *   the sample layout fixed at compile time.
 + * NV12 and P010. The output equals vf_bwdecomb.c's on the same frames
 + * (P010 against yuv420p10).
 + */
@@ -1525,7 +1807,11 @@ index 0000000..2268f05
 +
 +#define TILE 16
 +
-+enum { K_COMB, K_DECIDE, K_VOTE, K_BWDIF, K_BWDIF_UV, K_WEAVE, NB_KERNELS };
++enum { K_COMB, K_DECIDE, K_VOTE, K_BWDIF, K_BWDIF_UV, K_WEAVE, K_COMB_PAIRS, K_WEAVE_UV, K_WEAVE_PAIRS,
++       K_WEAVE_UV_8, K_WEAVE_UV_10, K_WEAVE_PAIRS_8, K_WEAVE_PAIRS_10, NB_KERNELS };
++// bwdif_videotoolbox kernels with the sample layout fixed at compile time
++// (8 bits, or 10 bits at bit 6): used when its library has them.
++enum { K_BWDIF_UV_8, K_BWDIF_UV_10, NB_OPT_KERNELS };
 +
 +// Must match struct Params in metal/vf_bwdecomb_videotoolbox.metal.
 +typedef struct BWDecombVTParams {
@@ -1542,6 +1828,7 @@ index 0000000..2268f05
 +    int pw, ph, log2_w, log2_h;
 +    int pw_thresh, pw_dilate, pw_cont;
 +    int shift, scale;
++    int need_p, need_m;
 +} BWDecombVTParams;
 +
 +// Must match struct State.
@@ -1578,6 +1865,7 @@ index 0000000..2268f05
 +    // Metal objects, held as retained void pointers (released in uninit).
 +    void *mtlDevice, *mtlLibrary, *bwdifLibrary, *mtlQueue;
 +    void *pipe[NB_KERNELS];
++    void *opt_pipe[NB_OPT_KERNELS];
 +    // GPU buffers: comb counts (6 planes of tiles), tile flags (3), frame sums, State.
 +    void *buf_counts, *buf_tiles, *buf_vote, *buf_state;
 +    BWDecombClock clock;
@@ -1589,10 +1877,16 @@ index 0000000..2268f05
 +    // Texture formats per plane (0 luma, 1 CbCr), chosen in config_output:
 +    // integer views of the sources, unorm for the destination.
 +    MTLPixelFormat src_format[2], dst_format[2];
++    // Luma of even width is counted (comb_pairs) and interpolated (bwdif's
++    // deint_uv) two columns per thread, through two-channel views at half
++    // width, in these formats; pairs_bwdif is the deint_uv kernel to use.
++    int comb_pairs;
++    MTLPixelFormat pairs_format, pairs_dst_format;
++    void *pairs_bwdif;
++    // The weave kernel per plane: with the layout fixed for NV12 and P010.
++    void *weave_pipe[2];
 +    // The frames the counts were made for: the second field reuses them.
 +    void *counted[3];
-+    // A field failed after the GPU-side vote had moved on; later fields are refused.
-+    int gpu_failed;
 +    double gpu_ms_sum, wall_ms_sum;
 +    int64_t nb_timed;
 +} BWDecombVTContext;
@@ -1613,13 +1907,29 @@ index 0000000..2268f05
 +    return 0.0;
 +}
 +
++/* Luma as a two-channel view at half its width. */
++static CVMetalTextureRef pairs_texture(AVFilterContext *ctx, BWDecombVTContext *s, CVPixelBufferRef buf,
++                                       MTLPixelFormat format)
++{
++    CVMetalTextureRef tex = NULL;
++    CVReturn ret = CVMetalTextureCacheCreateTextureFromImage(NULL, s->textureCache, buf, NULL, format,
++                                                             CVPixelBufferGetWidthOfPlane(buf, 0) / 2,
++                                                             CVPixelBufferGetHeightOfPlane(buf, 0), 0, &tex);
++    if (ret != kCVReturnSuccess) {
++        av_log(ctx, AV_LOG_ERROR, "Failed to create CVMetalTexture from image: %d\n", ret);
++        return NULL;
++    }
++    return tex;
++}
++
 +static int filter(AVFilterContext *ctx, AVFrame *dst, int parity, int tff) API_AVAILABLE(macos(10.12), ios(10.0))
 +{
 +    BWDecombVTContext *s = ctx->priv;
 +    YADIFContext *y = &s->yadif;
 +    const BWDecombVTOptions *o = &s->o;
 +    CVPixelBufferRef dst_buf = (CVPixelBufferRef)dst->data[3];
-+    CVMetalTextureRef tex[2][4] = { { NULL } };
++    CVMetalTextureRef tex[2][4] = { { NULL } }, pairs[4] = { NULL };
++    id<MTLTexture> tp[4];
 +    const int field_end = y->current_field == YADIF_FIELD_END;
 +    const int64_t pts = y->cur->pts;
 +    int ret = 0;
@@ -1639,9 +1949,9 @@ index 0000000..2268f05
 +        .pw_thresh = o->pw_thresh * (1 << s->depth) / 256, .pw_dilate = o->pw_dilate, .pw_cont = o->pw_cont,
 +        .pts_lo = (int)(uint32_t)pts, .pts_hi = (int)(pts >> 32),
 +        .shift = s->shift, .scale = s->scale,
++        .need_p = bwdecomb_need_pcount(o->psf_cut, o->match, o->psf_arepeat, o->psf_frame, o->psf_hratio),
++        .need_m = bwdecomb_need_mcount(o->psf_frame, o->match, o->match_smooth),
 +    };
-+    if (s->gpu_failed)
-+        return AVERROR_EXTERNAL;
 +    // Frame timing (bwdecomb_clock.h), as vf_bwdecomb.c.
 +    bwdecomb_clock_see(&s->clock, y->prev, y->cur);
 +    bwdecomb_clock_see(&s->clock, y->cur, y->next);
@@ -1677,18 +1987,33 @@ index 0000000..2268f05
 +                t[pl][i] = CVMetalTextureGetTexture(tex[pl][i]);
 +            }
 +        }
++        if (s->comb_pairs) {
++            for (int i = 0; i < 4; i++) {
++                pairs[i] = pairs_texture(ctx, s, i < 3 ? (CVPixelBufferRef)src[i]->data[3] : dst_buf,
++                                         i < 3 ? s->pairs_format : s->pairs_dst_format);
++                if (!pairs[i]) {
++                    [enc endEncoding];
++                    ret = AVERROR_EXTERNAL;
++                    goto end;
++                }
++                tp[i] = CVMetalTextureGetTexture(pairs[i]);
++            }
++        }
 +        if (o->psf) {
-+            // 1. comb, once per frame triple.
++            // 1. comb, once per frame triple: the first field counts, the second
++            // reuses its counts. The buffer addresses alone are no key, since
++            // yadif skips filter() for frames it passes through and the pool
++            // can hand the same three buffers to a later triple.
 +            void *const key[3] = { src[0]->data[3], src[1]->data[3], src[2]->data[3] };
-+            if (memcmp(key, s->counted, sizeof(key))) {
++            if (parity != tff || memcmp(key, s->counted, sizeof(key))) {
 +                memcpy(s->counted, key, sizeof(key));
-+                [enc setTexture:t[0][0] atIndex:0];
-+                [enc setTexture:t[0][1] atIndex:1];
-+                [enc setTexture:t[0][2] atIndex:2];
++                for (int i = 0; i < 3; i++)
++                    [enc setTexture:(s->comb_pairs ? tp[i] : t[0][i]) atIndex:i];
 +                [enc setTexture:(o->psf_chroma ? t[1][1] : t[0][1]) atIndex:3];
 +                [enc setBuffer:OBJ(s->buf_counts) offset:0 atIndex:0];
 +                [enc setBytes:&p length:sizeof(p) atIndex:1];
-+                dispatch_groups(enc, OBJ(s->pipe[K_COMB]), s->tiles_x, s->tiles_y, TILE, TILE);
++                dispatch_groups(enc, OBJ(s->pipe[s->comb_pairs ? K_COMB_PAIRS : K_COMB]), s->tiles_x, s->tiles_y,
++                                s->comb_pairs ? TILE / 2 : TILE, TILE);
 +            }
 +            // 2. decide: tile flags and frame sums; vote: the frame vote and its run.
 +            [enc setBuffer:OBJ(s->buf_counts) offset:0 atIndex:0];
@@ -1702,7 +2027,8 @@ index 0000000..2268f05
 +            [enc setBytes:&p length:sizeof(p) atIndex:2];
 +            dispatch_groups(enc, OBJ(s->pipe[K_VOTE]), 1, 1, 1, 1);
 +        }
-+        // 3. bwdif_videotoolbox's deint, then 4. the weave, per plane.
++        // 3. per plane: with psf, weave, which runs bwdif_videotoolbox's
++        // interpolation only where it is kept; without, bwdif's deint.
 +        for (int pl = 0; pl < 2; pl++) {
 +            const AVComponentDescriptor *comp = &y->csp->comp[pl];
 +            BWDecombVTBwdifParams bp = {
@@ -1713,22 +2039,24 @@ index 0000000..2268f05
 +            pp.pw     = pl ? (s->w + 1) / 2 : s->w;
 +            pp.ph     = pl ? (s->h + 1) / 2 : s->h;
 +            pp.log2_w = pp.log2_h = pl;
-+            [enc setTexture:t[pl][3] atIndex:0];
-+            [enc setTexture:t[pl][0] atIndex:1];
-+            [enc setTexture:t[pl][1] atIndex:2];
-+            [enc setTexture:t[pl][2] atIndex:3];
++            // Luma of even width two columns per thread, through the
++            // half-width views, as bwdif_videotoolbox does.
++            const int two_cols = !pl && s->comb_pairs;
++            for (int i = 0; i < 4; i++)
++                [enc setTexture:(two_cols ? tp[(i + 3) % 4] : t[pl][(i + 3) % 4]) atIndex:i];
 +            [enc setBytes:&bp length:sizeof(bp) atIndex:4];
-+            ff_metal_compute_encoder_dispatch(dev, OBJ(s->pipe[pl ? K_BWDIF_UV : K_BWDIF]), enc, pp.pw, pp.ph);
 +            if (o->psf) {
-+                [enc setTexture:t[pl][3] atIndex:0];
-+                [enc setTexture:t[pl][p.p2_is_prev ? 0 : 1] atIndex:1];
-+                [enc setTexture:t[pl][p.p2_is_prev ? 1 : 2] atIndex:2];
++                // prev2 and next2, the two fields a woven sample comes from.
++                [enc setTexture:(two_cols ? tp : t[pl])[p.p2_is_prev ? 0 : 1] atIndex:4];
++                [enc setTexture:(two_cols ? tp : t[pl])[p.p2_is_prev ? 1 : 2] atIndex:5];
 +                [enc setBuffer:OBJ(s->buf_tiles) offset:0 atIndex:0];
 +                [enc setBuffer:OBJ(s->buf_state) offset:0 atIndex:1];
 +                [enc setBytes:&pp length:sizeof(pp) atIndex:2];
-+                // One thread per 4 columns (WEAVE_RUN) of one missing row.
-+                ff_metal_compute_encoder_dispatch(dev, OBJ(s->pipe[K_WEAVE]), enc, (pp.pw + 3) / 4,
-+                                                  (pp.ph - (parity ^ 1) + 1) / 2);
++                ff_metal_compute_encoder_dispatch(dev, OBJ(s->weave_pipe[pl]),
++                                                  enc, two_cols ? pp.pw / 2 : pp.pw, pp.ph);
++            } else {
++                ff_metal_compute_encoder_dispatch(dev, OBJ(pl ? s->pipe[K_BWDIF_UV] : two_cols ? s->pairs_bwdif : s->pipe[K_BWDIF]),
++                                                  enc, two_cols ? pp.pw / 2 : pp.pw, pp.ph);
 +            }
 +        }
 +        [enc endEncoding];
@@ -1749,11 +2077,14 @@ index 0000000..2268f05
 +        for (int i = 0; i < 4; i++)
 +            if (tex[pl][i])
 +                CFRelease(tex[pl][i]);
-+    if (ret < 0) {
-+        av_log(ctx, AV_LOG_ERROR, "GPU processing failed, refusing further frames\n");
-+        s->gpu_failed = 1;
++    for (int i = 0; i < 4; i++)
++        if (pairs[i])
++            CFRelease(pairs[i]);
++    // No latch: a caller drops the graph on an error (AetherEngine rebuilds
++    // it), and a retry is harmless, since counts are taken per triple and the
++    // vote's run is keyed on pts.
++    if (ret < 0)
 +        return ret;
-+    }
 +
 +    // Color attachments from cur; the field attachments no longer apply.
 +    CVBufferRemoveAllAttachments(dst_buf);
@@ -1790,6 +2121,8 @@ index 0000000..2268f05
 +    s->input_frames = NULL;
 +    for (int i = 0; i < NB_KERNELS; i++)
 +        release_obj(&s->pipe[i]);
++    for (int i = 0; i < NB_OPT_KERNELS; i++)
++        release_obj(&s->opt_pipe[i]);
 +    release_obj(&s->buf_counts);
 +    release_obj(&s->buf_tiles);
 +    release_obj(&s->buf_vote);
@@ -1821,6 +2154,24 @@ index 0000000..2268f05
 +    return lib;
 +}
 +
++/* Whether the GPU has SIMD-group reductions (see do_init). */
++static int device_supported(id<MTLDevice> dev) API_AVAILABLE(macos(10.12), ios(10.0))
++{
++    if (@available(macOS 10.15, iOS 13.0, tvOS 13.0, *)) {
++        if ([dev supportsFamily:MTLGPUFamilyApple7])
++            return 1;
++#if TARGET_OS_OSX
++        // Intel and AMD Macs. Mac2 is deprecated from the macOS 27 SDK on,
++        // in favor of Apple7, which those GPUs do not report.
++FF_DISABLE_DEPRECATION_WARNINGS
++        if ([dev supportsFamily:MTLGPUFamilyMac2])
++            return 1;
++FF_ENABLE_DEPRECATION_WARNINGS
++#endif
++    }
++    return 0;
++}
++
 +static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.12), ios(10.0))
 +{
 +    BWDecombVTContext *s = ctx->priv;
@@ -1833,6 +2184,15 @@ index 0000000..2268f05
 +        return AVERROR_EXTERNAL;
 +    }
 +    s->mtlDevice = (void *)dev;
++    // The comb and decide kernels sum with simd_sum, which Metal has on the
++    // Apple7 (A14, M1 and later) and Mac2 families only. On an older GPU the
++    // pipelines may still build, so check here and leave those to bwdif.
++    if (!device_supported(dev)) {
++        av_log(ctx, AV_LOG_ERROR, "bwdecomb_videotoolbox needs an Apple7 (A14, M1 or later) "
++               "or Mac2 GPU, %s is not one; use bwdif_videotoolbox\n", dev.name.UTF8String);
++        do_uninit(ctx);
++        return AVERROR(ENOSYS);
++    }
 +    lib  = load_library(ctx, dev, ff_vf_bwdecomb_videotoolbox_metallib_data, ff_vf_bwdecomb_videotoolbox_metallib_len);
 +    s->mtlLibrary = (void *)lib;
 +    // bwdif_videotoolbox's own library: its deint kernel does the interpolation.
@@ -1842,7 +2202,8 @@ index 0000000..2268f05
 +        goto fail;
 +    for (int i = 0; i < NB_KERNELS; i++) {
 +        // Constant string literals only: this file is not linked with Foundation.
-+        NSString *const names[NB_KERNELS] = { @"comb", @"decide", @"vote", @"deint", @"deint_uv", @"weave" };
++        NSString *const names[NB_KERNELS] = { @"comb", @"decide", @"vote", @"deint", @"deint_uv", @"weave", @"comb_pairs", @"weave_uv", @"weave_pairs",
++                                                  @"weave_uv_8", @"weave_uv_10", @"weave_pairs_8", @"weave_pairs_10" };
 +        id<MTLFunction> fn = [(i == K_BWDIF || i == K_BWDIF_UV ? blib : lib) newFunctionWithName:names[i]];
 +        id<MTLComputePipelineState> ps = fn ? [dev newComputePipelineStateWithFunction:fn error:&err] : nil;
 +        [fn release];
@@ -1852,6 +2213,13 @@ index 0000000..2268f05
 +            goto fail;
 +        }
 +        s->pipe[i] = (void *)ps;
++    }
++    for (int i = 0; i < NB_OPT_KERNELS; i++) {
++        // Absent from a bwdif_videotoolbox library that predates them.
++        NSString *const names[NB_OPT_KERNELS] = { @"deint_uv_8", @"deint_uv_10" };
++        id<MTLFunction> fn = [blib newFunctionWithName:names[i]];
++        s->opt_pipe[i] = fn ? (void *)[dev newComputePipelineStateWithFunction:fn error:&err] : NULL;
++        [fn release];
 +    }
 +    s->mtlQueue = (void *)[dev newCommandQueue];
 +    if (!s->mtlQueue || CVMetalTextureCacheCreate(NULL, NULL, dev, NULL, &s->textureCache) != kCVReturnSuccess) {
@@ -1933,14 +2301,28 @@ index 0000000..2268f05
 +    }
 +    if (s->depth > 8) {
 +        s->src_format[0] = MTLPixelFormatR16Uint;   s->src_format[1] = MTLPixelFormatRG16Uint;
++        s->pairs_format  = MTLPixelFormatRG16Uint;  s->pairs_dst_format = MTLPixelFormatRG16Unorm;
 +        s->dst_format[0] = MTLPixelFormatR16Unorm;  s->dst_format[1] = MTLPixelFormatRG16Unorm;
 +    } else {
 +        s->src_format[0] = MTLPixelFormatR8Uint;    s->src_format[1] = MTLPixelFormatRG8Uint;
++        s->pairs_format  = MTLPixelFormatRG8Uint;   s->pairs_dst_format = MTLPixelFormatRG8Unorm;
 +        s->dst_format[0] = MTLPixelFormatR8Unorm;   s->dst_format[1] = MTLPixelFormatRG8Unorm;
 +    }
 +    s->w = ctx->inputs[0]->w;
 +    s->h = ctx->inputs[0]->h;
-+    if (s->w < 6 || s->h < 8) {
++    s->comb_pairs = !(s->w & 1);
++    s->pairs_bwdif = !s->comb_pairs ? NULL :
++                     s->depth == 8 && s->shift == 0 && s->opt_pipe[K_BWDIF_UV_8]   ? s->opt_pipe[K_BWDIF_UV_8]  :
++                     s->depth == 10 && s->shift == 6 && s->opt_pipe[K_BWDIF_UV_10] ? s->opt_pipe[K_BWDIF_UV_10] :
++                     s->pipe[K_BWDIF_UV];
++    {
++        const int lay = s->depth == 8 && s->shift == 0 ? 8 : s->depth == 10 && s->shift == 6 ? 10 : 0;
++        s->weave_pipe[0] = s->pipe[!s->comb_pairs ? K_WEAVE :
++                                   lay == 8 ? K_WEAVE_PAIRS_8 : lay == 10 ? K_WEAVE_PAIRS_10 : K_WEAVE_PAIRS];
++        s->weave_pipe[1] = s->pipe[lay == 8 ? K_WEAVE_UV_8 : lay == 10 ? K_WEAVE_UV_10 : K_WEAVE_UV];
++    }
++    // As vf_bwdif.c and vf_bwdecomb.c: bwdif reads up to four rows away and mirrors at most three.
++    if (AV_CEIL_RSHIFT(s->w, 1) < 3 || AV_CEIL_RSHIFT(s->h, 1) < 4) {
 +        av_log(ctx, AV_LOG_ERROR, "Video with planes less than 3 columns or 4 lines is not supported\n");
 +        return AVERROR(EINVAL);
 +    }
@@ -2079,7 +2461,7 @@ index 0000000..2268f05
 +    .flags_internal = FF_FILTER_FLAG_HWFRAME_AWARE,
 +};
 diff --git a/libavfilter/x86/Makefile b/libavfilter/x86/Makefile
-index cfbed43..aa3d941 100644
+index cfbed431..aa3d9416 100644
 --- a/libavfilter/x86/Makefile
 +++ b/libavfilter/x86/Makefile
 @@ -14,6 +14,7 @@ X86ASM-OBJS-$(CONFIG_ATADENOISE_FILTER)      += x86/vf_atadenoise.o           \
@@ -2090,6 +2472,3 @@ index cfbed43..aa3d941 100644
  X86ASM-OBJS-$(CONFIG_BWDIF_FILTER)           += x86/vf_bwdif.o x86/vf_bwdif_init.o
  X86ASM-OBJS-$(CONFIG_COLORDETECT_FILTER)     += x86/vf_colordetect.o          \
                                                  x86/vf_colordetect_init.o
--- 
-2.54.0 (Apple Git-157)
-

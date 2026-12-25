@@ -908,5 +908,17 @@ final class SpatialAudioSettingsTests: XCTestCase {
             AetherPlaybackController.resolvedLineArtSettings(modeChoice: "upscaleOnly", sizeChoice: "invalid"),
             LineArtSettings(mode: .upscaleOnly, size: .small)
         )
+
+        let swPathSummary = AetherPlaybackController.formatUpscaleSummary(
+            scaler: .lanczos,
+            ewaLanczos: nil,
+            mlScale: nil,
+            sourceSize: CGSize(width: 1920, height: 1080),
+            targetSize: CGSize(width: 3840, height: 2160),
+            degraded: false,
+            disabledReason: nil,
+            holdsSoftwarePath: true
+        )
+        XCTAssertEqual(swPathSummary, "Lanczos-3 · 1920×1080 → 3840×2160 · SW Path")
     }
 }

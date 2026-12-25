@@ -260,9 +260,6 @@ extension AetherEngine {
                 return result(reason: "dv-reshaping-unavailable")
             }
             guard !isLive else { return result(reason: "live-resident-segment-unsupported") }
-            if sourceVideoWidth > 1920 || sourceVideoHeight > 1080 {
-                return result(reason: "software-4k-dv-unsupported")
-            }
             guard let session else { return result(reason: "native-session-unavailable") }
             let itemSeconds = native.avPlayer.currentTime().seconds
             guard itemSeconds.isFinite else { return result(reason: "native-item-time-unavailable") }
@@ -310,7 +307,7 @@ extension AetherEngine {
                 maxPacketBytes: 16 * 1_024 * 1_024,
                 timeBudget: remaining)
             let extractor = FrameExtractor(reader: reader, formatHint: "mp4",
-                                           allowsHardwareDecode: false, yieldWhile: shouldYield)
+                                           allowsHardwareDecode: true, yieldWhile: shouldYield)
             let cancellation = ProbeCancellation()
             let still = await extractor.boundedSnapshot(
                 at: 0,
@@ -319,13 +316,21 @@ extension AetherEngine {
                 cancellation: cancellation,
                 firstFrameOffset: firstFrameOffset,
                 requiredDolbyVisionReshaping: true)
+            let decodeUnsupported = await extractor.isDecodeUnsupported
             await extractor.shutdown()
             guard requestIsCurrent() else { return result(reason: "cancelled-or-superseded") }
             let yieldedAfterDecode = shouldYield()
             guard let still else {
-                let reason = Task.isCancelled
-                    ? "cancelled"
-                    : yieldedAfterDecode ? "playback-priority-yield" : "resident-dv-decode-failed-or-budget-expired"
+                let reason: String
+                if Task.isCancelled {
+                    reason = "cancelled"
+                } else if yieldedAfterDecode {
+                    reason = "playback-priority-yield"
+                } else if decodeUnsupported && (sourceVideoWidth > 1920 || sourceVideoHeight > 1080) {
+                    reason = "software-4k-dv-unsupported"
+                } else {
+                    reason = "resident-dv-decode-failed-or-budget-expired"
+                }
                 return result(reason: reason,
                               detail: "segment=\(source.segmentIndex) firstFrameOffset=\(String(format: "%.3f", firstFrameOffset))")
             }

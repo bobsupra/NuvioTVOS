@@ -54,6 +54,9 @@ A live channel has its own buttons: **Previous Channel** and **Next Channel** (z
 ### Catch-up
 Programmes that already aired can be watched again when the provider keeps an archive: Xtream Codes channels with tv_archive, and M3U channels with catchup attributes (catchup, catchup-days, catchup-source, tvg-rec). How many days back depends on the provider (7 when the playlist doesn't say). Open the **TV guide**, choose a past programme and **Watch Catch-Up**. "Catch-up replay is unavailable for this program" means the provider doesn't keep that one.
 
+### Record
+In the **TV guide**, hold Select on a program that is on or comes later and choose **Record**. It's saved in Downloads, also with Nuvio closed. What can be recorded and what can't is in the guide Downloads and recordings.
+
 ### The TV guide (EPG)
 The guide is loaded for 6 hours back and 48 hours ahead and refreshed by itself before it runs out (at most every 30 minutes; after a failed load it waits 2, 5, 15, 30, then 60 minutes). Channels are matched to the guide by EPG ID, by name with **Match EPG by name**, and backups' IDs count too.
 

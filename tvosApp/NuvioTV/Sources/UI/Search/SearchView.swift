@@ -22,6 +22,10 @@ private enum SearchGridMetrics: ScalablePosterMetrics {
 struct SearchView: View {
     @StateObject private var viewModel: SearchViewModel
     let showDiscover: Bool
+    let discoverInSidebar: Bool
+    let isFullScreenOverlayPresented: Bool
+    let detailsDidDisappearGeneration: UInt
+    let isActive: Bool
     let onContentClick: (String, String) -> Void
     var onLongPress: ((NuvioMeta) -> Void)? = nil
     @Environment(\.cardAppearance) private var cardAppearance
@@ -43,6 +47,8 @@ struct SearchView: View {
     /// when the tab view gets disabled (overlay up), consumed on re-enable.
     @State private var overlayRestoreResultID: String?
     @State private var overlayRestoreGeneration = 0
+    @State private var overlayRestorePresentationID = 0
+    @State private var overlayRestoreStartedForPresentationID: Int?
     @State private var discoverOverlayTransitionActive = false
     @Environment(\.isEnabled) private var isEnabled
     @State private var searchTextInputActive = false
@@ -50,9 +56,22 @@ struct SearchView: View {
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @AppStorage(SettingsKey.hideUnreleased) private var hideUnreleased = false
 
-    init(viewModel: SearchViewModel, showDiscover: Bool = true, onContentClick: @escaping (String, String) -> Void, onLongPress: ((NuvioMeta) -> Void)? = nil) {
+    init(
+        viewModel: SearchViewModel,
+        showDiscover: Bool = true,
+        discoverInSidebar: Bool = false,
+        isFullScreenOverlayPresented: Bool = false,
+        detailsDidDisappearGeneration: UInt = 0,
+        isActive: Bool = true,
+        onContentClick: @escaping (String, String) -> Void,
+        onLongPress: ((NuvioMeta) -> Void)? = nil
+    ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         self.showDiscover = showDiscover
+        self.discoverInSidebar = discoverInSidebar
+        self.isFullScreenOverlayPresented = isFullScreenOverlayPresented
+        self.detailsDidDisappearGeneration = detailsDidDisappearGeneration
+        self.isActive = isActive
         self.onContentClick = onContentClick
         self.onLongPress = onLongPress
     }
@@ -84,6 +103,9 @@ struct SearchView: View {
                         DiscoverSection(
                             onContentClick: onContentClick,
                             onLongPress: onLongPress,
+                            isFullScreenOverlayPresented: isFullScreenOverlayPresented,
+                            detailsDidDisappearGeneration: detailsDidDisappearGeneration,
+                            isActive: isActive,
                             parentTransitionActive: $discoverOverlayTransitionActive
                         )
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -91,10 +113,15 @@ struct SearchView: View {
                         centeredState {
                             messageState(
                                 icon: "rectangle.grid.2x2",
-                                title: L10n.string(
-                                    "search_start_subtitle_no_discover",
-                                    fallback: "Discover is disabled. Enter at least 2 characters"
-                                )
+                                title: discoverInSidebar
+                                    ? L10n.string(
+                                        "search_start_subtitle",
+                                        fallback: "Enter at least 2 characters"
+                                    )
+                                    : L10n.string(
+                                        "search_start_subtitle_no_discover",
+                                        fallback: "Discover is disabled. Enter at least 2 characters"
+                                    )
                             )
                         }
                     }
@@ -128,9 +155,25 @@ struct SearchView: View {
             if !enabled {
                 overlayRestoreGeneration &+= 1
                 overlayRestoreResultID = focusedResultID ?? lastFocusedResultID
-            } else if let target = overlayRestoreResultID {
+            } else if !isFullScreenOverlayPresented, let target = overlayRestoreResultID {
                 restoreOverlayFocus(to: target, generation: overlayRestoreGeneration)
             }
+        }
+        .onChange(of: isFullScreenOverlayPresented) { wasPresented, presented in
+            if presented {
+                overlayRestorePresentationID &+= 1
+                overlayRestoreStartedForPresentationID = nil
+                restoreArmTask?.cancel()
+                if isActive, viewModel.hasQuery, overlayRestoreResultID == nil {
+                    overlayRestoreResultID = focusedResultID ?? lastFocusedResultID
+                }
+            } else if wasPresented {
+                retryOverlayRestoreAfterReturn()
+            }
+        }
+        .onChange(of: detailsDidDisappearGeneration) { _, _ in
+            guard !isFullScreenOverlayPresented else { return }
+            retryOverlayRestoreAfterReturn()
         }
     }
 
@@ -147,16 +190,33 @@ struct SearchView: View {
         }
     }
 
+    private func retryOverlayRestoreAfterReturn() {
+        guard isActive,
+              isEnabled,
+              !isFullScreenOverlayPresented,
+              let target = overlayRestoreResultID,
+              overlayRestoreStartedForPresentationID != overlayRestorePresentationID else { return }
+        overlayRestoreStartedForPresentationID = overlayRestorePresentationID
+        overlayRestoreGeneration &+= 1
+        restoreOverlayFocus(to: target, generation: overlayRestoreGeneration)
+    }
+
     private func restoreOverlayFocus(to target: String, generation: Int) {
-        for delay in [0.12, 0.45] {
+        restoreArmTask?.cancel()
+        shouldRestoreResultFocus = false
+        focusedResultID = target
+        for delay in [0.06, 0.18, 0.35] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 if overlayRestoreGeneration == generation, overlayRestoreResultID == target {
                     focusedResultID = target
                 }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
             if overlayRestoreGeneration == generation, overlayRestoreResultID == target {
+                if focusedResultID != target {
+                    focusedResultID = target
+                }
                 overlayRestoreResultID = nil
             }
         }

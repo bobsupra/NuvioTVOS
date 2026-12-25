@@ -1210,8 +1210,11 @@ extension AetherEngine {
     /// - `perModeCapabilitiesObservable` keeps tvOS and iOS out, where the table answers and the label
     ///   follows it. A Profile 5 master carries `dvh1` on every panel, so the mirror would relabel a
     ///   tvOS session parked in SDR, or one on an HDR10-only panel, as Dolby Vision.
-    /// - `.hdr10` is the only clamped value taken back. `.sdr` is the clamp being right about a display
-    ///   that presents no HDR at all, and `.dolbyVision` is a session that already says so.
+    /// - `.hdr10` is the clamped value taken back, and `.hdr10Plus` is the same clamp once the producer has
+    ///   seen a T.35 payload next to the RPU. It packages the first segments before the item is ready, so
+    ///   on such a source the label usually reads HDR10+ by the time this runs (Sodalite#268). `.sdr` is
+    ///   the clamp being right about a display that presents no HDR at all, and `.dolbyVision` is a
+    ///   session that already says so.
     /// - the evidence is either the item's own sample entry (`dvh1` / `dvhe`, Profile 5) or the engine's
     ///   own packaging (`servesComposableRecord`: init.mp4 carries the Dolby Vision record). Profile 8.1,
     ///   and Profile 7 served as 8.1, report `hvc1` with the record beside it and compose all the same
@@ -1231,7 +1234,7 @@ extension AetherEngine {
         perModeCapabilitiesObservable: Bool
     ) -> VideoFormat? {
         guard !perModeCapabilitiesObservable,
-              publishedFormat == .hdr10,
+              publishedFormat == .hdr10 || publishedFormat == .hdr10Plus,
               sourceFormat == .dolbyVision,
               itemFormat == .dolbyVision || servesComposableRecord else { return nil }
         return .dolbyVision
@@ -1388,6 +1391,16 @@ extension AetherEngine {
     /// Profile + base-layer signal compatibility ID from the dvcC/dvvC record (compat 0 = IPT-only, no
     /// compatible base layer). nil when the stream carries no DV side-data.
     nonisolated static func dvConfig(stream: UnsafeMutablePointer<AVStream>) -> (profile: Int, blCompatID: Int)? {
+        dvRecord(stream: stream).map { (Int($0.dv_profile), Int($0.dv_bl_signal_compatibility_id)) }
+    }
+
+    nonisolated static func dvLevel(stream: UnsafeMutablePointer<AVStream>) -> Int? {
+        dvRecord(stream: stream).map { Int($0.dv_level) }
+    }
+
+    private nonisolated static func dvRecord(
+        stream: UnsafeMutablePointer<AVStream>
+    ) -> AVDOVIDecoderConfigurationRecord? {
         let nb = Int(stream.pointee.codecpar.pointee.nb_coded_side_data)
         guard nb > 0, let sideData = stream.pointee.codecpar.pointee.coded_side_data else {
             return nil
@@ -1395,8 +1408,7 @@ extension AetherEngine {
         for i in 0..<nb {
             let item = sideData[i]
             guard item.type == AV_PKT_DATA_DOVI_CONF, let raw = item.data, item.size >= 8 else { continue }
-            let record = raw.withMemoryRebound(to: AVDOVIDecoderConfigurationRecord.self, capacity: 1) { $0.pointee }
-            return (Int(record.dv_profile), Int(record.dv_bl_signal_compatibility_id))
+            return raw.withMemoryRebound(to: AVDOVIDecoderConfigurationRecord.self, capacity: 1) { $0.pointee }
         }
         return nil
     }

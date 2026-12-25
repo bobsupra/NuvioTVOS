@@ -189,6 +189,54 @@ final class PlaybackDiagnosticTimelineTests: XCTestCase {
         XCTAssertEqual(restored.timeline.sessions.first?.events.first?.name, .recordingEnabled)
     }
 
+    func testUnwritableDirectoryFallsBackAndReadsBackAcrossStoreInstances() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // A regular file where the parent should be: the directory can never be created,
+        // as with Application Support on a physical Apple TV.
+        let blocker = root.appendingPathComponent("blocker")
+        try Data().write(to: blocker)
+        let unwritable = blocker.appendingPathComponent("DiagnosticTimeline")
+        let fallback = root.appendingPathComponent("fallback")
+        let store = PlaybackDiagnosticTimelineStore(directory: unwritable, fallback: fallback)
+        store.append(.init(timestamp: Date(), name: .playbackStarted, engine: .aether), session: session())
+        let saved = await snapshot(store)
+        XCTAssertFalse(saved.writeFailed)
+        let restored = await snapshot(PlaybackDiagnosticTimelineStore(directory: unwritable, fallback: fallback))
+        XCTAssertEqual(restored.timeline.sessions.first?.events.map(\.name), [.playbackStarted])
+
+        let deleted = await withCheckedContinuation { continuation in
+            store.removeAll { continuation.resume(returning: $0) }
+        }
+        XCTAssertTrue(deleted)
+        let afterDelete = await snapshot(PlaybackDiagnosticTimelineStore(directory: unwritable, fallback: fallback))
+        XCTAssertTrue(afterDelete.timeline.sessions.isEmpty)
+    }
+
+    func testWritableDirectoryKeepsItsFileAndNewestSavedFileWins() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let primary = root.appendingPathComponent("primary")
+        let fallback = root.appendingPathComponent("fallback")
+        let store = PlaybackDiagnosticTimelineStore(directory: primary, fallback: fallback)
+        store.append(.init(timestamp: Date(), name: .playbackStarted, engine: .aether), session: session())
+        let saved = await snapshot(store)
+        XCTAssertFalse(saved.writeFailed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: primary.appendingPathComponent("timeline.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fallback.path))
+
+        // A file left behind in a directory that stopped being writable must not hide newer history.
+        var newer = PlaybackDiagnosticTimeline()
+        newer.append(.init(timestamp: Date(), name: .backPressed, engine: .mpv), session: session())
+        let newerFile = fallback.appendingPathComponent("timeline.json")
+        try FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+        try XCTUnwrap(newer.encoded()).write(to: newerFile)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(3600)], ofItemAtPath: newerFile.path)
+        let restored = await snapshot(PlaybackDiagnosticTimelineStore(directory: primary, fallback: fallback))
+        XCTAssertEqual(restored.timeline, newer)
+    }
+
     func testExportAcceptsOnlyExactTokenizedBodylessGet() {
         let path = "/private-token/report.json"
         func accepts(_ request: String) -> Bool {

@@ -89,6 +89,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .prose th, .prose td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
 .prose th { background: var(--surface-2); }
 .prose p.where { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: 10px; color: var(--text-2); }
+.command-filter { position: sticky; top: 72px; z-index: 5; display: flex; align-items: center; gap: 14px; margin: 18px 0; padding: 10px 0; }
+.command-filter input { flex: 1; min-width: 0; font: 17px var(--font); color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; }
+.command-filter input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.commands-link { margin: 18px 0; }
+.command-filter span { color: var(--text-2); font-size: 14px; }
 .setting {
   color: var(--accent-2); font-weight: 600; cursor: pointer; border-bottom: 1px dotted color-mix(in srgb, var(--accent) 70%, transparent);
   background: none; border-top: 0; border-left: 0; border-right: 0; padding: 0;
@@ -96,6 +101,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .setting:hover { color: var(--accent); }
 .shot { display: block; margin: 14px 0; max-width: 820px; }
 .shot img { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); box-shadow: var(--shadow); cursor: zoom-in; background: var(--surface); }
+.page { display: block; width: 100%; height: min(720px, 80vh); margin: 14px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .shot .cap { display: block; margin-top: 6px; font-size: 13px; color: var(--text-3); }
 .lightbox { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.86); display: grid; place-items: center; padding: 16px; cursor: zoom-out; }
 .lightbox img { max-width: 100%; max-height: 100%; border-radius: 10px; box-shadow: var(--shadow); }
@@ -420,9 +426,9 @@ const PROVIDERS = {
 
 const GROUPS = [
   ['Get started', ['sideloading', 'addons', 'account-profiles', 'ai-features']],
-  ['Streams and sources', ['aiostreams', 'usenet', 'usenet-direct', 'plugins', 'debrid-p2p', 'streams-and-sources', 'stream-list', 'media-servers', 'live-tv']],
-  ['Watching', ['player', 'playback', 'subtitles', 'audio-video-processing', 'watch-party']],
-  ['Home and discovery', ['home-layout', 'details-page', 'collections', 'calendar', 'library-search', 'top-shelf', 'appearance']],
+  ['Streams and sources', ['aiostreams', 'usenet', 'usenet-direct', 'plugins', 'debrid-p2p', 'streams-and-sources', 'stream-list', 'media-servers', 'live-tv', 'downloads']],
+  ['Watching', ['player', 'playback', 'openings', 'subtitles', 'audio-video-processing', 'watch-party']],
+  ['Home and discovery', ['home-layout', 'details-page', 'collections', 'calendar', 'library-search', 'voice', 'voice-commands', 'top-shelf', 'appearance']],
   ['Integrations', ['anime', 'trackers', 'metadata-ratings']],
   ['More', ['advanced-about']],
 ];
@@ -718,13 +724,25 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
     node.setAttribute('rel', 'noopener noreferrer');
   }
 });
-function render(md) {
+// Pictures with a QR code to scan from the TV: here the page they lead to is shown itself.
+const PAGES = { 'openings-database-qr.png': ["The database's page", 'https://david325345.github.io/nuvio-openings/'] };
+function showPages(box) {
+  for (const img of box.querySelectorAll('.shot img')) {
+    const page = PAGES[img.getAttribute('src').split('/').pop()];
+    if (!page) continue;
+    const frame = document.createElement('iframe');
+    frame.className = 'page'; frame.title = page[0]; frame.src = page[1]; frame.loading = 'lazy';
+    img.closest('.shot').replaceWith(frame);
+  }
+}
+function render(md, { pages = false } = {}) {
   const html = DOMPurify.sanitize(marked.parse(md || ''), { ADD_ATTR: ['data-setting', 'role', 'tabindex'] });
   const box = document.createElement('div');
   box.innerHTML = html;
   for (const p of box.querySelectorAll('p')) {
     if (/^\s*Where:/.test(p.textContent)) p.classList.add('where');
   }
+  if (pages) showPages(box);
   return box.innerHTML;
 }
 
@@ -898,6 +916,39 @@ function chapterSettings(md) {
   return [...seen].map(([target, name]) => ({ target, name, path: pathText(target, false) })).filter((s) => s.path);
 }
 
+// The Voice Commands guide is a list to look things up in: "movie" leaves every command about movies.
+const COMMAND_FILTER = `
+  <div class="command-filter" role="search">
+    <input id="commandFilter" type="search" placeholder="Find a command: movie, subtitles, episode…" autocomplete="off" aria-label="Find a command">
+    <span id="commandCount" aria-live="polite"></span>
+  </div>`;
+// Voice Control explains how to speak. The list of what to say is a guide of its own, and guides can't link to each other.
+const COMMANDS_LINK = '<p class="commands-link"><a class="btn primary" href="#/g/voice-commands">See and search all voice commands</a></p>';
+function watchCommandFilter() {
+  const input = $('commandFilter');
+  const stems = (text) => fold(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean).map((w) => (w.length > 3 ? w.replace(/s$/, '') : w));
+  const chapters = [...document.querySelectorAll('.chapter')].map((el) => ({
+    el, title: stems(el.querySelector('h2, h3')?.textContent || ''),
+    rows: [...el.querySelectorAll('tbody tr')].map((row) => ({ row, words: stems(row.textContent) })),
+  }));
+  const apply = () => {
+    const wanted = stems(input.value);
+    const hasAll = (words) => wanted.every((w) => words.some((word) => word.startsWith(w)));
+    let count = 0;
+    for (const c of chapters) {
+      const found = c.rows.filter((r) => hasAll(r.words));
+      // A whole chapter when that is its name, or only its name has the words, as in Nuvio.
+      const isNamed = wanted.join(' ') === c.title.join(' ');
+      const shown = isNamed || (!found.length && hasAll(c.title)) ? c.rows : found;
+      for (const r of c.rows) r.row.hidden = !shown.includes(r);
+      c.el.hidden = wanted.length > 0 && !shown.length;
+      count += shown.length;
+    }
+    $('commandCount').textContent = !wanted.length ? '' : count ? `${count} command${count === 1 ? '' : 's'}` : 'No command has that word. A title said alone is searched for.';
+  };
+  input.addEventListener('input', apply);
+}
+
 function viewGuide(id, chapterN) {
   const g = state.byId[id];
   if (!g) { viewHome(); return; }
@@ -913,7 +964,7 @@ function viewGuide(id, chapterN) {
       <details class="where-list"><summary>Where these settings are (${settings.length})</summary>
         <ul>${settings.map((s) => `<li><b>${escapeHTML(s.name)}</b><span class="path">${escapeHTML(s.path)}</span></li>`).join('')}</ul>
       </details>` : '';
-    return `<section class="chapter" id="c-${c.n}">${head}<div class="prose">${render(c.md)}</div>${list}</section>`;
+    return `<section class="chapter" id="c-${c.n}">${head}<div class="prose">${render(c.md, { pages: true })}</div>${list}</section>`;
   }).join('');
   $('main').innerHTML = `
     <div class="crumbs"><a href="./" data-home>Guides</a> › ${escapeHTML(groupOf(id))}</div>
@@ -922,8 +973,11 @@ function viewGuide(id, chapterN) {
       <button class="btn small" data-act="ask-guide" data-guide="${escapeHTML(id)}">Ask AI about this</button>
     </div>
     ${toc ? `<nav class="toc" aria-label="Chapters">${toc}</nav>` : ''}
+    ${id === 'voice-commands' ? COMMAND_FILTER : ''}
+    ${id === 'voice' && state.byId['voice-commands'] ? COMMANDS_LINK : ''}
     ${body}
     <div class="foot-note">Something wrong or missing? The guides live on GitHub: <a href="https://github.com/bobsupra/NuvioTVOS/blob/main/tvosApp/NuvioTV/Resources/SettingsGuides/${encodeURIComponent(g.id)}.md">${escapeHTML(g.id)}.md</a>.</div>`;
+  if (id === 'voice-commands') watchCommandFilter();
   if (chapterN != null) {
     const el = document.getElementById(`c-${chapterN}`);
     if (el) { el.scrollIntoView({ block: 'start' }); return; }

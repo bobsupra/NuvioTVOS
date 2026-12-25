@@ -34,7 +34,7 @@ Trakt Features:
 
 ![Settings › Integrations › Simkl › Simkl Client ID](images/integrations-simkl-simkl-client-id.jpg)
 
-1. Create an API app at simkl.com/settings/developer with the **Simkl Redirect URI** shown, and enter [Simkl Client ID](setting:tvos_settings_simkl_client_id_title) (syncs with your Nuvio account).
+1. Create an API app at simkl.com/settings/developer with the **Simkl Redirect URI** shown, and enter [Simkl Client ID](setting:tvos_settings_simkl_client_id_title) (syncs with your Nuvio account). The ID alone, without connecting, already adds air times to the calendar (see the calendar guide).
 
 ![Settings › Integrations › Simkl › Watch Stats › Sync Now](images/integrations-simkl-watch-stats-sync-now.jpg)
 
@@ -79,7 +79,7 @@ Connect the account, then **MDBList Account** opens it: Account (**Username**, *
 
 ![Settings › Integrations › Tracking Add-ons › Manage Tracking Add-ons](images/integrations-tracking-add-ons-manage-tracking-add-ons.jpg)
 
-[Manage Tracking Add-ons](setting:tvos_settings_manage_tracking_addons): Stremio add-ons that can follow what you watch for a tracking service (they declare it in their manifest). Turning one on shares your playback and library activity with it. The page also lists Other add-ons (they can't track) and Couldn't check (their manifest couldn't be read; select one to check again).
+[Manage Tracking Add-ons](setting:tvos_settings_manage_tracking_addons): Stremio add-ons that can follow what you watch for a tracking service (they declare it in their manifest). Turning one on shares your playback and library activity with it. For add-ons that declare playback tracking and are turned on, you can also enable [Playback Heartbeat](setting:tvos_settings_tracking_addon_playback_heartbeat) (off by default, per add-on) to resend the current playing or paused state every 30 seconds so external trackers such as ReelSignal can recover after restarting. Heartbeats stop automatically when playback ends, the player is dismissed, the app enters the background (unless Picture in Picture is active), or the add-on is disabled. The page also lists Couldn't check (add-ons whose manifest couldn't be read; select one to check again).
 
 ## Problems
 - **Continue Watching shows nothing from Trakt**: Continue Watching Source must be Trakt, the account connected, and the Continue Watching Window long enough; then Sync Now.

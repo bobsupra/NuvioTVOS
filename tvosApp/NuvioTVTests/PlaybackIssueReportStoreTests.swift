@@ -49,4 +49,24 @@ final class PlaybackIssueReportStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         XCTAssertFalse(PlaybackIssueReportStore.write(snapshot(), to: file))
     }
+
+    func testUnwritableDirectoryFallsBackAndWritableDirectoryIsKept() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // A regular file where the parent should be: the directory can never be created,
+        // as with Application Support on a physical Apple TV.
+        let blocker = root.appendingPathComponent("blocker")
+        try Data().write(to: blocker)
+        let fallback = root.appendingPathComponent("fallback")
+        XCTAssertTrue(PlaybackIssueReportStore.write(
+            snapshot(), toFirstWritable: [blocker.appendingPathComponent("PlaybackIssueReports"), fallback]
+        ))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fallback.path).count, 1)
+
+        let primary = root.appendingPathComponent("primary")
+        XCTAssertTrue(PlaybackIssueReportStore.write(snapshot(), toFirstWritable: [primary, fallback]))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: primary.path).count, 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fallback.path).count, 1)
+    }
 }

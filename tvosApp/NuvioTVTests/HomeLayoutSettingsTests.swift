@@ -3064,6 +3064,40 @@ final class HomeLayoutSettingsTests: XCTestCase {
         XCTAssertFalse(cases.contains(.profile), "Profile must not be a selectable tab in TVTab.allCases")
     }
 
+    func testTVTabDiscoverAppearsAfterSearchOnlyWhenSidebarSelected() {
+        let defaults = ProfileSettings.current
+        let original = defaults.object(forKey: SettingsKey.discoverLocation)
+        defer {
+            if let original {
+                defaults.set(original, forKey: SettingsKey.discoverLocation)
+            } else {
+                defaults.removeObject(forKey: SettingsKey.discoverLocation)
+            }
+        }
+
+        defaults.set("Search", forKey: SettingsKey.discoverLocation)
+        XCTAssertFalse(TVTab.isDiscoverTabEnabled)
+        XCTAssertFalse(TVTab.allCases.contains(.discover))
+
+        defaults.set("Off", forKey: SettingsKey.discoverLocation)
+        XCTAssertFalse(TVTab.isDiscoverTabEnabled)
+        XCTAssertFalse(TVTab.allCases.contains(.discover))
+
+        defaults.set("Sidebar", forKey: SettingsKey.discoverLocation)
+        XCTAssertTrue(TVTab.isDiscoverTabEnabled)
+        let cases = TVTab.allCases
+        let searchIndex = cases.firstIndex(of: .search)
+        let discoverIndex = cases.firstIndex(of: .discover)
+        let libraryIndex = cases.firstIndex(of: .library)
+        XCTAssertNotNil(discoverIndex)
+        if let searchIndex, let discoverIndex, let libraryIndex {
+            XCTAssertEqual(discoverIndex, searchIndex + 1)
+            XCTAssertLessThan(discoverIndex, libraryIndex)
+        }
+        XCTAssertEqual(TVTab.discover.rawValue, "Discover")
+        XCTAssertEqual(TVTab.discover.symbol, "safari")
+    }
+
     func testStartupGraceRemainingNanosecondsAndDuration() {
         XCTAssertEqual(TVHomePrefetchPlanner.startupGraceDuration, 1.5, accuracy: 0.0001)
         XCTAssertEqual(
@@ -3110,6 +3144,30 @@ final class HomeLayoutSettingsTests: XCTestCase {
         XCTAssertEqual(TVHomePrefetchPlanner.adjacentItems(in: metas, around: 0).map(\.id), ["m1"])
         XCTAssertEqual(TVHomePrefetchPlanner.adjacentItems(in: metas, around: 4).map(\.id), ["m3"])
         XCTAssertEqual(TVHomePrefetchPlanner.adjacentItems(in: [metas[0]], around: 0), [])
+    }
+
+    func testRowTwoFromFocusBuildsItsCardsInStagesUnderTheHero() {
+        func stages(_ rowDistance: Int, showsHero: Bool) -> Bool {
+            TVHomePrefetchPlanner.stagesRowCardBuild(rowDistance: rowDistance, showsHero: showsHero, isFastRun: false)
+        }
+        // Under the hero only the focused row and the top of the next one show: the row two
+        // away, where a catalog loaded on demand arrives, is off screen like the rows after it.
+        XCTAssertFalse(stages(0, showsHero: true))
+        XCTAssertFalse(stages(1, showsHero: true))
+        XCTAssertTrue(stages(2, showsHero: true))
+        XCTAssertTrue(stages(3, showsHero: true))
+        // Hero Section off: the rows take the whole screen, and the row two away is on it.
+        XCTAssertFalse(stages(1, showsHero: false))
+        XCTAssertFalse(stages(2, showsHero: false))
+        XCTAssertTrue(stages(3, showsHero: false))
+    }
+
+    func testEveryRowButTheFocusedOneBuildsInStagesInAFastRun() {
+        for showsHero in [true, false] {
+            XCTAssertFalse(TVHomePrefetchPlanner.stagesRowCardBuild(rowDistance: 0, showsHero: showsHero, isFastRun: true))
+            XCTAssertTrue(TVHomePrefetchPlanner.stagesRowCardBuild(rowDistance: 1, showsHero: showsHero, isFastRun: true))
+            XCTAssertTrue(TVHomePrefetchPlanner.stagesRowCardBuild(rowDistance: 2, showsHero: showsHero, isFastRun: true))
+        }
     }
 
     func testRowRatingsPrefetchMetasIncludesFocusedRowAndNextItemRowSkippingPlaceholders() {
@@ -3814,6 +3872,34 @@ final class DetailsParentalGuideTests: XCTestCase {
 
 /// Settings → Layout → Home Layout → TV App.
 final class TVAppHomeLayoutTests: XCTestCase {
+    /// TV App's rows move as the Apple TV app's do: focus crosses the cards on screen and
+    /// tvOS scrolls the row once focus reaches its edge. The other layouts keep the focused
+    /// card under the row's title, which the row does by moving itself.
+    func testOnlyTVAppLetsTheSystemScrollItsRows() {
+        XCTAssertTrue(TVAppHome.usesSystemRowScroll(TVAppHome.layout))
+        for layout in ["Modern", "Grid View", "Compact"] {
+            XCTAssertFalse(TVAppHome.usesSystemRowScroll(layout), layout)
+        }
+    }
+
+    /// A row tvOS scrolls ends with its last card at the row's own margin. A row that moves
+    /// itself leaves room for the last card to come under the title, and room to build cards.
+    func testASystemScrolledRowEndsAtItsMargin() {
+        XCTAssertEqual(
+            TVAppHome.rowTrailingRoom(systemScroll: true, titleLeading: 80, stripWidth: 2080, cardWidth: 400, buildRoom: 500),
+            80
+        )
+        XCTAssertEqual(
+            TVAppHome.rowTrailingRoom(systemScroll: false, titleLeading: 80, stripWidth: 2080, cardWidth: 400, buildRoom: 500),
+            2100
+        )
+        // A card wider than the strip still leaves the title's margin after it.
+        XCTAssertEqual(
+            TVAppHome.rowTrailingRoom(systemScroll: false, titleLeading: 80, stripWidth: 400, cardWidth: 400, buildRoom: 0),
+            80
+        )
+    }
+
     func testTVAppIsAGridLayoutWithOneRowPerCatalog() {
         XCTAssertTrue(TVHomeLayout.isGrid(TVAppHome.layout))
         XCTAssertTrue(TVHomeLayout.showsOneRowPerCatalog(TVAppHome.layout))
@@ -4296,6 +4382,93 @@ final class TVHomeOverlayReturnTests: XCTestCase {
             lastFocusedCardID: lastCard
         ), .card(lastCard))
     }
+
+    func testHasGridHeroIncludesTVAppAndGridViewOnly() {
+        XCTAssertTrue(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "Grid View", heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertTrue(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "TV App", heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "TV App", heroEnabled: false, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "TV App", heroEnabled: true, hasHeroItems: false
+        ))
+        XCTAssertFalse(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "Modern", heroEnabled: true, hasHeroItems: true
+        ))
+    }
+
+    func testShouldResetToHeroOnLayoutSwitchTargetsTVAppOnly() {
+        XCTAssertTrue(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Modern", to: TVAppHome.layout, heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertTrue(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Grid View", to: TVAppHome.layout, heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: TVAppHome.layout, to: TVAppHome.layout, heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: nil, to: TVAppHome.layout, heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Modern", to: TVAppHome.layout, heroEnabled: false, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Modern", to: TVAppHome.layout, heroEnabled: true, hasHeroItems: false
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Modern", to: "Grid View", heroEnabled: true, hasHeroItems: true
+        ))
+    }
+
+    func testTabReturnFocusesHeroOrRestoresCardCorrectly() {
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: false,
+            isGridLayout: true,
+            heroEnabled: true,
+            hasHeroItems: true,
+            lastFocusedCardID: nil
+        ), .focusHero)
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: false,
+            isGridLayout: true,
+            heroEnabled: true,
+            hasHeroItems: true,
+            lastFocusedCardID: lastCard
+        ), .restoreCard(lastCard))
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: false,
+            isGridLayout: true,
+            heroEnabled: false,
+            hasHeroItems: true,
+            lastFocusedCardID: nil
+        ), .none)
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: true,
+            isGridLayout: true,
+            heroEnabled: true,
+            hasHeroItems: true,
+            lastFocusedCardID: nil
+        ), .keepTopBarAtHero)
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: true,
+            isGridLayout: true,
+            heroEnabled: true,
+            hasHeroItems: true,
+            lastFocusedCardID: lastCard
+        ), .none)
+    }
+
+    func testUsesSystemVerticalScrollAppliesToTVAppOnly() {
+        XCTAssertTrue(TVAppHome.usesSystemVerticalScroll(TVAppHome.layout))
+        XCTAssertFalse(TVAppHome.usesSystemVerticalScroll("Grid View"))
+        XCTAssertFalse(TVAppHome.usesSystemVerticalScroll("Modern"))
+        XCTAssertFalse(TVAppHome.usesSystemVerticalScroll("Compact"))
+    }
 }
 
 /// Regression tests for collection/Home initial focus handoff across loading placeholders (#901).
@@ -4496,5 +4669,62 @@ final class TVGridHeroUpwardEntryTests: XCTestCase {
         XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .landscape, homeLayout: "Grid View"))
         XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .square, homeLayout: "Grid View"))
         XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.iptvLiveHomeId, effectiveTileShape: .landscape, homeLayout: "Grid View"))
+    }
+
+    func testReusesInFlightUpwardTaskOnlyForSameRowAndCard() {
+        XCTAssertTrue(
+            TVGridHeroUpwardEntry.shouldReuseInFlightTask(
+                inFlightSectionID: "row-4",
+                inFlightCardID: "row-4\u{1}a",
+                currentSectionID: "row-4",
+                currentCardID: "row-4\u{1}a"
+            )
+        )
+        XCTAssertFalse(
+            TVGridHeroUpwardEntry.shouldReuseInFlightTask(
+                inFlightSectionID: "row-4",
+                inFlightCardID: "row-4\u{1}a",
+                currentSectionID: "row-3",
+                currentCardID: "row-3\u{1}a"
+            )
+        )
+        XCTAssertFalse(
+            TVGridHeroUpwardEntry.shouldReuseInFlightTask(
+                inFlightSectionID: nil,
+                inFlightCardID: nil,
+                currentSectionID: "row-4",
+                currentCardID: "row-4\u{1}a"
+            )
+        )
+    }
+
+    func testUpwardScrollOffsetYStepsUpAndClampsToTopInset() {
+        XCTAssertEqual(
+            TVGridHeroUpwardEntry.upwardScrollOffsetY(
+                currentOffsetY: 2000,
+                minOffsetY: 0,
+                viewportHeight: 1080
+            ),
+            2000 - (1080 * 0.44),
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            TVGridHeroUpwardEntry.upwardScrollOffsetY(
+                currentOffsetY: 200,
+                minOffsetY: -80,
+                viewportHeight: 1080
+            ),
+            -80,
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            TVGridHeroUpwardEntry.upwardScrollOffsetY(
+                currentOffsetY: 1000,
+                minOffsetY: 0,
+                viewportHeight: 600
+            ),
+            640,
+            accuracy: 0.01
+        )
     }
 }

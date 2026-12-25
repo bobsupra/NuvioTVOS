@@ -89,6 +89,88 @@ final class MALEpisodeRatingsTests: XCTestCase {
         let laterCalls = await calls.count
         XCTAssertEqual(laterCalls, 3)
     }
+
+    func testFillerFlagsAreDecodedAndCachedWithScoresInOneRequest() async {
+        let mixedPage = Data("""
+        {"pagination":{"last_visible_page":1,"has_next_page":false},
+         "data":[
+           {"mal_id":1,"title":"Canon Ep","score":4.50,"filler":false,"recap":false},
+           {"mal_id":2,"title":"Filler Ep","score":2.90,"filler":true,"recap":false},
+           {"mal_id":3,"title":"Unscored Filler","score":null,"filler":true,"recap":false},
+           {"mal_id":4,"title":"Missing Flag","score":4.10},
+           {"mal_id":5,"title":"Recap Ep","score":3.20,"filler":false,"recap":true}
+         ]}
+        """.utf8)
+
+        let parsed = MALEpisodeRatings.pageData(fromPage: mixedPage)
+        XCTAssertEqual(parsed?.scores, [1: 4.50, 2: 2.90, 4: 4.10, 5: 3.20])
+        XCTAssertEqual(parsed?.fillerEpisodes, [2, 3])
+        XCTAssertEqual(parsed?.recapEpisodes, [5])
+        XCTAssertEqual(MALEpisodeRatings.fillerEpisodes(fromPage: mixedPage), [2, 3])
+        XCTAssertEqual(MALEpisodeRatings.recapEpisodes(fromPage: mixedPage), [5])
+        XCTAssertEqual(
+            MALEpisodeScoreStore.pageAnswer(status: 200, retryAfter: nil, data: mixedPage),
+            .page(MALEpisodeRatings.PageData(
+                scores: [1: 4.50, 2: 2.90, 4: 4.10, 5: 3.20],
+                fillerEpisodes: [2, 3],
+                recapEpisodes: [5]
+            ))
+        )
+
+        let calls = Calls()
+        let store = MALEpisodeScoreStore(fetchPage: { url in
+            await calls.add(url)
+            return MALEpisodeScoreStore.pageAnswer(status: 200, retryAfter: nil, data: mixedPage)
+        })
+        let key = MALEpisodeRatings.PageKey(malID: 20, page: 1)
+        let scores = await store.scores(for: key)
+        let fillers = await store.fillerEpisodes(for: key)
+        let recaps = await store.recapEpisodes(for: key)
+        XCTAssertEqual(scores, [1: 4.50, 2: 2.90, 4: 4.10, 5: 3.20])
+        XCTAssertEqual(fillers, [2, 3])
+        XCTAssertEqual(recaps, [5])
+        let totalCalls = await calls.count
+        XCTAssertEqual(totalCalls, 1)
+    }
+
+    func testFillerAndRecapSettingsDefaults() {
+        let suiteName = "MALEpisodeRatingsTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertTrue(MALSettings.showsFillerTags(in: defaults))
+        XCTAssertFalse(MALSettings.skipsFillerEpisodes(in: defaults))
+        XCTAssertTrue(MALSettings.showsRecapTags(in: defaults))
+        XCTAssertFalse(MALSettings.skipsRecapEpisodes(in: defaults))
+
+        defaults.set(false, forKey: SettingsKey.animeFillerTags)
+        defaults.set(true, forKey: SettingsKey.animeSkipFillerEpisodes)
+        defaults.set(false, forKey: SettingsKey.animeRecapTags)
+        defaults.set(true, forKey: SettingsKey.animeSkipRecapEpisodes)
+        XCTAssertFalse(MALSettings.showsFillerTags(in: defaults))
+        XCTAssertTrue(MALSettings.skipsFillerEpisodes(in: defaults))
+        XCTAssertFalse(MALSettings.showsRecapTags(in: defaults))
+        XCTAssertTrue(MALSettings.skipsRecapEpisodes(in: defaults))
+    }
+
+    @MainActor
+    func testNextEpisodeSkipsFillerAndRecapEpisodesWhenProvided() {
+        let episodes = (1...5).map { num in
+            NuvioVideo(
+                id: "mal:20:\(num)",
+                title: "Episode \(num)",
+                season: 1,
+                episode: num,
+                released: "2020-01-0\(num)T00:00:00Z"
+            )
+        }
+        let skipIDs: Set<String> = ["mal:20:2", "mal:20:3"] // e.g. filler + recap
+        let next = PlayerViewModel.nextEpisode(after: episodes[0], in: episodes, skippingEpisodeIDs: skipIDs)
+        XCTAssertEqual(next?.id, "mal:20:4")
+
+        let allRemainingSkipped: Set<String> = ["mal:20:5"]
+        XCTAssertNil(PlayerViewModel.nextEpisode(after: episodes[3], in: episodes, skippingEpisodeIDs: allRemainingSkipped))
+    }
 }
 
 private actor Calls {

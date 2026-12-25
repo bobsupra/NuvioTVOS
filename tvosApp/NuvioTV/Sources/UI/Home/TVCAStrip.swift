@@ -15,12 +15,19 @@ struct TVCAStrip<Content: View>: View {
 
     @State private var box = TVScrollViewBox()
 
+    static func targetOffsetX(index: Int, step: CGFloat, leadingInset: CGFloat) -> CGFloat {
+        CGFloat(index) * step - leadingInset
+    }
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             content()
                 .padding(.trailing, UIScreen.main.bounds.width)
                 .background {
                     TVScrollViewFinder(box: box)
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
+                    TVScrollLock(locked: true)
                         .frame(width: 1, height: 1)
                         .allowsHitTesting(false)
                 }
@@ -37,10 +44,19 @@ struct TVCAStrip<Content: View>: View {
 
     @discardableResult
     private func move(to index: Int, animated: Bool) -> Bool {
-        guard let scrollView = box.scrollView else { return false }
+        guard let scrollView = box.scrollView,
+              scrollView.window != nil,
+              scrollView.bounds.width > 0 else { return false }
         TVScrollMove.move(
             scrollView,
-            to: CGPoint(x: CGFloat(index) * step, y: scrollView.contentOffset.y),
+            to: CGPoint(
+                x: Self.targetOffsetX(
+                    index: index,
+                    step: step,
+                    leadingInset: scrollView.adjustedContentInset.left
+                ),
+                y: scrollView.contentOffset.y
+            ),
             animated: animated
         )
         return true
@@ -48,7 +64,7 @@ struct TVCAStrip<Content: View>: View {
 
     /// Where the row was left (focus coming back to it), once SwiftUI has made its scroll view.
     private func moveOnceFound(to index: Int, attempt: Int = 0) {
-        guard index > 0, !move(to: index, animated: false), attempt < 6 else { return }
+        guard !move(to: index, animated: false), attempt < 6 else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(30))
             moveOnceFound(to: index, attempt: attempt + 1)
@@ -131,6 +147,7 @@ final class TVScrollTops {
         let key: String
         let margin: CGFloat
         let toTop: Bool
+        let animated: Bool
     }
 
     init() {
@@ -163,8 +180,8 @@ final class TVScrollTops {
     /// top (`toTop`, the page's first part). False while the page's scroll view, or the part's
     /// place, isn't known yet: the move is made once the part's place comes.
     @discardableResult
-    func move(to key: String, margin: CGFloat, toTop: Bool) -> Bool {
-        let target = Target(key: key, margin: margin, toTop: toTop)
+    func move(to key: String, margin: CGFloat, toTop: Bool, animated: Bool = true) -> Bool {
+        let target = Target(key: key, margin: margin, toTop: toTop, animated: animated)
         self.target = target
         return apply(target)
     }
@@ -187,7 +204,7 @@ final class TVScrollTops {
         let maxY = max(-inset.top, scrollView.contentSize.height + inset.bottom - scrollView.bounds.height)
         // Already there (or going there: the move sets where the scroll ends at once).
         guard abs(current.y - min(max(y, -inset.top), maxY)) >= 1 else { return true }
-        TVScrollMove.move(scrollView, to: CGPoint(x: current.x, y: y), animated: true)
+        TVScrollMove.move(scrollView, to: CGPoint(x: current.x, y: y), animated: target.animated)
         return true
     }
 }

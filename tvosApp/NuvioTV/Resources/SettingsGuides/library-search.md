@@ -27,7 +27,7 @@ It builds itself from what you watch in Nuvio on this profile; "No 2026 watch hi
 
 ![Settings › Layout › Discovery › Search Style](images/layout-discovery-discovery-search-style.jpg)
 
-Where: Search in the sidebar. Type at least 2 characters; "Recent searches" lists what you looked for (**Clear** empties it).
+Where: Search in the sidebar. Type at least 2 characters; "Recent searches" lists what you looked for (**Clear** empties it). Or say it: press the remote's microphone button briefly, then hold it and speak ("Shrek", "search for Naruto"); see the Voice Control guide.
 Results come from:
 - your catalog add-ons that can search (Cinemeta and others),
 
@@ -41,7 +41,7 @@ Settings › Layout & Discovery › Discovery: [Search Style](setting:tvos_layou
 
 ![Settings › Layout › Discovery › Discover Entry](images/layout-discovery-discovery-discover-entry.jpg)
 
-Inside Search before you type (Settings › Layout & Discovery › Discovery › [Discover Entry](setting:tvos_layout_discover_entry): Search, or Off). Browse a catalog by type and genre: **Popular**, **All Genres** or a genre, from your catalog add-ons; the grid loads more as you scroll. With Discover off, Search asks you to type ("Discover is disabled. Enter at least 2 characters").
+In Search before you type or as its own Sidebar tab (Settings › Layout & Discovery › Discovery › [Discover Entry](setting:tvos_layout_discover_entry): Search, Sidebar, or Off). Browse a catalog by type and genre: **Popular**, **All Genres** or a genre, from your catalog add-ons; the grid loads more as you scroll. When set to Sidebar, Discover gets its own tab right after Search and Search simply asks you to type ("Enter at least 2 characters"). With Discover off, Search asks you to type ("Discover is disabled. Enter at least 2 characters").
 
 ## Surprise Me
 

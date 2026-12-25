@@ -519,6 +519,7 @@ enum AddonRatingsService {
         episodeId: String,
         seriesType: String = "series",
         manifestURLs: [URL]? = nil,
+        seriesVideos: [NuvioVideo]? = nil,
         session: URLSession = .shared,
         defaults: UserDefaults = ProfileSettings.current
     ) async -> [NuvioExternalRating] {
@@ -529,6 +530,7 @@ enum AddonRatingsService {
             episodeId: cleanId,
             seriesType: seriesType,
             manifestURLs: manifestURLs,
+            seriesVideos: seriesVideos,
             session: session,
             defaults: defaults
         )
@@ -540,12 +542,13 @@ enum AddonRatingsService {
         episodeId: String,
         seriesType: String,
         manifestURLs: [URL]?,
+        seriesVideos: [NuvioVideo]?,
         session: URLSession,
         defaults: UserDefaults
     ) async -> [NuvioExternalRating] {
         let cleanId = episodeId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanId.isEmpty else { return [] }
-        let cacheKey = heroEpisodeRatingsCacheKey(for: cleanId, defaults: defaults)
+        let cacheKey = episodeRatingsCacheKey(for: cleanId, seriesVideos: seriesVideos, defaults: defaults)
 
         if let cached = await AddonEpisodeRatingsCache.shared.cachedRatings(for: cacheKey) {
             return cached
@@ -611,7 +614,11 @@ enum AddonRatingsService {
         // Only for sources on in Settings → Ratings, as for the hero's ratings.
         if !combined.contains(where: { $0.source.lowercased() == "imdb" }),
            isHeroRatingSourceEnabled(MdbListDetailsService.providerIMDb, defaults: defaults) {
-            if let sgRating = await SeriesGraphRatingsService.shared.rating(forEpisodeIdentifier: askedId, session: session) {
+            if let sgRating = await SeriesGraphRatingsService.shared.rating(
+                forEpisodeIdentifier: askedId,
+                seriesVideos: askedId == cleanId ? seriesVideos : nil,
+                session: session
+            ) {
                 combined.append(
                     NuvioExternalRating(
                         source: "imdb",
@@ -642,6 +649,7 @@ enum AddonRatingsService {
         episodeIds: [String],
         seriesType: String = "series",
         manifestURLs: [URL]? = nil,
+        seriesVideos: [NuvioVideo]? = nil,
         session: URLSession = .shared,
         defaults: UserDefaults = ProfileSettings.current
     ) async -> [String: [NuvioExternalRating]] {
@@ -654,6 +662,7 @@ enum AddonRatingsService {
             episodeIds: cleanIds,
             seriesType: seriesType,
             manifestURLs: manifestURLs,
+            seriesVideos: seriesVideos,
             session: session,
             defaults: defaults
         )
@@ -667,6 +676,7 @@ enum AddonRatingsService {
         episodeIds: [String],
         seriesType: String,
         manifestURLs: [URL]?,
+        seriesVideos: [NuvioVideo]?,
         session: URLSession,
         defaults: UserDefaults
     ) async -> [String: [NuvioExternalRating]] {
@@ -678,7 +688,7 @@ enum AddonRatingsService {
         for id in episodeIds {
             let cleanId = id.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !cleanId.isEmpty else { continue }
-            let cacheKey = heroEpisodeRatingsCacheKey(for: cleanId, defaults: defaults)
+            let cacheKey = episodeRatingsCacheKey(for: cleanId, seriesVideos: seriesVideos, defaults: defaults)
             if let cached = await AddonEpisodeRatingsCache.shared.cachedRatings(for: cacheKey) {
                 results[cleanId] = cached
             } else {
@@ -710,6 +720,7 @@ enum AddonRatingsService {
                         episodeId: id,
                         seriesType: seriesType,
                         manifestURLs: manifestURLs,
+                        seriesVideos: seriesVideos,
                         session: session,
                         defaults: defaults
                     )
@@ -909,13 +920,15 @@ enum AddonRatingsService {
         ratings: [NuvioExternalRating]? = nil
     ) -> String? {
         let cleanSource = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let resolvedRatings = ratings ?? meta.externalRatings ?? []
+        let resolvedRatings = (ratings ?? meta.externalRatings ?? []).filter(isDisplayableRating)
+
+        let validMetaRating = meta.rating.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
 
         if cleanSource.isEmpty || cleanSource == "imdb" {
             if let match = resolvedRatings.first(where: { $0.source.lowercased() == "imdb" }) {
                 return "IMDb \(formatRating(value: match.value, max: match.max))"
             }
-            return meta.rating.map { String(format: "IMDb %.1f", $0) }
+            return validMetaRating.map { String(format: "IMDb %.1f", $0) }
         }
 
         if let match = resolvedRatings.first(where: { isSourceMatch(requested: cleanSource, actual: $0.source) }) {
@@ -924,11 +937,11 @@ enum AddonRatingsService {
             return "\(label) \(formatted)"
         }
 
-        if cleanSource == "tmdb", let rating = meta.rating, meta.tmdbId != nil, meta.imdbId == nil {
+        if cleanSource == "tmdb", let rating = validMetaRating, meta.tmdbId != nil, meta.imdbId == nil {
             return String(format: "TMDB %.1f", rating)
         }
 
-        return meta.rating.map { String(format: "IMDb %.1f", $0) }
+        return validMetaRating.map { String(format: "IMDb %.1f", $0) }
     }
 
     static func heroEpisodeRatingString(
@@ -938,13 +951,8 @@ enum AddonRatingsService {
         ratings: [NuvioExternalRating]? = nil
     ) -> String? {
         let cleanSource = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let resolvedRatings = ratings ?? []
-
-        let episodeNumericRating: Double? = {
-            guard let raw = video?.rating?.trimmingCharacters(in: .whitespaces), !raw.isEmpty,
-                  let parsed = Double(raw), parsed > 0 else { return nil }
-            return parsed
-        }()
+        let resolvedRatings = (ratings ?? []).filter(isDisplayableRating)
+        let episodeNumericRating = displayableEpisodeIMDbRating(from: video?.rating)
 
         if cleanSource.isEmpty || cleanSource == "imdb" {
             if let match = resolvedRatings.first(where: { $0.source.lowercased() == "imdb" }) {
@@ -962,15 +970,20 @@ enum AddonRatingsService {
             return "\(label) \(formatted)"
         }
 
-        if cleanSource == "tmdb", meta.tmdbId != nil, meta.imdbId == nil, let rating = episodeNumericRating {
-            return String(format: "TMDB %.1f", rating)
-        }
-
         if let rating = episodeNumericRating {
             return String(format: "IMDb %.1f", rating)
         }
 
         return heroRatingString(for: meta, source: source, ratings: nil)
+    }
+
+    static func displayableEpisodeIMDbRating(from raw: String?) -> Double? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let parsed = Double(raw),
+              parsed.isFinite,
+              parsed > 0 else { return nil }
+        return parsed
     }
 
     static func sampleRatingString(for source: String) -> String {
@@ -1028,8 +1041,14 @@ enum AddonRatingsService {
     /// A Home hero's rating cache is scoped to the active profile and the settings that affect
     /// which providers can contribute. Details and Top Shelf keep using their existing title-only
     /// cache through `fetchHomeHeroRatings`.
-    static func heroRatingsConfigurationIdentity(defaults: UserDefaults = ProfileSettings.current) -> String {
-        HeroRatingsIdentityMemo.shared.value(
+    static func heroRatingsConfigurationIdentity(
+        defaults: UserDefaults = ProfileSettings.current,
+        apiKeyOverride: String? = nil
+    ) -> String {
+        if let apiKeyOverride {
+            return computeHeroRatingsConfigurationIdentity(defaults: defaults, apiKeyOverride: apiKeyOverride)
+        }
+        return HeroRatingsIdentityMemo.shared.value(
             defaults: defaults,
             profileID: ProfileSettings.activeProfileID ?? "default"
         ) {
@@ -1102,7 +1121,10 @@ enum AddonRatingsService {
         }
     }
 
-    private static func computeHeroRatingsConfigurationIdentity(defaults: UserDefaults) -> String {
+    private static func computeHeroRatingsConfigurationIdentity(
+        defaults: UserDefaults,
+        apiKeyOverride: String? = nil
+    ) -> String {
         let ratingPrefixes = [
             "nuvio.tv.settings.integrations.mdbList",
             "nuvio.tv.settings.integrations.aniList",
@@ -1126,7 +1148,7 @@ enum AddonRatingsService {
 
         // Keep credentials out of task/cache identifiers while still invalidating them when a key
         // changes. The final signature is a SHA-256 digest of the profile and relevant settings.
-        let apiKey = ProviderCredentialStore.string(forKey: SettingsKey.mdbListApiKey, in: defaults) ?? ""
+        let apiKey = apiKeyOverride ?? ProviderCredentialStore.string(forKey: SettingsKey.mdbListApiKey, in: defaults) ?? ""
         let apiKeyDigest = SHA256.hash(data: Data(apiKey.utf8)).map { String(format: "%02x", $0) }.joined()
         let profileID = ProfileSettings.activeProfileID ?? "default"
         let payload = (["profile=\(profileID)", "mdbListApiKey=\(apiKeyDigest)"] + relevantSettings)
@@ -1134,12 +1156,43 @@ enum AddonRatingsService {
         return SHA256.hash(data: Data(payload.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func heroRatingsCacheKey(for meta: NuvioMeta, defaults: UserDefaults = ProfileSettings.current) -> String {
-        "\(homeHeroRatingsKey(for: meta))|hero:\(heroRatingsConfigurationIdentity(defaults: defaults))"
+    static func heroRatingsCacheKey(
+        for meta: NuvioMeta,
+        defaults: UserDefaults = ProfileSettings.current,
+        apiKeyOverride: String? = nil
+    ) -> String {
+        "\(homeHeroRatingsKey(for: meta))|hero:\(heroRatingsConfigurationIdentity(defaults: defaults, apiKeyOverride: apiKeyOverride))"
     }
 
-    static func heroEpisodeRatingsCacheKey(for episodeID: String, defaults: UserDefaults = ProfileSettings.current) -> String {
+    static func heroEpisodeRatingsCacheKey(
+        for episodeID: String,
+        defaults: UserDefaults = ProfileSettings.current
+    ) -> String {
         "episode:\(episodeID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|hero:\(heroRatingsConfigurationIdentity(defaults: defaults))"
+    }
+
+    static func episodeVideosSignature(_ seriesVideos: [NuvioVideo]?) -> String {
+        guard let seriesVideos, !seriesVideos.isEmpty else { return "" }
+        var hasher = Hasher()
+        hasher.combine(seriesVideos.count)
+        for video in seriesVideos {
+            hasher.combine(video.id)
+            hasher.combine(video.season)
+            hasher.combine(video.episode)
+            hasher.combine(video.released)
+        }
+        return String(hasher.finalize(), radix: 16)
+    }
+
+    static func episodeRatingsCacheKey(
+        for episodeID: String,
+        seriesVideos: [NuvioVideo]?,
+        defaults: UserDefaults = ProfileSettings.current
+    ) -> String {
+        let base = heroEpisodeRatingsCacheKey(for: episodeID, defaults: defaults)
+        let signature = episodeVideosSignature(seriesVideos)
+        guard !signature.isEmpty else { return base }
+        return "\(base)|sv:\(signature)"
     }
 
     static func cachedHeroRatings(for meta: NuvioMeta, defaults: UserDefaults = ProfileSettings.current) -> [NuvioExternalRating]? {
@@ -1291,6 +1344,15 @@ enum AddonRatingsService {
     /// The ratings the hero's "All" row shows: fetched ones first, then any
     /// the catalog item carried, then the catalog IMDb score so the row is
     /// never empty while the rest load.
+    private static func isDisplayableRating(_ rating: NuvioExternalRating) -> Bool {
+        guard rating.value.isFinite else { return false }
+        let source = normalizedSourceKey(rating.source)
+        if source == "tomatoes" || source == "rotten_tomatoes" || source == "audience" || source == "metacritic" {
+            return rating.value >= 0
+        }
+        return rating.value > 0
+    }
+
     static func heroDisplayRatings(
         for meta: NuvioMeta,
         fetched: [NuvioExternalRating]?,
@@ -1299,7 +1361,7 @@ enum AddonRatingsService {
         var result: [NuvioExternalRating] = []
         var seen = Set<String>()
         func add(_ rating: NuvioExternalRating) {
-            guard rating.value.isFinite,
+            guard isDisplayableRating(rating),
                   seen.insert(normalizedSourceKey(rating.source)).inserted else { return }
             result.append(rating)
         }
@@ -1309,6 +1371,23 @@ enum AddonRatingsService {
             add(NuvioExternalRating(source: MdbListDetailsService.providerIMDb, value: imdb, max: 10))
         }
         return filteredAndOrderedHeroRatings(result, defaults: defaults)
+    }
+
+    /// The ratings the title's page shows. The IMDb score a title brings itself stands in, as in
+    /// the hero, when neither MDBList nor an add-on sends one.
+    static func detailsDisplayRatings(
+        for meta: NuvioMeta,
+        defaults: UserDefaults = ProfileSettings.current
+    ) -> [NuvioExternalRating] {
+        let ratings = (meta.externalRatings ?? []).filter(isDisplayableRating)
+        let imdb = MdbListDetailsService.providerIMDb
+        guard let score = meta.rating, score.isFinite, score > 0,
+              // Without an IMDb id the score is another site's, such as TMDB's or AniList's.
+              !AniListMetaBuilder.isAniListID(meta.id), !AnimeSource.isOtherSourceTitle(meta.id),
+              NuvioMeta.canonicalImdbID(from: meta.imdbId ?? meta.id) != nil,
+              !ratings.contains(where: { normalizedSourceKey($0.source) == imdb }),
+              isHeroRatingSourceEnabled(imdb, defaults: defaults) else { return ratings }
+        return ratings + [NuvioExternalRating(source: imdb, value: score, max: 10)]
     }
 
     /// The ratings the hero's "All" row shows for an in-progress or upcoming episode.
@@ -1328,11 +1407,12 @@ enum AddonRatingsService {
         var result: [NuvioExternalRating] = []
         var seen = Set<String>()
         func add(_ rating: NuvioExternalRating) {
-            guard rating.value.isFinite,
+            guard isDisplayableRating(rating),
                   seen.insert(normalizedSourceKey(rating.source)).inserted else { return }
             result.append(rating)
         }
         (fetched ?? []).forEach { rating in
+            guard isDisplayableRating(rating) else { return }
             if rating.source.caseInsensitiveCompare(MdbListDetailsService.providerTMDB) == .orderedSame,
                rating.max == 10 {
                 add(
@@ -1349,8 +1429,7 @@ enum AddonRatingsService {
                 add(rating)
             }
         }
-        if let raw = video?.rating?.trimmingCharacters(in: .whitespaces), !raw.isEmpty,
-           let parsed = Double(raw), parsed > 0 {
+        if let parsed = displayableEpisodeIMDbRating(from: video?.rating) {
             add(NuvioExternalRating(source: MdbListDetailsService.providerIMDb, value: parsed, max: 10))
         }
         var filtered = filteredAndOrderedHeroRatings(result, defaults: defaults)
@@ -1374,9 +1453,8 @@ enum AddonRatingsService {
         let selectedChoice = choice ?? episodeRatingsChoice(defaults: defaults)
         guard selectedChoice != "None" else { return false }
 
-        var episodeRatings = fetched ?? []
-        if let raw = video?.rating?.trimmingCharacters(in: .whitespaces), !raw.isEmpty,
-           let parsed = Double(raw), parsed > 0 {
+        var episodeRatings = (fetched ?? []).filter(isDisplayableRating)
+        if let parsed = displayableEpisodeIMDbRating(from: video?.rating) {
             episodeRatings.append(NuvioExternalRating(source: MdbListDetailsService.providerIMDb, value: parsed, max: 10))
         }
         var filtered = filteredAndOrderedHeroRatings(episodeRatings, defaults: defaults)
@@ -1394,7 +1472,7 @@ enum AddonRatingsService {
         _ ratings: [NuvioExternalRating],
         defaults: UserDefaults = ProfileSettings.current
     ) -> [NuvioExternalRating] {
-        ratings.filter { isHeroRatingSourceEnabled($0.source, defaults: defaults) }
+        ratings.filter { isDisplayableRating($0) && isHeroRatingSourceEnabled($0.source, defaults: defaults) }
     }
 
     static func filteredAndOrderedHeroRatings(
@@ -1576,6 +1654,7 @@ struct SeriesGraphEpisodeRating: Sendable, Equatable {
     let voteCount: Int?
     let imdbEpisodeId: String?
     let title: String?
+    let airDate: String?
 
     init(
         season: Int,
@@ -1583,7 +1662,8 @@ struct SeriesGraphEpisodeRating: Sendable, Equatable {
         rating: Double,
         voteCount: Int? = nil,
         imdbEpisodeId: String? = nil,
-        title: String? = nil
+        title: String? = nil,
+        airDate: String? = nil
     ) {
         self.season = season
         self.episode = episode
@@ -1591,6 +1671,203 @@ struct SeriesGraphEpisodeRating: Sendable, Equatable {
         self.voteCount = voteCount
         self.imdbEpisodeId = imdbEpisodeId
         self.title = title
+        self.airDate = airDate
+    }
+}
+
+/// Aligns SeriesGraph episode ratings to add-on episode entries when season
+/// numbering differs (for example split anime seasons). Mirrors Android TV's
+/// `EpisodeRatingsAlignment`, preferring air-date (±1 day) matching before
+/// falling back to aired-count order.
+enum SeriesGraphEpisodeRatingsAlignment {
+    static func align(
+        videos: [NuvioVideo],
+        ratings: [String: SeriesGraphEpisodeRating],
+        today: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> [String: SeriesGraphEpisodeRating] {
+        let validRatings = ratings.filter { $0.value.rating.isFinite && $0.value.rating > 0 }
+        guard !videos.isEmpty, !validRatings.isEmpty else { return validRatings }
+
+        let videoRegular = deduplicatedRegular(
+            videos.filter { $0.season > 0 }.map {
+                (season: $0.season, episode: $0.episode, day: parseAirDay($0.released))
+            }
+        )
+        let externalRegular = deduplicatedRegularRatings(validRatings.values.filter { $0.season > 0 })
+
+        if videoRegular.isEmpty || externalRegular.isEmpty {
+            return validRatings
+        }
+        if Set(videoRegular.map(\.season)) == Set(externalRegular.map(\.rating.season)) {
+            return validRatings
+        }
+
+        var aligned: [String: SeriesGraphEpisodeRating] = [:]
+        for (key, value) in validRatings where value.season == 0 {
+            aligned[key] = value
+        }
+        var matchedVideoKeys = Set<String>()
+        var matchedExternalKeys = Set<String>()
+
+        let videosByDay = Dictionary(grouping: videoRegular.compactMap { entry -> (Int, (season: Int, episode: Int, day: Int?))? in
+            guard let day = entry.day else { return nil }
+            return (day, entry)
+        }, by: \.0).mapValues { $0.map(\.1) }
+
+        let externalByDay = Dictionary(grouping: externalRegular.compactMap { entry -> (Int, (rating: SeriesGraphEpisodeRating, day: Int?))? in
+            guard let day = entry.day else { return nil }
+            return (day, entry)
+        }, by: \.0).mapValues { $0.map(\.1) }
+
+        if !videosByDay.isEmpty, !externalByDay.isEmpty {
+            var claimedExternalDays = Set<Int>()
+            var unmatchedVideoDays: [Int] = []
+
+            // Exact-day matches take priority so a ±1 day neighbor can never steal them.
+            for day in videosByDay.keys.sorted() {
+                guard let sameDayVideos = videosByDay[day] else { continue }
+                if let sameDayExternal = externalByDay[day],
+                   sameDayExternal.count == sameDayVideos.count {
+                    claimedExternalDays.insert(day)
+                    for (video, external) in zip(sameDayVideos, sameDayExternal) {
+                        let videoKey = "\(video.season):\(video.episode)"
+                        aligned[videoKey] = external.rating
+                        matchedVideoKeys.insert(videoKey)
+                        matchedExternalKeys.insert(episodeKey(external.rating))
+                    }
+                } else {
+                    unmatchedVideoDays.append(day)
+                }
+            }
+
+            for day in unmatchedVideoDays {
+                guard let sameDayVideos = videosByDay[day],
+                      let matchedDay = [day - 1, day + 1].first(where: { candidate in
+                          !claimedExternalDays.contains(candidate)
+                              && externalByDay[candidate]?.count == sameDayVideos.count
+                      }),
+                      let sameDayExternal = externalByDay[matchedDay] else {
+                    continue
+                }
+                claimedExternalDays.insert(matchedDay)
+                for (video, external) in zip(sameDayVideos, sameDayExternal) {
+                    let videoKey = "\(video.season):\(video.episode)"
+                    aligned[videoKey] = external.rating
+                    matchedVideoKeys.insert(videoKey)
+                    matchedExternalKeys.insert(episodeKey(external.rating))
+                }
+            }
+        }
+
+        // Keep direct season/episode matches when dates are absent or agree. A
+        // known date conflict is evidence against using the same key after a
+        // season-number shift, so it cannot be rescued by order-based fallback.
+        let videosByKey = Dictionary(uniqueKeysWithValues: videoRegular.map {
+            ("\($0.season):\($0.episode)", $0)
+        })
+        for external in externalRegular where !matchedExternalKeys.contains(episodeKey(external.rating)) {
+            let key = episodeKey(external.rating)
+            guard !matchedVideoKeys.contains(key),
+                  let video = videosByKey[key],
+                  datesAreCompatible(video.day, external.day) else { continue }
+            aligned[key] = external.rating
+            matchedVideoKeys.insert(key)
+            matchedExternalKeys.insert(key)
+        }
+
+        // Exact and ±1 day matches claim their entries first. For the remaining
+        // aired episodes, order is safe only when counts line up and no pair has
+        // two known, conflicting dates. Unknown dates can then fill the gaps.
+        let todayDay = calendarDay(from: today, timeZone: timeZone)
+        let airedVideos = videoRegular.filter {
+            !matchedVideoKeys.contains("\($0.season):\($0.episode)") && ($0.day == nil || $0.day! <= todayDay)
+        }
+        let airedExternal = externalRegular.filter {
+            !matchedExternalKeys.contains(episodeKey($0.rating)) && ($0.day == nil || $0.day! <= todayDay)
+        }
+        if !airedVideos.isEmpty, airedVideos.count == airedExternal.count {
+            for (video, external) in zip(airedVideos, airedExternal) {
+                guard datesAreCompatible(video.day, external.day) else { continue }
+                let videoKey = "\(video.season):\(video.episode)"
+                aligned[videoKey] = external.rating
+                matchedVideoKeys.insert(videoKey)
+                matchedExternalKeys.insert(episodeKey(external.rating))
+            }
+        }
+
+        return aligned
+    }
+
+    private static func episodeKey(_ rating: SeriesGraphEpisodeRating) -> String {
+        "\(rating.season):\(rating.episode)"
+    }
+
+    private static func datesAreCompatible(_ first: Int?, _ second: Int?) -> Bool {
+        guard let first, let second else { return true }
+        return abs(first - second) <= 1
+    }
+
+    private static func deduplicatedRegular(
+        _ entries: [(season: Int, episode: Int, day: Int?)]
+    ) -> [(season: Int, episode: Int, day: Int?)] {
+        var seen = Set<String>()
+        return entries
+            .filter { seen.insert("\($0.season):\($0.episode)").inserted }
+            .sorted { ($0.season, $0.episode) < ($1.season, $1.episode) }
+    }
+
+    private static func deduplicatedRegularRatings(
+        _ ratings: [SeriesGraphEpisodeRating]
+    ) -> [(rating: SeriesGraphEpisodeRating, day: Int?)] {
+        var seen = Set<String>()
+        return ratings
+            .filter { seen.insert("\($0.season):\($0.episode)").inserted }
+            .sorted { ($0.season, $0.episode) < ($1.season, $1.episode) }
+            .map { (rating: $0, day: parseAirDay($0.airDate)) }
+    }
+
+    private static func parseAirDay(_ value: String?) -> Int? {
+        guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines), raw.count >= 10 else {
+            return nil
+        }
+        let prefix = String(raw.prefix(10))
+        let parts = prefix.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3, parts[0] > 0, (1...12).contains(parts[1]) else {
+            return nil
+        }
+        let year = parts[0]
+        let month = parts[1]
+        let day = parts[2]
+        let maxDay: Int
+        switch month {
+        case 2:
+            let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+            maxDay = isLeap ? 29 : 28
+        case 4, 6, 9, 11:
+            maxDay = 30
+        default:
+            maxDay = 31
+        }
+        guard (1...maxDay).contains(day) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        var components = DateComponents()
+        components.year = year
+        components.month = month
+        components.day = day
+        guard let date = calendar.date(from: components) else { return nil }
+        return Int(floor(date.timeIntervalSince1970 / 86_400))
+    }
+
+    private static func calendarDay(from date: Date, timeZone: TimeZone) -> Int {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        let dayDate = utc.date(from: DateComponents(year: comps.year, month: comps.month, day: comps.day)) ?? date
+        return Int(floor(dayDate.timeIntervalSince1970 / 86_400))
     }
 }
 
@@ -1743,7 +2020,8 @@ actor SeriesGraphRatingsService {
                         rating: rating,
                         voteCount: ep.resolvedVotes,
                         imdbEpisodeId: ep.tconst,
-                        title: ep.name
+                        title: ep.name,
+                        airDate: ep.airDate
                     )
                     bySE["\(s):\(e)"] = item
                     if let tconst = ep.tconst?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !tconst.isEmpty {
@@ -1766,6 +2044,7 @@ actor SeriesGraphRatingsService {
 
     func rating(
         forEpisodeIdentifier id: String,
+        seriesVideos: [NuvioVideo]? = nil,
         session: URLSession = .shared
     ) async -> SeriesGraphEpisodeRating? {
         let clean = id.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1780,7 +2059,10 @@ actor SeriesGraphRatingsService {
             }
             if let tmdbId {
                 let showRatings = await fetchRatings(forTmdbId: tmdbId, session: session)
-                if let match = showRatings["\(parsed.season):\(parsed.episode)"] {
+                let lookupRatings = (seriesVideos?.isEmpty == false)
+                    ? SeriesGraphEpisodeRatingsAlignment.align(videos: seriesVideos!, ratings: showRatings)
+                    : showRatings
+                if let match = lookupRatings["\(parsed.season):\(parsed.episode)"] {
                     return match
                 }
             }
@@ -1826,6 +2108,7 @@ private struct SeriesGraphEpisodeItem: Decodable, Sendable {
     let tconst: String?
     let imdbRating: Double?
     let imdbVotes: Int?
+    let airDate: String?
 
     enum CodingKeys: String, CodingKey {
         case voteAverage = "vote_average"
@@ -1836,6 +2119,7 @@ private struct SeriesGraphEpisodeItem: Decodable, Sendable {
         case tconst
         case imdbRating = "imdb_rating"
         case imdbVotes = "imdb_votes"
+        case airDate = "air_date"
     }
 
     var resolvedRating: Double? {

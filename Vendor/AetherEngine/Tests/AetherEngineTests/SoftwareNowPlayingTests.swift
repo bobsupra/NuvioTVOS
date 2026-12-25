@@ -195,28 +195,12 @@ struct SoftwareNowPlayingTests {
         #expect(t.intercepted == [.play, .pause])
     }
 
-    @Test("pauseCommandMeansPlay treats pause as play when Atmos stream or audio output stays active while paused (AE#1284, AE#1302)")
-    func shouldTreatPauseCommandAsPlayDecisionTable() {
-        #expect(AetherEngine.shouldTreatPauseCommandAsPlay(
-            state: .paused, atmosStreamPlaying: false, outputKeepsAudioRunning: true))
-        #expect(AetherEngine.shouldTreatPauseCommandAsPlay(
-            state: .paused, atmosStreamPlaying: true, outputKeepsAudioRunning: false))
-        #expect(AetherEngine.shouldTreatPauseCommandAsPlay(
-            state: .paused, atmosStreamPlaying: true, outputKeepsAudioRunning: true))
-        #expect(!AetherEngine.shouldTreatPauseCommandAsPlay(
-            state: .paused, atmosStreamPlaying: false, outputKeepsAudioRunning: false))
-
-        let nonPausedStates: [PlaybackState] = [.playing, .loading, .seeking, .ended, .idle]
-        for state in nonPausedStates {
-            #expect(!AetherEngine.shouldTreatPauseCommandAsPlay(
-                state: state, atmosStreamPlaying: true, outputKeepsAudioRunning: false))
-            #expect(!AetherEngine.shouldTreatPauseCommandAsPlay(
-                state: state, atmosStreamPlaying: false, outputKeepsAudioRunning: true))
-            #expect(!AetherEngine.shouldTreatPauseCommandAsPlay(
-                state: state, atmosStreamPlaying: true, outputKeepsAudioRunning: true))
-        }
-
-        #expect(!AudioOutput().keepsAudioRunningWhilePaused)
+    @Test("only a paused session whose output still runs reads pause as play, bitstream included (AE#1302)")
+    func pauseMeansPlayWhileOutputRuns() {
+        #expect(SoftwareNowPlayingPolicy.pauseMeansPlay(state: .paused, atmosStreamHeld: false, burstOutputRuns: true))
+        #expect(SoftwareNowPlayingPolicy.pauseMeansPlay(state: .paused, atmosStreamHeld: true, burstOutputRuns: false))
+        #expect(!SoftwareNowPlayingPolicy.pauseMeansPlay(state: .paused, atmosStreamHeld: false, burstOutputRuns: false))
+        #expect(!SoftwareNowPlayingPolicy.pauseMeansPlay(state: .playing, atmosStreamHeld: true, burstOutputRuns: true))
     }
 
     @Test("skip and position targets clamp to the item")

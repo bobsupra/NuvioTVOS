@@ -937,6 +937,37 @@ struct NuvioMeta: Identifiable, Codable, Equatable, Hashable, Sendable {
         )
     }
 
+    /// Returns a copy whose matching `(season, episode)` entry in `videos`
+    /// carries `released`, so `ContinueWatchingItem.effectiveEpisodeReleaseDate`
+    /// (which prefers `meta.videos` over `item.released`) reflects an enriched
+    /// episode air date without discarding the rest of the guide.
+    func updatingEpisodeReleaseDate(
+        season: Int?,
+        episode: Int?,
+        released: String?
+    ) -> NuvioMeta {
+        guard let season, let episode,
+              let released = EpisodeReleasePolicy.firstValidRelease(released),
+              let videos,
+              let index = videos.firstIndex(where: { $0.season == season && $0.episode == episode }),
+              EpisodeReleasePolicy.firstValidRelease(videos[index].released) != released else {
+            return self
+        }
+        var updated = videos
+        let current = updated[index]
+        updated[index] = NuvioVideo(
+            id: current.id,
+            title: current.title,
+            season: current.season,
+            episode: current.episode,
+            thumbnail: current.thumbnail,
+            overview: current.overview,
+            released: released,
+            rating: current.rating
+        )
+        return withVideos(updated)
+    }
+
     init(
         id: String,
         name: String,
@@ -1703,6 +1734,13 @@ enum EpisodeReleasePolicy {
         return ProfileSettings.current.bool(forKey: showUnairedNextUpKey)
     }
 
+    /// Returns the first nonempty candidate that parses as a release date.
+    static func firstValidRelease(_ candidates: String?...) -> String? {
+        candidates
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty && releaseDate(for: $0) != nil }
+    }
+
     static func hasAired(
         _ released: String?,
         now: Date = Date(),
@@ -1746,6 +1784,16 @@ enum EpisodeReleasePolicy {
         if releaseDate(for: released) == nil, hasDatedEpisodes(in: videos) {
             return false
         }
+        return hasAired(released, now: now, timeZone: timeZone)
+    }
+
+    static func hasAired(
+        _ released: String?,
+        seriesHasDatedEpisodes: Bool,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> Bool {
+        if releaseDate(for: released) == nil, seriesHasDatedEpisodes { return false }
         return hasAired(released, now: now, timeZone: timeZone)
     }
 
@@ -2032,10 +2080,11 @@ enum EpisodeReleasePolicy {
 /// the app's existing date-only release policy.
 enum CatalogWatchedPolicy {
     static func airedRegularEpisodes(_ videos: [NuvioVideo]?) -> [NuvioVideo] {
-        (videos ?? []).filter {
+        let seriesHasDatedEpisodes = EpisodeReleasePolicy.hasDatedEpisodes(in: videos)
+        return (videos ?? []).filter {
             $0.season > 0
                 && $0.episode > 0
-                && EpisodeReleasePolicy.hasAired($0.released)
+                && EpisodeReleasePolicy.hasAired($0.released, seriesHasDatedEpisodes: seriesHasDatedEpisodes)
         }
     }
 
@@ -3568,7 +3617,9 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
     /// The episode guide travels with refreshed metadata. Prefer it over the
     /// stored enrichment override so an air-date correction is reflected without
     /// waiting for a progress record to be rebuilt.
-    private var effectiveEpisodeReleaseDate: String? { episodeVideo?.released ?? released }
+    private var effectiveEpisodeReleaseDate: String? {
+        EpisodeReleasePolicy.firstValidRelease(episodeVideo?.released, released)
+    }
     var hasAired: Bool { EpisodeReleasePolicy.hasAired(effectiveEpisodeReleaseDate, in: meta.videos) }
     var isAiringToday: Bool { EpisodeReleasePolicy.isAiringToday(effectiveEpisodeReleaseDate) }
     var airDateText: String? { EpisodeReleasePolicy.airDateText(for: effectiveEpisodeReleaseDate) }
@@ -3968,7 +4019,7 @@ enum ContinueWatchingSortPolicy {
         let isUpcoming: Bool
         let recencyDate: Date
         let airDate: Date?
-        let releaseKey: String
+        let releaseOrderDate: Date?
     }
 
     static func isUpcomingItem(_ item: ContinueWatchingItem) -> Bool {
@@ -3976,7 +4027,7 @@ enum ContinueWatchingSortPolicy {
     }
 
     static func sorted(_ items: [ContinueWatchingItem], preference: String) -> [ContinueWatchingItem] {
-        let entries = makeEntries(items)
+        let entries = makeEntries(items, includeReleaseOrderDate: preference == "Release order")
         switch preference {
         case "Streaming Style":
             let (released, unreleased) = partitionEntries(entries)
@@ -3995,7 +4046,12 @@ enum ContinueWatchingSortPolicy {
         case "Release order":
             return entries
                 .sorted { lhs, rhs in
-                    if lhs.releaseKey != rhs.releaseKey { return lhs.releaseKey > rhs.releaseKey }
+                    switch (lhs.releaseOrderDate, rhs.releaseOrderDate) {
+                    case let (left?, right?) where left != right: return left > right
+                    case (_?, nil): return true
+                    case (nil, _?): return false
+                    default: break
+                    }
                     if lhs.recencyDate != rhs.recencyDate {
                         return lhs.recencyDate > rhs.recencyDate
                     }
@@ -4035,15 +4091,21 @@ enum ContinueWatchingSortPolicy {
         return (released.map(\.item), unreleased.map(\.item))
     }
 
-    private static func makeEntries(_ items: [ContinueWatchingItem]) -> [SortEntry] {
+    private static func makeEntries(
+        _ items: [ContinueWatchingItem],
+        includeReleaseOrderDate: Bool = false
+    ) -> [SortEntry] {
         items.enumerated().map { index, item in
-            SortEntry(
+            let airDate = airDate(item)
+            return SortEntry(
                 item: item,
                 index: index,
                 isUpcoming: isUpcomingItem(item),
                 recencyDate: item.recencySortDate,
-                airDate: airDate(item),
-                releaseKey: releaseKey(item)
+                airDate: airDate,
+                releaseOrderDate: includeReleaseOrderDate
+                    ? releaseOrderDate(item, airDate: airDate)
+                    : nil
             )
         }
     }
@@ -4087,24 +4149,26 @@ enum ContinueWatchingSortPolicy {
     }
 
     private static func airDate(_ item: ContinueWatchingItem) -> Date? {
-        for value in [item.episodeVideo?.released, item.released] {
-            if let date = EpisodeReleasePolicy.releaseDate(for: value) {
-                return date
-            }
-        }
-        return nil
+        EpisodeReleasePolicy.firstValidRelease(item.episodeVideo?.released, item.released)
+            .flatMap { EpisodeReleasePolicy.releaseDate(for: $0) }
     }
 
-    private static func releaseKey(_ item: ContinueWatchingItem) -> String {
-        for value in [item.released, item.episodeVideo?.released, item.meta.released] {
-            guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !value.isEmpty else {
-                continue
-            }
-            return value
+    private static func releaseOrderDate(_ item: ContinueWatchingItem, airDate: Date?) -> Date? {
+        if let airDate { return airDate }
+        if let date = EpisodeReleasePolicy.firstValidRelease(item.meta.released)
+            .flatMap({ EpisodeReleasePolicy.releaseDate(for: $0) }) {
+            return date
         }
-        return item.meta.year.map { String(format: "%04d", $0) } ?? ""
+        guard let year = item.meta.year else { return nil }
+        var components = DateComponents()
+        components.calendar = Calendar(identifier: .gregorian)
+        components.timeZone = TimeZone(secondsFromGMT: 0)
+        components.year = year
+        components.month = 1
+        components.day = 1
+        return components.date
     }
+
 }
 
 enum ContinueWatchingStore {
@@ -10513,12 +10577,13 @@ enum WatchedStore {
         var episodesBySeason: [Int: Set<Int>] = [:]
         if let videos = meta.videos, !videos.isEmpty {
             if season > 0 {
+                let seriesHasDatedEpisodes = EpisodeReleasePolicy.hasDatedEpisodes(in: videos)
                 let eligible = videos.filter { video in
                     guard video.season > 0, video.episode > 0 else { return false }
-                    if video.season < season { return EpisodeReleasePolicy.hasAired(video.released) }
+                    if video.season < season { return EpisodeReleasePolicy.hasAired(video.released, seriesHasDatedEpisodes: seriesHasDatedEpisodes) }
                     if video.season == season {
                         return video.episode <= episode
-                            && (EpisodeReleasePolicy.hasAired(video.released) || video.episode == episode)
+                            && (EpisodeReleasePolicy.hasAired(video.released, seriesHasDatedEpisodes: seriesHasDatedEpisodes) || video.episode == episode)
                     }
                     return false
                 }
@@ -10874,11 +10939,9 @@ enum WatchedStore {
         let previous = store.string(forKey: key)
         let trimmed = accountID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
-        if let normalized {
-            store.set(normalized, forKey: key)
-        } else {
-            store.removeObject(forKey: key)
-        }
+        // Every sync push binds the same account again: an unchanged write still woke
+        // every view that reads the profile's settings, Home and the player among them.
+        store.setIfChanged(normalized, forKey: key)
         let changed = previous != normalized
         if changed, profileId == activeProfileId { cachedLibrarySnapshots = [:] }
         cacheLock.unlock()
@@ -11204,8 +11267,11 @@ enum WatchedStore {
     /// aired by ``EpisodeReleasePolicy`` for compatibility with existing
     /// metadata providers.
     private static func airedRegularEpisodeNumbers(bySeason meta: NuvioMeta) -> [Int: Set<Int>] {
-        Dictionary(grouping: (meta.videos ?? []).filter {
-            $0.season > 0 && $0.episode > 0 && EpisodeReleasePolicy.hasAired($0.released)
+        let videos = meta.videos ?? []
+        let seriesHasDatedEpisodes = EpisodeReleasePolicy.hasDatedEpisodes(in: videos)
+        return Dictionary(grouping: videos.filter {
+            $0.season > 0 && $0.episode > 0
+                && EpisodeReleasePolicy.hasAired($0.released, seriesHasDatedEpisodes: seriesHasDatedEpisodes)
         }, by: \.season).mapValues { Set($0.map(\.episode)) }
     }
 
@@ -11430,12 +11496,13 @@ enum WatchedStore {
 
         if let videos = meta.videos, !videos.isEmpty {
             if season > 0 {
+                let seriesHasDatedEpisodes = EpisodeReleasePolicy.hasDatedEpisodes(in: videos)
                 let eligible = videos.filter { v in
                     guard v.season > 0, v.episode > 0 else { return false }
                     if v.season < season {
-                        return EpisodeReleasePolicy.hasAired(v.released)
+                        return EpisodeReleasePolicy.hasAired(v.released, seriesHasDatedEpisodes: seriesHasDatedEpisodes)
                     } else if v.season == season {
-                        return v.episode <= episode && (EpisodeReleasePolicy.hasAired(v.released) || v.episode == episode)
+                        return v.episode <= episode && (EpisodeReleasePolicy.hasAired(v.released, seriesHasDatedEpisodes: seriesHasDatedEpisodes) || v.episode == episode)
                     } else {
                         return false
                     }
@@ -14223,6 +14290,9 @@ enum ProfileSettings {
     /// They are deliberately not copied when a new profile is created: a profile
     /// must connect its own accounts explicitly.
     private static let profileLocalIntegrationKeys: Set<String> = [
+        // Sharing openings
+        SettingsKey.askedToShareOpenings,
+        SettingsKey.askedToShareOpeningsOnUpdate,
         // Trakt
         SettingsKey.traktConnected,
         SettingsKey.traktClientID,
@@ -14469,6 +14539,7 @@ enum ProfileSettings {
             StreamBadgeSettingsStore.removeRules(for: id)
             AniListAccount.removeLogin(for: id)
             MALKeychain.remove(for: id)
+            OpeningShare.removeProfile(id)
             UserDefaults.standard.removePersistentDomain(forName: "\(suitePrefix).\(id)")
         }
         HomeCatalogPayloadStore.removeAll(in: .standard)
@@ -14481,6 +14552,7 @@ enum ProfileSettings {
         AniListAccount.removeLogin(for: "default")
         AniListAccount.clearStates()
         MALKeychain.remove(for: "default")
+        OpeningShare.removeProfile("default")
         Task { await MALAccount.lists.forget() }
         Task { await AISubtitleTranslationCache.shared.removeAll(profileScope: "default") }
         StreamBadgeSettingsStore.removeRules(for: "default")

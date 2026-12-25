@@ -139,6 +139,7 @@ private final class DetailsPlaybackWarmOperationState: @unchecked Sendable {
 @MainActor
 final class DetailsPlaybackPrewarmer {
     typealias WarmSource = @Sendable (URL, [String: String]) async -> Void
+    typealias WarmSourceWithStart = @Sendable (URL, [String: String], Double?) async -> Void
     typealias DiscardSource = @Sendable (URL) -> Void
     typealias WarmRangeProbe = @Sendable (URL, [String: String], String, UUID) async -> Void
     typealias DiscardRangeProbe = @Sendable (UUID) -> Void
@@ -148,15 +149,18 @@ final class DetailsPlaybackPrewarmer {
         let url: URL
         let headers: [String: String]
         let hybridProfileID: String?
+        let startPosition: Double?
 
         static func == (lhs: Key, rhs: Key) -> Bool {
             lhs.url.absoluteString == rhs.url.absoluteString
                 && lhs.headers == rhs.headers
                 && lhs.hybridProfileID == rhs.hybridProfileID
+                && lhs.startPosition == rhs.startPosition
         }
     }
 
     private let warmSource: WarmSource
+    private let warmSourceWithStart: WarmSourceWithStart?
     private let discardSource: DiscardSource
     private let warmRangeProbe: WarmRangeProbe?
     private let discardRangeProbe: DiscardRangeProbe?
@@ -177,12 +181,14 @@ final class DetailsPlaybackPrewarmer {
 
     init(
         warm: @escaping WarmSource,
+        warmWithStart: WarmSourceWithStart? = nil,
         discard: @escaping DiscardSource,
         warmRangeProbe: WarmRangeProbe? = nil,
         discardRangeProbe: DiscardRangeProbe? = nil,
         afterWarmPrepared: @escaping PreparedWarmHook = {}
     ) {
         warmSource = warm
+        warmSourceWithStart = warmWithStart
         discardSource = discard
         self.warmRangeProbe = warmRangeProbe
         self.discardRangeProbe = discardRangeProbe
@@ -193,6 +199,13 @@ final class DetailsPlaybackPrewarmer {
         DetailsPlaybackPrewarmer(
             warm: { url, headers in
                 _ = await AetherEngine.prewarm(url: url, httpHeaders: headers)
+            },
+            warmWithStart: { url, headers, startPosition in
+                _ = await AetherEngine.prewarm(
+                    url: url,
+                    httpHeaders: headers,
+                    startPosition: startPosition
+                )
             },
             discard: { url in
                 AetherEngine.discardPrewarmedSource(url: url)
@@ -208,14 +221,43 @@ final class DetailsPlaybackPrewarmer {
         )
     }
 
+    static func resolvedPrewarmStartPosition(
+        episode: NuvioVideo?,
+        continueItem: ContinueWatchingItem?
+    ) -> Double? {
+        guard let item = continueItem, item.position.isFinite, item.position > 1.0 else {
+            return nil
+        }
+        if item.duration.isFinite, item.duration > 0, item.position >= item.duration - 5.0 {
+            return nil
+        }
+        if let episode {
+            guard item.season == episode.season, item.episode == episode.episode else {
+                return nil
+            }
+        }
+        return item.position
+    }
+
     func activateContext() {
         didHandOff = false
         isContextActive = true
     }
 
-    func warm(url: URL, headers: [String: String], hybridProfileID: String? = nil) {
+    func warm(
+        url: URL,
+        headers: [String: String],
+        hybridProfileID: String? = nil,
+        startPosition: Double? = nil
+    ) {
         guard isContextActive, !didHandOff else { return }
-        let key = Key(url: url, headers: headers, hybridProfileID: hybridProfileID)
+        let normalizedStart = startPosition.flatMap { $0.isFinite && $0 > 1.0 ? $0 : nil }
+        let key = Key(
+            url: url,
+            headers: headers,
+            hybridProfileID: hybridProfileID,
+            startPosition: normalizedStart
+        )
         if requestedKey == key || completedKey == key { return }
 
         if let completedKey {
@@ -356,14 +398,20 @@ final class DetailsPlaybackPrewarmer {
         let operationState = DetailsPlaybackWarmOperationState()
         activeOperationState = operationState
 
-        let operation = Task.detached(priority: .utility) { [warmSource, discardSource, warmRangeProbe, discardRangeProbe, afterWarmPrepared] in
+        let operation = Task.detached(priority: .utility) { [warmSource, warmSourceWithStart, discardSource, warmRangeProbe, discardRangeProbe, afterWarmPrepared] in
             guard !Task.isCancelled else {
                 operationState.cancel()
                 discardSource(key.url)
                 discardRangeProbe?(warmID)
                 return
             }
-            async let sourceWarm: Void = warmSource(key.url, key.headers)
+            async let sourceWarm: Void = {
+                if let warmSourceWithStart {
+                    await warmSourceWithStart(key.url, key.headers, key.startPosition)
+                } else {
+                    await warmSource(key.url, key.headers)
+                }
+            }()
             if let profileID = key.hybridProfileID, let warmRangeProbe {
                 async let cacheProbe: Void = warmRangeProbe(key.url, key.headers, profileID, warmID)
                 _ = await (sourceWarm, cacheProbe)
@@ -487,6 +535,8 @@ class DetailsViewModel: ObservableObject {
     /// be refreshed while its previous request is still in flight.
     private var detailsRequestGeneration: UInt64 = 0
     private var watchlistMutationGeneration: UInt64 = 0
+    private var seriesGraphRatingsByGeneration: (generation: UInt64, ratings: [String: SeriesGraphEpisodeRating])?
+    private var seriesGraphVideoBaselineByGeneration: (generation: UInt64, metaId: String, videos: [NuvioVideo])?
     private var observedRequestKey: String?
     private var lastAppliedStreamsRequestKey: String?
     private var lastAppliedStreamsRevision: UInt64?
@@ -572,6 +622,9 @@ class DetailsViewModel: ObservableObject {
             requestedStreamEpisode = nil
             requestedStreamIsBackgroundPrefetch = false
         }
+        restoreSeriesGraphVideoBaselineIfCurrent()
+        seriesGraphRatingsByGeneration = nil
+        seriesGraphVideoBaselineByGeneration = nil
         detailsRequestGeneration &+= 1
         let requestGeneration = detailsRequestGeneration
         let hasRelatedItemsSnapshot = relatedItemsSnapshot != nil
@@ -732,6 +785,9 @@ class DetailsViewModel: ObservableObject {
 
     func cancelAllTasks() {
         TVHomeDebugTrace.log("details.cancelAllTasks")
+        restoreSeriesGraphVideoBaselineIfCurrent()
+        seriesGraphRatingsByGeneration = nil
+        seriesGraphVideoBaselineByGeneration = nil
         detailsRequestGeneration &+= 1
         metadataTask?.cancel()
         metadataTask = nil
@@ -1292,13 +1348,25 @@ class DetailsViewModel: ObservableObject {
     private func applyTmdbEpisodes(_ episodes: [NuvioVideo]?, for metaId: String, generation: UInt64) {
         guard isCurrentRequest(metaId: metaId, generation: generation) else { return }
         if let episodes, !episodes.isEmpty, let currentMeta = uiState.meta {
+            let baselineVideos = seriesGraphVideoBaselineByGeneration.flatMap {
+                $0.generation == generation && $0.metaId == metaId ? $0.videos : nil
+            } ?? currentMeta.videos
             let mergedVideos = Self.mergeEpisodes(
-                existing: currentMeta.videos,
+                existing: baselineVideos,
                 fromTmdb: episodes,
                 parentId: currentMeta.id
             )
+            if let mergedVideos {
+                seriesGraphVideoBaselineByGeneration = (generation: generation, metaId: metaId, videos: mergedVideos)
+            }
             let updatedMeta = currentMeta.withVideos(mergedVideos)
             uiState.meta = updatedMeta
+
+            if let cached = seriesGraphRatingsByGeneration,
+               cached.generation == generation,
+               !cached.ratings.isEmpty {
+                applySeriesGraphRatings(cached.ratings, for: metaId, generation: generation)
+            }
 
             if let tmdbId = currentMeta.tmdbId {
                 for ep in episodes {
@@ -1329,31 +1397,51 @@ class DetailsViewModel: ObservableObject {
         generation: UInt64
     ) {
         guard isCurrentRequest(metaId: metaId, generation: generation) else { return }
-        guard !ratings.isEmpty, let currentMeta = uiState.meta, let videos = currentMeta.videos, !videos.isEmpty else { return }
+        guard !ratings.isEmpty else { return }
+        seriesGraphRatingsByGeneration = (generation: generation, ratings: ratings)
+        guard let currentMeta = uiState.meta else { return }
+        let videos: [NuvioVideo]
+        if let baseline = seriesGraphVideoBaselineByGeneration,
+           baseline.generation == generation,
+           baseline.metaId == metaId {
+            videos = baseline.videos
+        } else if let currentVideos = currentMeta.videos, !currentVideos.isEmpty {
+            videos = currentVideos
+            seriesGraphVideoBaselineByGeneration = (generation: generation, metaId: metaId, videos: currentVideos)
+        } else {
+            return
+        }
+        guard !videos.isEmpty else { return }
 
-        var modified = false
+        let alignedRatings = SeriesGraphEpisodeRatingsAlignment.align(videos: videos, ratings: ratings)
         let updatedVideos = videos.map { video -> NuvioVideo in
             let key = "\(video.season):\(video.episode)"
-            guard let epRating = ratings[key] else { return video }
+            guard let epRating = alignedRatings[key] else { return video }
             let formatted = String(format: "%.1f", epRating.rating)
-            if video.rating != formatted {
-                modified = true
-                return NuvioVideo(
-                    id: video.id,
-                    title: video.title,
-                    season: video.season,
-                    episode: video.episode,
-                    thumbnail: video.thumbnail,
-                    overview: video.overview,
-                    released: video.released,
-                    rating: formatted
-                )
-            }
-            return video
+            return NuvioVideo(
+                id: video.id,
+                title: video.title,
+                season: video.season,
+                episode: video.episode,
+                thumbnail: video.thumbnail,
+                overview: video.overview,
+                released: video.released,
+                rating: formatted
+            )
         }
 
-        if modified {
+        if currentMeta.videos != updatedVideos {
             uiState.meta = currentMeta.withVideos(updatedVideos)
+        }
+    }
+
+    private func restoreSeriesGraphVideoBaselineIfCurrent() {
+        guard let baseline = seriesGraphVideoBaselineByGeneration,
+              baseline.generation == detailsRequestGeneration,
+              baseline.metaId == uiState.meta?.id,
+              let currentMeta = uiState.meta else { return }
+        if currentMeta.videos != baseline.videos {
+            uiState.meta = currentMeta.withVideos(baseline.videos)
         }
     }
 
@@ -1542,6 +1630,13 @@ class DetailsViewModel: ObservableObject {
         }
     }
 
+    /// A download came or went after the add-ons had answered.
+    func showChangedDownloads() {
+        let state = StreamsRepository.shared.state
+        guard let observedRequestKey, state.requestKey == observedRequestKey else { return }
+        applyDiscoveryState(state, expectedKey: observedRequestKey)
+    }
+
     private func applyDiscoveryState(_ snapshot: StreamsDiscoveryState, expectedKey: String) {
         guard observedRequestKey == expectedKey else { return }
         // Accept cached/completed state for our key, or empty transitional state.
@@ -1677,13 +1772,44 @@ class DetailsViewModel: ObservableObject {
         applyMdbRatings(ratings, for: metaId, generation: detailsRequestGeneration)
     }
 
+    func applySeriesGraphRatingsForTesting(_ ratings: [String: SeriesGraphEpisodeRating], to meta: NuvioMeta) {
+        detailsRequestGeneration &+= 1
+        seriesGraphRatingsByGeneration = nil
+        seriesGraphVideoBaselineByGeneration = nil
+        uiState.meta = meta
+        prefetchedStreamId = meta.streamId
+        applySeriesGraphRatings(ratings, for: meta.id, generation: detailsRequestGeneration)
+    }
+
+    func applyTmdbEpisodesForTesting(_ episodes: [NuvioVideo]?) {
+        guard let meta = uiState.meta else { return }
+        applyTmdbEpisodes(episodes, for: meta.id, generation: detailsRequestGeneration)
+    }
+
     static func mergeEpisodes(
         existing: [NuvioVideo]?,
         fromTmdb tmdbVideos: [NuvioVideo]?,
         parentId: String
     ) -> [NuvioVideo]? {
         guard let tmdbVideos, !tmdbVideos.isEmpty else { return existing }
-        guard let existing, !existing.isEmpty else { return tmdbVideos }
+
+        // TMDB ratings are cached separately in TmdbEpisodeRatingsStore under the
+        // "tmdb" source; leaving them in NuvioVideo.rating causes consumers that
+        // treat video.rating as IMDb to display TMDB scores under the IMDb logo.
+        func withoutRating(_ video: NuvioVideo) -> NuvioVideo {
+            NuvioVideo(
+                id: video.id,
+                title: video.title,
+                season: video.season,
+                episode: video.episode,
+                thumbnail: video.thumbnail,
+                overview: video.overview,
+                released: video.released,
+                rating: nil
+            )
+        }
+
+        guard let existing, !existing.isEmpty else { return tmdbVideos.map(withoutRating) }
 
         struct SeasonEpKey: Hashable {
             let season: Int
@@ -1721,10 +1847,10 @@ class DetailsViewModel: ObservableObject {
                     thumbnail: tmdb.thumbnail ?? ex.thumbnail,
                     overview: overviewToUse,
                     released: tmdb.released ?? ex.released,
-                    rating: nonEmpty(ex.rating) ?? nonEmpty(tmdb.rating)
+                    rating: nonEmpty(ex.rating)
                 ))
             } else {
-                result.append(tmdb)
+                result.append(withoutRating(tmdb))
             }
         }
 

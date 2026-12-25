@@ -277,6 +277,16 @@ final class AudioOutput: @unchecked Sendable {
     }
     private var _onBurstOutputFailed: (@Sendable (BurstOutputFailure) -> Void)?  // guarded by lock
 
+    /// Remote IO runs, also through a pause. False once it is lost or did not start.
+    var burstOutputRuns: Bool {
+        #if os(iOS) || os(tvOS)
+        lock.lock(); defer { lock.unlock() }
+        return burstOutput != nil
+        #else
+        return false
+        #endif
+    }
+
     #if os(iOS) || os(tvOS)
     /// AE#1302: the bursts' second way out, decided on the first burst buffer and built off `lock`
     /// (an IPC round trip and a ring of megabytes). Until it is attached the renderer plays the bursts as
@@ -630,19 +640,6 @@ final class AudioOutput: @unchecked Sendable {
             }
             applyVolumeLocked()
         }
-    }
-    /// True while this output still keeps audio running across a pause (either Remote IO keeping its
-    /// audio unit alive on idle zeros for AE#1302, or a bitstream pause draining to its cut point),
-    /// so tvOS counts the process as playing audio and sends Play/Pause as `pause` (AE#1284).
-    var keepsAudioRunningWhilePaused: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        #if os(iOS) || os(tvOS)
-        if burstOutput != nil || (burstOutputBuilding && !burstOutputRetired) {
-            return true
-        }
-        #endif
-        return burstPause != nil
     }
     private var _keepsBurstsAcrossPause = false
     /// The last burst went to Remote IO alone (`burstsBypassRendererLocked`), iOS and tvOS only.

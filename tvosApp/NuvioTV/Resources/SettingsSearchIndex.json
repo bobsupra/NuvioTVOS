@@ -216,7 +216,7 @@
    "titleText": "Sign In"
   },
   {
-   "category": "Appearance",
+   "category": "Account & Profiles",
    "group": "settings_experience_mode_title",
    "groupText": "Experience & Setup",
    "keywords": [
@@ -228,7 +228,7 @@
     "mode"
    ],
    "kind": "toggle",
-   "leaf": "app",
+   "leaf": "acc",
    "pages": [],
    "quickToggle": true,
    "section": "EXPERIENCE & SETUP",
@@ -240,7 +240,7 @@
    "valueKey": "nuvio.tv.settings.appearance.essentialModeEnabled"
   },
   {
-   "category": "Appearance",
+   "category": "Account & Profiles",
    "group": "settings_experience_mode_title",
    "groupText": "Experience & Setup",
    "keywords": [
@@ -257,7 +257,7 @@
     "stream template"
    ],
    "kind": "action",
-   "leaf": "app",
+   "leaf": "acc",
    "pages": [],
    "section": "EXPERIENCE & SETUP",
    "subtitle": "settings_phone_setup_subtitle",
@@ -360,6 +360,37 @@
    "titleText": "Calendar",
    "valueDefault": true,
    "valueKey": "nuvio.tv.settings.layout.showCalendarTab"
+  },
+  {
+   "category": "Appearance",
+   "group": "settings_sidebar_tabs",
+   "groupText": "Sidebar",
+   "keywords": [
+    "offline",
+    "downloading",
+    "download to",
+    "save to",
+    "record tv",
+    "dvr",
+    "pvr",
+    "webdav",
+    "free space",
+    "stahování",
+    "stažené",
+    "nahrávání",
+    "nahrávky"
+   ],
+   "kind": "toggle",
+   "leaf": "lay",
+   "pages": [],
+   "quickToggle": true,
+   "section": "Navigation Bar",
+   "subtitle": "settings_show_downloads_tab_subtitle",
+   "subtitleText": "Movies, episodes and IPTV recordings saved on this Apple TV or a NAS. When hidden, the progress in the corner still opens them.",
+   "title": "nav_downloads",
+   "titleText": "Downloads",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.layout.showDownloadsTab"
   },
   {
    "category": "Appearance",
@@ -1547,6 +1578,96 @@
   },
   {
    "category": "Layout & Discovery",
+   "group": "tvos_voice",
+   "groupText": "Voice Search",
+   "keywords": [
+    "voice control",
+    "siri",
+    "microphone",
+    "dictation",
+    "speak",
+    "talk",
+    "phrases",
+    "hlasové ovládání",
+    "hlasové povely",
+    "mikrofon"
+   ],
+   "kind": "action",
+   "leaf": "cd",
+   "pages": [],
+   "section": "VOICE SEARCH",
+   "subtitle": "tvos_voice_commands_subtitle",
+   "subtitleText": "Find what you can say, by a word like movie, subtitles or episode",
+   "title": "tvos_voice_commands",
+   "titleText": "All Commands"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_voice",
+   "groupText": "Voice Search",
+   "keywords": [
+    "voice control",
+    "siri",
+    "microphone",
+    "speak",
+    "talk",
+    "shortcuts",
+    "hlasové ovládání",
+    "vlastní povely",
+    "mikrofon"
+   ],
+   "kind": "action",
+   "leaf": "cd",
+   "pages": [],
+   "section": "VOICE SEARCH",
+   "subtitle": "tvos_voice_shortcuts_subtitle",
+   "subtitleText": "Phrases of your own that open a catalog, a setting, a title or a screen",
+   "title": "tvos_voice_shortcuts",
+   "titleText": "Custom Commands"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_voice",
+   "groupText": "Voice Search",
+   "keywords": [
+    "voice control",
+    "siri",
+    "microphone",
+    "dictation",
+    "speak",
+    "talk",
+    "hlasové ovládání",
+    "mikrofon"
+   ],
+   "kind": "option",
+   "leaf": "cd",
+   "pages": [],
+   "section": "VOICE SEARCH",
+   "subtitle": "tvos_voice_mode_subtitle",
+   "subtitleText": "Search and commands also understands play, open, settings, library, calendar, your catalogs and continue watching; Search only searches for everything you say",
+   "title": "tvos_voice_mode",
+   "titleText": "What You Can Say"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_voice",
+   "groupText": "Voice Search",
+   "keywords": [
+    "voice control",
+    "siri",
+    "hlasové ovládání"
+   ],
+   "kind": "option",
+   "leaf": "cd",
+   "pages": [],
+   "section": "VOICE SEARCH",
+   "subtitle": "tvos_voice_same_name_subtitle",
+   "subtitleText": "Best known opens the most popular one; a title you are watching comes first",
+   "title": "tvos_voice_same_name",
+   "titleText": "Several Titles with One Name"
+  },
+  {
+   "category": "Layout & Discovery",
    "group": "tvos_layout_discovery",
    "groupText": "Discovery",
    "keywords": [
@@ -1587,6 +1708,15 @@
    "category": "Layout & Discovery",
    "group": "tvos_layout_discovery",
    "groupText": "Discovery",
+   "keywords": [
+    "discover",
+    "sidebar",
+    "tab",
+    "navigation",
+    "search",
+    "catalogs",
+    "browse"
+   ],
    "kind": "option",
    "leaf": "cd",
    "pages": [],
@@ -2468,6 +2598,98 @@
    "subtitleText": "Kitsu catalogs, search and titles, your Kitsu library, watched episodes written to Kitsu",
    "title": null,
    "titleText": "Kitsu"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_anime_episodes_section",
+   "groupText": "Episodes",
+   "keywords": [
+    "filler",
+    "canon",
+    "badge",
+    "tag",
+    "anime",
+    "episodes"
+   ],
+   "kind": "toggle",
+   "leaf": "int",
+   "pages": [
+    "animeIntegrations"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_anime_filler_tags_subtitle",
+   "subtitleText": "Show a Filler badge on anime filler episodes in Details and the player",
+   "title": "settings_anime_filler_tags",
+   "titleText": "Filler Episode Tags"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_anime_episodes_section",
+   "groupText": "Episodes",
+   "keywords": [
+    "skip filler",
+    "filler",
+    "auto skip",
+    "canon",
+    "anime",
+    "next episode"
+   ],
+   "kind": "toggle",
+   "leaf": "int",
+   "pages": [
+    "animeIntegrations"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_anime_skip_filler_subtitle",
+   "subtitleText": "Automatically skip anime filler episodes when advancing to the next episode or shuffling",
+   "title": "settings_anime_skip_filler",
+   "titleText": "Skip Filler Episodes"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_anime_episodes_section",
+   "groupText": "Episodes",
+   "keywords": [
+    "recap",
+    "summary",
+    "badge",
+    "tag",
+    "anime",
+    "episodes"
+   ],
+   "kind": "toggle",
+   "leaf": "int",
+   "pages": [
+    "animeIntegrations"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_anime_recap_tags_subtitle",
+   "subtitleText": "Show a Recap badge on anime recap episodes in Details and the player",
+   "title": "settings_anime_recap_tags",
+   "titleText": "Recap Episode Tags"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_anime_episodes_section",
+   "groupText": "Episodes",
+   "keywords": [
+    "skip recap",
+    "recap",
+    "auto skip",
+    "summary",
+    "anime",
+    "next episode"
+   ],
+   "kind": "toggle",
+   "leaf": "int",
+   "pages": [
+    "animeIntegrations"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_anime_skip_recap_subtitle",
+   "subtitleText": "Automatically skip anime recap episodes when advancing to the next episode or shuffling",
+   "title": "settings_anime_skip_recap",
+   "titleText": "Skip Recap Episodes"
   },
   {
    "category": "Integrations",
@@ -5407,6 +5629,28 @@
    "group": "tvos_settings_playback_behavior",
    "groupText": "Playback Behavior",
    "keywords": [
+    "download progress",
+    "recording progress",
+    "pause screen",
+    "průběh stahování"
+   ],
+   "kind": "toggle",
+   "leaf": "pbIface",
+   "pages": [],
+   "quickToggle": true,
+   "section": "Player interface",
+   "subtitle": "player_show_downloads_subtitle",
+   "subtitleText": "Show the progress of running downloads in the corner of the player while playback is paused.",
+   "title": "player_show_downloads",
+   "titleText": "Show downloads while paused",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.playback.showDownloads"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_playback_behavior",
+   "groupText": "Playback Behavior",
+   "keywords": [
     "tmdb",
     "imdb",
     "parental rating",
@@ -5526,6 +5770,73 @@
    "category": "Playback",
    "group": "tvos_settings_chapters_skip",
    "groupText": "Chapters & Skip",
+   "keywords": [
+    "skip intro",
+    "skip opening",
+    "skip ending",
+    "fingerprint",
+    "animethemes",
+    "shazam",
+    "podle zvuku",
+    "znělka"
+   ],
+   "kind": "toggle",
+   "leaf": "pbSkip",
+   "pages": [],
+   "quickToggle": false,
+   "section": "SKIP SEGMENTS",
+   "subtitle": "tvos_settings_opening_by_sound_subtitle",
+   "subtitleText": "When nobody has marked them: an anime's from AnimeThemes, other openings from the episodes you watch",
+   "title": "tvos_settings_opening_by_sound",
+   "titleText": "Recognize Openings and Endings by Sound",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.playback.openingBySound"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_chapters_skip",
+   "groupText": "Chapters & Skip",
+   "keywords": [
+    "skip intro",
+    "skip opening",
+    "skip ending",
+    "second connection",
+    "find ahead",
+    "dopředu",
+    "druhé spojení"
+   ],
+   "kind": "toggle",
+   "leaf": "pbSkip",
+   "pages": [],
+   "quickToggle": true,
+   "section": "SKIP SEGMENTS",
+   "subtitle": "tvos_settings_opening_ahead_subtitle",
+   "subtitleText": "Finds known openings and endings right after the start: reads a few seconds of sound here and there, over a second connection while the buffer is healthy. Off: only while paused, otherwise in what is already loaded.",
+   "title": "tvos_settings_opening_ahead",
+   "titleText": "Look Through the Whole File",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.playback.openingAhead"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_chapters_skip",
+   "groupText": "Chapters & Skip",
+   "kind": "toggle",
+   "leaf": "pbSkip",
+   "pages": [],
+   "quickToggle": false,
+   "section": "SKIP SEGMENTS",
+   "subtitle": "tvos_settings_share_openings_subtitle",
+   "subtitleText": "So others can skip them right away: the more of us share, the better. Public on GitHub: the show and episode, the file's size, length and languages, the times and the fingerprint. Never links, and the file's name only as a hash.",
+   "title": "tvos_settings_share_openings",
+   "titleText": "Share Found Openings and Endings",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.playback.shareOpenings"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_chapters_skip",
+   "groupText": "Chapters & Skip",
    "kind": "toggle",
    "leaf": "pbSkip",
    "pages": [],
@@ -5602,7 +5913,7 @@
    "subtitleText": "Play automatic trailers in the background on detail pages",
    "title": "tvos_settings_background_trailers",
    "titleText": "Background Trailers",
-   "valueDefault": false,
+   "valueDefault": true,
    "valueKey": "nuvio.tv.settings.playback.backgroundTrailersEnabled"
   },
   {
@@ -8065,6 +8376,30 @@
   },
   {
    "category": "Integrations",
+   "group": "tvos_settings_tracking_addons",
+   "groupText": "Tracking Add-ons",
+   "keywords": [
+    "playback heartbeat",
+    "heartbeat",
+    "tracking",
+    "reelsignal",
+    "keepalive",
+    "resend",
+    "30s"
+   ],
+   "kind": "toggle",
+   "leaf": "cd",
+   "pages": [
+    "addons"
+   ],
+   "section": "SOURCES",
+   "subtitle": "tvos_settings_tracking_addon_playback_heartbeat_subtitle",
+   "subtitleText": "Resend playback state every 30 seconds for an add-on so external trackers can recover after restarting",
+   "title": "tvos_settings_tracking_addon_playback_heartbeat",
+   "titleText": "Playback Heartbeat"
+  },
+  {
+   "category": "Integrations",
    "group": "tvos_settings_add_ons",
    "groupText": "Add-ons",
    "kind": "action",
@@ -9380,9 +9715,9 @@
    "titleText": "Account"
   },
   {
-   "category": "Appearance",
+   "category": "Account & Profiles",
    "kind": "group",
-   "leaf": "app",
+   "leaf": "acc",
    "pages": [],
    "section": "EXPERIENCE & SETUP",
    "subtitle": "settings_experience_mode_subtitle",
@@ -9558,6 +9893,25 @@
    "subtitleText": "Control Live TV and portal VOD rows pinned on the Home screen",
    "title": "nav_live_tv",
    "titleText": "Live TV"
+  },
+  {
+   "category": "Layout & Discovery",
+   "keywords": [
+    "voice control",
+    "voice commands",
+    "talk",
+    "hlasové ovládání",
+    "hlasové povely",
+    "mikrofon"
+   ],
+   "kind": "group",
+   "leaf": "cd",
+   "pages": [],
+   "section": "VOICE SEARCH",
+   "subtitle": "tvos_voice_subtitle",
+   "subtitleText": "Press the remote's microphone button briefly, then hold it and speak English. Needs Siri and Dictation on this Apple TV",
+   "title": "tvos_voice",
+   "titleText": "Voice Search"
   },
   {
    "category": "Layout & Discovery",
@@ -9784,6 +10138,19 @@
    "subtitleText": "Open one to set it up",
    "title": "settings_anime_integrations_services",
    "titleText": "Services"
+  },
+  {
+   "category": "Integrations",
+   "kind": "group",
+   "leaf": "int",
+   "pages": [
+    "animeIntegrations"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_anime_episodes_section_subtitle",
+   "subtitleText": "Filler and recap info from MyAnimeList via Tenrai, for AniList, MAL, Kitsu and Cinemeta anime. Works with those services off",
+   "title": "settings_anime_episodes_section",
+   "titleText": "Episodes"
   },
   {
    "category": "Integrations",
@@ -11027,19 +11394,6 @@
    "subtitleText": "Browse and play your Plex Media Server libraries, with resume position kept in sync with other Plex apps",
    "title": "plex_group_title",
    "titleText": "Plex"
-  },
-  {
-   "category": "Integrations",
-   "kind": "group",
-   "leaf": "cd",
-   "pages": [
-    "addons"
-   ],
-   "section": "SOURCES",
-   "subtitle": "tvos_settings_tracking_addons_others_subtitle",
-   "subtitleText": "These don't support tracking. Shown with the resources their manifest declares.",
-   "title": "tvos_settings_tracking_addons_others",
-   "titleText": "Other add-ons"
   },
   {
    "category": "Integrations",

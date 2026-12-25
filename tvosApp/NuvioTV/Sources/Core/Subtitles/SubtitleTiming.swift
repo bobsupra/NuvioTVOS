@@ -35,10 +35,31 @@ enum SubtitleTiming {
         CFStringEncoding(CFStringEncodings.windowsArabic.rawValue)))
     private static let isoLatinArabic = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
         CFStringEncoding(CFStringEncodings.isoLatinArabic.rawValue)))
+    private static let windows1255 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+        CFStringEncoding(CFStringEncodings.windowsHebrew.rawValue)))
+    private static let windows1257 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+        CFStringEncoding(CFStringEncodings.windowsBalticRim.rawValue)))
+
+    /// The Windows code page of legacy subtitles by language, as add-ons name it: an ISO 639 code or
+    /// the English name. Central European languages are absent: Windows-1250 is the fallback.
+    private static let legacyEncodings: [(encoding: String.Encoding, languages: Set<String>)] = [
+        (.windowsCP1252, ["en", "eng", "english", "fr", "fre", "fra", "french", "de", "ger", "deu", "german",
+                          "es", "spa", "spanish", "pt", "por", "pob", "pb", "portuguese", "it", "ita", "italian",
+                          "nl", "dut", "nld", "dutch", "da", "dan", "danish", "sv", "swe", "swedish",
+                          "no", "nor", "nb", "nob", "nn", "nno", "norwegian", "fi", "fin", "finnish",
+                          "is", "ice", "isl", "icelandic", "ca", "cat", "catalan"]),
+        (.windowsCP1251, ["ru", "rus", "russian", "uk", "ukr", "ukrainian", "bg", "bul", "bulgarian",
+                          "be", "bel", "belarusian", "mk", "mac", "mkd", "macedonian"]),
+        (.windowsCP1253, ["el", "gre", "ell", "greek"]),
+        (.windowsCP1254, ["tr", "tur", "turkish"]),
+        (windows1255, ["he", "heb", "iw", "hebrew"]),
+        (windows1257, ["et", "est", "estonian", "lv", "lav", "latvian", "lt", "lit", "lithuanian"]),
+    ]
 
     /// The file's text: gzip is unpacked, a byte order mark decides UTF-8 / UTF-16, otherwise UTF-8
     /// when it decodes cleanly, then Windows-1256 / ISO-8859-6 when the subtitle is Arabic (by
-    /// language hint or byte profile), then Windows-1250 (Czech and Slovak), then Latin-1.
+    /// language hint or byte profile), then the code page of the language hint, then Windows-1250
+    /// (Czech and Slovak), then Latin-1.
     static func decodeText(_ raw: Data, language: String? = nil) -> String? {
         var data = raw
         if data.count > 18, data[data.startIndex] == 0x1F, data[data.startIndex + 1] == 0x8B {
@@ -61,9 +82,16 @@ enum SubtitleTiming {
             if let text = String(data: data, encoding: windows1256) { return text }
             if let text = String(data: data, encoding: isoLatinArabic) { return text }
         }
+        if let hinted = legacyEncoding(for: language), let text = String(data: data, encoding: hinted) { return text }
         if let text = String(data: data, encoding: windows1250) { return text }
         if let text = String(data: data, encoding: windows1256) { return text }
         return String(data: data, encoding: .isoLatin1)
+    }
+
+    private static func legacyEncoding(for language: String?) -> String.Encoding? {
+        // "pt-BR" and "Portuguese (Brazil)" name the language in their first word.
+        guard let tag = language?.lowercased().split(whereSeparator: { !$0.isLetter }).first else { return nil }
+        return legacyEncodings.first { $0.languages.contains(String(tag)) }?.encoding
     }
 
     private static func isArabicLanguage(_ language: String?) -> Bool {

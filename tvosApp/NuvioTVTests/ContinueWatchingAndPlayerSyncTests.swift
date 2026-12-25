@@ -110,6 +110,62 @@ final class ContinueWatchingAndPlayerSyncTests: XCTestCase {
         XCTAssertEqual(WatchProgressLedger.records().first { $0.contentId == meta.id }?.position, 700)
     }
 
+    @MainActor
+    func testThePlayersPeriodicSaveRecordsACompletedTitleOnce() throws {
+        let movie = NuvioMeta(id: "tt-completed-save-\(UUID().uuidString)", name: "Completed save", type: "movie")
+        let coordinator = PlaybackSessionCoordinator(
+            aetherControllerFactory: { nil }, engineSettingProvider: { "MPVKit" }, loadDispatcher: { _, _, _ in }
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        defer {
+            model.shutdown()
+            coordinator.stopAll()
+            WatchProgressLedger.waitForPendingWrites()
+        }
+        func ledgerRow() throws -> WatchProgressRecord {
+            try XCTUnwrap(WatchProgressLedger.record(contentId: movie.id, season: nil, episode: nil))
+        }
+        func periodicSave(at position: Double) {
+            model.time = PlayerTime(current: position, duration: 1_200)
+            model.saveProgress(force: false, isPeriodicHeartbeat: true)
+        }
+        model.load(url: URL(fileURLWithPath: "/tmp/nuvio-completed-save.mkv"), meta: movie, subtitle: "", resumeFrom: 6)
+        model.status = .playing
+
+        // The periodic save that crosses the completion boundary records the title.
+        periodicSave(at: 1_100)
+        let completed = try ledgerRow()
+        XCTAssertEqual(completed.position, 1_200)
+        XCTAssertEqual(WatchedStore.watchCount(meta: movie), 1)
+
+        // Observed from here on, and only on this thread, so the work the first completion
+        // started elsewhere in the app cannot be mistaken for the player's.
+        var ledgerAnnouncements = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: WatchProgressLedger.changedNotification, object: nil, queue: nil
+        ) { _ in ledgerAnnouncements += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Ten seconds further into the credits there is nothing new to record.
+        periodicSave(at: 1_110)
+        XCTAssertEqual(try ledgerRow().lastWatchedAt, completed.lastWatchedAt, "The completed row was written again")
+        XCTAssertEqual(ledgerAnnouncements, 0)
+
+        // Seeking back makes the title resumable again, so crossing the boundary again is recorded.
+        periodicSave(at: 300)
+        XCTAssertEqual(try ledgerRow().position, 300)
+        periodicSave(at: 1_100)
+        let completedAgain = try ledgerRow()
+        XCTAssertEqual(completedAgain.position, 1_200)
+        XCTAssertGreaterThan(completedAgain.lastWatchedAt, completed.lastWatchedAt)
+
+        // A save of the player's own (pausing, leaving) still records the completion.
+        model.time = PlayerTime(current: 1_110, duration: 1_200)
+        model.saveProgress(force: true)
+        XCTAssertGreaterThan(try ledgerRow().lastWatchedAt, completedAgain.lastWatchedAt)
+        XCTAssertEqual(WatchedStore.watchCount(meta: movie), 1)
+    }
+
     override func tearDown() {
         ContinueWatchingStore.eraseProfile(dismissalTestProfileId)
         WatchedStore.eraseProfile(dismissalTestProfileId)
@@ -2434,6 +2490,70 @@ final class ContinueWatchingAndPlayerSyncTests: XCTestCase {
         XCTAssertFalse(ContinueWatchingBuilder.shouldKeepCachedUpNext(futureCachedEpisode, after: nil))
     }
 
+    func testUpNextReleaseSelectionUsesEnrichmentAndFallsThroughIneligiblePlaceholder() {
+        let key = EpisodeReleasePolicy.showUnairedNextUpKey
+        let previousShowUnaired = ProfileSettings.current.object(forKey: key)
+        defer {
+            if let previousShowUnaired {
+                ProfileSettings.current.set(previousShowUnaired, forKey: key)
+            } else {
+                ProfileSettings.current.removeObject(forKey: key)
+            }
+        }
+        ProfileSettings.current.set(false, forKey: key)
+
+        let metadata = NuvioMeta(
+            id: "tt-cw-enriched-release-\(UUID().uuidString)",
+            name: "Enriched Release",
+            type: "series",
+            videos: [
+                NuvioVideo(
+                    id: "s2e1",
+                    title: "Stale placeholder",
+                    season: 2,
+                    episode: 1,
+                    thumbnail: nil,
+                    overview: nil,
+                    released: "2099-01-01",
+                    rating: nil
+                ),
+                NuvioVideo(
+                    id: "s2e2",
+                    title: "Later aired episode",
+                    season: 2,
+                    episode: 2,
+                    thumbnail: nil,
+                    overview: nil,
+                    released: "2000-01-01",
+                    rating: nil
+                )
+            ]
+        )
+        let candidates = metadata.videos ?? []
+
+        let enrichedSelection = ContinueWatchingBuilder.nextSurfacingEpisode(
+            in: candidates,
+            metadata: metadata,
+            watchedSeason: 1,
+            hasCurrentSeedEpisode: true,
+            enrichedSeason: 2,
+            enrichedEpisode: 1,
+            enrichedReleased: "2001-02-01"
+        )
+        XCTAssertEqual(enrichedSelection?.episode, 1, "A valid enriched date repairs the stale guide date")
+
+        let guideFallback = ContinueWatchingBuilder.nextSurfacingEpisode(
+            in: candidates,
+            metadata: metadata,
+            watchedSeason: 1,
+            hasCurrentSeedEpisode: true,
+            enrichedSeason: 2,
+            enrichedEpisode: 1,
+            enrichedReleased: nil
+        )
+        XCTAssertEqual(guideFallback?.episode, 2, "A still-ineligible placeholder must not hide a later aired episode")
+    }
+
     func testHomeMergeExcludesRemovedPersistedItemAndLetsStoreWin() {
         let now = Date()
         let persistedMeta = NuvioMeta(id: "tt-cw-persisted-\(UUID().uuidString)", name: "Persisted", type: "series")
@@ -3708,5 +3828,140 @@ final class NuvioSyncProfileSettingsTests: XCTestCase {
             $0.rpc == "sync_push_profile_settings_blob"
         }.count
         XCTAssertEqual(totalUploadCount, firstUploadCount)
+    }
+}
+
+final class NuvioSyncProfileAvatarPushTests: XCTestCase {
+    private let profileId = "profile-avatar-push-\(UUID().uuidString)"
+    private var session: URLSession!
+    private let authSession = AuthSession(
+        accessToken: "test-access",
+        refreshToken: "test-refresh",
+        userId: "test-user",
+        email: nil,
+        expiresAt: nil
+    )
+
+    override func setUp() {
+        super.setUp()
+        ProfileSettingsSyncURLProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProfileSettingsSyncURLProtocol.self]
+        session = URLSession(configuration: configuration)
+    }
+
+    override func tearDown() {
+        ProfileSettingsSyncURLProtocol.reset()
+        session.invalidateAndCancel()
+        session = nil
+        // pushProfiles records the profile's remote slot in standard defaults.
+        UserDefaults.standard.removeObject(forKey: "nuvio.tv.sync.profileIndex.\(profileId)")
+        super.tearDown()
+    }
+
+    private func pushedRow(avatarId: String) async throws -> [String: Any] {
+        ProfileSettingsSyncURLProtocol.install { _ in (200, Data("null".utf8)) }
+        try await NuvioAPIClient(session: session).pushProfiles(
+            session: authSession,
+            profiles: [Profile(id: profileId, name: "Test", avatarId: avatarId)]
+        )
+        let request = try XCTUnwrap(ProfileSettingsSyncURLProtocol.capturedRequests().first {
+            $0.rpc == "sync_push_profiles"
+        })
+        return try XCTUnwrap((request.params["p_profiles"] as? [[String: Any]])?.first)
+    }
+
+    func testCatalogAvatarPushClearsCustomAvatarLink() async throws {
+        let row = try await pushedRow(avatarId: "catalog-avatar")
+
+        XCTAssertEqual(row["avatar_id"] as? String, "catalog-avatar")
+        // The server keeps a stored link when the key is omitted, and the link wins on pull.
+        XCTAssertTrue(row["avatar_url"] is NSNull)
+    }
+
+    func testCustomAvatarLinkPushSendsOnlyTheLink() async throws {
+        let row = try await pushedRow(avatarId: "https://example.com/avatar.png")
+
+        XCTAssertEqual(row["avatar_url"] as? String, "https://example.com/avatar.png")
+        XCTAssertNil(row["avatar_id"])
+    }
+
+    func testEmptyAvatarPushLeavesRemoteAvatarUntouched() async throws {
+        let row = try await pushedRow(avatarId: "")
+
+        XCTAssertNil(row["avatar_id"])
+        XCTAssertNil(row["avatar_url"])
+    }
+
+    /// A profile store in a temporary folder. ProfileManager mirrors its file and
+    /// its active profile into standard defaults, so both are put back afterwards.
+    private func makeProfileManager(storedProfiles: String? = nil) throws -> ProfileManager {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("profile-color-push-\(UUID().uuidString)")
+        let defaults = UserDefaults.standard
+        let saved = ["nuvio.profiles", "nuvio.active_profile_id"].map { ($0, defaults.object(forKey: $0)) }
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+            saved.forEach { defaults.set($0.1, forKey: $0.0) }
+        }
+        // An empty mirror keeps the app's own profiles out of the test folder.
+        defaults.set(Data("[]".utf8), forKey: "nuvio.profiles")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try storedProfiles?.write(
+            to: directory.appendingPathComponent("nuvio-profiles.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        return try ProfileManager(baseDir: directory.path)
+    }
+
+    private func pushedColor() throws -> String? {
+        let request = try XCTUnwrap(ProfileSettingsSyncURLProtocol.capturedRequests().first {
+            $0.rpc == "sync_push_profiles"
+        })
+        let row = try XCTUnwrap((request.params["p_profiles"] as? [[String: Any]])?.first)
+        return row["avatar_color_hex"] as? String
+    }
+
+    func testPulledProfileColorIsPushedBackUnchanged() async throws {
+        let pulls: [String: Any] = [
+            "sync_pull_profiles": [["profile_index": 1, "name": "Test", "avatar_color_hex": "#E53935"]],
+            "sync_pull_profile_locks": [["profile_index": 1, "pin_enabled": false]]
+        ]
+        ProfileSettingsSyncURLProtocol.install { request in
+            (200, pulls[request.rpc].map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data("null".utf8))
+        }
+        let client = NuvioAPIClient(session: session)
+        let manager = try makeProfileManager()
+        // Already bound to slot 1, as after a first sync: the pull keeps this
+        // id and the only defaults key written is the one tearDown removes.
+        UserDefaults.standard.set(1, forKey: "nuvio.tv.sync.profileIndex.\(profileId)")
+
+        // The path of a profile edit: pulled at launch, kept in the profile
+        // file, then sent back with the whole profile list.
+        let pulled = try await client.pullProfiles(session: authSession)
+        try manager.replaceProfiles(ProfileSyncIndexStore.localProfiles(
+            from: pulled,
+            preserving: [Profile(id: profileId, name: "Test")]
+        ))
+        try await client.pushProfiles(session: authSession, profiles: manager.getProfiles())
+
+        XCTAssertEqual(try pushedColor(), "#E53935")
+    }
+
+    func testProfileStoredWithoutColorPushesDefaultColor() async throws {
+        // A profile file written before the color was kept. A profile
+        // created on Apple TV has no color either.
+        let manager = try makeProfileManager(storedProfiles: """
+        [{"id":"\(profileId)","name":"Test","isPinProtected":false,"isAdmin":true,"avatarId":""}]
+        """)
+        ProfileSettingsSyncURLProtocol.install { _ in (200, Data("null".utf8)) }
+
+        try await NuvioAPIClient(session: session).pushProfiles(
+            session: authSession,
+            profiles: manager.getProfiles()
+        )
+
+        XCTAssertEqual(try pushedColor(), "#1E88E5")
     }
 }

@@ -16,6 +16,9 @@ public struct Profile: Equatable, Hashable, Identifiable {
     public var usesPrimaryPlugins: Bool
     public var profileBackgroundId: String?
     public var profileBackgroundUrl: String?
+    /// Chosen on other Nuvio clients. tvOS draws its own color and only
+    /// carries this one so a profile push hands it back unchanged.
+    public var avatarColorHex: String?
 
     public init(
         id: String,
@@ -26,7 +29,8 @@ public struct Profile: Equatable, Hashable, Identifiable {
         usesPrimaryAddons: Bool = false,
         usesPrimaryPlugins: Bool = false,
         profileBackgroundId: String? = nil,
-        profileBackgroundUrl: String? = nil
+        profileBackgroundUrl: String? = nil,
+        avatarColorHex: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -37,6 +41,7 @@ public struct Profile: Equatable, Hashable, Identifiable {
         self.usesPrimaryPlugins = usesPrimaryPlugins
         self.profileBackgroundId = profileBackgroundId
         self.profileBackgroundUrl = profileBackgroundUrl
+        self.avatarColorHex = avatarColorHex
     }
 }
 
@@ -378,7 +383,8 @@ public class ProfileManager {
                 usesPrimaryAddons: profile.usesPrimaryAddons,
                 usesPrimaryPlugins: profile.usesPrimaryPlugins,
                 profileBackgroundId: profile.profileBackgroundId,
-                profileBackgroundUrl: profile.profileBackgroundUrl
+                profileBackgroundUrl: profile.profileBackgroundUrl,
+                avatarColorHex: profile.avatarColorHex
             )
         }
     }
@@ -526,6 +532,7 @@ struct StoredProfile: Codable {
     var usesPrimaryPlugins: Bool?
     var profileBackgroundId: String?
     var profileBackgroundUrl: String?
+    var avatarColorHex: String?
 
     init(from profile: Profile) {
         self.id = profile.id
@@ -537,6 +544,7 @@ struct StoredProfile: Codable {
         self.usesPrimaryPlugins = profile.usesPrimaryPlugins
         self.profileBackgroundId = profile.profileBackgroundId
         self.profileBackgroundUrl = profile.profileBackgroundUrl
+        self.avatarColorHex = profile.avatarColorHex
     }
 
     func toProfile() -> Profile {
@@ -549,7 +557,8 @@ struct StoredProfile: Codable {
             usesPrimaryAddons: usesPrimaryAddons ?? false,
             usesPrimaryPlugins: usesPrimaryPlugins ?? false,
             profileBackgroundId: profileBackgroundId,
-            profileBackgroundUrl: profileBackgroundUrl
+            profileBackgroundUrl: profileBackgroundUrl,
+            avatarColorHex: avatarColorHex
         )
     }
 }

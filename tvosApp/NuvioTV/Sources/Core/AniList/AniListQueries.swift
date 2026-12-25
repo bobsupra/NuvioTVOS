@@ -272,7 +272,7 @@ enum AniListQueries {
     /// The viewer's favourite anime.
     static let favourites = """
     query ($userId: Int, $page: Int) {
-      User(id: $userId) { favourites { anime(page: $page, perPage: 50) { nodes { \(cardFields) } } } }
+      User(id: $userId) { favourites { anime(page: $page, perPage: 50) { pageInfo { hasNextPage } nodes { \(cardFields) } } } }
     }
     """
 

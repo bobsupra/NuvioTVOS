@@ -4600,11 +4600,17 @@ extension PlaybackStreamCacheTests {
             cacheRoot: root,
             sessionConfiguration: configuration,
             transportRetryBaseDelay: 0.6,
-            maxConcurrentUpstream: 1
+            maxConcurrentUpstream: 2
         )
 
         let firstRead = await server.fetchDemandChunk(0)
+        // The read returns on its first chunk; the streak is reset once the whole batch has arrived.
+        for _ in 0..<1500 {
+            if await server.concurrencyMetrics.active == 0 { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         let recoveredRead = await server.fetchDemandChunk(4)
+        let concurrency = await server.concurrencyMetrics
 
         XCTAssertEqual(firstRead, Data(repeating: 0x6C, count: chunk))
         XCTAssertEqual(recoveredRead, Data(repeating: 0x6C, count: chunk))
@@ -4614,8 +4620,10 @@ extension PlaybackStreamCacheTests {
         let postRecoveryRetryDelay = starts[3].timeIntervalSince(starts[2])
         XCTAssertGreaterThanOrEqual(firstRetryDelay, 0.55)
         XCTAssertGreaterThanOrEqual(postRecoveryRetryDelay, 0.55)
-        XCTAssertLessThan(postRecoveryRetryDelay, 1.0,
-                          "A successful upstream fetch must reset the next transport failure to the base delay")
+        // A failure that follows another one doubles the delay and halves the concurrency. The
+        // concurrency tells the two apart on any machine; an upper bound on the delay does not.
+        XCTAssertEqual(concurrency.currentMax, concurrency.configuredMax,
+                       "A successful upstream fetch must reset the next transport failure to the base delay")
 
         await server.stop()
     }
@@ -5302,10 +5310,7 @@ extension PlaybackStreamCacheTests {
         PlaybackStreamCacheURLProtocol.handler = { request in
             PlaybackStreamCacheURLProtocol.response(for: request, body: body, total: length, etag: "\"v1\"")
         }
-        defer {
-            PlaybackStreamCacheURLProtocol.handler = nil
-            PlaybackStreamCacheURLProtocol.delay = 0
-        }
+        defer { PlaybackStreamCacheURLProtocol.handler = nil }
 
         let manager = PlaybackStreamCacheManager()
         let firstPrepared = await manager.prepareCacheServer(
@@ -5318,30 +5323,41 @@ extension PlaybackStreamCacheTests {
         _ = try await URLSession.shared.data(for: req)
         await manager.stopActiveSession(token: "warm_1")
 
-        // Delay upstream strongly so returning promptly proves the blocking probe was bypassed.
+        // Upstream answers nothing until the preparation has returned: returning unanswered proves
+        // the blocking probe was bypassed, whatever the machine's speed. The gate gives up well
+        // before the probe's budget, so a preparation that waits for upstream fails below instead
+        // of hanging.
         PlaybackStreamCacheURLProtocol.resetMetrics()
-        PlaybackStreamCacheURLProtocol.delay = 1.5
-        let start = ProcessInfo.processInfo.systemUptime
+        let upstreamGate = DispatchSemaphore(value: 0)
+        let upstreamAnswered = DispatchSemaphore(value: 0)
+        PlaybackStreamCacheURLProtocol.handler = { request in
+            _ = upstreamGate.wait(timeout: .now() + 10)
+            upstreamGate.signal()
+            upstreamAnswered.signal()
+            return PlaybackStreamCacheURLProtocol.response(for: request, body: body, total: length, etag: "\"v1\"")
+        }
         let secondPrepared = await manager.prepareCacheServer(
             for: url, sessionToken: "warm_2", cacheRoot: root,
             sessionConfiguration: configuration, freeSpaceProvider: { _ in 100 * 1024 * 1024 * 1024 },
-            preparationBudget: 5
+            preparationBudget: 30
         )
+        XCTAssertTrue(upstreamAnswered.wait(timeout: .now()) == .timedOut,
+                      "A validated cache must start before upstream answers")
+        upstreamGate.signal()
         let secondLocal = try XCTUnwrap(secondPrepared)
-        let elapsed = ProcessInfo.processInfo.systemUptime - start
-        XCTAssertLessThan(elapsed, 0.75)
 
         req.url = secondLocal
         let served = try await URLSession.shared.data(for: req).0
         XCTAssertEqual(served, body.prefix(chunkSize))
 
-        for _ in 0..<250 where PlaybackStreamCacheURLProtocol.requestCount == 0 {
+        // The probe and the read-ahead of the second chunk start in either order.
+        for _ in 0..<1500 where !PlaybackStreamCacheURLProtocol.requestRanges.contains("bytes=0-1") {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        try await Task.sleep(nanoseconds: 1_700_000_000)
+        try await Task.sleep(nanoseconds: 200_000_000)
         let stillActive = await manager.hasActiveServer
         XCTAssertTrue(stillActive)
-        XCTAssertEqual(PlaybackStreamCacheURLProtocol.requestRanges.first, "bytes=0-1")
+        XCTAssertTrue(PlaybackStreamCacheURLProtocol.requestRanges.contains("bytes=0-1"))
         await manager.stopActiveSession(token: "warm_2")
     }
 

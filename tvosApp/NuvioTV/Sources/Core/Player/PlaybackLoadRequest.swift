@@ -221,15 +221,13 @@ enum PlaybackCacheProfile: String, Equatable {
 
     /// Converts a 4 s reference window to the explicit Aether count needed for finer VOD cuts.
     /// Aether auto-scales its default 10-segment window when the count is nil, so let it size
-    /// that hybrid window from the actual plan. Explicit hybrid profiles can request as few as four
-    /// segments and retain their target duration.
+    /// that window from the actual plan. Any other count is kept as given, so it is scaled here to
+    /// cover the same seconds.
     static func resolvedAetherForwardBufferSegments(
         referenceSegments: Int,
-        vodSegmentDuration: Double?,
-        isBackedByHybridDiskCache: Bool
+        vodSegmentDuration: Double?
     ) -> Int? {
-        guard isBackedByHybridDiskCache,
-              let vodSegmentDuration,
+        guard let vodSegmentDuration,
               vodSegmentDuration.isFinite else {
             return referenceSegments
         }

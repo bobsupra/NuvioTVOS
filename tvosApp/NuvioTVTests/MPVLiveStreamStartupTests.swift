@@ -73,7 +73,7 @@ final class MPVLiveStreamStartupTests: XCTestCase {
     }
 
     // 6-second 64x36 H.264/AAC clip, embedded so the test needs no network.
-    private static let fixture = """
+    static let fixture = """
 AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAwZbW9vdgAAAGxtdmhkAAAAAAAAAAAA
 AAAAAABWIgACBMwAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAA
 AABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAABTN0cmFrAAAAXHRraGQAAAADAAAA

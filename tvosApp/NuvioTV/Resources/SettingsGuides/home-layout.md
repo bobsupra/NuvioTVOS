@@ -59,13 +59,23 @@ Hold Select on a catalog card (not Continue Watching) for: **Go to details**, **
 
 - [Show Live TV on Home](setting:iptv_show_home_row;group=nav_live_tv) (on, only with Live TV set up): favourite and recent channels and portal VOD rows on Home.
 
+## Voice Search
+
+![Settings › Layout & Discovery › Voice Search › All Commands](images/layout-discovery-voice-search-all-commands.jpg)
+
+Press the remote's microphone button briefly, then hold it and speak English: a title, "play Shrek", "calendar", "subtitle settings". More in the Voice Control guide.
+- [All Commands](setting:tvos_voice_commands): find what you can say, by a word like "movie".
+- [Custom Commands](setting:tvos_voice_shortcuts): phrases of your own that open a catalog, a setting, a title or a screen.
+- [What You Can Say](setting:tvos_voice_mode): **Search and commands**, or **Search only**.
+- [Several Titles with One Name](setting:tvos_voice_same_name): **Best known** opens the most popular one, **Choose in Search** shows the results.
+
 ## Discovery
 
 ![Settings › Layout › Discovery › Search Style](images/layout-discovery-discovery-search-style.jpg)
 
 - [Search Style](setting:tvos_layout_search_style) (default Netflix; choices Netflix, Classic, Native, Grid): Netflix uses the tvOS keyboard with a title list beside the posters; Classic the system keyboard over a full-width grid; Native the one-row linear keyboard; Grid the side-by-side multi-row keyboard.
 - [Prefer Add-on Artwork in Search](setting:layout_prefer_addon_artwork_in_search) (on): keeps the add-ons' own artwork instead of Cinemeta or TMDB posters.
-- [Discover Entry](setting:tvos_layout_discover_entry) (default Search; choices Search, Off): where Discover appears.
+- [Discover Entry](setting:tvos_layout_discover_entry) (default Search; choices Search, Sidebar, Off): where Discover appears — inside Search, as its own Sidebar tab, or hidden.
 - [Hide Unreleased Content](setting:tvos_layout_hide_unreleased) (off): hides titles before their release date.
 - [Show Full Release Dates](setting:tvos_layout_full_dates) (on): exact dates where the metadata has them.
 

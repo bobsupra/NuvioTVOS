@@ -6,6 +6,7 @@
 //  StreamsRepository (stable instance ids, metadata preservation, request keys).
 //
 
+import Network
 import XCTest
 @testable import NuvioTV
 
@@ -1662,7 +1663,7 @@ final class StreamsDiscoveryTests: XCTestCase {
                 httpVersion: nil,
                 headerFields: nil
             )!
-            return (response, Data())
+            return (response, Data("private response body should not appear".utf8))
         }
 
         do {
@@ -1675,6 +1676,9 @@ final class StreamsDiscoveryTests: XCTestCase {
             XCTFail("Expected URLError to be thrown on 500 status code")
         } catch let error as URLError {
             XCTAssertEqual(error.code, .badServerResponse)
+            XCTAssertTrue(error.localizedDescription.contains("HTTP 500"))
+            XCTAssertFalse(error.localizedDescription.contains("peerflix.example"))
+            XCTAssertFalse(error.localizedDescription.contains("private response body"))
         }
     }
 
@@ -2548,6 +2552,49 @@ final class StreamsDiscoveryTests: XCTestCase {
         XCTAssertEqual(subtitles.first?.source, "OpenSubtitles")
     }
 
+    func testManifestLoadReusesTheResponseHomeAlreadyHolds() async {
+        // Nothing answers this host: the manifest can only come from Home's copy.
+        let manifestURL = URL(string: "https://home-held-addon.invalid/manifest.json")!
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockStreamHTTPURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+
+        var requestedPaths: [String] = []
+        MockStreamHTTPURLProtocol.handler = { request in
+            let path = request.url?.path ?? ""
+            requestedPaths.append(path)
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            let payload = path == "/manifest.json"
+                ? #"{"id":"home.held","name":"Home Held","resources":["subtitles"],"types":["movie","series"],"idPrefixes":["tt"],"catalogs":[]}"#
+                : #"{"subtitles":[{"id":"sub-1","url":"https://subs.example/en.srt","lang":"eng"}]}"#
+            return (response, Data(payload.utf8))
+        }
+        await StremioManifestDataCache.shared.setSessionForTesting(session)
+        let homeCopy = await StremioManifestDataCache.shared.data(for: manifestURL)
+
+        let subtitles = await StreamsRepository.fetchExternalSubtitles(
+            type: "series",
+            videoId: "tt0903747:1:2",
+            manifestURLs: [manifestURL],
+            session: session
+        )
+        let reused = await StreamsRepository.cachedManifest(for: manifestURL)
+
+        MockStreamHTTPURLProtocol.handler = nil
+        await StremioManifestDataCache.shared.setSessionForTesting(nil)
+        await StreamsRepository.clearManifestCache()
+
+        XCTAssertNotNil(homeCopy)
+        XCTAssertEqual(reused?.id, "home.held")
+        XCTAssertEqual(requestedPaths, ["/manifest.json", "/subtitles/series/tt0903747:1:2.json"])
+        XCTAssertEqual(subtitles.map(\.url), ["https://subs.example/en.srt"])
+    }
+
     func testCachedOnlyFilteredOutAllStreamsDetectsHiddenUncachedTorrentStreams() {
         let cometStream = NuvioStream(
             url: "https://comet.example/resolve/torbox/hash123",
@@ -2678,6 +2725,246 @@ final class StreamsDiscoveryTests: XCTestCase {
         XCTAssertNil(StreamsRepository.shared.state.requestKey)
         XCTAssertTrue(StreamsRepository.shared.state.groups.isEmpty)
         XCTAssertFalse(StreamsRepository.shared.state.isAnyLoading)
+    }
+
+    func testIPTVPortalStreamDoesNotStartCollectGracePeriod() {
+        let iptvStream = NuvioStream(
+            url: "https://iptv.example.test/movie/u/p/501.mp4",
+            name: "Portal Prime (VOD)",
+            description: "Arrival · MP4 · Sci-Fi",
+            addonName: "IPTV Portal"
+        )
+        let actionStream = NuvioStream(
+            url: nil,
+            name: "Configure add-on",
+            description: nil,
+            addonName: "Slow Addon",
+            notPlayable: true
+        )
+        let addonStream = NuvioStream(
+            url: "https://addon.example.test/2160p.mkv",
+            name: "addon 2160p",
+            description: "Arrival 2160p",
+            addonName: "Slow Addon"
+        )
+        let ownedStream = NuvioStream(
+            url: "http://127.0.0.1:8096/Videos/1/stream",
+            name: "Home Jellyfin",
+            description: nil,
+            addonName: "Jellyfin"
+        )
+
+        let iptvGroup = AddonStreamGroup(
+            addonId: StreamsRepository.iptvVODGroupID,
+            displayName: "IPTV Portal",
+            streams: [iptvStream],
+            isLoading: false
+        )
+        let loadingGroup = AddonStreamGroup(
+            addonId: "addon.slow",
+            displayName: "Slow Addon",
+            streams: [],
+            isLoading: true
+        )
+        let actionOnlyGroup = AddonStreamGroup(
+            addonId: "addon.action",
+            displayName: "Action Addon",
+            streams: [actionStream],
+            isLoading: false
+        )
+        let addonGroup = AddonStreamGroup(
+            addonId: "addon.slow",
+            displayName: "Slow Addon",
+            streams: [addonStream],
+            isLoading: false
+        )
+        let ownedGroup = AddonStreamGroup(
+            addonId: "local.jellyfin",
+            displayName: "Jellyfin",
+            streams: [ownedStream],
+            isLoading: false
+        )
+
+        XCTAssertFalse(StreamsRepository.hasGraceTriggeringStream(in: [iptvGroup]))
+        XCTAssertFalse(StreamsRepository.hasGraceTriggeringStream(in: [loadingGroup, iptvGroup]))
+        XCTAssertFalse(StreamsRepository.hasGraceTriggeringStream(in: [actionOnlyGroup, iptvGroup]))
+        XCTAssertTrue(StreamsRepository.hasGraceTriggeringStream(in: [addonGroup, iptvGroup]))
+        XCTAssertTrue(StreamsRepository.hasGraceTriggeringStream(in: [ownedGroup, iptvGroup]))
+    }
+
+    @MainActor
+    func testCollectStreamsWaitsForSlowAddonAndOrdersIPTVPortalLast() async throws {
+        let previousProfileID = ProfileSettings.activeProfileID
+        let previousProfileIsPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+        let testProfileID = "iptv-order-\(UUID().uuidString)"
+        ProfileSettings.setActiveProfile(testProfileID, isPrimary: false)
+        defer {
+            IPTVVODLibraryIndex.shared.removeProfile(testProfileID)
+            if let previousProfileID {
+                ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousProfileIsPrimary)
+            }
+            UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(testProfileID)")
+        }
+
+        let sourceID = UUID()
+        let source = IPTVSource(
+            id: sourceID,
+            name: "Portal Prime",
+            playlistURL: "https://iptv.example.test",
+            kind: .xtream,
+            username: "u",
+            password: "p"
+        )
+        let tmdbID = 329865
+        let movie = IPTVVODItem(
+            id: IPTVVODItem.makeContentID(sourceID: sourceID, kind: .movie, providerID: "501"),
+            sourceID: sourceID,
+            sourceName: source.name,
+            sourceKind: .xtream,
+            kind: .movie,
+            providerID: "501",
+            name: "Arrival (2016)",
+            normalizedTitle: "arrival",
+            year: 2016,
+            tmdbID: tmdbID,
+            posterURL: nil,
+            backdropURL: nil,
+            category: "Sci-Fi",
+            rating: nil,
+            plot: nil,
+            containerExtension: "mp4",
+            streamURL: URL(string: "https://iptv.example.test/movie/u/p/501.mp4"),
+            stalkerCommand: nil
+        )
+        IPTVVODLibraryIndex.shared.store(items: [movie], kind: .movie, for: source, profileID: testProfileID)
+
+        let manifestJSON = """
+        {"id":"test.slow.addon","version":"1.0.0","name":"Slow Addon","resources":["stream"],"types":["movie"],"idPrefixes":["tmdb:"]}
+        """
+        let streamsJSON = """
+        {"streams":[
+          {"url":"https://addon.example.test/2160p.mkv","name":"addon 2160p","description":"Arrival 2160p"},
+          {"url":"https://addon.example.test/1080p.mkv","name":"addon 1080p","description":"Arrival 1080p"}
+        ]}
+        """
+        let server = try LocalDelayedStreamAddonServer(
+            manifestJSON: manifestJSON,
+            streamsJSON: streamsJSON,
+            streamDelaySeconds: 3.1
+        )
+        defer { server.stop() }
+        let manifestURL = try await server.start()
+
+        CinemetaCatalogRepository.setConfiguredStreamAddonPreferences(
+            [StreamAddonPreference(url: manifestURL.absoluteString, enabled: true)],
+            in: ProfileSettings.current
+        )
+
+        let started = Date()
+        let collected = await StreamsRepository.shared.collectStreams(
+            type: "movie",
+            videoId: "tmdb:\(tmdbID)",
+            forceRefresh: true
+        )
+        let elapsed = Date().timeIntervalSince(started)
+
+        XCTAssertGreaterThanOrEqual(elapsed, 3.0, "collectStreams must not cut off a slow add-on after the 2.5 s grace period on an IPTV Portal copy")
+        XCTAssertEqual(collected.map(\.name), ["addon 2160p", "addon 1080p", "Portal Prime (VOD)"])
+        XCTAssertEqual(
+            StreamsRepository.shared.state.groups.map(\.addonId),
+            [
+                StreamsRepository.stableAddonId(manifestId: "test.slow.addon", manifestURL: manifestURL),
+                StreamsRepository.iptvVODGroupID
+            ]
+        )
+
+        let automatic = StreamPickerListBuilder.automaticStreams(
+            streams: collected,
+            sortOption: .default,
+            includeDebrid: false,
+            cachedOnly: false,
+            preserveAddonStreams: true
+        )
+        XCTAssertEqual(automatic.first?.name, "addon 2160p")
+    }
+
+    @MainActor
+    func testCollectStreamsFallsBackToIPTVPortalWhenAddonReturnsNoStreams() async throws {
+        let previousProfileID = ProfileSettings.activeProfileID
+        let previousProfileIsPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+        let testProfileID = "iptv-fallback-\(UUID().uuidString)"
+        ProfileSettings.setActiveProfile(testProfileID, isPrimary: false)
+        defer {
+            IPTVVODLibraryIndex.shared.removeProfile(testProfileID)
+            if let previousProfileID {
+                ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousProfileIsPrimary)
+            }
+            UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(testProfileID)")
+        }
+
+        let sourceID = UUID()
+        let source = IPTVSource(
+            id: sourceID,
+            name: "Portal Prime",
+            playlistURL: "https://iptv.example.test",
+            kind: .xtream,
+            username: "u",
+            password: "p"
+        )
+        let tmdbID = 329866
+        let movie = IPTVVODItem(
+            id: IPTVVODItem.makeContentID(sourceID: sourceID, kind: .movie, providerID: "502"),
+            sourceID: sourceID,
+            sourceName: source.name,
+            sourceKind: .xtream,
+            kind: .movie,
+            providerID: "502",
+            name: "Fallback Movie (2020)",
+            normalizedTitle: "fallback movie",
+            year: 2020,
+            tmdbID: tmdbID,
+            posterURL: nil,
+            backdropURL: nil,
+            category: "Drama",
+            rating: nil,
+            plot: nil,
+            containerExtension: "mp4",
+            streamURL: URL(string: "https://iptv.example.test/movie/u/p/502.mp4"),
+            stalkerCommand: nil
+        )
+        IPTVVODLibraryIndex.shared.store(items: [movie], kind: .movie, for: source, profileID: testProfileID)
+
+        let manifestJSON = """
+        {"id":"test.empty.addon","version":"1.0.0","name":"Empty Addon","resources":["stream"],"types":["movie"],"idPrefixes":["tmdb:"]}
+        """
+        let server = try LocalDelayedStreamAddonServer(
+            manifestJSON: manifestJSON,
+            streamsJSON: #"{"streams":[]}"#,
+            streamDelaySeconds: 0
+        )
+        defer { server.stop() }
+        let manifestURL = try await server.start()
+
+        CinemetaCatalogRepository.setConfiguredStreamAddonPreferences(
+            [StreamAddonPreference(url: manifestURL.absoluteString, enabled: true)],
+            in: ProfileSettings.current
+        )
+
+        let collected = await StreamsRepository.shared.collectStreams(
+            type: "movie",
+            videoId: "tmdb:\(tmdbID)",
+            forceRefresh: true
+        )
+
+        XCTAssertEqual(collected.map(\.name), ["Portal Prime (VOD)"])
+        XCTAssertNil(StreamsRepository.shared.state.emptyStateReason)
+        XCTAssertEqual(
+            StreamsRepository.shared.state.groups.map(\.addonId),
+            [
+                StreamsRepository.stableAddonId(manifestId: "test.empty.addon", manifestURL: manifestURL),
+                StreamsRepository.iptvVODGroupID
+            ]
+        )
     }
 }
 
@@ -2886,6 +3173,88 @@ final class NextEpisodeEarlyMatchTests: XCTestCase {
                 cachedOnly: false
             )
         )
+    }
+}
+
+private final class LocalDelayedStreamAddonServer: @unchecked Sendable {
+    private let manifestData: Data
+    private let streamsData: Data
+    private let streamDelaySeconds: TimeInterval
+    private let queue = DispatchQueue(label: "LocalDelayedStreamAddonServer")
+    private let stateLock = NSLock()
+    private var didResumeStart = false
+    private let listener: NWListener
+
+    init(manifestJSON: String, streamsJSON: String, streamDelaySeconds: TimeInterval) throws {
+        self.manifestData = Data(manifestJSON.utf8)
+        self.streamsData = Data(streamsJSON.utf8)
+        self.streamDelaySeconds = streamDelaySeconds
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        self.listener = try NWListener(using: parameters)
+    }
+
+    func start() async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            listener.stateUpdateHandler = { [weak self] state in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    guard self.claimStartResume() else { return }
+                    let port = self.listener.port?.rawValue ?? 0
+                    continuation.resume(returning: URL(string: "http://127.0.0.1:\(port)/manifest.json")!)
+                case .failed(let error):
+                    guard self.claimStartResume() else { return }
+                    continuation.resume(throwing: error)
+                default:
+                    break
+                }
+            }
+            listener.newConnectionHandler = { [weak self] connection in
+                self?.handle(connection)
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    private func claimStartResume() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard !didResumeStart else { return false }
+        didResumeStart = true
+        return true
+    }
+
+    func stop() {
+        listener.cancel()
+    }
+
+    private func handle(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
+            guard let self else {
+                connection.cancel()
+                return
+            }
+            let requestLine = data.flatMap { String(data: $0, encoding: .utf8) }?
+                .components(separatedBy: "\r\n").first ?? ""
+            let isManifest = requestLine.contains("/manifest.json")
+            let body = isManifest ? self.manifestData : self.streamsData
+            let delay = isManifest ? 0 : self.streamDelaySeconds
+            let send = {
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                var payload = Data(header.utf8)
+                payload.append(body)
+                connection.send(content: payload, completion: .contentProcessed { _ in
+                    connection.cancel()
+                })
+            }
+            if delay > 0 {
+                self.queue.asyncAfter(deadline: .now() + delay, execute: send)
+            } else {
+                send()
+            }
+        }
     }
 }
 

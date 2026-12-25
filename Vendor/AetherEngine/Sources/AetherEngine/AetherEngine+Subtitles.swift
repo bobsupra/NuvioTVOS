@@ -480,6 +480,11 @@ extension AetherEngine {
         let elapsed = subtitleDrainLastTickUptime.map { tickUptime - $0 } ?? 0
         subtitleDrainLastTickUptime = tickUptime
         var work = SubtitleDrainTickWork(playhead: playhead, seekGeneration: currentSeekGeneration)
+        // Nuvio: tells the session store what the drains still have to decode, so that it evicts the
+        // rest. Two channels may drain one stream. Not while a seek is in flight: `sourceTime` is
+        // still where the seek left from, and the reader may be filling in front of it.
+        var undecodedFrom: [Int32: Double] = [:]
+        defer { if !isSeeking { sessionStore?.setUndecodedPositions(undecodedFrom) } }
         for (channel, streamIndex) in subtitleDrainTargets {
             // #921: a sidecar channel drains its own store, which needs no session at all.
             guard let store = subtitlePacketStore(for: channel) else { continue }
@@ -519,6 +524,9 @@ extension AetherEngine {
             switch plan {
             case .idle:
                 subtitleDrainCursors[channel]?.lastPlayhead = playhead
+                if !isSidecar, let decoded = cursor?.lastDecodedPts {
+                    undecodedFrom[streamIndex] = min(undecodedFrom[streamIndex] ?? decoded, decoded)
+                }
                 // #276: an idle tick decoded nothing, so it banks nothing into the retained run.
                 // The frontier may well have moved under it; folding that in would claim
                 // determination the drainer never performed.
@@ -554,6 +562,9 @@ extension AetherEngine {
                 gate.reconstructing = true
                 pgsStaleArrivalGates[channel] = gate
                 window = (from, through)
+            }
+            if !isSidecar {
+                undecodedFrom[streamIndex] = min(undecodedFrom[streamIndex] ?? window.from, window.from)
             }
             if subtitleDrainDecoders[channel] == nil {
                 subtitleDrainDecoders[channel] = makeSubtitleDrainDecoder(channel: channel, streamIndex: streamIndex)
@@ -2620,9 +2631,13 @@ extension AetherEngine {
         // #112 round 10: bounded like the inline reader's; on an index-less remote source the unbounded
         // timestamp seek is the same minutes-long wedge the embedded path had.
         let duration = demuxer.duration
-        if duration > 0, !demuxer.isDiscSource {
+        // Near the start and only where a seek loads an index, like the inline reader: with no Cues a seek to the
+        // middle scanned up to the budget (AE#1320).
+        if duration > 0,
+           HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: demuxer.containerFormatName,
+                                                 isDiscSource: demuxer.isDiscSource) {
             demuxer.withBoundedSourceStoreWaits {
-                demuxer.seekBounded(to: duration * 0.5, timeout: Self.sideReaderSeekBudgetSeconds)
+                demuxer.seekBounded(to: demuxer.indexPrewarmTargetSeconds, timeout: Self.sideReaderSeekBudgetSeconds)
             }
         }
         let freshPlayhead = await MainActor.run { [weak self] in self?.sourceTime }

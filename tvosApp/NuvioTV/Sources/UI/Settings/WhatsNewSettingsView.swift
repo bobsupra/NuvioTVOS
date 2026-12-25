@@ -2,7 +2,7 @@ import SwiftUI
 
 enum WhatsNewSettings {
     static let dismissedVersionKey = "nuvio.tv.settings.whatsNew.dismissedVersion"
-    static let currentVersion = "3.5.9"
+    static let currentVersion = "3.6.1"
 
     static func isDismissed(defaults: UserDefaults = .standard) -> Bool {
         defaults.string(forKey: dismissedVersionKey) == currentVersion
@@ -41,21 +41,12 @@ struct WhatsNewSettingsView: View {
     let onOpenCategory: (SettingsCategory) -> Void
     let onDismiss: () -> Void
 
-    @AppStorage(SettingsKey.homeAddonCatalogsVisible) private var showsAddonCatalogs = true
-    @AppStorage(SettingsKey.jellyfinLocalRowEnabled) private var showsJellyfinOnHome = true
-    @AppStorage(SettingsKey.continueWatchingPerishAnimation) private var continueWatchingPerishAnimation = false
-
     @AppStorage(NuvioSeason.key, store: .standard) private var seasonalEffects = NuvioSeason.defaultEnabled
     @AppStorage(NuvioBranding.appIconKey, store: .standard) private var appIcon = NuvioAppIcon.classic.rawValue
 
-    @AppStorage(SettingsKey.fastVODStart) private var fastVODStart = AetherPlaybackController.defaultFastVODStartEnabled
-    @AppStorage(SettingsKey.hdmiBitstreamPassthrough) private var hdmiBitstreamPassthrough = "off"
-    @AppStorage(SettingsKey.hdmiBitstreamDTSHDHighBitRate) private var hdmiBitstreamDTSHDHighBitRate = false
-    @AppStorage(SettingsKey.lowResUpscaling) private var lowResUpscaling = AetherPlaybackController.defaultUpscalingEnabled
-    @AppStorage(SettingsKey.upscaleScaler) private var upscaleScaler = "smart"
-    @AppStorage(SettingsKey.upscaleLanczosMode) private var upscaleLanczosMode = "off"
-    @AppStorage(SettingsKey.progressiveDeinterlacing) private var progressiveDeinterlacing = AetherPlaybackController.defaultProgressiveDeinterlacingEnabled
-
+    @AppStorage(SettingsKey.openingBySound) private var openingBySound = true
+    @AppStorage(SettingsKey.showDownloadsTab) private var showDownloadsTab = true
+    @AppStorage(SettingsKey.useDesktopSettingsLayout) private var useDesktopSettingsLayout = false
     @AppStorage(SettingsKey.nativeIPTVEnabled) private var nativeIPTVEnabled = false
     @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(SettingsKey.stillWatchingPromptEnabled) private var stillWatchingPromptEnabled = false
@@ -65,25 +56,90 @@ struct WhatsNewSettingsView: View {
     @State private var usenetAutoFallback = UsenetSettings.autoFallback()
     @State private var showingPhoneSetup = false
 
-    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "dtshd", "truehd", "lossless"]
-    private let ewaLanczosModes = ["off", "ewaLanczos", "ewaLanczosSharp", "ewaLanczos4Sharpest"]
-
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             SettingsGroup(
-                title: L10n.string("tvos_settings_whats_new_latest", fallback: "Just Added"),
+                title: L10n.string("tvos_settings_whats_new_361", fallback: "Just Added in 3.6.1"),
+                subtitle: ""
+            ) {
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_opening_by_sound", fallback: "Recognize Openings and Endings by Sound"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_openings_subtitle",
+                        fallback: "On-device ShazamKit matching for 14,600+ anime songs and learned TV intros — Skip buttons fit every release with zero extra bandwidth (on by default, AetherEngine)."
+                    ),
+                    isOn: $openingBySound,
+                    accentColor: accentColor
+                )
+                .settingsEntryAnchor()
+
+                SettingsToggleRow(
+                    title: L10n.string("nav_downloads", fallback: "Downloads"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_downloads_subtitle",
+                        fallback: "Download movies and shows or record Live TV programs to this Apple TV or a NAS (WebDAV)."
+                    ),
+                    isOn: $showDownloadsTab,
+                    accentColor: accentColor
+                )
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_whats_new_voice_title", fallback: "Voice Search & Commands"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_voice_subtitle",
+                        fallback: "Press and hold the remote's microphone button to search and run playback or navigation commands. Browse the full command list in Settings."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { openSetting(title: "tvos_voice", fallback: .layout) }
+                )
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_addon_install_browser_title", fallback: "Install Add-on via Browser"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_browser_subtitle",
+                        fallback: "Use the built-in browser to configure and install add-ons or open atvloadly directly on Apple TV."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { openSetting(title: "tvos_settings_addon_install_browser_title", page: .addons, fallback: .integrations) }
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("settings_desktop_layout", fallback: "Desktop Settings Layout"),
+                    subtitle: L10n.string(
+                        "settings_desktop_layout_subtitle",
+                        fallback: "Group Settings into You, Look, Media, Services, and System pages with section headings, like the desktop app. Kept on this Apple TV."
+                    ),
+                    isOn: $useDesktopSettingsLayout,
+                    accentColor: accentColor
+                )
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_whats_new_automatic_fixes_title", fallback: "Automatic Improvements"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_automatic_fixes_361_subtitle",
+                        fallback: "TV App Home & Details polish (native scrolling, hero layout, airs badge & folder card picker), 7.1.4 default Atmos/DTS:X spatial layout, Trakt/Simkl credential sync, Home layout iCloud backup, hybrid disk cache & adaptive VOD buffering, and faster Calendar & XMLTV."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { onOpenCategory(.appearance) }
+                )
+            }
+
+            SettingsGroup(
+                title: L10n.string("tvos_settings_whats_new_earlier_359", fallback: "Earlier in 3.5.9"),
                 subtitle: ""
             ) {
                 SettingsToggleRow(
                     title: L10n.string("settings_essential_mode_title", fallback: "Essential Mode"),
                     subtitle: L10n.string(
                         "settings_essential_mode_subtitle",
-                        fallback: "Hide advanced diagnostics and power-user settings for a simpler experience. You can switch back anytime in Appearance."
+                        fallback: "Hide advanced diagnostics and power-user settings for a simpler experience. You can switch back anytime in Account."
                     ),
                     isOn: $essentialModeEnabled,
                     accentColor: accentColor
                 )
-                .settingsEntryAnchor()
 
                 SettingsActionRow(
                     title: L10n.string("settings_phone_setup_title", fallback: "Set Up From Phone (QR)"),
@@ -131,56 +187,10 @@ struct WhatsNewSettingsView: View {
                     isOn: $audioDelayPerDeviceEnabled,
                     accentColor: accentColor
                 )
-
-                SettingsActionRow(
-                    title: L10n.string("tvos_settings_whats_new_automatic_fixes_title", fallback: "Automatic Improvements"),
-                    subtitle: L10n.string(
-                        "tvos_settings_whats_new_automatic_fixes_subtitle",
-                        fallback: "Direct episode-row landing from Calendar, Arabic/RTL subtitle guillemet & bracket repairs, and MDBList paused-row & server-skip handling."
-                    ),
-                    value: L10n.string("tvos_settings_open", fallback: "Open"),
-                    accentColor: accentColor,
-                    action: { openSetting(title: "tvos_settings_subtitle_autosync", fallback: .playback) }
-                )
             }
             .sheet(isPresented: $showingPhoneSetup) {
                 PhoneSetupSheet(accentColor: accentColor)
                     .presentationBackground(.clear)
-            }
-
-            SettingsGroup(
-                title: L10n.string("tvos_settings_whats_new_home_libraries", fallback: "Home & Libraries"),
-                subtitle: ""
-            ) {
-                SettingsToggleRow(
-                    title: L10n.string("home_addon_catalogs_visible", fallback: "Show Add-on Catalogs"),
-                    subtitle: L10n.string(
-                        "home_addon_catalogs_visible_subtitle",
-                        fallback: "Show your add-ons' catalog rows on Home. When this is off, Home keeps Continue Watching, your media server libraries and your collections. Add-ons keep working for Search, Details and streams."
-                    ),
-                    isOn: $showsAddonCatalogs,
-                    accentColor: accentColor
-                )
-
-                SettingsToggleRow(
-                    title: L10n.string("jellyfin_show_on_home", fallback: "Show on Home"),
-                    subtitle: L10n.string(
-                        "jellyfin_show_on_home_subtitle",
-                        fallback: "Show your Jellyfin and Emby libraries as rows on Home. Their streams keep working when this is off."
-                    ),
-                    isOn: $showsJellyfinOnHome,
-                    accentColor: accentColor
-                )
-
-                SettingsToggleRow(
-                    title: L10n.string("layout_dissolve_removed_cards", fallback: "Dissolve Removed Cards"),
-                    subtitle: L10n.string(
-                        "appearance_cw_perish_animation_subtitle",
-                        fallback: "Dissolve a card into drifting particles when removing it from Continue Watching"
-                    ),
-                    isOn: $continueWatchingPerishAnimation,
-                    accentColor: accentColor
-                )
             }
 
             SettingsGroup(
@@ -208,135 +218,9 @@ struct WhatsNewSettingsView: View {
             }
 
             SettingsGroup(
-                title: L10n.string("tvos_settings_whats_new_playback", fallback: "Playback & Processing"),
-                subtitle: ""
-            ) {
-                SettingsToggleRow(
-                    title: L10n.string("tvos_settings_fast_vod_start", fallback: "Fast VOD Start & Seeking"),
-                    subtitle: L10n.string(
-                        "tvos_settings_fast_vod_start_subtitle",
-                        fallback: "Starts and seeks remote movies and shows sooner using shorter segment cuts, prompt start once buffered faster than real time, larger MKV index prefetch, and bounded resume reads (AetherEngine only)."
-                    ),
-                    isOn: $fastVODStart,
-                    accentColor: accentColor
-                )
-
-                SettingsOptionRow(
-                    title: L10n.string(
-                        "tvos_settings_hdmi_bitstream_passthrough",
-                        fallback: "HDMI Bitstream Passthrough (Experimental)"
-                    ),
-                    subtitle: L10n.string(
-                        "tvos_settings_hdmi_bitstream_passthrough_subtitle",
-                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI. Turn off tvOS Continuous Audio Connection and Navigation Clicks (UI clicks mix into bitstreams as loud static). Compressed: AC-3, E-AC-3 Atmos, DTS core; DTS-HD + Compressed: adds 2-ch DTS-HD (for Q990C / Denon / Sony); TrueHD + Compressed: adds TrueHD (for Sonos); Lossless: adds TrueHD and DTS-HD. Applies next playback."
-                    ),
-                    selection: Binding(
-                        get: {
-                            hdmiBitstreamPassthroughModes.contains(hdmiBitstreamPassthrough)
-                                ? hdmiBitstreamPassthrough
-                                : "off"
-                        },
-                        set: { hdmiBitstreamPassthrough = $0 }
-                    ),
-                    options: hdmiBitstreamPassthroughModes,
-                    accentColor: accentColor,
-                    optionLabel: { mode in
-                        switch mode {
-                        case "compressed":
-                            return L10n.string(
-                                "tvos_settings_hdmi_bitstream_compressed",
-                                fallback: "Compressed (AC-3 / E-AC-3 / DTS)"
-                            )
-                        case "dtshd":
-                            return L10n.string(
-                                "tvos_settings_hdmi_bitstream_dtshd",
-                                fallback: "DTS-HD + Compressed (No TrueHD)"
-                            )
-                        case "truehd":
-                            return L10n.string(
-                                "tvos_settings_hdmi_bitstream_truehd",
-                                fallback: "TrueHD + Compressed (No DTS-HD)"
-                            )
-                        case "lossless":
-                            return L10n.string(
-                                "tvos_settings_hdmi_bitstream_lossless",
-                                fallback: "Lossless (+ TrueHD / DTS-HD)"
-                            )
-                        default:
-                            return L10n.string("tvos_settings_upscale_off", fallback: "Off")
-                        }
-                    }
-                )
-
-                if hdmiBitstreamPassthrough == "lossless" {
-                    SettingsToggleRow(
-                        title: L10n.string(
-                            "tvos_settings_hdmi_bitstream_dtshd_hbr",
-                            fallback: "DTS-HD High Bit Rate (8-Channel)"
-                        ),
-                        subtitle: L10n.string(
-                            "tvos_settings_hdmi_bitstream_dtshd_hbr_subtitle",
-                            fallback: "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990D/Q990F soundbars; plays as noise on Q990C, Sony, and Denon AVRs. Applies next playback."
-                        ),
-                        isOn: $hdmiBitstreamDTSHDHighBitRate,
-                        accentColor: accentColor
-                    )
-                }
-
-                let ewaLanczosAvailable = lowResUpscaling && upscaleScaler != "off" && upscaleScaler != "lineArt"
-                SettingsOptionRow(
-                    title: L10n.string("tvos_settings_upscale_ewa_lanczos", fallback: "EWA Lanczos Upscaling"),
-                    subtitle: L10n.string(
-                        "tvos_settings_upscale_ewa_lanczos_subtitle",
-                        fallback: "Uses radial EWA Lanczos instead of standard Lanczos-3 when upscaling 720p or 1080p SDR video to 4K to smooth diagonal stair-stepping. Automatically falls back to standard Lanczos-3 if GPU time runs high. Applies next playback."
-                    ),
-                    selection: Binding(
-                        get: {
-                            guard ewaLanczosAvailable else { return "off" }
-                            return ewaLanczosModes.contains(upscaleLanczosMode)
-                                ? upscaleLanczosMode
-                                : "off"
-                        },
-                        set: { upscaleLanczosMode = $0 }
-                    ),
-                    options: ewaLanczosModes,
-                    accentColor: accentColor,
-                    optionLabel: { mode in
-                        switch mode {
-                        case "ewaLanczos":
-                            return L10n.string("tvos_settings_upscale_ewa_balanced", fallback: "Balanced (EWA Lanczos)")
-                        case "ewaLanczosSharp":
-                            return L10n.string("tvos_settings_upscale_ewa_sharp", fallback: "Sharp (EWA Sharp)")
-                        case "ewaLanczos4Sharpest":
-                            return L10n.string("tvos_settings_upscale_ewa_sharpest", fallback: "Sharpest (4-Tap)")
-                        default:
-                            return L10n.string("tvos_settings_upscale_ewa_off", fallback: "Off (Standard Lanczos-3)")
-                        }
-                    }
-                )
-                .disabled(!ewaLanczosAvailable)
-                .opacity(ewaLanczosAvailable ? 1 : 0.46)
-
-                SettingsToggleRow(
-                    title: L10n.string(
-                        "tvos_settings_progressive_deinterlacing",
-                        fallback: "Progressive-Aware Deinterlacing"
-                    ),
-                    subtitle: L10n.string(
-                        "tvos_settings_progressive_deinterlacing_subtitle",
-                        fallback: "Weaves progressive frames carried inside 1080i or 480i interlaced streams to keep full vertical detail on A14+ Apple TVs, while still deinterlacing true motion. Applies next playback."
-                    ),
-                    isOn: $progressiveDeinterlacing,
-                    accentColor: accentColor
-                )
-            }
-
-            SettingsGroup(
                 title: L10n.string("tvos_settings_whats_new_subtitles", fallback: "Subtitles"),
                 subtitle: ""
             ) {
-                GeneratedSubtitlesSettingsRow(accentColor: accentColor)
-
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_subtitle_autosync", fallback: "Use AutoSubSync"),
                     subtitle: L10n.string(
@@ -351,7 +235,7 @@ struct WhatsNewSettingsView: View {
                     title: L10n.string("tvos_settings_subtitle_autosync_audio_fallback", fallback: "Sync by Audio Fallback"),
                     subtitle: L10n.string(
                         "tvos_settings_whats_new_subtitle_audio_fallback_subtitle",
-                        fallback: "When AutoSubSync can't match, listens with Silero VAD v5, locks early (~20 s), handles ±60 s & FPS drift, tests alternatives, and reuses Parakeet word-anchor or live English bridge (AetherEngine only)."
+                        fallback: "When AutoSubSync can't match, listens with Silero VAD v5, locks early (~20 s), handles ±60 s & FPS drift, adds Ultra timing mode, and supports non-English audio with Apple Speech first and Cohere Nano fallback (AetherEngine only)."
                     ),
                     isOn: $subtitleAutoSyncAudioFallback,
                     accentColor: accentColor
@@ -367,22 +251,11 @@ struct WhatsNewSettingsView: View {
                 SettingsToggleRow(
                     title: L10n.string("nav_live_tv", fallback: "Live TV"),
                     subtitle: L10n.string(
-                        "tvos_settings_whats_new_live_tv_subtitle",
-                        fallback: "Show Live TV with the expanded Sports Hub (Süper Lig, Saudi Pro League, Boxing, match details, and customization)"
+                        "tvos_settings_whats_new_live_tv_361_subtitle",
+                        fallback: "Show Live TV with TV recording and the expanded Sports Hub (Süper Lig, Saudi Pro League, Boxing, PDC Darts, TheSportsDB v2, match details, and customization)."
                     ),
                     isOn: $nativeIPTVEnabled,
                     accentColor: accentColor
-                )
-
-                SettingsActionRow(
-                    title: L10n.string("tvos_settings_whats_new_ai_title", fallback: "AI/ML API Provider"),
-                    subtitle: L10n.string(
-                        "tvos_settings_whats_new_ai_subtitle",
-                        fallback: "New provider option for Surprise Me and Settings Assistant"
-                    ),
-                    value: L10n.string("tvos_settings_open", fallback: "Open"),
-                    accentColor: accentColor,
-                    action: { openSetting(title: "surprise_me_ai_provider", page: .surpriseMe, fallback: .integrations) }
                 )
             }
 

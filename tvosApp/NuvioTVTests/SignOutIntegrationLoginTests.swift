@@ -36,6 +36,7 @@ final class SignOutIntegrationLoginTests: XCTestCase {
         } else {
             ProfileSettings.clearActiveProfile()
         }
+        forgetClearedProviderCredentials(profileScope: "default")
         super.tearDown()
     }
 
@@ -82,5 +83,17 @@ final class SignOutIntegrationLoginTests: XCTestCase {
 
         XCTAssertNil(MALKeychain.login(for: profileID))
         XCTAssertNil(MALKeychain.login(for: "default"))
+    }
+}
+
+/// Clearing a provider credential leaves a marker in `UserDefaults.standard`, and a marked key
+/// reads as nil until a new value reaches the Keychain, which the unsigned test host refuses
+/// (errSecMissingEntitlement). The marker outlives the test and the run, so after a sign-out
+/// every test that seeds a key in a suite of its own, all in the "default" scope, read nil.
+func forgetClearedProviderCredentials(profileScope: String) {
+    for key in ProviderCredentialStore.keys {
+        let account = "\(profileScope):\(key)"
+        UserDefaults.standard.removeObject(forKey: "nuvio.tv.security.providerCredentialDeletionPending.\(account)")
+        UserDefaults.standard.removeObject(forKey: "nuvio.tv.security.providerCredentialExplicitlyCleared.\(account)")
     }
 }

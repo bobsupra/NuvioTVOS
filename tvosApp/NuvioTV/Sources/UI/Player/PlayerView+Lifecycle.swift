@@ -304,10 +304,12 @@ extension PlayerView {
                 case .background:
                     if !PictureInPictureManager.shared.isPictureInPictureActive {
                         viewModel.saveProgress(force: true, eventAction: .pause)
+                        viewModel.setTrackingAddonForegroundActive(false)
                     }
                 case .active:
                     lastBecameActiveAt = Date()
                     syncPlaybackWakeLock()
+                    viewModel.setTrackingAddonForegroundActive(true)
                     if !viewModel.showControls {
                         focusRemoteInput()
                     }

@@ -112,4 +112,34 @@ final class PlaybackAudioTapBrokerTests: XCTestCase {
         }
         XCTAssertEqual(empty, 0)
     }
+
+    @MainActor
+    func testAYieldingSubscriberLeavesTheChannelsToTheOthers() {
+        let broker = PlaybackAudioTapBroker(engine: nil)
+        let listening = broker.subscribe(yieldsToOthers: true)
+        XCTAssertEqual(broker.resolvedChannels, .downmix)
+        let speech = broker.subscribe(preferredChannels: .dialogue)
+        XCTAssertEqual(broker.resolvedChannels, .dialogue)
+        let music = broker.subscribe()
+        XCTAssertEqual(broker.resolvedChannels, .downmix)
+        broker.unsubscribe(id: music.id)
+        broker.unsubscribe(id: speech.id)
+        XCTAssertEqual(broker.resolvedChannels, .downmix)
+        broker.unsubscribe(id: listening.id)
+    }
+
+    @MainActor
+    func testTheSoundRunsFarAheadOnlyWhileNobodyElseListens() {
+        let broker = PlaybackAudioTapBroker(engine: nil)
+        XCTAssertNil(broker.resolvedLeadSeconds)
+        let listening = broker.subscribe(yieldsToOthers: true, leadSeconds: 120)
+        XCTAssertEqual(broker.resolvedLeadSeconds, 120)
+        XCTAssertTrue(broker.isOnlyListenedAlong)
+        let speech = broker.subscribe(preferredChannels: .dialogue)
+        XCTAssertNil(broker.resolvedLeadSeconds)
+        XCTAssertFalse(broker.isOnlyListenedAlong)
+        broker.unsubscribe(id: speech.id)
+        XCTAssertEqual(broker.resolvedLeadSeconds, 120)
+        broker.unsubscribe(id: listening.id)
+    }
 }

@@ -2,11 +2,6 @@
 
 Where: Settings › Appearance. How Nuvio looks: cards, sidebar, colors, font, language, app icon and custom poster artwork.
 
-## Experience & Setup
-
-- [Essential Mode](setting:settings_essential_mode_title) (off): matches Android TV's streamlined mode—hides layout extras (leaving Home Layout), Plugins in Integrations, detailed Playback tuning, and Advanced diagnostics/cache/reset tools. Advanced stays visible with [Switch to Advanced Mode](setting:experience_mode_switch_to_advanced), or turn it off here anytime.
-- [Set Up From Phone (QR)](setting:settings_phone_setup_title): opens a temporary local-network QR page to download or restore a secret-free JSON settings backup, add Stremio add-on URLs, and edit Debrid Stream Templates with live preview from your phone keyboard.
-
 ## Card & Poster Style
 
 ![Settings › Appearance › Card & Poster Style › Card Size](images/appearance-card-poster-style-card-size.jpg)
@@ -20,7 +15,8 @@ Where: Settings › Appearance. How Nuvio looks: cards, sidebar, colors, font, l
 ![Settings › Appearance › Sidebar › Top Navigation Bar](images/appearance-sidebar-top-navigation-bar.jpg)
 
 - [Top Navigation Bar](setting:settings_top_navigation) (off by default): the Apple TV top tab bar instead of the sidebar.
-- [Calendar](setting:nav_calendar) (on): shows the Calendar section (upcoming episodes and releases from your library).
+- [Calendar](setting:nav_calendar) (on): shows the Calendar section (the episodes, anime and movies coming out for the titles you follow; see the calendar guide).
+- [Downloads](setting:nav_downloads) (on): shows the Downloads section (films, episodes and TV recordings saved on this Apple TV). When hidden, the progress in the corner still opens it.
 - [Watch Party](setting:nav_watch_party) (on): shows Watch Party in the sidebar.
 - [Live TV](setting:nav_live_tv) (off): shows Live TV in the navigation. [Show Live TV Row on Home](setting:iptv_show_home_row;group=settings_sidebar_tabs) (on, only with Live TV set up) pins favourite and recent channels on Home.
   To set up Live TV (IPTV): turn on Live TV here, open Live TV in the navigation and add a source: an **M3U playlist** (its URL), **Xtream Codes** or a **Stalker Portal** (address and login), or import channels from an installed add-on that has Live TV. With Xtream Codes or a Stalker portal, the portal's Movies and Series can be browsed too. Everything about it is in the Live TV guide.
