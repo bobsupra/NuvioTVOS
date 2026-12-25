@@ -4585,7 +4585,7 @@ struct StremioSubtitleAddon {
     }
 }
 
-private struct StremioSubtitleResponse: Decodable {
+struct StremioSubtitleResponse: Decodable {
     let subtitles: [StremioStreamSubtitle]?
 
     enum CodingKeys: String, CodingKey {
@@ -4602,16 +4602,17 @@ private struct StremioSubtitleResponse: Decodable {
     }
 }
 
-private struct StremioStreamSubtitle: Decodable {
+struct StremioStreamSubtitle: Decodable {
     let url: String?
     let language: String?
     let lang: String?
     let title: String?
     let name: String?
     let id: String?
+    let label: String?
 
     enum CodingKeys: String, CodingKey {
-        case url, language, lang, title, name, id
+        case url, language, lang, title, name, id, label
     }
 
     init(from decoder: Decoder) throws {
@@ -4630,15 +4631,17 @@ private struct StremioStreamSubtitle: Decodable {
         } else {
             self.id = nil
         }
+        self.label = try? container.decodeIfPresent(String.self, forKey: .label)
     }
 
-    init(url: String?, language: String?, lang: String?, title: String?, name: String?, id: String?) {
+    init(url: String?, language: String?, lang: String?, title: String?, name: String?, id: String?, label: String?) {
         self.url = url
         self.language = language
         self.lang = lang
         self.title = title
         self.name = name
         self.id = id
+        self.label = label
     }
 
     func toNuvioSubtitle(source: String? = nil) -> NuvioSubtitle? {
@@ -4647,7 +4650,7 @@ private struct StremioStreamSubtitle: Decodable {
         return NuvioSubtitle(
             url: subtitleURL,
             language: subtitleLanguage,
-            label: cleaned(title) ?? cleaned(name) ?? cleaned(id),
+            label: cleaned(label) ?? cleaned(title) ?? cleaned(name) ?? cleaned(id),
             source: source
         )
     }
