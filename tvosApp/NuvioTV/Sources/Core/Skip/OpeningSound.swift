@@ -288,6 +288,13 @@ struct OpeningMatcher {
     static let lateStart: Double = 10
     /// Two episodes count as the same place when their times differ by the same amount.
     static let tolerance: Double = 0.35
+    /// Some title sequences change in the middle from episode to episode, so what comes after it is
+    /// that much earlier or later. The longest such middle…
+    static let longestChange: Double = 15
+    /// …the windows in a row that tell the part after it from music that only repeats…
+    static let hitsToCorrect = 5
+    /// …and the shortest part next to it, when nobody knows the opening yet.
+    static let shortestPart: Double = 8
 
     /// The episode compared with (an index), and the time in it that sounds the same.
     struct Hit: Equatable {
@@ -315,6 +322,8 @@ struct OpeningMatcher {
         let other: Int
         /// Set when the two episodes told it together: where it is in the other one.
         let taught: HeardOpening?
+        /// The same opening as before, heard further: it ends elsewhere than it seemed.
+        var isCorrection = false
     }
 
     private struct Run {
@@ -326,14 +335,44 @@ struct OpeningMatcher {
         var hits = 1
         /// Nothing was heard right before it, so it may have begun earlier.
         let isFirstHeard: Bool
-        var isUsed = false
-        /// Told already by an episode that isn't sure; both together may still tell it better.
+        /// The opening it belongs to (an index), once it told one.
+        var telling: Int?
+
+        var length: Double { last - first }
+    }
+
+    /// An opening the other episode knows, as it goes on here.
+    private struct Telling {
+        let episode: Int
+        let start: Double
+        var end: Double
+        /// Of the part heard last, and when that was.
+        var shift: Double
+        var last: Double
+        var hits: Int
+        var isProven = false
+    }
+
+    /// The same sound in two episodes, in one part or more.
+    private struct Stretch {
+        let first: Run
+        var last: Run
+        var shortest: Double
         var isTold = false
+        /// Something goes on right after it: it is told once that is over too.
+        var isHeld = false
+
+        var start: Double { first.first + OpeningMatcher.window - OpeningMatcher.overlap }
+        var end: Double { last.last + OpeningMatcher.overlap }
     }
 
     /// More may come while it runs, at the end only: runs know them by their index.
     var episodes: [HeardEpisode]
     private var runs: [Run] = []
+    private var tellings: [Telling] = []
+    private var stretches: [Stretch] = []
+    /// Two episodes can tell it at once, and each of them counts.
+    private var found: [Finding] = []
     /// The last window since the last gap in the sound.
     private var previous: Double?
 
@@ -345,6 +384,9 @@ struct OpeningMatcher {
     mutating func gap() {
         previous = nil
         runs.removeAll()
+        stretches.removeAll()
+        // Where they are is known, but what is heard twice proves nothing.
+        for index in tellings.indices { tellings[index].hits = 0 }
     }
 
     /// Takes the window that begins at `time`; returns an opening when it tells one.
@@ -367,71 +409,133 @@ struct OpeningMatcher {
         }
         previous = time
 
-        for index in runs.indices where !runs[index].isUsed {
-            if !runs[index].isTold, let finding = known(runs[index]) {
-                runs[index].isTold = true
-                runs[index].isUsed = finding.basis == .known
-                return finding
-            }
-            if let finding = proven(runs[index]) {
-                runs[index].isUsed = true
-                return finding
-            }
-            guard let finding = repeated(runs[index], now: time) else { continue }
-            runs[index].isUsed = true
-            return finding
+        for index in runs.indices where runs[index].last == time {
+            var run = runs[index]
+            if let finding = known(&run) { found.append(finding) }
+            runs[index] = run
         }
+        let over = runs.filter { time - $0.last > Self.patience }
         runs.removeAll { time - $0.last > Self.patience }
-        return nil
+        for run in over { join(run) }
+        for index in stretches.indices where stretches[index].isHeld && !runs.contains(where: { mayGoOn(stretches[index], in: $0) }) {
+            stretches[index].isHeld = false
+            if let finding = repeated(stretches[index]) {
+                found.append(finding)
+                stretches[index].isTold = true
+            }
+        }
+        return found.isEmpty ? nil : found.removeFirst()
     }
 
     /// The other episode knows its opening, and this is it.
-    private func known(_ run: Run) -> Finding? {
+    private mutating func known(_ run: inout Run) -> Finding? {
         let other = episodes[run.episode]
         guard run.hits >= Self.hitsToKnow, let opening = other.opening else { return nil }
-        let there = run.last - run.shift
-        guard there > opening.start - Self.overlap, there < opening.end - Self.overlap,
-              opening.end + run.shift > 0 else { return nil }
-        return Finding(
-            opening: HeardOpening(start: max(0, opening.start + run.shift), end: opening.end + run.shift),
-            basis: other.isCertain ? .known : other.hasSureOpening ? .paired : .unsure, other: run.episode, taught: nil
-        )
+        let there = run.last - run.shift, end = opening.end + run.shift
+        guard there > opening.start - Self.overlap, there < opening.end - Self.overlap, end > 0 else { return nil }
+        let basis: Basis = other.isCertain ? .known : other.hasSureOpening ? .paired : .unsure
+        func finding(_ index: Int, _ basis: Basis, isCorrection: Bool = false) -> Finding {
+            Finding(
+                opening: HeardOpening(start: tellings[index].start, end: tellings[index].end),
+                basis: basis, other: run.episode, taught: nil, isCorrection: isCorrection
+            )
+        }
+
+        guard let index = run.telling else {
+            if let same = tellings.lastIndex(where: { $0.episode == run.episode && abs($0.shift - run.shift) <= Self.tolerance }) {
+                // The same place once more, after a pause.
+                tellings[same].hits += run.hits
+                tellings[same].last = run.last
+                run.telling = same
+                return nil
+            }
+            // A refrain tells places of its own for a few seconds; the opening is the one heard the longest.
+            let longest = tellings.indices.filter { tellings[$0].episode == run.episode }.max { tellings[$0].hits < tellings[$1].hits }
+            if let before = longest, goesOn(tellings[before], in: run) {
+                guard run.hits >= Self.hitsToCorrect else { return nil }
+                tellings[before].hits += run.hits
+                (tellings[before].shift, tellings[before].last, tellings[before].end) = (run.shift, run.last, end)
+                run.telling = before
+                return finding(before, tellings[before].isProven ? .known : basis, isCorrection: true)
+            }
+            tellings.append(Telling(
+                episode: run.episode, start: max(0, opening.start + run.shift), end: end, shift: run.shift, last: run.last, hits: run.hits
+            ))
+            run.telling = tellings.count - 1
+            return finding(tellings.count - 1, basis)
+        }
+        guard abs(tellings[index].shift - run.shift) <= Self.tolerance else { return nil }
+        tellings[index].hits += 1
+        tellings[index].last = run.last
+        // Enough of what two other episodes told was heard here as well.
+        guard other.sameIn != nil, !tellings[index].isProven,
+              Double(tellings[index].hits) >= min(Self.hitsToProve, Self.mostHits * (opening.end - opening.start) / Self.hop) else { return nil }
+        tellings[index].isProven = true
+        return finding(index, .known)
     }
 
-    /// Enough of what two other episodes told was heard here as well.
-    private func proven(_ run: Run) -> Finding? {
-        let other = episodes[run.episode]
-        guard run.isTold, other.sameIn != nil, let opening = other.opening,
-              Double(run.hits) >= min(Self.hitsToProve, Self.mostHits * (opening.end - opening.start) / Self.hop) else { return nil }
-        return Finding(
-            opening: HeardOpening(start: max(0, opening.start + run.shift), end: opening.end + run.shift),
-            basis: .known, other: run.episode, taught: nil
-        )
+    /// The rest of an opening after a middle that is longer or shorter here. The part before it has to
+    /// be over: a refrain is in the other episode twice.
+    private func goesOn(_ telling: Telling, in run: Run) -> Bool {
+        let gap = run.first - telling.last
+        return gap >= -Self.window && gap - (run.shift - telling.shift) >= -Self.window && abs(run.shift - telling.shift) <= Self.longestChange
     }
 
-    /// Nobody knows it yet, but both episodes play the same sound for as long as an opening lasts.
-    private func repeated(_ run: Run, now: Double) -> Finding? {
-        let other = episodes[run.episode]
-        guard !other.isCertain, now - run.last > Self.patience,
-              !run.isFirstHeard || run.first <= Self.lateStart else { return nil }
-        var start = run.first + Self.window - Self.overlap
+    /// The same sound in both episodes is over: a part of an opening nobody knows yet, or all of it.
+    private mutating func join(_ run: Run) {
+        guard !episodes[run.episode].isCertain, run.telling.map({ tellings[$0].isProven }) != true,
+              !run.isFirstHeard || run.first <= Self.lateStart,
+              // Most windows in between have to agree, not just a few.
+              run.length >= Self.shortestPart, Double(run.hits) >= Self.mostHits * run.length / Self.hop else { return }
+        var stretch = Stretch(first: run, last: run, shortest: run.length)
+        if let before = stretches.indices.filter({ goesOn(stretches[$0], in: run) }).max(by: {
+            stretches[$0].end - stretches[$0].start < stretches[$1].end - stretches[$1].start
+        }) {
+            stretch = stretches.remove(at: before)
+            (stretch.last, stretch.shortest) = (run, min(stretch.shortest, run.length))
+        }
+        stretch.isHeld = true
+        stretches.append(stretch)
+    }
+
+    /// Both episodes play the same sound for as long as an opening lasts.
+    private func repeated(_ stretch: Stretch) -> Finding? {
+        let other = episodes[stretch.last.episode]
+        var start = stretch.start
         let otherBeginning = other.pieces.map(\.start).min() ?? 0
         let otherStartedLate = otherBeginning <= Self.lateStart
-        if run.isFirstHeard || (otherStartedLate && start - run.shift <= otherBeginning + Self.window) {
+        if stretch.first.isFirstHeard || (otherStartedLate && start - stretch.first.shift <= otherBeginning + Self.window) {
             // As early as both episodes go.
-            start = max(0, run.shift)
+            start = max(0, stretch.first.shift)
         }
-        let end = run.last + Self.overlap
-        let length = end - start
-        guard length >= OpeningSound.shortestRepeat, length <= PlaybackChapters.maxOpeningSeconds,
-              // Most windows in between have to agree, not just a few.
-              Double(run.hits) >= Self.mostHits * (run.last - run.first) / Self.hop else { return nil }
+        let end = stretch.end
+        guard end - start >= OpeningSound.shortestRepeat, end - start <= PlaybackChapters.maxOpeningSeconds else { return nil }
         // The other episode has to go on past both ends: where only its sound stops, the opening may not.
-        let there = HeardOpening(start: start - run.shift, end: end - run.shift)
+        let there = HeardOpening(start: start - stretch.first.shift, end: end - stretch.last.shift)
         guard there.start >= 0,
               other.covers(max(otherStartedLate ? otherBeginning : 0, there.start - Self.window), there.end + Self.window)
         else { return nil }
-        return Finding(opening: HeardOpening(start: start, end: end), basis: .repeated, other: run.episode, taught: there)
+        return Finding(
+            opening: HeardOpening(start: start, end: end), basis: .repeated, other: stretch.last.episode, taught: there,
+            isCorrection: stretch.isTold
+        )
+    }
+
+    /// Two parts of one opening, with a middle between them that isn't the same.
+    private func goesOn(_ stretch: Stretch, in run: Run) -> Bool {
+        gap(from: stretch, to: run).map { $0 <= min(stretch.shortest, run.length) / 2 } ?? false
+    }
+
+    /// The other part has only just begun, so its length says nothing yet.
+    private func mayGoOn(_ stretch: Stretch, in run: Run) -> Bool {
+        gap(from: stretch, to: run).map { $0 <= stretch.shortest / 2 } ?? false
+    }
+
+    /// How long the middle is where it is longer. Nil when it can't be one opening.
+    private func gap(from stretch: Stretch, to run: Run) -> Double? {
+        guard stretch.last.episode == run.episode, run.last + Self.overlap - stretch.start <= PlaybackChapters.maxOpeningSeconds else { return nil }
+        let here = run.first - stretch.last.last, there = here - (run.shift - stretch.last.shift)
+        return min(here, there) >= -Self.window && max(here, there) <= Self.longestChange ? max(here, there) : nil
     }
 }
 
@@ -452,6 +556,7 @@ actor OpeningListener {
     private var others: [HeardEpisode]
     private var matcher: OpeningMatcher
     private var session: SHSession?
+    /// Called again when the opening turns out to end elsewhere.
     typealias Found = @Sendable (HeardOpening, OpeningMatcher.Basis) -> Void
     private var onFound: Found
     /// What the opening stands on, once there is one.
@@ -603,6 +708,11 @@ actor OpeningListener {
     private func take(_ finding: OpeningMatcher.Finding) {
         guard !refused.contains(where: { $0.isSame(as: finding.opening) }) else { return }
         let other = others[finding.other]
+        if finding.isCorrection, finding.basis == basis, let known = heard.opening, abs(known.start - finding.opening.start) <= OpeningSound.sameTimes {
+            heard.opening = finding.opening
+            if let there = finding.taught { taught[other.episode] = there }
+            return onFound(finding.opening, finding.basis)
+        }
         // The weaker one is good until a better one comes.
         let isBetter = basis.map { $0 < finding.basis } ?? true
         let isElsewhere = heard.opening.map { !OpeningSound.isSamePlace($0, finding.opening) } ?? false

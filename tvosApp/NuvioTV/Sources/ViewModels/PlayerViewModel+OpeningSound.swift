@@ -24,7 +24,8 @@ final class OpeningSoundRun {
     var isOpen = false
     /// Found in samples taken ahead, before it was listened to.
     var ahead: (heard: HeardEpisode, basis: OpeningMatcher.Basis)?
-    /// The opening was told by two episodes only: heard to its end, it may be proven by this one.
+    /// Where the opening ends. It is heard until then: its end may be elsewhere than in the other
+    /// episodes, and one that only two of them told may be proven by this one.
     var end: Double?
 
     init(show: String, season: Int, shift: Double) {
@@ -69,7 +70,7 @@ extension PlayerViewModel {
             let isWanted = wantsSound(of: part, at: sourceTime, shift: shift)
             if let run = openingSoundRuns[part] {
                 run.shift = shift
-                if let end = run.end, sourceTime + shift > end {
+                if let end = run.end, sourceTime + shift > end - 1 {
                     run.isDone = true
                     finishOpeningSound(part)
                 } else if !isWanted {
@@ -591,8 +592,13 @@ extension PlayerViewModel {
         // Something better may still tell it.
         guard basis != .unsure else { return }
         keepFound(found)
-        // A few more seconds prove it for everybody. The button is there already.
-        guard basis != .paired || run.isAgreed else { return run.end = end }
+        // The button is there already, and the rest tells whether the end is right.
+        guard part != .opening || run.isFinished else {
+            // What two episodes only just told can go on after a middle that isn't the same, and that is
+            // known once it is over.
+            run.end = basis == .repeated ? max(end, start + PlaybackChapters.maxOpeningSeconds) : end
+            return
+        }
         run.isDone = true
         finishOpeningSound(part)
     }

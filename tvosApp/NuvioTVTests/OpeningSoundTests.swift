@@ -73,6 +73,99 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(finding.taught?.start, 100)
     }
 
+    /// Feeds windows a second apart; each part of this episode sounds like the other one, its own `shift` later.
+    private func findings(
+        _ matcher: inout OpeningMatcher, to end: Double, parts: [(same: ClosedRange<Double>, shift: Double)]
+    ) -> [OpeningMatcher.Finding] {
+        stride(from: 0, to: end, by: OpeningMatcher.hop).compactMap { time in
+            matcher.add(at: time, hits: parts.filter { $0.same.contains(time) }.map { Hit(episode: 0, time: time - $0.shift) })
+        }
+    }
+
+    /// Measured on the Apple TV: a title sequence of 65 s is 3.3 s longer in the middle in the next episode.
+    func testAnOpeningWithALongerMiddleEndsLater() {
+        let parts: [(same: ClosedRange<Double>, shift: Double)] = [(89...117, 14.5), (126...158, 17.8)]
+        var matcher = OpeningMatcher(episodes: [episode(1, opening: .init(start: 75, end: 141))])
+        var found = findings(&matcher, to: 400, parts: parts)
+        XCTAssertEqual(found.map(\.opening), [.init(start: 89.5, end: 155.5), .init(start: 89.5, end: 158.8)])
+        XCTAssertEqual(found.map(\.isCorrection), [false, true])
+
+        // Two episodes told it: both parts together prove it, and it stays where it is.
+        var pair = episode(1, opening: .init(start: 75, end: 141))
+        pair.sameIn = [1, 2]
+        matcher = OpeningMatcher(episodes: [pair])
+        found = findings(&matcher, to: 400, parts: parts)
+        XCTAssertEqual(found.map(\.basis), [.paired, .paired, .known])
+        XCTAssertEqual(found.last?.opening, HeardOpening(start: 89.5, end: 158.8))
+
+        // A shorter middle.
+        matcher = OpeningMatcher(episodes: [episode(1, opening: .init(start: 75, end: 141))])
+        found = findings(&matcher, to: 400, parts: [(89...117, 14.5), (119...148, 8.5)])
+        XCTAssertEqual(found.last?.opening, HeardOpening(start: 89.5, end: 149.5))
+    }
+
+    /// Without it, only the second part would be long enough, and the button would come in the middle.
+    func testTwoEpisodesTellAnOpeningWithAnotherMiddle() throws {
+        var matcher = OpeningMatcher(episodes: [episode(1)])
+        var found = findings(&matcher, to: 400, parts: [(89...117, 14.5), (126...158, 17.8)])
+        XCTAssertEqual(found.count, 1)
+        XCTAssertEqual(try XCTUnwrap(found.first?.opening).start, 91, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(found.first?.opening).end, 159, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(found.first?.taught).start, 76.5, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(found.first?.taught).end, 141.2, accuracy: 1)
+
+        // The first part is long enough on its own, but its end isn't the opening's: the skip would stop
+        // in the middle. The rest is waited for.
+        matcher = OpeningMatcher(episodes: [episode(1)])
+        found = findings(&matcher, to: 400, parts: [(50...100, 10), (104...160, 14)])
+        XCTAssertEqual(found.map(\.opening), [.init(start: 52, end: 161)])
+        XCTAssertEqual(found.map(\.isCorrection), [false])
+
+        // Where the middle is so long that nobody can know of the rest, the end is put right.
+        matcher = OpeningMatcher(episodes: [episode(1)])
+        found = findings(&matcher, to: 400, parts: [(50...100, 10), (112...160, 13)])
+        XCTAssertEqual(found.map(\.opening), [.init(start: 52, end: 101), .init(start: 52, end: 161)])
+        XCTAssertEqual(found.map(\.isCorrection), [false, true])
+
+        // Music of the story right after it is no part of it, and neither is what makes it too long.
+        matcher = OpeningMatcher(episodes: [episode(1)])
+        found = findings(&matcher, to: 400, parts: [(50...130, 10), (133...136, 12)])
+        XCTAssertEqual(found.map(\.opening), [.init(start: 52, end: 131)])
+        matcher = OpeningMatcher(episodes: [episode(1)])
+        found = findings(&matcher, to: 500, parts: [(50...140, 10), (143...350, 12)])
+        XCTAssertEqual(found.first?.opening, HeardOpening(start: 52, end: 141))
+
+        // A few seconds of a recap before it, or two scenes far apart, are no part of it.
+        matcher = OpeningMatcher(episodes: [episode(1)])
+        found = findings(&matcher, to: 400, parts: [(20...30, 5), (42...100, 9)])
+        XCTAssertEqual(found.map(\.opening), [.init(start: 44, end: 101)])
+        matcher = OpeningMatcher(episodes: [episode(1)])
+        XCTAssertTrue(findings(&matcher, to: 400, parts: [(20...45, 5), (70...95, 9)]).isEmpty)
+    }
+
+    /// The other episode has the refrain twice, so the opening sounds like two places of it at once.
+    func testARefrainMovesNoEnd() {
+        var matcher = OpeningMatcher(episodes: [episode(1, opening: .init(start: 100, end: 190))])
+        let found = findings(&matcher, to: 400, parts: [(198...289, 100), (218...230, 88), (232...245, 112)])
+        XCTAssertEqual(found.first?.opening, HeardOpening(start: 200, end: 290))
+        XCTAssertFalse(found.contains(where: \.isCorrection))
+    }
+
+    /// As a real song was recognized: its motifs come back, and none of them is the part before the middle.
+    func testMotifsThatComeBackAreNotThePartBeforeTheMiddle() {
+        let parts: [(same: ClosedRange<Double>, shift: Double)] = [
+            (65...99, 25), (75...80, -40.91), (86...88, 34.42), (103...155, 28.98), (145...150, 94.9)
+        ]
+        var matcher = OpeningMatcher(episodes: [episode(1, opening: .init(start: 42, end: 127))])
+        var found = findings(&matcher, to: 400, parts: parts).filter { $0.opening.start == 67 }
+        XCTAssertEqual(found.map(\.isCorrection), [false, true])
+        XCTAssertEqual(found.last?.opening.end ?? 0, 156, accuracy: 0.1)
+
+        matcher = OpeningMatcher(episodes: [episode(1)])
+        found = findings(&matcher, to: 400, parts: parts)
+        XCTAssertEqual(found.map(\.opening), [.init(start: 67, end: 156)])
+    }
+
     func testAShortSharedSoundIsNoOpening() {
         var matcher = OpeningMatcher(episodes: [episode(1)])
         XCTAssertTrue(findings(&matcher, to: 200, same: 50...70, shift: 0).isEmpty)
@@ -423,6 +516,39 @@ final class OpeningSoundTests: XCTestCase {
             part.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: part.count) }
             await listener.hear(AudioTapBuffer(buffer: buffer, sourceTime: Double(start) / 48_000))
         }
+    }
+
+    /// The next episode has a middle that is 4 s longer, as real title sequences do.
+    func testALongerMiddleIsHeardToTheEnd() async throws {
+        let a = melody(seconds: 30, seed: 7), b = melody(seconds: 32, seed: 9)
+        let one = OpeningListener(episode: 1, others: []) { _, _ in }
+        try await play(melody(seconds: 20, seed: 1) + a + melody(seconds: 4, seed: 2) + b + melody(seconds: 10, seed: 3), to: one)
+        var known = await one.finish()
+        known.opening = .init(start: 20, end: 86)
+
+        let ends = Ends()
+        let two = OpeningListener(episode: 2, others: [known]) { opening, _ in ends.add(opening.end) }
+        try await play(melody(seconds: 35, seed: 4) + a + melody(seconds: 8, seed: 5) + b + melody(seconds: 10, seed: 6), to: two)
+        let heard = await two.finish()
+        XCTAssertEqual(try XCTUnwrap(heard.opening).start, 35, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(heard.opening).end, 105, accuracy: 0.5)
+        XCTAssertEqual(ends.all.count, 2)
+        XCTAssertEqual(try XCTUnwrap(ends.all.first), 101, accuracy: 0.5, "the button doesn't wait for it")
+
+        // The same when nobody knows it yet.
+        known.opening = nil
+        let three = OpeningListener(episode: 2, others: [known]) { _, _ in }
+        try await play(melody(seconds: 35, seed: 4) + a + melody(seconds: 8, seed: 5) + b + melody(seconds: 20, seed: 6), to: three)
+        let told = await three.finish()
+        XCTAssertEqual(try XCTUnwrap(told.opening).start, 35, accuracy: 1.5)
+        XCTAssertEqual(try XCTUnwrap(told.opening).end, 105, accuracy: 1.5)
+    }
+
+    private final class Ends: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ends: [Double] = []
+        var all: [Double] { lock.withLock { ends } }
+        func add(_ end: Double) { lock.withLock { ends.append(end) } }
     }
 
     func testThreeEpisodesOfRealSound() async throws {
