@@ -7,6 +7,7 @@
 
 import SwiftUI
 import Combine
+import Observation
 import Foundation
 import UIKit
 import ImageIO
@@ -8483,6 +8484,9 @@ private final class TVHomeFocusWork {
     /// Deferred fallback for the one direction the outer vertical ScrollView
     /// can consume before the previous lazy row is materialized.
     var upwardFocusTask: Task<Void, Never>?
+    var upwardFocusGeneration: Int = 0
+    var upwardFocusSourceSectionID: String?
+    var upwardFocusSourceCardID: String?
     /// What follows the end of a tvOS fast scroll of Home (`handleSystemFastScroll`).
     var systemScrollEndTask: Task<Void, Never>?
     /// The rows coming back a step at a time after Back jumped Home to the top; meanwhile the
@@ -8500,6 +8504,9 @@ private final class TVHomeFocusWork {
     /// Each Home instance's own vertical scroll view box (keeps Main Home and Collection tabs separate,
     /// and holds `contentOffset.y` during `moveHome` animations).
     let verticalScrollBox = TVScrollViewBox()
+    /// Read-only reference to `homeGrid`'s vertical `UIScrollView` so TV App can return
+    /// natively to the top hero without disabling or locking system focus scrolling.
+    let gridVerticalScrollBox = TVScrollViewBox()
     /// Rows built since focus last rested on a row. They stay built until it rests again: in a
     /// fast run of moves the scroll is still on its way and can show a row two or three behind
     /// the focused one, which vanished when the rows around focus moved on without it.
@@ -8603,6 +8610,9 @@ private final class TVHomeFocusWork {
         heroEnrichmentTask = nil
         fastScrollSettleTask = nil
         upwardFocusTask = nil
+        upwardFocusGeneration &+= 1
+        upwardFocusSourceSectionID = nil
+        upwardFocusSourceCardID = nil
         pendingFocusedMeta = nil
         pendingFocusedFolder = nil
         pendingSectionId = nil
@@ -8760,6 +8770,7 @@ enum TVSystemFastScrollEvent {
 struct TVScrollViewFocusConfigurator: UIViewRepresentable {
     var isActive: Bool = true
     var isEnabled: Bool = true
+    var locksScrollEnabled: Bool = true
     var scrollBox: TVScrollViewBox? = nil
     var onSystemFastScroll: ((TVSystemFastScrollEvent) -> Void)? = nil
     var onReattachToWindow: (() -> Void)? = nil
@@ -8768,6 +8779,7 @@ struct TVScrollViewFocusConfigurator: UIViewRepresentable {
         let view = ConfiguratorView()
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
+        view.locksScrollEnabled = locksScrollEnabled
         view.scrollBox = scrollBox
         view.onSystemFastScroll = onSystemFastScroll
         view.onReattachToWindow = onReattachToWindow
@@ -8776,6 +8788,7 @@ struct TVScrollViewFocusConfigurator: UIViewRepresentable {
 
     func updateUIView(_ uiView: ConfiguratorView, context: Context) {
         uiView.isActive = isActive
+        uiView.locksScrollEnabled = locksScrollEnabled
         uiView.scrollBox = scrollBox
         uiView.onSystemFastScroll = onSystemFastScroll
         uiView.onReattachToWindow = onReattachToWindow
@@ -8792,13 +8805,15 @@ struct TVScrollViewFocusConfigurator: UIViewRepresentable {
         private var fastScrollOffsetObservation: NSKeyValueObservation?
         private var isSystemFastScrolling = false
         var isActive = true
+        var locksScrollEnabled = true
         weak var scrollBox: TVScrollViewBox?
         var onSystemFastScroll: ((TVSystemFastScrollEvent) -> Void)?
         var onReattachToWindow: (() -> Void)?
 
         /// tvOS's fast-scrolling index is a UIKit view of the scroll view itself; the content's
         /// focusable items are SwiftUI's, not UIKit views. Focus going to a UIKit view inside
-        /// the scroll view is the fast scroll beginning, and focus leaving it, its end.
+        /// the scroll view (excluding the hero's hosted button controller) is the fast scroll
+        /// beginning, and focus leaving it, its end.
         private func observeFocusIfNeeded() {
             guard focusObserver == nil, onSystemFastScroll != nil else { return }
             focusObserver = NotificationCenter.default.addObserver(
@@ -8810,9 +8825,20 @@ struct TVScrollViewFocusConfigurator: UIViewRepresentable {
             }
         }
 
+        private func isGridHeroDescendant(_ view: UIView) -> Bool {
+            var responder: UIResponder? = view
+            while let current = responder {
+                if current is GridHeroBoundaryMarker { return true }
+                responder = current.next
+            }
+            return false
+        }
+
         private func focusDidUpdate(next: UIFocusItem?) {
             guard let scrollView = configuredScrollView else { return }
-            let nextIsIndex = (next as? UIView)?.isDescendant(of: scrollView) == true
+            let nextIsIndex = (next as? UIView).map {
+                $0.isDescendant(of: scrollView) && !self.isGridHeroDescendant($0)
+            } == true
             if nextIsIndex, !isSystemFastScrolling {
                 isSystemFastScrolling = true
                 onSystemFastScroll?(.began)
@@ -8851,7 +8877,7 @@ struct TVScrollViewFocusConfigurator: UIViewRepresentable {
             if let scrollBox, scrollBox.scrollView !== scrollView {
                 scrollBox.scrollView = scrollView
             }
-            if isActive {
+            if isActive && locksScrollEnabled {
                 TVHomeVerticalScroll.scrollView = scrollView
             }
         }
@@ -8864,6 +8890,12 @@ struct TVScrollViewFocusConfigurator: UIViewRepresentable {
                 self.configurationScheduled = false
                 guard self.window != nil, let scrollView = self.findScrollView() else { return }
                 self.attachScrollViewIfNeeded()
+
+                guard self.locksScrollEnabled else {
+                    self.configuredScrollView = scrollView
+                    self.observeFocusIfNeeded()
+                    return
+                }
 
                 if scrollView.contentInsetAdjustmentBehavior != .never {
                     scrollView.contentInsetAdjustmentBehavior = .never
@@ -10215,7 +10247,7 @@ struct TVHomeView: View {
             // before its saved focus is restored so the first layout pass is
             // already non-animated.
             if isActive {
-                if !useTopNavigation {
+                if !handleHeroResetForLayoutSwitchIfNeeded(), !useTopNavigation {
                     if let lastFocused = store.lastFocusedCardID {
                         armReturnFocusAnimationSuppression()
                         pendingInitialFocusCardKey = lastFocused
@@ -10338,18 +10370,52 @@ struct TVHomeView: View {
                 if !suppressReturnFocusAnimations {
                     armReturnFocusAnimationSuppression()
                 }
-                didPrepareInitialFocusViewport = false
-                if !useTopNavigation {
-                    if let lastFocused = store.lastFocusedCardID {
+                let didResetToHero = handleHeroResetForLayoutSwitchIfNeeded()
+                if !didResetToHero {
+                    switch TVHomeTabReturn.action(
+                        useTopNavigation: useTopNavigation,
+                        isGridLayout: isGridLayout,
+                        heroEnabled: heroEnabled,
+                        hasHeroItems: !gridHeroItems.isEmpty,
+                        lastFocusedCardID: store.lastFocusedCardID
+                    ) {
+                    case .restoreCard(let lastFocused):
+                        didPrepareInitialFocusViewport = false
                         pendingInitialFocusCardKey = lastFocused
                         didRequestInitialCardFocus = false
                         restoreFocusState(for: lastFocused)
                         if currentFocusedCardID != lastFocused {
                             setFocusedCardID(lastFocused)
                         }
+                        viewportRestoreGeneration &+= 1
+                    case .focusHero:
+                        didPrepareInitialFocusViewport = true
+                        didRequestInitialCardFocus = true
+                        didRequestInitialGridHeroFocus = true
+                        focusGridHeroSlideshow(keepsSlide: true)
+                        let generation = gridHeroFocusRequestGeneration
+                        DispatchQueue.main.async {
+                            guard self.isActive,
+                                  !self.isFullScreenOverlayPresented,
+                                  self.pendingInitialFocusCardKey == nil,
+                                  self.overlayRestoreCardID == nil,
+                                  self.currentFocusedCardID == nil,
+                                  self.gridHeroFocusRequestGeneration == generation else { return }
+                            self.gridHeroFocusRequestGeneration &+= 1
+                        }
+                    case .keepTopBarAtHero:
+                        didPrepareInitialFocusViewport = true
+                        targetScrollToTopSectionId = nil
+                        focusedRowIndex = 0
+                        focusedSectionId = nil
+                        setFocusedCardID(nil)
+                        setGridHeroHoldsPage(true)
+                        scrollToTopGeneration &+= 1
+                    case .none:
+                        didPrepareInitialFocusViewport = false
+                        viewportRestoreGeneration &+= 1
                     }
                 }
-                viewportRestoreGeneration &+= 1
                 // Only drop suppression immediately when no restore is pending
                 // (focus is already correct). While a restore target is pending
                 // — e.g. returning from a browsing collection tab — keep motion
@@ -10701,6 +10767,26 @@ struct TVHomeView: View {
                 }
             }
             if active, collectionHome == nil { AIHomeCatalogStore.shared.refreshIfNeeded() }
+        }
+        .onChange(of: homeLayout) { oldLayout, newLayout in
+            focusWork.rowTops.removeAll()
+            focusWork.rowHeights.removeAll()
+            focusWork.rowsBuiltDuringRun.removeAll()
+            guard collectionHome == nil else { return }
+            if TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+                from: oldLayout,
+                to: newLayout,
+                heroEnabled: heroEnabled,
+                hasHeroItems: !gridHeroItems.isEmpty
+            ) {
+                store.pendingHeroFocusAfterLayoutSwitch = true
+                store.lastFocusedCardID = nil
+                if isActive {
+                    _ = handleHeroResetForLayoutSwitchIfNeeded()
+                }
+            } else if !TVAppHome.isActive(newLayout) {
+                store.pendingHeroFocusAfterLayoutSwitch = false
+            }
         }
         .onChange(of: store.manualCatalogRefreshGeneration) { _, _ in
             _ = schedulePendingManualCatalogRefresh()
@@ -11065,18 +11151,25 @@ struct TVHomeView: View {
                                     // TV App: the hero has focus, so its art fills the screen again.
                                     // Not while a card restore is pending: the hero can hold focus for
                                     // a moment before the restored card takes it.
-                                    if pendingInitialFocusCardKey == nil, overlayRestoreCardID == nil {
+                                    if isActive,
+                                       !isFullScreenOverlayPresented,
+                                       pendingInitialFocusCardKey == nil,
+                                       overlayRestoreCardID == nil,
+                                       !focusWork.defersOverlayPreparation {
+                                        store.lastFocusedCardID = nil
                                         setGridHeroHoldsPage(true)
                                     }
-                                    let animation = (isFastScrolling || fastNavigation)
-                                        ? TVHomeLayout.fastVerticalScrollAnimation
-                                        : TVHomeLayout.verticalScrollAnimation
-                                    scrollGridPage(
-                                        verticalScrollProxy,
-                                        to: "home-grid-hero-top",
-                                        anchor: .top,
-                                        animation: animation
-                                    )
+                                    if !isTVApp {
+                                        let animation = (isFastScrolling || fastNavigation)
+                                            ? TVHomeLayout.fastVerticalScrollAnimation
+                                            : TVHomeLayout.verticalScrollAnimation
+                                        scrollGridPage(
+                                            verticalScrollProxy,
+                                            to: "home-grid-hero-top",
+                                            anchor: .top,
+                                            animation: animation
+                                        )
+                                    }
                                 }
                                 let wasHeroFocused = didNativeFocusGridHero
                                 didNativeFocusGridHero = isProfileFocusPending && isFocused
@@ -11091,228 +11184,60 @@ struct TVHomeView: View {
                         .id("home-grid-hero-top")
                     }
 
-                LazyVStack(alignment: .leading, spacing: TVHomeGridLayout.sectionSpacing) {
-                    ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                        // Both Grid View and TV App share the Apple TV hero: the first row's
-                        // title sits over the hero's art while the hero holds the page.
-                        let titleOnArt = showsHero && gridHeroHoldsPage && index == 0
-                        if !section.collectionFolders.isEmpty {
-                            TVCollectionFolderRow(
-                                id: section.id,
-                                title: section.title,
-                                showsSectionTitle: true,
-                                horizontalEdgeInset: heroBleed,
-                                cardSizeRaw: cardAppearance.cardSize,
-                                folders: section.collectionFolders,
-                                initialScrollIndex: rowScrollStore.index(for: section.id),
-                                onScrollIndexChange: { rowScrollStore.setIndex($0, for: section.id) },
-                                initialFocusCardKey: initialFocusCardKey,
-                                externalFocus: $focusedCardID,
-                                restrictFocusToCardKey: activeFocusRestrictionCardID,
-                                retainFocusAppearanceForCardKey: activeFocusRestrictionCardID,
-                                suppressFocusAnimations: suppressReturnFocusAnimations,
-                                onInitialFocusRequested: { didRequestInitialCardFocus = true },
-                                onFocus: { folder in
-                                    focusWork.upwardFocusTask?.cancel()
-                                    recordFocusTransition()
-                                    let cardKey = TVHomeCardIdentity.folderKey(rowID: section.id, folder: folder)
-                                    acknowledgeNativeProfileCardFocus(cardKey)
-                                    acknowledgeNativeOverlayFocusRestore(for: cardKey)
-                                    focusedRowIndex = index
-                                    focusedSectionId = section.id
-                                    focusedCardID = cardKey
-                                    settleFolderFocus(folder, in: section.id)
-                                },
-                                onBlur: { folder in
-                                    clearNativeProfileCardFocus(
-                                        TVHomeCardIdentity.folderKey(rowID: section.id, folder: folder)
-                                    )
-                                },
-                                onSelect: { folder in
-                                    openCollectionFolderFromHome(
-                                        folder: folder,
-                                        sectionTitle: section.title,
-                                        restoreCardID: TVHomeCardIdentity.folderKey(rowID: section.id, folder: folder)
-                                    )
+                if isTVApp {
+                    // Keep lightweight height placeholders outside the focus window (matching
+                    // Modern Home) so offscreen rows stay unbuilt while rows above the viewport
+                    // remain materialized for native tvOS Up/Down and fast scrolling.
+                    VStack(alignment: .leading, spacing: TVHomeGridLayout.sectionSpacing) {
+                        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                            let titleOnArt = showsHero && gridHeroHoldsPage && index == 0
+                            if isHomeRowMaterialized(at: index, id: section.id) {
+                                let _ = focusWork.rowsBuiltDuringRun.insert(section.id)
+                                homeGridRow(
+                                    index: index,
+                                    section: section,
+                                    heroBleed: heroBleed,
+                                    titleOnArt: titleOnArt
+                                )
+                                .onGeometryChange(for: CGRect.self) { proxy in
+                                    proxy.frame(in: .named(TVHomeVerticalScroll.space))
+                                } action: { frame in
+                                    if frame.height > 0 {
+                                        focusWork.rowHeights[section.id] = frame.height
+                                    }
+                                    focusWork.rowTops[section.id] = frame.minY
                                 }
-                            )
-                            .environment(\.tvAppRowTitleOnArt, titleOnArt)
-                            .id(section.id)
-                        } else if TVHomeLayout.usesCatalogRowInGrid(
-                            sectionID: section.id,
-                            effectiveTileShape: effectiveTileShape(for: section),
-                            homeLayout: homeLayout
-                        ) {
-                            let isCalendarToday = section.id == TVHomeSection.calendarTodayId
-                            let isContinueOrUpcoming = section.id == TVHomeSection.continueWatchingId
-                                || section.id == TVHomeSection.upcomingId
-                            let isLiveTVRow = section.id == TVHomeSection.iptvLiveHomeId
-                            TVCatalogRow(
-                                id: section.id,
-                                customPosterScreen: isContinueOrUpcoming
-                                    ? .continueWatching
-                                    : (collectionHome == nil ? .home : .collections),
-                                title: section.title,
-                                addonName: section.addonName,
-                                showAddonName: catalogAddonNames,
-                                showsSectionTitle: true,
-                                horizontalEdgeInset: heroBleed,
-                                cardSizeRaw: cardAppearance.cardSize,
-                                items: section.items,
-                                progressByItemId: isContinueOrUpcoming ? continueWatchingByMetaId : [:],
-                                revealableNextEpisodeMetaIDs: isContinueOrUpcoming ? revealableNextEpisodeMetaIDs : [],
-                                calendarLabelsByItemId: isCalendarToday ? calendarToday.labels : [:],
-                                collectionOriginsByItemId: collectionHome == nil && section.id == TVHomeSection.continueWatchingId
-                                    ? continueWatchingOrigins : [:],
-                                watchedTitleKeys: watchedTitleKeys,
-                                initialScrollIndex: rowScrollStore.index(for: section.id),
-                                onScrollIndexChange: { rowScrollStore.setIndex($0, for: section.id) },
-                                initialFocusCardKey: initialFocusCardKey,
-                                landscapeFocusedId: nil,
-                                explicitTileShape: effectiveTileShape(for: section),
-                                externalFocus: $focusedCardID,
-                                restrictFocusToCardKey: activeFocusRestrictionCardID,
-                                retainFocusAppearanceForCardKey: activeFocusRestrictionCardID,
-                                suppressFocusAnimations: suppressReturnFocusAnimations,
-                                onInitialFocusRequested: { didRequestInitialCardFocus = true },
-                                onFocus: { meta in
-                                    focusWork.upwardFocusTask?.cancel()
-                                    recordFocusTransition()
-                                    let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
-                                    acknowledgeNativeProfileCardFocus(cardKey)
-                                    acknowledgeNativeOverlayFocusRestore(for: cardKey)
-                                    focusedRowIndex = index
-                                    focusedSectionId = section.id
-                                    focusedCardID = cardKey
-                                    settleCatalogFocus(on: meta, in: section.id)
-                                    let previewLimit = TVHomeGridLayout.previewItemCount(
-                                        rows: gridRows,
-                                        itemsPerRow: gridItemsPerRow
+                            } else {
+                                Color.clear
+                                    .frame(
+                                        height: focusWork.rowHeights[section.id]
+                                            ?? estimatedGridHeight(for: section),
+                                        alignment: .topLeading
                                     )
-                                    if TVHomeGridLayout.showsAllItems(itemsPerRow: gridItemsPerRow)
-                                        || section.items.count < previewLimit {
-                                        loadMoreSectionIfNeeded(sectionId: section.id, currentItem: meta)
-                                    }
-                                },
-                                onBlur: { meta in
-                                    clearNativeProfileCardFocus(TVHomeCardIdentity.key(rowID: section.id, item: meta))
-                                },
-                                onApproachEnd: { _ in },
-                                onSelect: { meta in
-                                    let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
-                                    if isLiveTVRow {
-                                        let rawID = meta.id.hasPrefix(IPTVHomeLiveSnapshotStore.homeMetaIDPrefix)
-                                            ? String(meta.id.dropFirst(IPTVHomeLiveSnapshotStore.homeMetaIDPrefix.count))
-                                            : meta.id
-                                        prepareForOverlayPresentation(restoreCardID: cardKey)
-                                        onOpenLiveTVHomeChannel?(rawID)
-                                    } else if isCalendarToday {
-                                        openCalendarTodayCard(meta, restoreCardID: cardKey)
-                                    } else if isContinueOrUpcoming, let item = continueWatchingByMetaId[meta.id] {
-                                        if ContinueWatchingSelectAction.current().opensDetails(for: item) {
-                                            navigateToDetailsFromHome(
-                                                id: meta.id,
-                                                type: meta.type,
-                                                restoreCardID: cardKey,
-                                                preserveCollectionOrigin: !ContinueWatchingSortPolicy.isUpcomingItem(item)
-                                            )
-                                        } else {
-                                            prepareForOverlayPresentation(restoreCardID: cardKey)
-                                            onResumePlayback(item)
-                                        }
-                                    } else {
-                                        navigateToDetailsFromHome(
-                                            id: meta.id,
-                                            type: meta.type,
-                                            restoreCardID: cardKey
-                                        )
-                                    }
-                                },
-                                onLongPress: longPressHandler(for: section.id),
-                                onOpenDetails: { meta in
-                                    let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
-                                    navigateToDetailsFromHome(
-                                        id: meta.id,
-                                        type: meta.type,
-                                        restoreCardID: cardKey,
-                                        preserveCollectionOrigin: section.id == TVHomeSection.continueWatchingId
-                                    )
-                                },
-                                onPlayContinueWatchingManually: { item in
-                                    let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: item.meta)
-                                    prepareForOverlayPresentation(restoreCardID: cardKey)
-                                    onPlayContinueWatchingManually?(item)
-                                },
-                                onStartContinueWatchingFromBeginning: { item in
-                                    let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: item.meta)
-                                    prepareForOverlayPresentation(restoreCardID: cardKey)
-                                    onStartContinueWatchingFromBeginning?(item)
-                                },
-                                onRemoveFromContinueWatching: onRemoveFromContinueWatching,
-                                onRefreshCatalog: { refreshHomeSection(sectionId: section.id) }
-                            )
-                            .environment(\.tvAppRowTitleOnArt, titleOnArt)
-                            .id(section.id)
-                        } else {
-                            TVHomeCatalogGridSection(
-                                section: section,
-                                customPosterScreen: collectionHome == nil ? .home : .collections,
-                                watchedTitleKeys: watchedTitleKeys,
-                                initialFocusCardKey: initialFocusCardKey,
-                                externalFocus: $focusedCardID,
-                                restrictFocusToCardKey: activeFocusRestrictionCardID,
-                                showAddonName: catalogAddonNames,
-                                onInitialFocusRequested: { didRequestInitialCardFocus = true },
-                                onFocus: { meta in
-                                    focusWork.upwardFocusTask?.cancel()
-                                    let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
-                                    acknowledgeNativeProfileCardFocus(cardKey)
-                                    acknowledgeNativeOverlayFocusRestore(for: cardKey)
-                                    focusedRowIndex = index
-                                    focusedSectionId = section.id
-                                    focusedCardID = cardKey
-                                    settleCatalogFocus(on: meta, in: section.id)
-                                    let previewLimit = TVHomeGridLayout.previewItemCount(
-                                        rows: gridRows,
-                                        itemsPerRow: gridItemsPerRow
-                                    )
-                                    if TVHomeGridLayout.showsAllItems(itemsPerRow: gridItemsPerRow)
-                                        || section.items.count < previewLimit {
-                                        loadMoreSectionIfNeeded(sectionId: section.id, currentItem: meta)
-                                    }
-                                },
-                                onBlur: { meta in
-                                    clearNativeProfileCardFocus(TVHomeCardIdentity.key(rowID: section.id, item: meta))
-                                },
-                                onSelect: { meta in
-                                    navigateToDetailsFromHome(
-                                        id: meta.id,
-                                        type: meta.type,
-                                        restoreCardID: TVHomeCardIdentity.key(rowID: section.id, item: meta)
-                                    )
-                                },
-                                onLongPress: onLongPressCard,
-                                onRefreshCatalog: { refreshHomeSection(sectionId: section.id) },
-                                onSeeAllFocus: {
-                                    focusWork.upwardFocusTask?.cancel()
-                                    let cardKey = "\(section.id)\u{1}\(TVHomeGridLayout.seeAllID)"
-                                    acknowledgeNativeProfileCardFocus(cardKey)
-                                    focusedRowIndex = index
-                                    focusedSectionId = section.id
-                                    focusedCardID = cardKey
-                                },
-                                onSeeAll: { browsingSection = section }
-                            )
-                            .padding(.bottom, TVHomeLayout.stripVerticalPadding)
-                            .environment(\.tvAppRowTitleOnArt, titleOnArt)
-                            .id(section.id)
+                                    .id(section.id)
+                                    .accessibilityHidden(true)
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .environment(\.tvAppPage, true)
+                    .environment(\.tvAppLightPage, !tvAppPageIsDark)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: TVHomeGridLayout.sectionSpacing) {
+                        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                            let titleOnArt = showsHero && gridHeroHoldsPage && index == 0
+                            homeGridRow(
+                                index: index,
+                                section: section,
+                                heroBleed: heroBleed,
+                                titleOnArt: titleOnArt
+                            )
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .environment(\.tvAppPage, false)
+                    .environment(\.tvAppLightPage, false)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // TV App: the rows sit on TV App's page, light or dark.
-                .environment(\.tvAppPage, isTVApp)
-                .environment(\.tvAppLightPage, isTVApp && !tvAppPageIsDark)
                 }
                 // The poster grids have a narrower intrinsic width than the screen.
                 // Without this, LazyVStack proposes that width to the hero too,
@@ -11323,7 +11248,46 @@ struct TVHomeView: View {
                     heroEnabled && !heroItems.isEmpty ? 0 : TVHomeLayout.rowsTopPadding
                 )
                 .padding(.bottom, 80)
+                .coordinateSpace(.named(TVHomeVerticalScroll.space))
+                .task(id: focusedRowIndex) {
+                    guard isTVApp else { return }
+                    let row = focusedRowIndex
+                    try? await Task.sleep(nanoseconds: 380_000_000)
+                    guard !Task.isCancelled, row == focusedRowIndex else { return }
+                    focusWork.rowsBuiltDuringRun.removeAll()
+                    guard isActive, !isFullScreenOverlayPresented else { return }
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        if settledRowIndex != row {
+                            settledRowIndex = row
+                        }
+                    }
+                }
                 .background(TVTopBarScrollLink(enabled: useTopNavigation && isActive))
+                .background {
+                    if isTVApp {
+                        #if os(tvOS)
+                        TVScrollViewFocusConfigurator(
+                            isActive: isActive,
+                            isEnabled: isEnabled,
+                            locksScrollEnabled: false,
+                            scrollBox: focusWork.gridVerticalScrollBox,
+                            onSystemFastScroll: { handleSystemFastScroll($0) }
+                        )
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
+                        #else
+                        TVScrollViewFinder(box: focusWork.gridVerticalScrollBox)
+                            .frame(width: 1, height: 1)
+                            .allowsHitTesting(false)
+                        #endif
+                    } else {
+                        TVScrollViewFinder(box: focusWork.gridVerticalScrollBox)
+                            .frame(width: 1, height: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .onAppear {
                     prepareInitialFocusViewport(
                         for: sections,
@@ -11396,20 +11360,22 @@ struct TVHomeView: View {
                 .onChange(of: isGridHeroFocused) { wasFocused, isFocused in
                     if isFocused {
                         guard pendingInitialFocusCardKey == nil, overlayRestoreCardID == nil else { return }
-                        let animation = (isFastScrolling || fastNavigation)
-                            ? TVHomeLayout.fastVerticalScrollAnimation
-                            : TVHomeLayout.verticalScrollAnimation
-                        scrollGridPage(
-                            verticalScrollProxy,
-                            to: "home-grid-hero-top",
-                            anchor: .top,
-                            animation: animation
-                        )
-                    } else if wasFocused {
-                        // The first row already shows under the hero, so the focus engine
-                        // sees nothing to scroll when Down moves into it. The page stayed on
-                        // the hero, and the next section below was not laid out yet, so Down
-                        // found nothing until focus went back up. Bring the row to the top.
+                        if TVAppHome.usesSystemVerticalScroll(homeLayout) {
+                            scrollGridToTopNatively(using: verticalScrollProxy, animated: true)
+                        } else {
+                            let animation = (isFastScrolling || fastNavigation)
+                                ? TVHomeLayout.fastVerticalScrollAnimation
+                                : TVHomeLayout.verticalScrollAnimation
+                            scrollGridPage(
+                                verticalScrollProxy,
+                                to: "home-grid-hero-top",
+                                anchor: .top,
+                                animation: animation
+                            )
+                        }
+                    } else if wasFocused, !TVAppHome.usesSystemVerticalScroll(homeLayout) {
+                        // Grid View keeps its programmatic transition from hero into the first row.
+                        // TV App leaves hero → row and row → row scrolling to tvOS's native UIScrollView.
                         //
                         // Only when a card in that row really has focus. Leaving the hero for
                         // the top bar, or the hero briefly taking focus while Home comes back
@@ -11470,8 +11436,12 @@ struct TVHomeView: View {
                     let animation = (isFastScrolling || fastNavigation)
                         ? TVHomeLayout.fastVerticalScrollAnimation
                         : TVHomeLayout.verticalScrollAnimation
-                    if heroEnabled && !heroItems.isEmpty && isGridHeroFocused {
-                        scrollGridPage(verticalScrollProxy, to: "home-grid-hero-top", anchor: .top, animation: animation)
+                    if heroEnabled && !heroItems.isEmpty && (isGridHeroFocused || (gridHeroHoldsPage && targetScrollToTopSectionId == nil)) {
+                        if TVAppHome.usesSystemVerticalScroll(homeLayout) {
+                            scrollGridToTopNatively(using: verticalScrollProxy, animated: true)
+                        } else {
+                            scrollGridPage(verticalScrollProxy, to: "home-grid-hero-top", anchor: .top, animation: animation)
+                        }
                     } else if let targetId = targetScrollToTopSectionId ?? firstFocusableSectionId {
                         scrollGridPage(verticalScrollProxy, to: targetId, anchor: .top, animation: animation)
                     }
@@ -11495,6 +11465,226 @@ struct TVHomeView: View {
                         .ignoresSafeArea()
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func homeGridRow(
+        index: Int,
+        section: TVHomeSection,
+        heroBleed: CGFloat,
+        titleOnArt: Bool
+    ) -> some View {
+        if !section.collectionFolders.isEmpty {
+            TVCollectionFolderRow(
+                id: section.id,
+                title: section.title,
+                showsSectionTitle: true,
+                horizontalEdgeInset: heroBleed,
+                cardSizeRaw: cardAppearance.cardSize,
+                folders: section.collectionFolders,
+                initialScrollIndex: rowScrollStore.index(for: section.id),
+                onScrollIndexChange: { rowScrollStore.setIndex($0, for: section.id) },
+                initialFocusCardKey: initialFocusCardKey,
+                externalFocus: $focusedCardID,
+                restrictFocusToCardKey: activeFocusRestrictionCardID,
+                retainFocusAppearanceForCardKey: activeFocusRestrictionCardID,
+                suppressFocusAnimations: suppressReturnFocusAnimations,
+                onInitialFocusRequested: { didRequestInitialCardFocus = true },
+                onFocus: { folder in
+                    focusWork.upwardFocusTask?.cancel()
+                    recordFocusTransition()
+                    let cardKey = TVHomeCardIdentity.folderKey(rowID: section.id, folder: folder)
+                    acknowledgeNativeProfileCardFocus(cardKey)
+                    acknowledgeNativeOverlayFocusRestore(for: cardKey)
+                    focusedRowIndex = index
+                    focusedSectionId = section.id
+                    focusedCardID = cardKey
+                    settleFolderFocus(folder, in: section.id)
+                },
+                onBlur: { folder in
+                    clearNativeProfileCardFocus(
+                        TVHomeCardIdentity.folderKey(rowID: section.id, folder: folder)
+                    )
+                },
+                onSelect: { folder in
+                    openCollectionFolderFromHome(
+                        folder: folder,
+                        sectionTitle: section.title,
+                        restoreCardID: TVHomeCardIdentity.folderKey(rowID: section.id, folder: folder)
+                    )
+                }
+            )
+            .environment(\.tvAppRowTitleOnArt, titleOnArt)
+            .id(section.id)
+        } else if TVHomeLayout.usesCatalogRowInGrid(
+            sectionID: section.id,
+            effectiveTileShape: effectiveTileShape(for: section),
+            homeLayout: homeLayout
+        ) {
+            let isCalendarToday = section.id == TVHomeSection.calendarTodayId
+            let isContinueOrUpcoming = section.id == TVHomeSection.continueWatchingId
+                || section.id == TVHomeSection.upcomingId
+            let isLiveTVRow = section.id == TVHomeSection.iptvLiveHomeId
+            TVCatalogRow(
+                id: section.id,
+                customPosterScreen: isContinueOrUpcoming
+                    ? .continueWatching
+                    : (collectionHome == nil ? .home : .collections),
+                title: section.title,
+                addonName: section.addonName,
+                showAddonName: catalogAddonNames,
+                showsSectionTitle: true,
+                horizontalEdgeInset: heroBleed,
+                cardSizeRaw: cardAppearance.cardSize,
+                items: section.items,
+                progressByItemId: isContinueOrUpcoming ? continueWatchingByMetaId : [:],
+                revealableNextEpisodeMetaIDs: isContinueOrUpcoming ? revealableNextEpisodeMetaIDs : [],
+                calendarLabelsByItemId: isCalendarToday ? calendarToday.labels : [:],
+                collectionOriginsByItemId: collectionHome == nil && section.id == TVHomeSection.continueWatchingId
+                    ? continueWatchingOrigins : [:],
+                watchedTitleKeys: watchedTitleKeys,
+                initialScrollIndex: rowScrollStore.index(for: section.id),
+                onScrollIndexChange: { rowScrollStore.setIndex($0, for: section.id) },
+                initialFocusCardKey: initialFocusCardKey,
+                landscapeFocusedId: nil,
+                explicitTileShape: effectiveTileShape(for: section),
+                externalFocus: $focusedCardID,
+                restrictFocusToCardKey: activeFocusRestrictionCardID,
+                retainFocusAppearanceForCardKey: activeFocusRestrictionCardID,
+                suppressFocusAnimations: suppressReturnFocusAnimations,
+                onInitialFocusRequested: { didRequestInitialCardFocus = true },
+                onFocus: { meta in
+                    focusWork.upwardFocusTask?.cancel()
+                    recordFocusTransition()
+                    let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
+                    acknowledgeNativeProfileCardFocus(cardKey)
+                    acknowledgeNativeOverlayFocusRestore(for: cardKey)
+                    focusedRowIndex = index
+                    focusedSectionId = section.id
+                    focusedCardID = cardKey
+                    settleCatalogFocus(on: meta, in: section.id)
+                    let previewLimit = TVHomeGridLayout.previewItemCount(
+                        rows: gridRows,
+                        itemsPerRow: gridItemsPerRow
+                    )
+                    if TVHomeGridLayout.showsAllItems(itemsPerRow: gridItemsPerRow)
+                        || section.items.count < previewLimit {
+                        loadMoreSectionIfNeeded(sectionId: section.id, currentItem: meta)
+                    }
+                },
+                onBlur: { meta in
+                    clearNativeProfileCardFocus(TVHomeCardIdentity.key(rowID: section.id, item: meta))
+                },
+                onApproachEnd: { _ in },
+                onSelect: { meta in
+                    let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
+                    if isLiveTVRow {
+                        let rawID = meta.id.hasPrefix(IPTVHomeLiveSnapshotStore.homeMetaIDPrefix)
+                            ? String(meta.id.dropFirst(IPTVHomeLiveSnapshotStore.homeMetaIDPrefix.count))
+                            : meta.id
+                        prepareForOverlayPresentation(restoreCardID: cardKey)
+                        onOpenLiveTVHomeChannel?(rawID)
+                    } else if isCalendarToday {
+                        openCalendarTodayCard(meta, restoreCardID: cardKey)
+                    } else if isContinueOrUpcoming, let item = continueWatchingByMetaId[meta.id] {
+                        if ContinueWatchingSelectAction.current().opensDetails(for: item) {
+                            navigateToDetailsFromHome(
+                                id: meta.id,
+                                type: meta.type,
+                                restoreCardID: cardKey,
+                                preserveCollectionOrigin: !ContinueWatchingSortPolicy.isUpcomingItem(item)
+                            )
+                        } else {
+                            prepareForOverlayPresentation(restoreCardID: cardKey)
+                            onResumePlayback(item)
+                        }
+                    } else {
+                        navigateToDetailsFromHome(
+                            id: meta.id,
+                            type: meta.type,
+                            restoreCardID: cardKey
+                        )
+                    }
+                },
+                onLongPress: longPressHandler(for: section.id),
+                onOpenDetails: { meta in
+                    let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
+                    navigateToDetailsFromHome(
+                        id: meta.id,
+                        type: meta.type,
+                        restoreCardID: cardKey,
+                        preserveCollectionOrigin: section.id == TVHomeSection.continueWatchingId
+                    )
+                },
+                onPlayContinueWatchingManually: { item in
+                    let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: item.meta)
+                    prepareForOverlayPresentation(restoreCardID: cardKey)
+                    onPlayContinueWatchingManually?(item)
+                },
+                onStartContinueWatchingFromBeginning: { item in
+                    let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: item.meta)
+                    prepareForOverlayPresentation(restoreCardID: cardKey)
+                    onStartContinueWatchingFromBeginning?(item)
+                },
+                onRemoveFromContinueWatching: onRemoveFromContinueWatching,
+                onRefreshCatalog: { refreshHomeSection(sectionId: section.id) }
+            )
+            .environment(\.tvAppRowTitleOnArt, titleOnArt)
+            .id(section.id)
+        } else {
+            TVHomeCatalogGridSection(
+                section: section,
+                customPosterScreen: collectionHome == nil ? .home : .collections,
+                watchedTitleKeys: watchedTitleKeys,
+                initialFocusCardKey: initialFocusCardKey,
+                externalFocus: $focusedCardID,
+                restrictFocusToCardKey: activeFocusRestrictionCardID,
+                showAddonName: catalogAddonNames,
+                onInitialFocusRequested: { didRequestInitialCardFocus = true },
+                onFocus: { meta in
+                    focusWork.upwardFocusTask?.cancel()
+                    let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
+                    acknowledgeNativeProfileCardFocus(cardKey)
+                    acknowledgeNativeOverlayFocusRestore(for: cardKey)
+                    focusedRowIndex = index
+                    focusedSectionId = section.id
+                    focusedCardID = cardKey
+                    settleCatalogFocus(on: meta, in: section.id)
+                    let previewLimit = TVHomeGridLayout.previewItemCount(
+                        rows: gridRows,
+                        itemsPerRow: gridItemsPerRow
+                    )
+                    if TVHomeGridLayout.showsAllItems(itemsPerRow: gridItemsPerRow)
+                        || section.items.count < previewLimit {
+                        loadMoreSectionIfNeeded(sectionId: section.id, currentItem: meta)
+                    }
+                },
+                onBlur: { meta in
+                    clearNativeProfileCardFocus(TVHomeCardIdentity.key(rowID: section.id, item: meta))
+                },
+                onSelect: { meta in
+                    navigateToDetailsFromHome(
+                        id: meta.id,
+                        type: meta.type,
+                        restoreCardID: TVHomeCardIdentity.key(rowID: section.id, item: meta)
+                    )
+                },
+                onLongPress: onLongPressCard,
+                onRefreshCatalog: { refreshHomeSection(sectionId: section.id) },
+                onSeeAllFocus: {
+                    focusWork.upwardFocusTask?.cancel()
+                    let cardKey = "\(section.id)\u{1}\(TVHomeGridLayout.seeAllID)"
+                    acknowledgeNativeProfileCardFocus(cardKey)
+                    focusedRowIndex = index
+                    focusedSectionId = section.id
+                    focusedCardID = cardKey
+                },
+                onSeeAll: { browsingSection = section }
+            )
+            .padding(.bottom, TVHomeLayout.stripVerticalPadding)
+            .environment(\.tvAppRowTitleOnArt, titleOnArt)
+            .id(section.id)
         }
     }
 
@@ -11838,7 +12028,11 @@ struct TVHomeView: View {
             focusWork.defersOverlayPreparation = false
             focusWork.pendingOverlayRestoreCardID = nil
             focusWork.overlayOpenedFromGridHero = false
-            let hasGridHero = homeLayout == "Grid View" && heroEnabled && !gridHeroItems.isEmpty
+            let hasGridHero = TVHomeOverlayReturn.hasGridHero(
+                homeLayout: homeLayout,
+                heroEnabled: heroEnabled,
+                hasHeroItems: !gridHeroItems.isEmpty
+            )
             let target: String?
             switch returnTarget {
             case .gridHero where hasGridHero:
@@ -12561,10 +12755,22 @@ struct TVHomeView: View {
                 // Only when it ended on nothing and nothing has taken focus since (not the
                 // sidebar either).
                 if !focusLanded, currentFocusedCardID == nil,
-                   isActive, !isFullScreenOverlayPresented,
-                   let row, let target = focusTarget(nearRow: row) {
-                    TVHomeDebugTrace.log("home.systemFastScroll refocus section=\(target.sectionID) card=\(target.cardKey)")
-                    moveFocusToContinueWatchingOrTop(sectionID: target.sectionID, cardKey: target.cardKey)
+                   isActive, !isFullScreenOverlayPresented, !isGridHeroFocused {
+                    if TVAppHome.usesSystemVerticalScroll(homeLayout),
+                       let scrollView = focusWork.gridVerticalScrollBox.scrollView,
+                       heroEnabled && !gridHeroItems.isEmpty,
+                       scrollView.contentOffset.y + scrollView.adjustedContentInset.top < 400 {
+                        focusGridHeroSlideshow(keepsSlide: true)
+                    } else if let row, let target = focusTarget(nearRow: row) {
+                        TVHomeDebugTrace.log("home.systemFastScroll refocus section=\(target.sectionID) card=\(target.cardKey)")
+                        if TVAppHome.usesSystemVerticalScroll(homeLayout) {
+                            focusedRowIndex = visibleSections.firstIndex(where: { $0.id == target.sectionID }) ?? row
+                            focusedSectionId = target.sectionID
+                            setFocusedCardID(target.cardKey)
+                        } else {
+                            moveFocusToContinueWatchingOrTop(sectionID: target.sectionID, cardKey: target.cardKey)
+                        }
+                    }
                 }
                 try? await Task.sleep(nanoseconds: 450_000_000)
                 guard !Task.isCancelled else { return }
@@ -12579,8 +12785,10 @@ struct TVHomeView: View {
     private func homeRowIndex(atOffset y: CGFloat) -> Int? {
         let sections = visibleSections
         guard !sections.isEmpty else { return nil }
-        let inset = (focusWork.verticalScrollBox.scrollView ?? TVHomeVerticalScroll.scrollView)?
-            .adjustedContentInset.top ?? 0
+        let scrollView = TVAppHome.usesSystemVerticalScroll(homeLayout)
+            ? focusWork.gridVerticalScrollBox.scrollView
+            : (focusWork.verticalScrollBox.scrollView ?? TVHomeVerticalScroll.scrollView)
+        let inset = scrollView?.adjustedContentInset.top ?? 0
         var row = 0
         for (index, section) in sections.enumerated() {
             guard let top = targetTop(for: section.id) else { continue }
@@ -12618,14 +12826,20 @@ struct TVHomeView: View {
         }
         let sections = visibleSections
         guard let targetIdx = sections.firstIndex(where: { $0.id == sectionID }) else { return nil }
-        var currentTop: CGFloat = TVHomeLayout.rowsTopPadding
+        let spacing = isGridLayout ? TVHomeGridLayout.sectionSpacing : TVHomeLayout.sectionSpacing
+        let usesTVAppHeroOffset = TVAppHome.isActive(homeLayout) && heroEnabled && !gridHeroItems.isEmpty
+        var currentTop: CGFloat = usesTVAppHeroOffset ? 0 : TVHomeLayout.rowsTopPadding
         if sessionNeedsReauthentication && !isBannerDismissed {
-            currentTop += 90 + TVHomeLayout.sectionSpacing
+            currentTop += 90 + spacing
+        }
+        if usesTVAppHeroOffset {
+            currentTop += 830 + spacing
         }
         for i in 0..<targetIdx {
             let sec = sections[i]
-            let height = focusWork.rowHeights[sec.id] ?? estimatedHeight(for: sec)
-            currentTop += height + TVHomeLayout.sectionSpacing
+            let height = focusWork.rowHeights[sec.id]
+                ?? (TVAppHome.isActive(homeLayout) ? estimatedGridHeight(for: sec) : estimatedHeight(for: sec))
+            currentTop += height + spacing
         }
         focusWork.rowTops[sectionID] = currentTop
         return currentTop
@@ -12746,6 +12960,41 @@ struct TVHomeView: View {
         }
     }
 
+    /// When Home switches into TV App from another layout (for example from Settings while
+    /// the sidebar is active), land on the hero slideshow instead of restoring the previous
+    /// layout's saved card and scrolling down to it.
+    private func handleHeroResetForLayoutSwitchIfNeeded() -> Bool {
+        guard collectionHome == nil else { return false }
+        let previousLayout = preparedFocusLayout ?? store.lastPreparedHomeLayout
+        let needsHeroReset = store.pendingHeroFocusAfterLayoutSwitch
+            || TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+                from: previousLayout,
+                to: homeLayout,
+                heroEnabled: heroEnabled,
+                hasHeroItems: !gridHeroItems.isEmpty
+            )
+        guard needsHeroReset else { return false }
+        store.pendingHeroFocusAfterLayoutSwitch = false
+        preparedFocusLayout = homeLayout
+        store.lastPreparedHomeLayout = homeLayout
+        guard TVAppHome.isActive(homeLayout), heroEnabled, !gridHeroItems.isEmpty else { return false }
+        didPrepareInitialFocusViewport = true
+        didRequestInitialCardFocus = true
+        didRequestInitialGridHeroFocus = true
+        focusGridHeroSlideshow()
+        let generation = gridHeroFocusRequestGeneration
+        DispatchQueue.main.async {
+            guard self.isActive,
+                  !self.isFullScreenOverlayPresented,
+                  self.pendingInitialFocusCardKey == nil,
+                  self.overlayRestoreCardID == nil,
+                  self.currentFocusedCardID == nil,
+                  self.gridHeroFocusRequestGeneration == generation else { return }
+            self.gridHeroFocusRequestGeneration &+= 1
+        }
+        return true
+    }
+
     /// `keepsSlide`: back from Details or the player the hero opened, it stays on that slide.
     private func focusGridHeroSlideshow(keepsSlide: Bool = false) {
         TVHomeDebugTrace.log("home.focusGridHeroSlideshow keepsSlide=\(keepsSlide)")
@@ -12815,13 +13064,38 @@ struct TVHomeView: View {
     ///
     /// The other grid layouts keep scrolling as before: a catalog there is several rows of cards
     /// tall, so scrolling to the focused catalog could take the page away from the focused row.
+    /// Returns `homeGrid` to the top hero using UIKit's native `UIScrollView` offset animation
+    /// so SwiftUI's post-`scrollTo` snap-back never interrupts subsequent focus scrolling.
+    private func scrollGridToTopNatively(using proxy: ScrollViewProxy, animated: Bool) {
+        if let scrollView = focusWork.gridVerticalScrollBox.scrollView, scrollView.window != nil {
+            let targetY = -scrollView.adjustedContentInset.top
+            if abs(scrollView.contentOffset.y - targetY) > 1 {
+                scrollView.setContentOffset(
+                    CGPoint(x: scrollView.contentOffset.x, y: targetY),
+                    animated: animated
+                )
+            }
+            return
+        }
+        if animated {
+            let animation = (isFastScrolling || fastNavigation)
+                ? TVHomeLayout.fastVerticalScrollAnimation
+                : TVHomeLayout.verticalScrollAnimation
+            withAnimation(animation) {
+                proxy.scrollTo("home-grid-hero-top", anchor: .top)
+            }
+        } else {
+            proxy.scrollTo("home-grid-hero-top", anchor: .top)
+        }
+    }
+
     private func scrollGridPage(
         _ proxy: ScrollViewProxy,
         to id: String,
         anchor: UnitPoint,
         animation: Animation
     ) {
-        if TVHomeLayout.showsOneRowPerCatalog(homeLayout) {
+        if TVHomeLayout.showsOneRowPerCatalog(homeLayout) && !TVAppHome.usesSystemVerticalScroll(homeLayout) {
             gridPageScrollNeedsSettle = true
         }
         withAnimation(animation) {
@@ -12838,8 +13112,9 @@ struct TVHomeView: View {
     /// for the next stop.
     private func settleGridPageScroll(_ proxy: ScrollViewProxy, phase: ScrollPhase) {
         guard phase == .idle, gridPageScrollNeedsSettle else { return }
-        // Home Layout changed to a multi-row grid since the scroll: those layouts are not settled.
-        guard TVHomeLayout.showsOneRowPerCatalog(homeLayout) else {
+        // TV App uses native UIKit vertical scrolling, and multi-row grids are not settled.
+        guard TVHomeLayout.showsOneRowPerCatalog(homeLayout),
+              !TVAppHome.usesSystemVerticalScroll(homeLayout) else {
             gridPageScrollNeedsSettle = false
             return
         }
@@ -12872,7 +13147,7 @@ struct TVHomeView: View {
     /// the card the user left on (persisted in the store), so focus lands back
     /// exactly where it was — the same behaviour as coming out of the menu.
     private var initialFocusCardKey: String? {
-        guard isActive, !didRequestInitialCardFocus else { return nil }
+        guard isActive, !didRequestInitialCardFocus, !store.pendingHeroFocusAfterLayoutSwitch else { return nil }
         if let pendingInitialFocusCardKey {
             return pendingInitialFocusCardKey
         }
@@ -13006,9 +13281,29 @@ struct TVHomeView: View {
         else { return }
 
         let expectedCardID = focusedCardID
+        if focusWork.upwardFocusTask != nil,
+           TVGridHeroUpwardEntry.shouldReuseInFlightTask(
+               inFlightSectionID: focusWork.upwardFocusSourceSectionID,
+               inFlightCardID: focusWork.upwardFocusSourceCardID,
+               currentSectionID: currentSectionID,
+               currentCardID: expectedCardID
+           ) {
+            return
+        }
+
         focusWork.upwardFocusTask?.cancel()
+        focusWork.upwardFocusGeneration &+= 1
+        let generation = focusWork.upwardFocusGeneration
+        focusWork.upwardFocusSourceSectionID = currentSectionID
+        focusWork.upwardFocusSourceCardID = expectedCardID
         focusWork.upwardFocusTask = Task { @MainActor in
-            defer { self.focusWork.upwardFocusTask = nil }
+            defer {
+                if self.focusWork.upwardFocusGeneration == generation {
+                    self.focusWork.upwardFocusTask = nil
+                    self.focusWork.upwardFocusSourceSectionID = nil
+                    self.focusWork.upwardFocusSourceCardID = nil
+                }
+            }
             await Task.yield()
             guard !Task.isCancelled,
                   self.isActive,
@@ -13021,6 +13316,7 @@ struct TVHomeView: View {
 
             await self.moveFocusToPreviousGridRow(
                 to: previousIndex,
+                fromSectionID: currentSectionID,
                 expectedCardID: expectedCardID,
                 in: sections,
                 using: proxy
@@ -13030,6 +13326,7 @@ struct TVHomeView: View {
 
     private func moveFocusToPreviousGridRow(
         to previousIndex: Int,
+        fromSectionID: String,
         expectedCardID: String?,
         in sections: [TVHomeSection],
         using proxy: ScrollViewProxy
@@ -13037,6 +13334,7 @@ struct TVHomeView: View {
         guard sections.indices.contains(previousIndex) else { return }
         let previousSection = sections[previousIndex]
         let savedIndex = rowScrollStore.index(for: previousSection.id)
+        let usesNativeVerticalScroll = TVAppHome.usesSystemVerticalScroll(homeLayout)
 
         let targetCardKey: String?
         if !previousSection.collectionFolders.isEmpty {
@@ -13046,7 +13344,9 @@ struct TVHomeView: View {
                 rowID: previousSection.id,
                 folder: folder
             )
-            settleFolderFocus(folder, in: previousSection.id)
+            if !usesNativeVerticalScroll {
+                settleFolderFocus(folder, in: previousSection.id)
+            }
         } else if !previousSection.items.isEmpty {
             let isGridCatalog = isGridLayout
                 && previousSection.collectionFolders.isEmpty
@@ -13066,41 +13366,68 @@ struct TVHomeView: View {
                 rowID: previousSection.id,
                 item: item
             )
-            settleCatalogFocus(on: item, in: previousSection.id)
+            if !usesNativeVerticalScroll {
+                settleCatalogFocus(on: item, in: previousSection.id)
+            }
         } else {
             targetCardKey = nil
         }
 
-        focusedSectionId = previousSection.id
-        focusedRowIndex = previousIndex
+        if !usesNativeVerticalScroll {
+            focusedSectionId = previousSection.id
+            focusedRowIndex = previousIndex
+        }
         recordFocusTransition()
 
-        let animation = (isFastScrolling || fastNavigation)
-            ? TVHomeLayout.fastVerticalScrollAnimation
-            : TVHomeLayout.verticalScrollAnimation
-        scrollGridPage(
-            proxy,
-            to: previousSection.id,
-            anchor: gridFocusedRowAnchor,
-            animation: animation
-        )
+        if usesNativeVerticalScroll,
+           let scrollView = focusWork.gridVerticalScrollBox.scrollView,
+           scrollView.window != nil {
+            let targetY = TVGridHeroUpwardEntry.upwardScrollOffsetY(
+                currentOffsetY: scrollView.contentOffset.y,
+                minOffsetY: -scrollView.adjustedContentInset.top,
+                viewportHeight: scrollView.bounds.height
+            )
+            if abs(scrollView.contentOffset.y - targetY) > 1 {
+                scrollView.setContentOffset(
+                    CGPoint(x: scrollView.contentOffset.x, y: targetY),
+                    animated: true
+                )
+            }
+        } else {
+            let animation = (isFastScrolling || fastNavigation)
+                ? TVHomeLayout.fastVerticalScrollAnimation
+                : TVHomeLayout.verticalScrollAnimation
+            scrollGridPage(
+                proxy,
+                to: previousSection.id,
+                anchor: gridFocusedRowAnchor,
+                animation: animation
+            )
+        }
 
         guard let targetCardKey else { return }
-        store.lastFocusedCardID = targetCardKey
+        if !usesNativeVerticalScroll {
+            store.lastFocusedCardID = targetCardKey
+        }
         setFocusedCardID(targetCardKey)
 
         // If `previousSection` had been dropped by `LazyVStack`, its card may not exist yet
-        // on the frame `scrollTo` is issued; retry once after layout catches up.
-        try? await Task.sleep(nanoseconds: 50_000_000)
-        guard !Task.isCancelled,
-              self.isActive,
-              !self.isFullScreenOverlayPresented,
-              !self.isGridHeroFocused,
-              self.focusWork.restoringOverlayCardID == nil,
-              self.focusedSectionId == previousSection.id,
-              self.focusedCardID == expectedCardID || self.focusedCardID == nil
-        else { return }
-        self.setFocusedCardID(targetCardKey)
+        // when the upward scroll starts; retry as it enters the viewport so holding Up keeps moving.
+        for delayNanoseconds in [60_000_000 as UInt64, 100_000_000 as UInt64] {
+            try? await Task.sleep(nanoseconds: delayNanoseconds)
+            let expectedSectionID = usesNativeVerticalScroll ? fromSectionID : previousSection.id
+            guard !Task.isCancelled,
+                  self.isActive,
+                  !self.isFullScreenOverlayPresented,
+                  !self.isGridHeroFocused,
+                  self.focusWork.restoringOverlayCardID == nil,
+                  self.focusedSectionId == expectedSectionID,
+                  self.focusedCardID == expectedCardID
+                      || self.focusedCardID == targetCardKey
+                      || self.focusedCardID == nil
+            else { return }
+            self.forceSetFocusedCardID(targetCardKey)
+        }
     }
 
     private func isHomeRowMaterialized(at index: Int, id: String) -> Bool {
@@ -13605,6 +13932,7 @@ struct TVHomeView: View {
         // focus out of Settings to the top bar). Returning to Home re-runs this via
         // `viewportRestoreGeneration`.
         guard isActive else { return }
+        if handleHeroResetForLayoutSwitchIfNeeded() { return }
         if let preparedFocusLayout, preparedFocusLayout != homeLayout {
             didPrepareInitialFocusViewport = false
             didRequestInitialCardFocus = false
@@ -13617,6 +13945,7 @@ struct TVHomeView: View {
             }
         }
         preparedFocusLayout = homeLayout
+        store.lastPreparedHomeLayout = homeLayout
         guard !didPrepareInitialFocusViewport else { return }
         retargetOutOfPreviewGridFocusIfNeeded(in: sections)
         var viewportFocusKey = initialFocusCardKey ?? store.lastFocusedCardID
@@ -13740,6 +14069,35 @@ struct TVHomeView: View {
         return section.collectionFolders.isEmpty
             ? estimatedCatalogRowHeight
             : estimatedCollectionRowHeight(for: section)
+    }
+
+    private func estimatedGridHeight(for section: TVHomeSection) -> CGFloat {
+        if !section.collectionFolders.isEmpty {
+            let showsLabels = posterLabels && section.collectionFolders.contains { !$0.hideTitle }
+            return TVCollectionFolderCardLayout.stripHeight(
+                layoutMode: homeLayout,
+                scale: cardAppearance.sizeScale,
+                showsLabels: showsLabels,
+                folders: section.collectionFolders
+            ) + TVHomeLayout.rowTitleBlock
+        }
+        let isContinueRow = section.id == TVHomeSection.continueWatchingId
+            || section.id == TVHomeSection.upcomingId
+            || section.id == TVHomeSection.calendarTodayId
+        let shape = effectiveTileShape(for: section)
+        let base = TVCollectionFolderCardLayout.stripHeight(
+            layoutMode: homeLayout,
+            scale: cardAppearance.sizeScale,
+            showsLabels: posterLabels,
+            shape: shape,
+            continueRow: isContinueRow
+        ) + TVHomeLayout.rowTitleBlock
+        let usesCatalog = TVHomeLayout.usesCatalogRowInGrid(
+            sectionID: section.id,
+            effectiveTileShape: shape,
+            homeLayout: homeLayout
+        )
+        return usesCatalog ? base : base + TVHomeLayout.stripVerticalPadding
     }
 
     private func prepareForOverlayPresentation(restoreCardID: String? = nil, fromGridHero: Bool = false) {
@@ -18799,6 +19157,10 @@ final class TVHomeStore: ObservableObject {
     @Published private(set) var hasLoaded = false
     /// Composite "<sectionId>\u{1}<metaId>" key of the last focused card.
     var lastFocusedCardID: String?
+    /// Last layout prepared by Home, persisted across tab recreations so switching into
+    /// TV App from Settings can reset focus to the hero slideshow once.
+    var lastPreparedHomeLayout: String?
+    var pendingHeroFocusAfterLayoutSwitch = false
     private var loadedContentIdentity: TVHomeContentIdentity?
     private var loadingContentIdentity: TVHomeContentIdentity?
     private var loadGeneration: UInt = 0
@@ -20730,7 +21092,9 @@ private struct GridHeroActionFocusBoundary<Content: View>: UIViewControllerRepre
     }
 }
 
-private final class GridHeroActionHostingController<Content: View>: UIHostingController<Content>, UIGestureRecognizerDelegate {
+private protocol GridHeroBoundaryMarker: AnyObject {}
+
+private final class GridHeroActionHostingController<Content: View>: UIHostingController<Content>, UIGestureRecognizerDelegate, GridHeroBoundaryMarker {
     private var shouldConsumeArrow: (GridHeroArrow) -> Bool
     private var onArrowPress: (GridHeroArrow) -> Void
     private var shouldAllowUpwardEntry: () -> Bool

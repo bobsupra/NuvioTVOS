@@ -14,6 +14,21 @@ enum TVHomeLayout {
     static func isGrid(_ layout: String) -> Bool {
         layout == "Grid View" || TVAppHome.isActive(layout)
     }
+    /// Switching into TV App from another layout should land on the hero slideshow
+    /// instead of restoring the previous layout's saved card and scrolling down to it.
+    static func shouldResetToHeroOnLayoutSwitch(
+        from previousLayout: String?,
+        to newLayout: String,
+        heroEnabled: Bool,
+        hasHeroItems: Bool
+    ) -> Bool {
+        guard let previousLayout,
+              previousLayout != newLayout,
+              TVAppHome.isActive(newLayout),
+              heroEnabled,
+              hasHeroItems else { return false }
+        return true
+    }
     /// TV App: one row per catalog with every title, as the Apple TV app's Home.
     static func showsOneRowPerCatalog(_ layout: String) -> Bool {
         TVAppHome.isActive(layout)
@@ -103,6 +118,12 @@ enum TVAppHome {
     /// scrolls the row once focus reaches its edge. The other layouts keep the focused card
     /// under the row's title, which a row does by moving itself.
     static func usesSystemRowScroll(_ layout: String) -> Bool { isActive(layout) }
+
+    /// TV App scrolls vertically with tvOS's native `UIScrollView` focus engine instead of
+    /// overriding hero/row transitions with SwiftUI `withAnimation { proxy.scrollTo(...) }`
+    /// and `settleGridPageScroll`. Returning to the top hero uses native UIKit
+    /// `setContentOffset(..., animated: true)` so the full hero stays visible.
+    static func usesSystemVerticalScroll(_ layout: String) -> Bool { isActive(layout) }
 
     /// The room after a row's last card. A row tvOS scrolls ends at its own margin: with more
     /// room, tvOS took the row a card past its end. A row that moves itself leaves room for the
@@ -785,6 +806,46 @@ enum TVHomeOverlayReturn: Equatable {
         }
         return .none
     }
+
+    static func hasGridHero(
+        homeLayout: String,
+        heroEnabled: Bool,
+        hasHeroItems: Bool
+    ) -> Bool {
+        TVHomeLayout.isGrid(homeLayout) && heroEnabled && hasHeroItems
+    }
+}
+
+/// What Home should do when returning from another tab.
+enum TVHomeTabReturnAction: Equatable {
+    case restoreCard(String)
+    case focusHero
+    case keepTopBarAtHero
+    case none
+}
+
+enum TVHomeTabReturn {
+    static func action(
+        useTopNavigation: Bool,
+        isGridLayout: Bool,
+        heroEnabled: Bool,
+        hasHeroItems: Bool,
+        lastFocusedCardID: String?
+    ) -> TVHomeTabReturnAction {
+        if useTopNavigation {
+            if lastFocusedCardID == nil, isGridLayout, heroEnabled, hasHeroItems {
+                return .keepTopBarAtHero
+            }
+            return .none
+        }
+        if let lastFocusedCardID {
+            return .restoreCard(lastFocusedCardID)
+        }
+        if isGridLayout, heroEnabled, hasHeroItems {
+            return .focusHero
+        }
+        return .none
+    }
 }
 
 /// Prevents upward focus from skipping unbuilt lazy rows in Home Grid / TV App
@@ -807,6 +868,28 @@ enum TVGridHeroUpwardEntry {
         in sections: [TVHomeSection]
     ) -> Bool {
         previousRowIndex(from: focusedSectionID, in: sections) == nil
+    }
+
+    /// Reuses an in-flight upward step task when holding Up generates repeated
+    /// blocked-entry callbacks for the same row/card instead of cancelling and starving it.
+    static func shouldReuseInFlightTask(
+        inFlightSectionID: String?,
+        inFlightCardID: String?,
+        currentSectionID: String,
+        currentCardID: String?
+    ) -> Bool {
+        inFlightSectionID == currentSectionID && inFlightCardID == currentCardID
+    }
+
+    /// Computes a single native upward `UIScrollView` step to materialize the previous
+    /// lazy row above the viewport without mixing in SwiftUI `withAnimation { proxy.scrollTo }`.
+    static func upwardScrollOffsetY(
+        currentOffsetY: CGFloat,
+        minOffsetY: CGFloat,
+        viewportHeight: CGFloat
+    ) -> CGFloat {
+        let step = max(360, viewportHeight * 0.44)
+        return max(minOffsetY, currentOffsetY - step)
     }
 }
 

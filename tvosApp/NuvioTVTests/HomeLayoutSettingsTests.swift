@@ -4382,6 +4382,93 @@ final class TVHomeOverlayReturnTests: XCTestCase {
             lastFocusedCardID: lastCard
         ), .card(lastCard))
     }
+
+    func testHasGridHeroIncludesTVAppAndGridViewOnly() {
+        XCTAssertTrue(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "Grid View", heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertTrue(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "TV App", heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "TV App", heroEnabled: false, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "TV App", heroEnabled: true, hasHeroItems: false
+        ))
+        XCTAssertFalse(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "Modern", heroEnabled: true, hasHeroItems: true
+        ))
+    }
+
+    func testShouldResetToHeroOnLayoutSwitchTargetsTVAppOnly() {
+        XCTAssertTrue(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Modern", to: TVAppHome.layout, heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertTrue(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Grid View", to: TVAppHome.layout, heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: TVAppHome.layout, to: TVAppHome.layout, heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: nil, to: TVAppHome.layout, heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Modern", to: TVAppHome.layout, heroEnabled: false, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Modern", to: TVAppHome.layout, heroEnabled: true, hasHeroItems: false
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Modern", to: "Grid View", heroEnabled: true, hasHeroItems: true
+        ))
+    }
+
+    func testTabReturnFocusesHeroOrRestoresCardCorrectly() {
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: false,
+            isGridLayout: true,
+            heroEnabled: true,
+            hasHeroItems: true,
+            lastFocusedCardID: nil
+        ), .focusHero)
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: false,
+            isGridLayout: true,
+            heroEnabled: true,
+            hasHeroItems: true,
+            lastFocusedCardID: lastCard
+        ), .restoreCard(lastCard))
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: false,
+            isGridLayout: true,
+            heroEnabled: false,
+            hasHeroItems: true,
+            lastFocusedCardID: nil
+        ), .none)
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: true,
+            isGridLayout: true,
+            heroEnabled: true,
+            hasHeroItems: true,
+            lastFocusedCardID: nil
+        ), .keepTopBarAtHero)
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: true,
+            isGridLayout: true,
+            heroEnabled: true,
+            hasHeroItems: true,
+            lastFocusedCardID: lastCard
+        ), .none)
+    }
+
+    func testUsesSystemVerticalScrollAppliesToTVAppOnly() {
+        XCTAssertTrue(TVAppHome.usesSystemVerticalScroll(TVAppHome.layout))
+        XCTAssertFalse(TVAppHome.usesSystemVerticalScroll("Grid View"))
+        XCTAssertFalse(TVAppHome.usesSystemVerticalScroll("Modern"))
+        XCTAssertFalse(TVAppHome.usesSystemVerticalScroll("Compact"))
+    }
 }
 
 /// Regression tests for collection/Home initial focus handoff across loading placeholders (#901).
@@ -4582,5 +4669,62 @@ final class TVGridHeroUpwardEntryTests: XCTestCase {
         XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .landscape, homeLayout: "Grid View"))
         XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .square, homeLayout: "Grid View"))
         XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.iptvLiveHomeId, effectiveTileShape: .landscape, homeLayout: "Grid View"))
+    }
+
+    func testReusesInFlightUpwardTaskOnlyForSameRowAndCard() {
+        XCTAssertTrue(
+            TVGridHeroUpwardEntry.shouldReuseInFlightTask(
+                inFlightSectionID: "row-4",
+                inFlightCardID: "row-4\u{1}a",
+                currentSectionID: "row-4",
+                currentCardID: "row-4\u{1}a"
+            )
+        )
+        XCTAssertFalse(
+            TVGridHeroUpwardEntry.shouldReuseInFlightTask(
+                inFlightSectionID: "row-4",
+                inFlightCardID: "row-4\u{1}a",
+                currentSectionID: "row-3",
+                currentCardID: "row-3\u{1}a"
+            )
+        )
+        XCTAssertFalse(
+            TVGridHeroUpwardEntry.shouldReuseInFlightTask(
+                inFlightSectionID: nil,
+                inFlightCardID: nil,
+                currentSectionID: "row-4",
+                currentCardID: "row-4\u{1}a"
+            )
+        )
+    }
+
+    func testUpwardScrollOffsetYStepsUpAndClampsToTopInset() {
+        XCTAssertEqual(
+            TVGridHeroUpwardEntry.upwardScrollOffsetY(
+                currentOffsetY: 2000,
+                minOffsetY: 0,
+                viewportHeight: 1080
+            ),
+            2000 - (1080 * 0.44),
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            TVGridHeroUpwardEntry.upwardScrollOffsetY(
+                currentOffsetY: 200,
+                minOffsetY: -80,
+                viewportHeight: 1080
+            ),
+            -80,
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            TVGridHeroUpwardEntry.upwardScrollOffsetY(
+                currentOffsetY: 1000,
+                minOffsetY: 0,
+                viewportHeight: 600
+            ),
+            640,
+            accuracy: 0.01
+        )
     }
 }
