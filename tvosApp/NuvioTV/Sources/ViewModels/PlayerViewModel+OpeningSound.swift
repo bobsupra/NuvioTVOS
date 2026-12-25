@@ -20,7 +20,7 @@ final class OpeningSoundRun {
     var isDone = false
     /// Two episodes told the opening, and so did somebody else.
     var isAgreed = false
-    /// Only two episodes told it so far.
+    /// Only two episodes told it so far, or another season whose opening may be longer.
     var isOpen = false
     /// Found in samples taken ahead, before it was listened to.
     var ahead: (heard: HeardEpisode, basis: OpeningMatcher.Basis)?
@@ -538,8 +538,9 @@ extension PlayerViewModel {
     /// The listening doesn't wait for the download: until it is here, the season's episodes are compared.
     private func addThemes(to listener: OpeningListener, of run: OpeningSoundRun) {
         guard let (meta, (season, episode)) = openEpisode else { return }
-        let ids = animeEpisodeIDs(season: season, episode: episode), imdbID = Self.imdbID(of: meta)
-        guard !ids.isEmpty || OpeningDatabase.site != nil else { return }
+        let ids = animeEpisodeIDs(season: season, episode: episode), imdbID = Self.imdbID(of: meta), show = run.show
+        let otherSeasons = OpeningSound.otherSeasons(than: season, in: meta.videos?.map(\.season) ?? [])
+        guard !ids.isEmpty || OpeningDatabase.site != nil || !otherSeasons.isEmpty else { return }
         run.themes?.cancel()
         run.themes = Task(priority: .utility) { [weak self] in
             // Most openings measured on this file are known by then, and those need no download.
@@ -557,7 +558,18 @@ extension PlayerViewModel {
                 }
                 for await found in sources where !Task.isCancelled { await listener.add(found) }
             }
+            // Nobody knows this season's, but the show may have kept the one it had.
+            guard !Task.isCancelled, await !listener.knowsSeason else { return }
+            await listener.add(await Self.sounds(ofOtherSeasons: otherSeasons, of: show, imdbID: ids.isEmpty ? imdbID : nil))
         }
+    }
+
+    /// Learned here and by other viewers. An anime's seasons have entries of their own in the database.
+    private nonisolated static func sounds(ofOtherSeasons seasons: [Int], of show: String, imdbID: String?) async -> [HeardEpisode] {
+        guard !seasons.isEmpty else { return [] }
+        let stored = await Task.detached(priority: .utility) { OpeningSoundStore.load(show: show, otherSeasons: seasons) }.value
+        guard let imdbID else { return stored }
+        return stored + (await OpeningDatabase.shared.sounds(imdbID, otherSeasons: seasons))
     }
 
     private nonisolated static func hear(_ stream: AsyncStream<AudioTapBuffer>, with listener: OpeningListener) async {
@@ -571,16 +583,16 @@ extension PlayerViewModel {
         // An episode that isn't sure knows no better than what was refused, and a sound two episodes
         // share can be a scene played again: it has to agree with a time somebody told.
         if part == .opening {
-            if basis == .unsure, !refused(part).isEmpty { return }
+            if basis <= .unsure, !refused(part).isEmpty { return }
             let agrees = marked(shift: run.shift).map { OpeningSound.isSamePlace($0, heard) }
             if basis == .repeated, agrees == false { return }
             run.isAgreed = agrees == true
-            run.isOpen = (basis == .repeated || basis == .paired) && !run.isAgreed
+            run.isOpen = (basis == .repeated || basis == .paired || basis == .guessed) && !run.isAgreed
         }
         let start = max(0, heard.start + run.shift), end = heard.end + run.shift
         let found: SkipInterval? = switch part {
         case .opening:
-            SkipInterval(startTime: start, endTime: end, type: "intro", provider: basis == .unsure ? OpeningSound.unsureProvider : OpeningSound.provider)
+            SkipInterval(startTime: start, endTime: end, type: "intro", provider: basis <= .unsure ? OpeningSound.unsureProvider : OpeningSound.provider)
         case .ending: OpeningSound.ending(start: start, end: end, duration: time.duration)
         }
         guard let found, !isRefused(found) else {
@@ -590,7 +602,7 @@ extension PlayerViewModel {
         }
         showFoundBySound(found)
         // Something better may still tell it.
-        guard basis != .unsure else { return }
+        guard basis > .unsure else { return }
         keepFound(found)
         // The button is there already, and the rest tells whether the end is right.
         guard part != .opening || run.isFinished else {

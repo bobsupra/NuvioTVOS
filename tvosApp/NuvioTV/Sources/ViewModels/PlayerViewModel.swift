@@ -3325,8 +3325,10 @@ class PlayerViewModel: ObservableObject {
             return false
         }
         if interval.isIntro && autoSkipIntroEnabled {
-            // Two episodes can share a scene too. Until a third one has it, only the button is offered.
-            return interval.provider != OpeningSound.provider || openingSoundRuns[.opening]?.isOpen != true
+            // Two episodes can share a scene too, and another season's opening can be longer. Until a third
+            // one has it, or it is over, only the button is offered.
+            let isHeard = interval.provider == OpeningSound.provider || interval.provider == OpeningSound.unsureProvider
+            return !isHeard || openingSoundRuns[.opening]?.isOpen != true
         }
         if interval.isRecap && autoSkipRecapEnabled {
             return true

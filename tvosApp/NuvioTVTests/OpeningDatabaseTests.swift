@@ -247,6 +247,23 @@ final class OpeningDatabaseTests: XCTestCase {
         XCTAssertEqual(asked, ["/data/shared/tt1.json", "/data/shared/tt2.json", "/data/shared/tt3.json"])
     }
 
+    func testANewSeasonIsAnsweredWithTheOnesBeforeIt() async throws {
+        let site = Site([
+            "/data/shared/tt1.json": try JSONEncoder().encode(SharedOpenings(openings: [.init(season: 1, sound: learned(4)), .init(season: 2, sound: learned(5))])),
+            "/data/anonymous/tt2.json": try JSONEncoder().encode(SharedOpenings(openings: [.init(season: 1, sound: learned(6))])),
+        ])
+        let web = database(site)
+        let own = await web.sounds("tt1", season: 3), others = await web.sounds("tt1", otherSeasons: [2, 1])
+        XCTAssertEqual(own, [])
+        XCTAssertEqual(others.map(\.episode), [5, 4])
+        XCTAssertTrue(others.allSatisfy { $0.isOfAnotherSeason == true })
+        let anonymous = await web.sounds("tt2", otherSeasons: [1]), none = await web.sounds("tt1", otherSeasons: [])
+        XCTAssertEqual(anonymous.map(\.episode), [6])
+        XCTAssertEqual(none, [])
+        let asked = await site.asked
+        XCTAssertEqual(asked.filter { $0 == "/data/shared/tt1.json" }.count, 1, "the file is there already")
+    }
+
     /// What isn't there may be there the next time: somebody has shared it since.
     func testAnAnswerWithoutTheEpisodeIsAskedForAgain() async throws {
         let web = Site(), hasOpening = { @Sendable (shared: SharedOpenings) in !shared.openings.isEmpty }
