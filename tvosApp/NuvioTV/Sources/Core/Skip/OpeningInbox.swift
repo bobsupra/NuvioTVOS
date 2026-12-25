@@ -36,20 +36,21 @@ struct OpeningInbox: Sendable {
     // MARK: The number
 
     private static let service = "com.nuvio.tv.openings.sender"
+    static var keychain: ProviderCredentialKeychain = SystemProviderCredentialKeychain.shared
 
     /// Nil when the profile doesn't share this way.
     static func sender(of profileScope: String) -> String? {
-        guard case .value(let text) = SystemProviderCredentialKeychain.shared.read(service: service, account: profileScope) else { return nil }
+        guard case .value(let text) = keychain.read(service: service, account: profileScope) else { return nil }
         return UUID(uuidString: text)?.uuidString.lowercased()
     }
 
     static func start(for profileScope: String) {
         guard sender(of: profileScope) == nil else { return }
-        _ = SystemProviderCredentialKeychain.shared.write(UUID().uuidString, service: service, account: profileScope)
+        _ = keychain.write(UUID().uuidString, service: service, account: profileScope)
     }
 
     /// Turned on again, the profile gets another number.
     static func stop(for profileScope: String) {
-        _ = SystemProviderCredentialKeychain.shared.delete(service: service, account: profileScope)
+        _ = keychain.delete(service: service, account: profileScope)
     }
 }

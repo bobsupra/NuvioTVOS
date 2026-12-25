@@ -6,6 +6,7 @@ import XCTest
 final class AccountLoginGenerationsTests: XCTestCase {
     private var savedAniList: AniListTokenStorage!
     private var savedMAL: MALLoginStorage!
+    private var savedOpeningGitHubKeychain: ProviderCredentialKeychain!
     private var profile = ""
     private var otherProfile = ""
 
@@ -13,8 +14,10 @@ final class AccountLoginGenerationsTests: XCTestCase {
         super.setUp()
         savedAniList = AniListAccount.storage
         savedMAL = MALKeychain.storage
+        savedOpeningGitHubKeychain = OpeningGitHub.keychain
         AniListAccount.storage = AniListMemoryTokenStorage()
         MALKeychain.storage = MALMemoryLoginStorage()
+        OpeningGitHub.keychain = InMemoryProviderCredentialKeychain()
         profile = "login-a-\(UUID().uuidString)"
         otherProfile = "login-b-\(UUID().uuidString)"
     }
@@ -22,6 +25,7 @@ final class AccountLoginGenerationsTests: XCTestCase {
     override func tearDown() {
         AniListAccount.storage = savedAniList
         MALKeychain.storage = savedMAL
+        OpeningGitHub.keychain = savedOpeningGitHubKeychain
         super.tearDown()
     }
 

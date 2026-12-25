@@ -5,9 +5,22 @@ import XCTest
 final class OpeningInboxTests: XCTestCase {
     private let site = URL(string: "https://inbox.test")!
     private let profile = "opening-inbox-tests"
+    private var savedInboxKeychain: ProviderCredentialKeychain!
+    private var savedGitHubKeychain: ProviderCredentialKeychain!
 
-    override func setUp() { forget() }
-    override func tearDown() { forget() }
+    override func setUp() {
+        savedInboxKeychain = OpeningInbox.keychain
+        savedGitHubKeychain = OpeningGitHub.keychain
+        OpeningInbox.keychain = InMemoryProviderCredentialKeychain()
+        OpeningGitHub.keychain = InMemoryProviderCredentialKeychain()
+        forget()
+    }
+
+    override func tearDown() {
+        forget()
+        OpeningInbox.keychain = savedInboxKeychain
+        OpeningGitHub.keychain = savedGitHubKeychain
+    }
 
     private func forget() {
         OpeningInbox.stop(for: profile)

@@ -265,9 +265,10 @@ actor OpeningGitHub {
     // MARK: Keychain
 
     private static let service = "com.nuvio.tv.openings.github"
+    static var keychain: ProviderCredentialKeychain = SystemProviderCredentialKeychain.shared
 
     static func login(for profileScope: String) -> Login? {
-        guard case .value(let text) = SystemProviderCredentialKeychain.shared.read(service: service, account: profileScope) else { return nil }
+        guard case .value(let text) = keychain.read(service: service, account: profileScope) else { return nil }
         return try? JSONDecoder().decode(Login.self, from: Data(text.utf8))
     }
 
@@ -278,9 +279,9 @@ actor OpeningGitHub {
 
     private static func keep(_ login: Login?, for profileScope: String) {
         if let login, let data = try? JSONEncoder().encode(login) {
-            _ = SystemProviderCredentialKeychain.shared.write(String(decoding: data, as: UTF8.self), service: service, account: profileScope)
+            _ = keychain.write(String(decoding: data, as: UTF8.self), service: service, account: profileScope)
         } else {
-            _ = SystemProviderCredentialKeychain.shared.delete(service: service, account: profileScope)
+            _ = keychain.delete(service: service, account: profileScope)
         }
     }
 }
