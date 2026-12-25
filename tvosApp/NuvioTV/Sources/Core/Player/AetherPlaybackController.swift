@@ -6437,8 +6437,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             isBackedByHybridDiskCache: isLocalPlaybackCache)
         let forwardBufferSegments = PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
             referenceSegments: referenceForwardBufferSegments,
-            vodSegmentDuration: fastVODOptions.vodSegmentDuration,
-            isBackedByHybridDiskCache: isLocalPlaybackCache
+            vodSegmentDuration: fastVODOptions.vodSegmentDuration
         )
         var builtOptions = LoadOptions(
             httpHeaders: request.httpHeaders,
