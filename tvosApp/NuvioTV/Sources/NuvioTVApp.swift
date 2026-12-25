@@ -11467,7 +11467,7 @@ struct TVHomeView: View {
             .scrollClipDisabledIfAvailable()
             // The hero's parallax reads its scroll offset in this space, so the
             // space belongs to the scroll view, not to the content it scrolls.
-            .coordinateSpace(name: TVGridHeroSlideshowView.scrollSpace)
+            .coordinateSpace(name: TVGridHeroParallax.scrollSpace)
             // TV App: the light page under the rows. The hero's art covers it at the top. A dark
             // page is Nuvio's own background, already behind Home.
             .background {
@@ -21729,10 +21729,6 @@ private struct TVGridHeroSlideshowView: View {
     var onFocusChange: ((Bool) -> Void)? = nil
     let onSelect: (NuvioMeta) -> Void
 
-    static let scrollSpace = "home-grid-scroll"
-    /// NuvioDesktop's DESKTOP_HERO_SCROLL_PARALLAX: the art keeps 38% of the
-    /// scroll, so it is shifted back by the other 62%.
-    private static let parallaxHold: CGFloat = 0.62
     /// The art runs 250 pt past the hero's 830.
     private static let artHeight: CGFloat = 1080
     /// Where the art ends once a row has focus, 24 to 32 pt above the first row's title
@@ -21742,7 +21738,6 @@ private struct TVGridHeroSlideshowView: View {
     private var visibleArtHeight: CGFloat {
         !holdsPage ? Self.appleArtHeightBelowRows : Self.artHeight
     }
-    @State private var scrolledBy: CGFloat = 0
 
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
@@ -21934,7 +21929,7 @@ private struct TVGridHeroSlideshowView: View {
                 placeholder: background,
                 alignment: .top
             )
-            .offset(y: parallax ? scrolledBy * Self.parallaxHold : 0)
+            .modifier(TVGridHeroParallax(isOn: parallax))
 
             #if os(tvOS)
             let previewIdentity = currentTrailerPreviewIdentity ?? trailerPreviewIdentity(for: item)
@@ -21980,7 +21975,7 @@ private struct TVGridHeroSlideshowView: View {
                     }
                 )
                 .id(previewIdentity)
-                .offset(y: parallax ? scrolledBy * Self.parallaxHold : 0)
+                .modifier(TVGridHeroParallax(isOn: parallax))
                 .task(id: "\(previewIdentity)|\(activeTrailerPreviewIdentity == previewIdentity)|\(readyTrailerPreviewIdentity == previewIdentity)") {
                     await enforceTrailerRenderReadinessTimeout(for: previewIdentity)
                 }
@@ -22067,21 +22062,6 @@ private struct TVGridHeroSlideshowView: View {
                             .padding(.horizontal, -backdropBleed - 200)
                     }
             }
-        }
-        .background {
-            if parallax {
-                GeometryReader { proxy in
-                    // Clamped to the art's height. Once the art is off screen, the
-                    // value stops changing and the hero stops redrawing.
-                    Color.clear.preference(
-                        key: TVGridHeroScrollOffsetKey.self,
-                        value: min(0, max(proxy.frame(in: .named(Self.scrollSpace)).minY, -Self.artHeight))
-                    )
-                }
-            }
-        }
-        .onPreferenceChange(TVGridHeroScrollOffsetKey.self) { minY in
-            scrolledBy = max(0, -minY)
         }
         .onAppear {
             updateLibraryStatus()
@@ -23075,9 +23055,18 @@ extension String {
 }
 
 
-/// The Desktop hero's top edge in the Home scroll view, clamped to the art's
-/// height, for its parallax.
-private struct TVGridHeroScrollOffsetKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+/// The Desktop hero's art keeps 38% of Home's scroll, as in NuvioDesktop
+/// (DESKTOP_HERO_SCROLL_PARALLAX), so it moves back down by the other 62%. As a visual
+/// effect, it moves without the hero being drawn again for every frame of the scroll.
+struct TVGridHeroParallax: ViewModifier {
+    /// The scroll view's own space: in the space of the content it scrolls, the art never moves.
+    nonisolated static let scrollSpace = "home-grid-scroll"
+
+    let isOn: Bool
+
+    func body(content: Content) -> some View {
+        content.visualEffect { [isOn] art, proxy in
+            art.offset(y: isOn ? max(0, -proxy.frame(in: .named(Self.scrollSpace)).minY) * 0.62 : 0)
+        }
+    }
 }
