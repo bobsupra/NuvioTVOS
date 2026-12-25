@@ -14292,6 +14292,7 @@ enum ProfileSettings {
     private static let profileLocalIntegrationKeys: Set<String> = [
         // Sharing openings
         SettingsKey.askedToShareOpenings,
+        SettingsKey.askedToShareOpeningsOnUpdate,
         // Trakt
         SettingsKey.traktConnected,
         SettingsKey.traktClientID,

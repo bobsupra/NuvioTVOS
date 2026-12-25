@@ -163,14 +163,14 @@ You don't have to do anything for it. You watch, and Nuvio sends what is new.
 
 **The GitHub account is the better way**, because everybody can see that a time comes from somebody. If you don't have an account, or don't want to use it for any reason, share without one: it helps just as well.
 
-![The window that asks: Leave It On, Use My GitHub Account, Turn It Off](images/openings-share.jpg)
+![The window that asks: Share Anonymously, Share with GitHub, Don't Share](images/openings-share.jpg)
 
-- **Leave It On** shares without an account. That's all.
-- **Use My GitHub Account** opens a window with a QR code and a short code:
+- **Share Anonymously** shares without an account. That's all.
+- **Share with GitHub** opens a window with a QR code and a short code:
   1. Scan the QR code with your phone, or open **github.com/login/device** on a computer.
   2. Sign in to GitHub there and enter the code from the TV.
   3. Allow the app **Nuvio Openings** (**Authorize**). The window on the TV closes by itself, and Settings shows **Signed in to GitHub as** with your name.
-- **Turn It Off** sends nothing. You can change your mind at any time in Settings.
+- **Don't Share** sends nothing. You can change your mind at any time in Settings.
 
 ![The sign-in window with the QR code, the code to enter and the address](images/openings-sign-in.jpg)
 

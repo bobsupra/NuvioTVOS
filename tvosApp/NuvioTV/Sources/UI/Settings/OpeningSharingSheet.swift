@@ -3,6 +3,8 @@ import SwiftUI
 /// Says what sharing openings and endings is good for and what is sent, and lets the viewer leave it
 /// on, share with a GitHub account, or turn it off. Nothing is sent before they have chosen.
 struct OpeningSharingSheet: View {
+    var foundInEpisode = false
+
     @Environment(\.dismiss) private var dismiss
     @State private var signsIn = false
     @FocusState private var isOnFocused: Bool
@@ -15,7 +17,10 @@ struct OpeningSharingSheet: View {
         Group {
             if signsIn || !isChoice {
                 OpeningSignInSheet(
-                    onSignedIn: { _ in OpeningShare.start(for: profile) },
+                    onSignedIn: { _ in
+                        ProfileSettings.store(for: profile).set(true, forKey: SettingsKey.askedToShareOpenings)
+                        OpeningShare.start(for: profile)
+                    },
                     onCancel: isChoice ? { signsIn = false } : nil
                 )
             } else {
@@ -31,33 +36,36 @@ struct OpeningSharingSheet: View {
             Text(L10n.string("tvos_share_openings_title", fallback: "Help Everyone Skip Openings"))
                 .font(.system(size: 42, weight: .regular))
                 .foregroundColor(.white)
-            message(L10n.string(
-                "tvos_share_openings_how",
-                fallback: "Nuvio looks for openings and endings by their sound in the very file you play, so the Skip button fits it, whichever release it is. Anime series and movies have theirs ready in the database. In ordinary series Nuvio learns the opening from the episodes you watch."
-            ), opacity: 0.86)
-            message(L10n.string(
-                "tvos_share_openings_why",
-                fallback: "What it finds it shares when you leave the episode. Whoever plays the same file next has the buttons right from the start. A file nobody has shared yet is searched as it plays, and then it's ready for the others too. Please leave this on: the more of us share, the better it works for everyone."
-            ), opacity: 0.86)
+            message(foundInEpisode
+                ? L10n.string(
+                    "tvos_share_openings_how",
+                    fallback: "Nuvio found an opening or ending in this episode. Share the timestamps so other users get the Skip button right away."
+                )
+                : L10n.string(
+                    "tvos_share_openings_how_update",
+                    fallback: "Nuvio now recognizes openings and endings by sound so Skip buttons fit every release. Share the timestamps it finds so other users get them right away."
+                ), opacity: 0.86)
             message(L10n.string(
                 "tvos_share_openings_what",
-                fallback: "Public in the database: the show and episode, the file's size, length, languages and hashed name, the times and the fingerprint. Never links or anything about you. Only to find false entries, a random number and your hashed address are kept privately."
+                fallback: "Shared: show, episode, timestamps, audio fingerprint, and basic file info (size, length, languages, hashed name).\nNever shared: stream links or personal data."
             ))
             message(L10n.string(
                 "tvos_share_openings_github",
-                fallback: "Best with a GitHub account: Nuvio believes those times more. The account's name is then public."
+                fallback: "Anonymous uploads keep a random ID and hashed IP privately to block spam. GitHub uploads are trusted first (your username will be public)."
             ))
             HStack(spacing: 18) {
                 ProviderLoginGlassButton(
-                    title: L10n.string("tvos_share_openings_on", fallback: "Leave It On"), isPrimary: true, focusBinding: $isOnFocused
+                    title: L10n.string("tvos_share_openings_on", fallback: "Share Anonymously"), isPrimary: true, focusBinding: $isOnFocused
                 ) {
+                    ProfileSettings.store(for: profile).set(true, forKey: SettingsKey.askedToShareOpenings)
                     OpeningShare.start(for: profile, anonymously: true)
                     dismiss()
                 }
-                ProviderLoginGlassButton(title: L10n.string("tvos_share_openings_account", fallback: "Use My GitHub Account"), isPrimary: false) {
+                ProviderLoginGlassButton(title: L10n.string("tvos_share_openings_account", fallback: "Share with GitHub"), isPrimary: false) {
                     signsIn = true
                 }
-                ProviderLoginGlassButton(title: L10n.string("tvos_share_openings_off", fallback: "Turn It Off"), isPrimary: false) {
+                ProviderLoginGlassButton(title: L10n.string("tvos_share_openings_off", fallback: "Don't Share"), isPrimary: false) {
+                    ProfileSettings.store(for: profile).set(true, forKey: SettingsKey.askedToShareOpenings)
                     OpeningShare.stop(for: profile)
                     dismiss()
                 }
@@ -78,22 +86,39 @@ struct OpeningSharingSheet: View {
     }
 }
 
-/// Asks once, after the player closed, those who never touched the switch in Settings: recognizing by
-/// sound is on by default. Only when it has found something, so they know what it is about.
+/// Asks once on Home after updating (dismissing without choosing keeps the post-episode prompt
+/// armed), and once after the player closes when recognizing by sound has found something.
 struct OpeningSharingQuestion: ViewModifier {
     let isPlaying: Bool
+    var isReadyForUpdatePrompt = false
 
-    @State private var isAsking = false
+    private enum Prompt: String, Identifiable {
+        case update
+        case afterMatch
+        var id: String { rawValue }
+    }
+
+    @State private var activePrompt: Prompt?
 
     func body(content: Content) -> some View {
         content
+            .task(id: isReadyForUpdatePrompt) {
+                guard isReadyForUpdatePrompt, activePrompt == nil,
+                      (try? await Task.sleep(for: .milliseconds(1200))) != nil,
+                      OpeningShare.shouldAskOnUpdate(profile: ProfileSettings.activeProfileScope, settings: ProfileSettings.current) else { return }
+                ProfileSettings.current.set(true, forKey: SettingsKey.askedToShareOpeningsOnUpdate)
+                activePrompt = .update
+            }
             .task(id: isPlaying) {
                 // The screen behind the player takes the focus first.
-                guard !isPlaying, OpeningShare.hasFound, (try? await Task.sleep(for: .seconds(1))) != nil,
+                guard !isPlaying, activePrompt == nil, OpeningShare.hasFound,
+                      (try? await Task.sleep(for: .seconds(1))) != nil,
                       OpeningShare.shouldAsk(profile: ProfileSettings.activeProfileScope, settings: ProfileSettings.current) else { return }
                 ProfileSettings.current.set(true, forKey: SettingsKey.askedToShareOpenings)
-                isAsking = true
+                activePrompt = .afterMatch
             }
-            .sheet(isPresented: $isAsking) { OpeningSharingSheet() }
+            .sheet(item: $activePrompt) { prompt in
+                OpeningSharingSheet(foundInEpisode: prompt == .afterMatch)
+            }
     }
 }

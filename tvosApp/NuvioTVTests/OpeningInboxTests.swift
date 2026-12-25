@@ -93,6 +93,14 @@ final class OpeningInboxTests: XCTestCase {
         settings.set(true, forKey: SettingsKey.askedToShareOpenings)
         XCTAssertFalse(asks(site))
         XCTAssertFalse(SettingsKey.all.contains(SettingsKey.askedToShareOpenings), "each Apple TV asks on its own")
+        XCTAssertFalse(SettingsKey.all.contains(SettingsKey.askedToShareOpeningsOnUpdate), "each Apple TV asks on its own")
+
+        settings.removeObject(forKey: SettingsKey.askedToShareOpenings)
+        settings.removeObject(forKey: SettingsKey.askedToShareOpeningsOnUpdate)
+        XCTAssertTrue(OpeningShare.shouldAskOnUpdate(profile: profile, settings: settings, site: site))
+        settings.set(true, forKey: SettingsKey.askedToShareOpeningsOnUpdate)
+        XCTAssertFalse(OpeningShare.shouldAskOnUpdate(profile: profile, settings: settings, site: site))
+        XCTAssertTrue(asks(site), "dismissing the update prompt leaves the post-episode prompt armed")
     }
 
     /// The Keychain keeps a login of an app that was deleted.

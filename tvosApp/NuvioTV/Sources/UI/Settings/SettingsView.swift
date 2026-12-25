@@ -816,6 +816,8 @@ enum SettingsKey {
     static let shareOpenings = "nuvio.tv.settings.playback.shareOpenings"
     /// Whether this Apple TV has asked about it. Not one of `all`: each one is asked on its own.
     static let askedToShareOpenings = "nuvio.tv.settings.playback.askedToShareOpenings"
+    /// Whether this Apple TV has shown the one-time update prompt on Home.
+    static let askedToShareOpeningsOnUpdate = "nuvio.tv.settings.playback.askedToShareOpeningsOnUpdate"
     static let autoSkipRecap = "nuvio.tv.settings.playback.autoSkipRecap"
     static let autoSkipOutro = "nuvio.tv.settings.playback.autoSkipOutro"
     static let autoSkipMovieCredits = "nuvio.tv.settings.playback.autoSkipMovieCredits"

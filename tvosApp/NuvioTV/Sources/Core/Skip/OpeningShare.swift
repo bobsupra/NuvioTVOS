@@ -205,6 +205,12 @@ actor OpeningShare {
             && !isSharing(profile, settings: settings, site: site)
     }
 
+    /// Once on Home after updating, if the profile hasn't been asked on update or answered yet.
+    static func shouldAskOnUpdate(profile: String, settings: UserDefaults, site: URL? = OpeningInbox.site) -> Bool {
+        shouldAsk(profile: profile, settings: settings, site: site)
+            && !settings.bool(forKey: SettingsKey.askedToShareOpeningsOnUpdate)
+    }
+
     /// Turned on, and the profile chose how.
     static func isSharing(_ profile: String, settings: UserDefaults, site: URL? = OpeningInbox.site) -> Bool {
         isEnabled(in: settings) && way(of: profile, site: site) != nil
