@@ -159,7 +159,7 @@ You don't have to do anything for it. You watch, and Nuvio sends what is new.
 | **What you need** | A GitHub account, which is free | Nothing |
 | **Whom Nuvio believes** | These times first | These after them; the sound still checks them |
 | **What others see** | The name of your GitHub account next to what you sent | Nobody's name |
-| **Which way it goes** | Straight to GitHub | Through an inbox at Cloudflare, about once an hour |
+| **Which way it goes** | Straight to GitHub | Through an inbox at Cloudflare, usually within a few hours |
 
 **The GitHub account is the better way**, because everybody can see that a time comes from somebody. If you don't have an account, or don't want to use it for any reason, share without one: it helps just as well.
 
@@ -237,7 +237,7 @@ With sharing off, nothing about you or your files is sent. Nuvio only downloads 
 - **"Nothing is sent from this Apple TV yet"**: you haven't chosen how to share on this Apple TV, or the sign-in at GitHub has ended. Turn sharing off and on again.
 - **"The code has expired"**: the code works for 15 minutes. Choose **Retry** for a new one.
 - **"GitHub isn't answering"**: check the internet connection and choose **Retry**.
-- **What you shared isn't in the database**: with a GitHub account it takes a few minutes, without one up to an hour or two. Times that didn't match another viewer's wait for a third one, and an opening your Apple TV learned by itself is sent only after a third episode had it too.
+- **What you shared isn't in the database**: with a GitHub account it takes a few minutes, without one usually a few hours. Times that didn't match another viewer's wait for a third one, and an opening your Apple TV learned by itself is sent only after a third episode had it too.
 - **There is no Skip Preview**: the file has no chapter named like one. Many releases don't.
 
 ## Thanks
