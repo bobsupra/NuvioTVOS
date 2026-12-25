@@ -200,6 +200,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "player_show_downloads": ["download progress", "recording progress", "pause screen", "průběh stahování"],
     "tvos_settings_player_engine": ["aether", "aetherengine", "mpv", "mpvkit", "avplayer", "decoder", "video player"],
     "tvos_settings_external_player": ["infuse", "vlc", "outplayer", "senplayer"],
+    "tvos_settings_promote_last_played_source": ["promote", "source order", "keep order"],
     "tvos_settings_frame_rate_matching": ["fps", "hz", "24p", "refresh rate", "judder", "afr", "match content"],
     "tvos_settings_audio_video_processing": ["hdr", "tone mapping", "loudness", "binaural", "atmos", "dts", "earc", "bitstream", "passthrough", "deinterlace"],
     "tvos_settings_truehd_spatial_audio": ["truehd", "atmos", "dtsx", "dts", "surround", "lpcm", "earc", "5.1", "7.1"],

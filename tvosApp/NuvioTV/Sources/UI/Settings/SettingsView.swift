@@ -1106,6 +1106,7 @@ enum SettingsKey {
     static let reuseLastLink = "nuvio.tv.settings.playback.reuseLastLink"
     static let reuseLastLinkCacheHours = "nuvio.tv.settings.playback.reuseLastLinkCacheHours"
     static let rememberLastSourceFocus = "nuvio.tv.settings.playback.rememberLastSourceFocus"
+    static let promoteLastPlayedSource = "nuvio.tv.settings.playback.promoteLastPlayedSource"
     static let smartStreamUseTopResult = "nuvio.tv.settings.playback.smartStreamUseTopResult"
     static let smartStreamQuality = "nuvio.tv.settings.playback.smartStreamQuality"
     static let smartSubtitleMatching = "nuvio.tv.settings.playback.smartSubtitleMatching"
@@ -1434,7 +1435,7 @@ enum SettingsKey {
         smbServers, smbLibraryIndex, smbLocalRowEnabled,
         jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
         plexServers, plexRemovedServerIDs, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
-        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, upscaleLineArtMode, upscaleLineArtSize, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, hdmiBitstreamDTSHDHighBitRate, hdmiBitstreamDecodeDTSX, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
+        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, upscaleLineArtMode, upscaleLineArtSize, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, hdmiBitstreamDTSHDHighBitRate, hdmiBitstreamDecodeDTSX, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, promoteLastPlayedSource, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
@@ -19202,6 +19203,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.reuseLastLink) private var reuseLastLink = false
     @AppStorage(SettingsKey.reuseLastLinkCacheHours) private var reuseLastLinkCacheHours = 24
     @AppStorage(SettingsKey.rememberLastSourceFocus) private var rememberLastSourceFocus = false
+    @AppStorage(SettingsKey.promoteLastPlayedSource) private var promoteLastPlayedSource = true
     @AppStorage(SettingsKey.smartStreamUseTopResult) private var smartStreamUseTopResult = false
     @AppStorage(SettingsKey.backgroundStreamPreFetch) private var backgroundStreamPreFetch = true
     @AppStorage(SettingsKey.smartSubtitleMatching) private var smartSubtitleMatching = true
@@ -20348,6 +20350,17 @@ private struct PlaybackSettingsView: View {
                         fallback: "Focus the last-played source when picking manually for this movie or episode. Does not start playback. Off by default."
                     ),
                     isOn: $rememberLastSourceFocus,
+                    accentColor: accentColor
+                )
+                .settingsLeaf(.pbStream, section: "STREAM SELECTION")
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_promote_last_played_source", fallback: "Move Last Played Source to Top"),
+                    subtitle: L10n.string(
+                        "tvos_settings_promote_last_played_source_subtitle",
+                        fallback: "Starts the source list with the source you played last. When off, that source stays where your sort and add-on order put it, still marked Last played. On by default."
+                    ),
+                    isOn: $promoteLastPlayedSource,
                     accentColor: accentColor
                 )
                 .settingsLeaf(.pbStream, section: "STREAM SELECTION")

@@ -17,7 +17,7 @@ The list fills as the add-ons answer ("Showing 12 of 40 sources…", "Checking m
 
 ### Nuvio Recommended
 With Nuvio Recommended the list starts with picks above the rest:
-- **Last played**: the source you played this title or episode from last time, when it's still in the list.
+- **Last played**: the source you played this title or episode from last time, when it's still in the list (with [Move Last Played Source to Top](setting:tvos_settings_promote_last_played_source) off, it stays in the list below).
 - **Best overall** ("Best overall so far" while add-ons are still answering), then **Best 4K**, **Best 1080p**… one card per resolution.
 - "Among available results from all add-ons", or from the add-on whose pill is selected.
 - The ranking is "Based on reported resolution, HDR, release, audio, codec, availability and size": what the add-ons write about each stream. Nuvio never opens a link to test it (that would add torrents to your debrid account or use indexer quota), so it's only as good as the add-ons' information.
@@ -53,6 +53,7 @@ The player's **Sources** panel shows the same list with the same cards, so you c
 - [Reuse Last Link](setting:tvos_settings_reuse_last_link) (off): plays the last working stream of the same movie or episode again while it's still valid. [Last Link Cache](setting:tvos_settings_last_link_cache) (1 Hour to 7 Days): how long it's kept.
 - **Prefer Same Source / Binge Group**: across consecutive episodes and Continue Watching, plays streams from the same release group, add-on and resolution.
 - [Remember Last Source Focus](setting:tvos_settings_remember_last_source_focus) (off): when picking by hand, the focus starts on the source played last (doesn't play it).
+- [Move Last Played Source to Top](setting:tvos_settings_promote_last_played_source) (on): the source played last leads the source list. Off: it stays where your sort and add-on order put it, still marked **Last played**.
 - [Background Pre-fetch](setting:tvos_settings_background_prefetch) (on): on a details page, sources are fetched and the best stream resolved ahead, for instant playback.
 - [Match Subtitle Language](setting:tvos_settings_match_subtitle_language) (on): turns on the subtitle track in your Preferred Subtitle language in the player; with Auto Select Stream also prefers links that have it.
 
