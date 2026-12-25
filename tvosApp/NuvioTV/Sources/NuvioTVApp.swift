@@ -7803,7 +7803,8 @@ private struct TVMainTabView: View {
     }
 
     private var tabs: some View {
-        tabShell
+        // Keep the large tab shell out of each modifier's stack temporaries on tvOS Debug.
+        AnyView(tabShell)
         .background(
             TVMainTabSettingsObserver(profileID: profileID, onChange: receiveTabSettings)
                 .defaultAppStorage(ProfileSettings.store(for: profileID))
