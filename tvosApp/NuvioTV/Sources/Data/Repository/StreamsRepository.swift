@@ -540,6 +540,7 @@ final class StreamsRepository: ObservableObject {
         load(type: type, videoId: videoId, season: se.0, episode: se.1, forceRefresh: effectiveForceRefresh)
 
         var firstPlayableTime: Date?
+        var matchedRevision: UInt64?
         let playableGracePeriod: TimeInterval = 2.5
         let maxWaitTimeout: TimeInterval = 12.0
         let startTime = Date()
@@ -552,9 +553,13 @@ final class StreamsRepository: ObservableObject {
                     return snapshot.allStreams
                 }
 
-                if let earlyMatch, earlyMatch(snapshot.allStreams) {
-                    print("[StreamsRepo] Early return for key=\(key) with \(snapshot.allStreams.count) streams (preferred match arrived).")
-                    return snapshot.allStreams
+                // This runs on the main actor every 50 ms: the match reads every stream, so only for new results.
+                if let earlyMatch, matchedRevision != snapshot.revision {
+                    matchedRevision = snapshot.revision
+                    if earlyMatch(snapshot.allStreams) {
+                        print("[StreamsRepo] Early return for key=\(key) with \(snapshot.allStreams.count) streams (preferred match arrived).")
+                        return snapshot.allStreams
+                    }
                 }
 
                 let hasPlayable = Self.hasPlayableStream(in: snapshot.allStreams)
