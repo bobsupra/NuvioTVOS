@@ -31,9 +31,8 @@ struct MPVHTTPOrigin: Equatable, Sendable {
     }
 }
 
-/// Bridges `libmpv` custom stream callbacks (`mpv_stream_cb`) to native `URLSession` HTTP range requests.
-/// This allows MPV to stream over `http://` (including the local caching proxy `http://127.0.0.1:...`) and
-/// `https://` even when the precompiled `Libavformat` binary lacks embedded network protocol handlers.
+/// Bridges `libmpv` custom stream callbacks (`mpv_stream_cb`) to native `URLSession` HTTP range requests,
+/// for the sources that need more than mpv's own http: see `playerAddress(for:isLiveStream:hasHTTPHeaders:)`.
 final class MPVStreamProtocolBridge: @unchecked Sendable {
     static let shared = MPVStreamProtocolBridge()
 
@@ -96,13 +95,36 @@ final class MPVStreamProtocolBridge: @unchecked Sendable {
         return customHeaders
     }
 
-    /// Registers `http` and `https` protocol handlers on the given mpv handle.
-    static func register(on mpv: OpaquePointer?) {
-        guard let mpv else { return }
+    /// mpv refuses a handler for a protocol it already has, and its FFmpeg brings http and https.
+    /// Bridged sources are opened under these names instead.
+    private static let schemePrefix = "nuvio"
+    static let schemes = ["nuviohttp", "nuviohttps"]
+
+    /// The address to give mpv for `address`. A live stream is bridged to reconnect without a reload,
+    /// and a source with headers to keep them from other hosts on a redirect. An HLS playlist stays
+    /// with mpv: FFmpeg opens its segments only over protocols of its own.
+    static func playerAddress(for address: String, isLiveStream: Bool, hasHTTPHeaders: Bool) -> String {
+        guard isLiveStream || hasHTTPHeaders,
+              MPVHTTPOrigin(URL(string: address)) != nil,
+              !PlaybackBackendPolicy.isHLSPlaylist(address) else { return address }
+        return schemePrefix + address
+    }
+
+    /// The source's own address, from the one mpv was given.
+    static func sourceAddress(for address: String) -> String {
+        let lowercased = address.lowercased()
+        guard schemes.contains(where: { lowercased.hasPrefix($0 + "://") }) else { return address }
+        return String(address.dropFirst(schemePrefix.count))
+    }
+
+    /// Registers the bridge's protocol handlers on the given mpv handle. False when mpv refused one.
+    @discardableResult
+    static func register(on mpv: OpaquePointer?) -> Bool {
+        guard let mpv else { return false }
 
         let openCallback: mpv_stream_cb_open_ro_fn = { userData, uriPtr, infoPtr in
             guard let uriPtr, let infoPtr else { return MPV_ERROR_LOADING_FAILED.rawValue }
-            let uri = String(cString: uriPtr)
+            let uri = MPVStreamProtocolBridge.sourceAddress(for: String(cString: uriPtr))
             guard let url = URL(string: uri) else { return MPV_ERROR_LOADING_FAILED.rawValue }
 
             let bridge = MPVStreamProtocolBridge.shared
@@ -119,15 +141,19 @@ final class MPVStreamProtocolBridge: @unchecked Sendable {
                 let streamSession = Unmanaged<MPVStreamSession>.fromOpaque(cookie).takeUnretainedValue()
                 return streamSession.read(into: buf, count: Int(nbytes))
             }
-            infoPtr.pointee.seek_fn = { cookie, offset in
-                guard let cookie else { return Int64(MPV_ERROR_UNSUPPORTED.rawValue) }
-                let streamSession = Unmanaged<MPVStreamSession>.fromOpaque(cookie).takeUnretainedValue()
-                return streamSession.seek(to: offset)
-            }
-            infoPtr.pointee.size_fn = { cookie in
-                guard let cookie else { return Int64(MPV_ERROR_UNSUPPORTED.rawValue) }
-                let streamSession = Unmanaged<MPVStreamSession>.fromOpaque(cookie).takeUnretainedValue()
-                return streamSession.size()
+            // A live stream has no length and no earlier bytes. mpv would wait for the length several
+            // times before the start, and a rewind after its probe would reconnect further on.
+            if !config.isLiveStream {
+                infoPtr.pointee.seek_fn = { cookie, offset in
+                    guard let cookie else { return Int64(MPV_ERROR_UNSUPPORTED.rawValue) }
+                    let streamSession = Unmanaged<MPVStreamSession>.fromOpaque(cookie).takeUnretainedValue()
+                    return streamSession.seek(to: offset)
+                }
+                infoPtr.pointee.size_fn = { cookie in
+                    guard let cookie else { return Int64(MPV_ERROR_UNSUPPORTED.rawValue) }
+                    let streamSession = Unmanaged<MPVStreamSession>.fromOpaque(cookie).takeUnretainedValue()
+                    return streamSession.size()
+                }
             }
             infoPtr.pointee.close_fn = { cookie in
                 guard let cookie else { return }
@@ -143,8 +169,15 @@ final class MPVStreamProtocolBridge: @unchecked Sendable {
             return 0 // MPV_ERROR_SUCCESS
         }
 
-        _ = mpv_stream_cb_add_ro(mpv, "http", nil, openCallback)
-        _ = mpv_stream_cb_add_ro(mpv, "https", nil, openCallback)
+        var isAccepted = true
+        for scheme in schemes {
+            let status = mpv_stream_cb_add_ro(mpv, scheme, nil, openCallback)
+            if status < 0 {
+                isAccepted = false
+                print("[MPVStreamBridge] mpv refused \(scheme): \(String(cString: mpv_error_string(status)))")
+            }
+        }
+        return isAccepted
     }
 }
 
@@ -181,6 +214,7 @@ final class MPVStreamSession: NSObject, URLSessionDataDelegate, @unchecked Senda
     private var isTaskSuspended = false
     private var taskError: Error?
     private var consecutiveReadFailures = 0
+    private var hasCheckedSource = false
 #if NUVIO_MPV_MEMORY_WATCHDOG && os(tvOS)
     private let memoryDiagnosticSessionID = UUID()
 #endif
@@ -323,6 +357,17 @@ final class MPVStreamSession: NSObject, URLSessionDataDelegate, @unchecked Senda
                 return -1
             }
 
+            if !hasCheckedSource, currentPosition == 0 {
+                if buffer.count < Self.playlistMark.count, !requestCompleted, taskError == nil {
+                    condition.wait(until: Date().addingTimeInterval(30))
+                    continue
+                }
+                if !buffer.isEmpty || Self.isRefusedCertificate(taskError) {
+                    hasCheckedSource = true
+                    if buffer.isEmpty || buffer.starts(with: Self.playlistMark) { returnSourceToMPV() }
+                }
+            }
+
             if !buffer.isEmpty {
                 let toRead = min(count, buffer.count)
                 let (nextPosition, overflow) = currentPosition.addingReportingOverflow(Int64(toRead))
@@ -427,6 +472,40 @@ final class MPVStreamSession: NSObject, URLSessionDataDelegate, @unchecked Senda
             // Completion is reported by didCompleteWithError. A completed
             // URLSessionTask alone does not distinguish EOF from a read error.
         }
+    }
+
+    private static let playlistMark = Data("#EXTM3U".utf8)
+
+    /// URLSession refuses these; mpv is built to accept them (0004-default-tls-verify-off.patch).
+    private static func isRefusedCertificate(_ error: Error?) -> Bool {
+        guard let error = error as NSError?, error.domain == NSURLErrorDomain else { return false }
+        return [
+            NSURLErrorServerCertificateUntrusted,
+            NSURLErrorServerCertificateHasUnknownRoot,
+            NSURLErrorServerCertificateHasBadDate,
+            NSURLErrorServerCertificateNotYetValid,
+            NSURLErrorSecureConnectionFailed
+        ].contains(error.code)
+    }
+
+    /// For a source only mpv can open: a certificate URLSession refuses, or an HLS playlist whose
+    /// address didn't say so (FFmpeg opens segments only over protocols of its own). mpv reads a
+    /// one-line playlist with the source's own address and opens that itself.
+    /// Caller holds `condition`.
+    private func returnSourceToMPV() {
+        if isTaskSuspended {
+            isTaskSuspended = false
+            dataTask?.resume()
+        }
+        dataTask?.cancel()
+        dataTask = nil
+        requestGeneration &+= 1
+        buffer = Self.playlistMark + Data("\n\(url.absoluteString)\n".utf8)
+        totalSize = Int64(buffer.count)
+        taskError = nil
+        requestCompleted = true
+        requestConfirmedEOF = true
+        publishMemoryDiagnosticsIfEnabled()
     }
 
     func cancel() {

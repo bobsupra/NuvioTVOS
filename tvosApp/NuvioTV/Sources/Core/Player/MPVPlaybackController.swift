@@ -2131,7 +2131,9 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         recordPlaybackSystemDiagnostic(
             "load_submit source=\(sourceKind) live=\(pendingIsLiveStream) cache=\(cachePolicy.source) drawable=\(metalLayer.drawableSize.width)x\(metalLayer.drawableSize.height) pixelFormat=\(metalLayer.pixelFormat.rawValue)"
         )
-        let loadfileStatus = command("loadfile", args: [url, "replace"])
+        let playerAddress = MPVStreamProtocolBridge.playerAddress(
+            for: url, isLiveStream: pendingIsLiveStream, hasHTTPHeaders: sourceHasHTTPHeaders)
+        let loadfileStatus = command("loadfile", args: [playerAddress, "replace"])
         // loadfile replace creates its playlist entry synchronously. Unlike
         // path/duration, the entry ID distinguishes reloading the same URL.
         let playlistEntryID = loadfileStatus.flatMap { $0 >= 0 ? readOptionalInt64Property("playlist/0/id") : nil }
