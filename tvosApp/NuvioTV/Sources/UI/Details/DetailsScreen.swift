@@ -7075,10 +7075,7 @@ struct TvDetailsContent: View {
 
         let section = detailsSection(for: target)
         focusedDetailsSection = section
-        moveDetails(to: section)
-        withAnimation(.easeOut(duration: TvDetailsScrollTiming.duration)) {
-            scrollProxy.scrollTo(scrollID(for: section), anchor: .top)
-        }
+        moveDetails(to: section, animated: false)
         if focusRestoreSectionIsMounted {
             scheduleFocusRestore(using: scrollProxy)
         }
@@ -7142,12 +7139,7 @@ struct TvDetailsContent: View {
                   isEnabled,
                   focusedDetailsSection == section,
                   focusedItemID(for: target.kind) == focusedCardID else { return }
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                scrollProxy.scrollTo(scrollID(for: section), anchor: .top)
-            }
-            moveDetails(to: section)
+            moveDetails(to: section, animated: false)
         }
     }
 
@@ -7278,7 +7270,7 @@ struct TvDetailsContent: View {
     /// (metadata still loading, the main thread held up) is moved to once its place is known
     /// (`TVScrollTops`); Details' scroll view not on screen yet (just after it opened), tried
     /// again while focus stays in the section.
-    private func moveDetails(to section: TvDetailsFocusSection, attempt: Int = 0) {
+    private func moveDetails(to section: TvDetailsFocusSection, animated: Bool = true, attempt: Int = 0) {
         let key: String
         if section == .actions {
             key = "actions"
@@ -7287,14 +7279,14 @@ struct TvDetailsContent: View {
         } else {
             return
         }
-        let moved = detailsSectionTops.move(to: key, margin: 0, toTop: section == .actions)
+        let moved = detailsSectionTops.move(to: key, margin: 0, toTop: section == .actions, animated: animated)
         guard !moved,
               detailsSectionTops.scrollView == nil,
               attempt < 40 else { return }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(50))
             guard focusedDetailsSection == section else { return }
-            moveDetails(to: section, attempt: attempt + 1)
+            moveDetails(to: section, animated: animated, attempt: attempt + 1)
         }
     }
 
@@ -13103,42 +13095,67 @@ private struct TvDetailsEpisodes: View {
     @ViewBuilder
     private var seasonSelector: some View {
         if seasons.count > 1 {
-            ScrollViewReader { scrollProxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 22) {
-                        ForEach(seasons, id: \.self) { season in
-                            TvSeasonPill(
-                                title: seasonTitle(season),
-                                detail: seasonDetail(season),
-                                isSelected: season == selectedSeason,
-                                onFocus: onFocus,
-                                onMoveUp: onMoveUpFromSeason,
-                                onBack: onBack,
-                                action: {
-                                    userDidSelectSeason = true
-                                    selectedSeason = season
-                                    episodeScrollIndex = 0
+            // Match `episodeCardStrip`'s full-bleed scroll frame + explicit leading inset so
+            // UIKit's horizontal safe-area inset cannot shift Season 1 out of alignment with
+            // the watched summary, episodes, and headings when `padding(.leading, 0)` touches
+            // the safe-area edge (TV App layout).
+            GeometryReader { geo in
+                let globalFrame = geo.frame(in: .global)
+                let edgeInset = stripEdgeInset ?? max(0, globalFrame.minX)
+                let trailingInset = max(0, UIScreen.main.bounds.width - globalFrame.maxX)
+                let stripWidth = geo.size.width + edgeInset + trailingInset
+                ScrollViewReader { scrollProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 0) {
+                            Color.clear
+                                .frame(width: 0, height: 1)
+                                .id("season-strip-leading")
+                            LazyHStack(spacing: 22) {
+                                ForEach(seasons, id: \.self) { season in
+                                    TvSeasonPill(
+                                        title: seasonTitle(season),
+                                        detail: seasonDetail(season),
+                                        isSelected: season == selectedSeason,
+                                        onFocus: onFocus,
+                                        onMoveUp: onMoveUpFromSeason,
+                                        onBack: onBack,
+                                        action: {
+                                            userDidSelectSeason = true
+                                            selectedSeason = season
+                                            episodeScrollIndex = 0
+                                        }
+                                    )
+                                    .id(season)
                                 }
-                            )
-                            .id(season)
+                            }
+                            .padding(.leading, edgeInset)
+                            .padding(.trailing, max(96, trailingInset))
+                            .padding(.vertical, 8)
                         }
                     }
-                    .padding(.trailing, 96)
-                    .padding(.vertical, 8)
-                }
-                .scrollClipDisabledIfAvailable()
-                // The pills are the strip's other focus target, and the one the
-                // engine picked when an episode's picker closed.
-                .disabled(seasonPillsLocked)
-                .onAppear {
-                    scrollProxy.scrollTo(selectedSeason, anchor: .center)
-                }
-                .onChange(of: selectedSeason) { _, newSeason in
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        scrollProxy.scrollTo(newSeason, anchor: .center)
+                    .scrollClipDisabledIfAvailable()
+                    .frame(width: stripWidth, height: 86, alignment: .leading)
+                    .offset(x: -edgeInset)
+                    // The pills are the strip's other focus target, and the one the
+                    // engine picked when an episode's picker closed.
+                    .disabled(seasonPillsLocked)
+                    .onAppear {
+                        if selectedSeason != seasons.first {
+                            scrollProxy.scrollTo(selectedSeason, anchor: .center)
+                        }
+                    }
+                    .onChange(of: selectedSeason) { _, newSeason in
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            if newSeason == seasons.first {
+                                scrollProxy.scrollTo("season-strip-leading", anchor: .leading)
+                            } else {
+                                scrollProxy.scrollTo(newSeason, anchor: .center)
+                            }
+                        }
                     }
                 }
             }
+            .frame(height: 86)
         } else {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(seasonTitle(selectedSeason))
