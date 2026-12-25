@@ -2,7 +2,7 @@ import SwiftUI
 
 enum WhatsNewSettings {
     static let dismissedVersionKey = "nuvio.tv.settings.whatsNew.dismissedVersion"
-    static let currentVersion = "3.5.9"
+    static let currentVersion = "3.6.1"
 
     static func isDismissed(defaults: UserDefaults = .standard) -> Bool {
         defaults.string(forKey: dismissedVersionKey) == currentVersion
@@ -44,6 +44,9 @@ struct WhatsNewSettingsView: View {
     @AppStorage(NuvioSeason.key, store: .standard) private var seasonalEffects = NuvioSeason.defaultEnabled
     @AppStorage(NuvioBranding.appIconKey, store: .standard) private var appIcon = NuvioAppIcon.classic.rawValue
 
+    @AppStorage(SettingsKey.openingBySound) private var openingBySound = true
+    @AppStorage(SettingsKey.showDownloadsTab) private var showDownloadsTab = true
+    @AppStorage(SettingsKey.useDesktopSettingsLayout) private var useDesktopSettingsLayout = false
     @AppStorage(SettingsKey.nativeIPTVEnabled) private var nativeIPTVEnabled = false
     @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(SettingsKey.stillWatchingPromptEnabled) private var stillWatchingPromptEnabled = false
@@ -56,7 +59,76 @@ struct WhatsNewSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             SettingsGroup(
-                title: L10n.string("tvos_settings_whats_new_latest", fallback: "Just Added"),
+                title: L10n.string("tvos_settings_whats_new_361", fallback: "Just Added in 3.6.1"),
+                subtitle: ""
+            ) {
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_opening_by_sound", fallback: "Recognize Openings and Endings by Sound"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_openings_subtitle",
+                        fallback: "On-device ShazamKit matching for 14,600+ anime songs and learned TV intros — Skip buttons fit every release with zero extra bandwidth (on by default, AetherEngine)."
+                    ),
+                    isOn: $openingBySound,
+                    accentColor: accentColor
+                )
+                .settingsEntryAnchor()
+
+                SettingsToggleRow(
+                    title: L10n.string("nav_downloads", fallback: "Downloads"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_downloads_subtitle",
+                        fallback: "Download movies and shows or record Live TV programs to this Apple TV or a NAS (WebDAV)."
+                    ),
+                    isOn: $showDownloadsTab,
+                    accentColor: accentColor
+                )
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_whats_new_voice_title", fallback: "Voice Search & Commands"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_voice_subtitle",
+                        fallback: "Press and hold the remote's microphone button to search and run playback or navigation commands. Browse the full command list in Settings."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { openSetting(title: "tvos_voice", fallback: .layout) }
+                )
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_addon_install_browser_title", fallback: "Install Add-on via Browser"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_browser_subtitle",
+                        fallback: "Use the built-in browser to configure and install add-ons or open atvloadly directly on Apple TV."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { openSetting(title: "tvos_settings_addon_install_browser_title", page: .addons, fallback: .integrations) }
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("settings_desktop_layout", fallback: "Desktop Settings Layout"),
+                    subtitle: L10n.string(
+                        "settings_desktop_layout_subtitle",
+                        fallback: "Group Settings into You, Look, Media, Services, and System pages with section headings, like the desktop app. Kept on this Apple TV."
+                    ),
+                    isOn: $useDesktopSettingsLayout,
+                    accentColor: accentColor
+                )
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_whats_new_automatic_fixes_title", fallback: "Automatic Improvements"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_automatic_fixes_361_subtitle",
+                        fallback: "TV App Home & Details polish (native scrolling, hero layout, airs badge & folder card picker), 7.1.4 default Atmos/DTS:X spatial layout, Trakt/Simkl credential sync, Home layout iCloud backup, hybrid disk cache & adaptive VOD buffering, and faster Calendar & XMLTV."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { onOpenCategory(.appearance) }
+                )
+            }
+
+            SettingsGroup(
+                title: L10n.string("tvos_settings_whats_new_earlier_359", fallback: "Earlier in 3.5.9"),
                 subtitle: ""
             ) {
                 SettingsToggleRow(
@@ -68,7 +140,6 @@ struct WhatsNewSettingsView: View {
                     isOn: $essentialModeEnabled,
                     accentColor: accentColor
                 )
-                .settingsEntryAnchor()
 
                 SettingsActionRow(
                     title: L10n.string("settings_phone_setup_title", fallback: "Set Up From Phone (QR)"),
@@ -115,17 +186,6 @@ struct WhatsNewSettingsView: View {
                     ),
                     isOn: $audioDelayPerDeviceEnabled,
                     accentColor: accentColor
-                )
-
-                SettingsActionRow(
-                    title: L10n.string("tvos_settings_whats_new_automatic_fixes_title", fallback: "Automatic Improvements"),
-                    subtitle: L10n.string(
-                        "tvos_settings_whats_new_automatic_fixes_subtitle",
-                        fallback: "Direct episode-row landing from Calendar, Arabic/RTL subtitle guillemet & bracket repairs, and MDBList paused-row & server-skip handling."
-                    ),
-                    value: L10n.string("tvos_settings_open", fallback: "Open"),
-                    accentColor: accentColor,
-                    action: { openSetting(title: "tvos_settings_subtitle_autosync", fallback: .playback) }
                 )
             }
             .sheet(isPresented: $showingPhoneSetup) {
@@ -175,7 +235,7 @@ struct WhatsNewSettingsView: View {
                     title: L10n.string("tvos_settings_subtitle_autosync_audio_fallback", fallback: "Sync by Audio Fallback"),
                     subtitle: L10n.string(
                         "tvos_settings_whats_new_subtitle_audio_fallback_subtitle",
-                        fallback: "When AutoSubSync can't match, listens with Silero VAD v5, locks early (~20 s), handles ±60 s & FPS drift, tests alternatives, and reuses Parakeet word-anchor or live English bridge (AetherEngine only)."
+                        fallback: "When AutoSubSync can't match, listens with Silero VAD v5, locks early (~20 s), handles ±60 s & FPS drift, adds Ultra timing mode, and supports non-English audio with Apple Speech first and Cohere Nano fallback (AetherEngine only)."
                     ),
                     isOn: $subtitleAutoSyncAudioFallback,
                     accentColor: accentColor
@@ -191,8 +251,8 @@ struct WhatsNewSettingsView: View {
                 SettingsToggleRow(
                     title: L10n.string("nav_live_tv", fallback: "Live TV"),
                     subtitle: L10n.string(
-                        "tvos_settings_whats_new_live_tv_subtitle",
-                        fallback: "Show Live TV with the expanded Sports Hub (Süper Lig, Saudi Pro League, Boxing, match details, and customization)"
+                        "tvos_settings_whats_new_live_tv_361_subtitle",
+                        fallback: "Show Live TV with TV recording and the expanded Sports Hub (Süper Lig, Saudi Pro League, Boxing, PDC Darts, TheSportsDB v2, match details, and customization)."
                     ),
                     isOn: $nativeIPTVEnabled,
                     accentColor: accentColor
