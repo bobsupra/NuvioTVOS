@@ -36,7 +36,7 @@ Where: Settings › Playback. The player, what happens around playback (next epi
 - Automatic skipping (all off): [Intro / Opening](setting:auto_skip_intro), [Recap](setting:auto_skip_recap), [Outro / Ending](setting:auto_skip_outro), [End Credits](setting:auto_skip_movie_credits) (keeps post-credits scenes). They skip only where Nuvio knows the segment; without that data nothing is skipped.
 - [Recognize Openings and Endings by Sound](setting:tvos_settings_opening_by_sound) (on): finds the opening and the ending by their music when nobody has marked them. See the guide Openings and Endings by Sound.
 - [Look Through the Whole File](setting:tvos_settings_opening_ahead) (off): finds them sooner, by reading a few seconds of sound here and there in the file over a second connection.
-- [Share Found Openings and Endings](setting:tvos_settings_share_openings) (off): sends what your Apple TV found to a public database on GitHub, so others can skip right away.
+- [Share Found Openings and Endings](setting:tvos_settings_share_openings): sends what your Apple TV found to a public database on GitHub, so others can skip right away. Nuvio asks before it sends anything. Please leave it on: with a GitHub account, or without one.
 
 ### How Nuvio Knows the Opening
 The Skip button, automatic skipping, the colors on the timeline and "skip intro" by voice all use the same times: Plex's markers, the file's chapters, IntroDB, and the sound of the song itself. Which one goes first, how the sound is recognized and how to share what your Apple TV found are in the guide Openings and Endings by Sound.
