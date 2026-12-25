@@ -34,7 +34,13 @@ final class LoopbackAudioReader: @unchecked Sendable {
     /// Misses on a produced-but-unavailable segment before skipping it (eviction race).
     static let maxMissStreak = 3
 
+    /// How many times faster than playback the lead grows past the default one. The segments are
+    /// all there already, and a burst of reading and decoding would fall right into the start of
+    /// playback.
+    static let catchUpRate: Double = 8
+
     private let deps: Dependencies
+    private let leadSeconds: Double
     private let condition = NSCondition()
     private var stopped = false
 
@@ -45,17 +51,20 @@ final class LoopbackAudioReader: @unchecked Sendable {
     private var held = AudioTapHeldBuffers()
     private var pendingDiscontinuity = true
     private var missStreak = 0
+    private var lastReleasedSeconds: Double = 0
 
-    init(deps: Dependencies) {
+    init(deps: Dependencies, leadSeconds: Double = AudioTapDefaults.leadSeconds) {
         self.deps = deps
+        self.leadSeconds = leadSeconds
     }
 
     func start() {
         let thread = Thread { [weak self] in
             while let self, !self.isStopped {
-                if self.runOnce() != .decoded {
+                let pause = self.runOnce() == .decoded ? self.catchUpPause : 0.25
+                if pause > 0 {
                     self.condition.lock()
-                    if !self.stopped { self.condition.wait(until: Date().addingTimeInterval(0.25)) }
+                    if !self.stopped { self.condition.wait(until: Date().addingTimeInterval(pause)) }
                     self.condition.unlock()
                 }
             }
@@ -78,12 +87,19 @@ final class LoopbackAudioReader: @unchecked Sendable {
         return stopped
     }
 
+    /// The rest after a step that brought audio: none until the consumer has the default lead.
+    var catchUpPause: TimeInterval {
+        guard let lastDecodedEndPTS, let previousPlayhead,
+              lastDecodedEndPTS - previousPlayhead > AudioTapDefaults.leadSeconds else { return 0 }
+        return max(0, lastReleasedSeconds) / Self.catchUpRate
+    }
+
     /// One loop iteration. Internal (not private) so tests drive it directly.
     func runOnce() -> StepResult {
         let playhead = deps.playhead() ?? 0
         let decision = AudioTapPacing.decide(lastDecodedEndPTS: lastDecodedEndPTS, playhead: playhead,
                                              previousPlayhead: previousPlayhead,
-                                             leadSeconds: AudioTapDefaults.leadSeconds,
+                                             leadSeconds: leadSeconds,
                                              toleranceSeconds: AudioTapDefaults.toleranceSeconds)
         previousPlayhead = playhead
 
@@ -151,9 +167,10 @@ final class LoopbackAudioReader: @unchecked Sendable {
     /// Releases the held buffers that fall inside the lead. `lastDecodedEndPTS` tracks what was
     /// emitted, so pacing measures the lead the consumer actually has.
     private func releaseHeld(playhead: Double) -> Bool {
-        guard let end = held.release(before: playhead + AudioTapDefaults.leadSeconds,
+        guard let end = held.release(before: playhead + leadSeconds,
                                      droppingEndsBefore: playhead - AudioTapDefaults.toleranceSeconds,
                                      emit: deps.emit) else { return false }
+        lastReleasedSeconds = end - (lastDecodedEndPTS ?? end)
         lastDecodedEndPTS = end
         return true
     }

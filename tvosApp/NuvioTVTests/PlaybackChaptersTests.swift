@@ -107,7 +107,7 @@ final class PlaybackChaptersTests: XCTestCase {
             introDB: introDB, chapters: PlaybackChapters.skipIntervals(from: list), chapterList: list
         )
         let kinds = PlaybackChapters.kinds(of: list, segments: intervals)
-        let names = intervals.map { interval in
+        let names = intervals.filter { $0.isIntro || $0.isEnding }.map { interval in
             (interval.isIntro ? "opening: " : "ending: ") + (list.first { $0.startSeconds == interval.startTime }?.name ?? "?")
         }
         // The badges say the same as the skip buttons.
@@ -178,6 +178,62 @@ final class PlaybackChaptersTests: XCTestCase {
         XCTAssertEqual(skipped([("Credits", 0), ("Part 1", 60), ("Part 2", 700)], total: 1420), [])
     }
 
+    // MARK: Recap and preview
+
+    func testRecapAndPreviewByName() {
+        for name in ["Recap", "recap 1", "Recap - Episode 4", "Episode Recap", "Previously on Lost", "Last Time on Dragon Ball", "Previously",
+                     "The Story So Far: Water Tribe", "Lost - Recap", "前回のあらすじ", "Was bisher geschah …", "V minulých dílech", "Ранее", "Résumé"] {
+            XCTAssertEqual(ChapterName.extra(name), .recap, name)
+        }
+        for name in ["Preview", "PV", "Next Episode", "Next Time", "Next Episode Preview", "Preview: The Next Day", "次回予告", "予告",
+                     "次回予告 // Preview", "Vorschau", "Próximo episódio", "Zapowiedź", "Ukázka z příštího dílu"] {
+            XCTAssertEqual(ChapterName.extra(name), .preview, name)
+        }
+        // Something else is in there too, or it is a part of the story or a title.
+        for name in ["Recap & Opening", "ED/Preview", "Ending + Preview", "Part A - Recap", "Recap End", "Preview End", "Teaser", "Extra", "Avant",
+                     "Next Door", "The Last Time We Met", "Previously Unknown", "Chapter 5", "Intro", "Part A", ""] {
+            XCTAssertNil(ChapterName.extra(name), name)
+        }
+    }
+
+    func testRecapAndPreviewAreSkipped() {
+        func types(_ chapters: [(String, Double)], total: Double, isEpisode: Bool = true) -> [String] {
+            let list = PlaybackChapters.chapters(
+                from: chapters.enumerated().map { (id: $0.offset, name: $0.element.0, start: $0.element.1, duration: 0) }, totalDuration: total
+            )
+            return PlaybackChapters.skipIntervals(from: list, isEpisode: isEpisode).map { "\($0.type) \(Int($0.startTime))-\(Int($0.endTime))" }
+        }
+        let episode = [("Recap", 0.0), ("Opening", 60), ("Part A", 150), ("Part B", 700), ("Ending", 1290), ("Preview", 1380)]
+        XCTAssertEqual(types(episode, total: 1410), ["recap 0-60", "intro 60-150", "outro 1290-1380", "preview 1380-1410"])
+        // A film's or a concert's chapter of that name is a scene or a song.
+        XCTAssertEqual(types(episode, total: 1410, isEpisode: false), ["intro 60-150", "outro 1290-1380"])
+        // A whole recap episode, a "Next" at the beginning, a moment.
+        XCTAssertEqual(types([("Recap", 0), ("Ending", 1290)], total: 1380), ["outro 1290-1380"])
+        XCTAssertEqual(types([("Next", 0), ("Opening", 60), ("Part A", 150), ("Recap", 1200), ("Preview", 1400)], total: 1405), ["intro 60-150"])
+    }
+
+    func testTheFilesOwnRecapGoesFirst() {
+        let list = [chapter(0, "Recap", 0, 60), chapter(1, "Part A", 60, 1400)]
+        let introDB = [SkipInterval(startTime: 5, endTime: 70, type: "recap", provider: "introdb")]
+        let merged = PlaybackChapters.merged(introDB: introDB, chapters: PlaybackChapters.skipIntervals(from: list), chapterList: list)
+        XCTAssertEqual(merged.map(\.provider), ["chapters"])
+        XCTAssertEqual(merged.first?.endTime, 60)
+        XCTAssertEqual(PlaybackChapters.merged(introDB: introDB, chapters: [], chapterList: list), introDB)
+    }
+
+    func testAfterTheEndingComesThePreviewNotAScene() {
+        let ending = SkipInterval(startTime: 1290, endTime: 1380, type: "outro", provider: "chapters")
+        let preview = SkipInterval(startTime: 1380, endTime: 1410, type: "preview", provider: "chapters")
+        XCTAssertEqual(ending.followingPostCreditsScene(intervals: [ending, preview], duration: 1410), preview)
+        XCTAssertEqual(ending.label(), "Skip Ending")
+        XCTAssertTrue(preview.reachesEnd(of: 1410))
+        XCTAssertFalse(preview.isEnding)
+        // A scene in between, or after the preview, is still one.
+        XCTAssertEqual(ending.followingPostCreditsScene(intervals: [ending, preview], duration: 1500)?.isPreview, false)
+        let late = SkipInterval(startTime: 1440, endTime: 1470, type: "preview", provider: "chapters")
+        XCTAssertEqual(ending.followingPostCreditsScene(intervals: [ending, late], duration: 1470)?.isPreview, false)
+    }
+
     func testSkipOnlyFromShortNamedChapters() {
         let anime = [
             chapter(0, "Prologue", 0, 75),
@@ -187,7 +243,7 @@ final class PlaybackChaptersTests: XCTestCase {
             chapter(4, "Preview", 1380, 1420),
         ]
         let intervals = PlaybackChapters.skipIntervals(from: anime)
-        XCTAssertEqual(intervals.count, 2)
+        XCTAssertEqual(intervals.map(\.type), ["intro", "outro", "preview"])
         XCTAssertTrue(intervals[0].isIntro)
         XCTAssertEqual(intervals[0].startTime, 75)
         XCTAssertEqual(intervals[0].endTime, 165)

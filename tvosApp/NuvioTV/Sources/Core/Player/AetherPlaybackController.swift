@@ -3126,6 +3126,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private var currentReduceLoud: Bool = false
     private let hybridThumbnailIndex = HybridSeekThumbnailIndex()
     private let seekPreviewLaneHost = SeekPreviewLaneHost()
+    private weak var openingSampler: SoundSampler?
+    /// The fastest the playing file has come so far.
+    private var openingLinkMbps = 0.0
     /// When the current pause began; Aether releases its held source connection 5 s into one.
     private var previewPausedSince: Date?
     private var thumbnailSourceContext: PlaybackThumbnailSourceContext?
@@ -3222,6 +3225,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private(set) var currentAspectMode: PlayerAspectMode = .fit
     /// Subtitle evaluation clock (Aether `sourceTime`).
     private(set) var sourceTimeSeconds: Double = 0
+    /// AVPlayer loads this stream by itself, so whoever listens to its sound downloads it again.
+    private(set) var playsRemoteHLS = false
+
     private(set) var subtitleCues: [SubtitleCue] = []
     
     func currentSubtitleText(at time: Double) -> String? {
@@ -3889,6 +3895,58 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return image
     }
 
+    /// The playing file's sound in samples: a local file's directly, a Usenet stream's and a cached one's
+    /// from what is downloaded already (a Usenet stream's up to `loadedUntil`, in seconds), another remote
+    /// one's over a connection of its own, never the one playback holds. Nil for a torrent, whose pieces come in the
+    /// order they are played, and for HLS.
+    func makeOpeningSampler(loadedUntil: @escaping @MainActor () -> Double) async -> OpeningSampler? {
+        guard !isAwaitingEngineLoad, let context = thumbnailSourceContext, !context.isLive, !context.isKnownHLS else { return nil }
+        if context.playbackURL?.isFileURL == true {
+            return SoundSampler { [weak self] in self?.engine.makeAudioSampler().map { ($0, nil) } }
+        }
+        if !OpeningSound.readsAhead(in: ProfileSettings.current), let url = context.playbackURL,
+           let cached = await PlaybackStreamCacheManager.shared.thumbnailSource(for: url) {
+            guard thumbnailSourceContext == context, durationMs > 0 else { return nil }
+            let bytesPerSecond = Double(cached.fileLength) / (Double(durationMs) / 1000)
+            return SoundSampler { [weak self] in
+                self?.engine.makeAudioSampler(reader: PlaybackStreamCacheIOReader(source: cached)).map { ($0, nil) }
+            } mayRead: { [weak self] place in
+                let ranges = await PlaybackStreamCacheManager.shared.currentCachedRanges()
+                return self?.thumbnailSourceContext == context
+                    && OpeningSamples.isCached(place, in: ranges, of: cached.fileLength, bytesPerSecond: bytesPerSecond)
+            }
+        }
+        guard let origin = await SeekPreviewLaneHost.origin(of: context), thumbnailSourceContext == context else { return nil }
+        let transport = SeekPreviewRangeTransport(originURL: origin.url, headers: origin.headers)
+        let isUsenet = UsenetStreamServer.isStreamURL(context.playbackURL)
+        let sampler = SoundSampler(over: transport) { [weak self] in
+            let reader = SeekPreviewRangeReader(
+                transport: transport, maximumFetchBytes: OpeningSamples.requestBytes, cacheLimitBytes: OpeningSamples.keptBytes
+            )
+            return self?.engine.makeAudioSampler(reader: reader).map { ($0, reader) }
+        } mayRead: { [weak self] place in
+            guard let self, self.thumbnailSourceContext == context else { return false }
+            return (isUsenet && OpeningSamples.isLoaded(place, playing: self.engine.sourceTime, until: loadedUntil()))
+                || self.mayReadBesidePlayback(context)
+        }
+        openingSampler = sampler
+        openingLinkMbps = 0
+        return sampler
+    }
+
+    /// The seek previews' rule for a second connection, with an option of its own.
+    private func mayReadBesidePlayback(_ context: PlaybackThumbnailSourceContext) -> Bool {
+        guard thumbnailSourceContext == context else { return false }
+        // With its buffer full, the software route reads no faster than it plays, and then that speed
+        // is measured. When the link itself gets slow, the buffer tells.
+        openingLinkMbps = max(openingLinkMbps, engine.liveTelemetry?.networkThroughputMbps ?? 0)
+        return secondConnectionDecision(
+            duringPlayback: OpeningSound.readsAhead(in: ProfileSettings.current), linkMbps: openingLinkMbps,
+            // The software route reports what it has loaded as a position.
+            forwardBufferSeconds: engine.liveTelemetry?.forwardBufferSeconds ?? engine.bufferedPosition - engine.currentTime
+        ) == .allowed
+    }
+
     private var previewDuration: Double {
         durationMs > 0 ? Double(durationMs) / 1000.0 : 0
     }
@@ -3914,17 +3972,26 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     private func seekPreviewNetworkDecision(for purpose: SeekPreviewLane.Purpose) -> SeekPreviewNetworkPolicy.Decision {
         guard !isAwaitingEngineLoad else { return .busy }
+        if purpose == .chapter { return SeekPreviewNetworkPolicy.chapterThumbnails() }
+        return secondConnectionDecision(
+            duringPlayback: SeekPreviewNetworkPolicy.beyondBufferEnabled,
+            forwardBufferSeconds: engine.liveTelemetry?.forwardBufferSeconds)
+    }
+
+    private func secondConnectionDecision(
+        duringPlayback: Bool, linkMbps: Double = 0, forwardBufferSeconds: Double?
+    ) -> SeekPreviewNetworkPolicy.Decision {
+        guard !isAwaitingEngineLoad else { return .busy }
         let telemetry = engine.liveTelemetry
         let phase = engine.playbackPhase
-        if purpose == .chapter { return SeekPreviewNetworkPolicy.chapterThumbnails() }
         let containerBitrate = engine.sourceVideoBitrate > 0 ? Double(engine.sourceVideoBitrate) / 1_000_000 : nil
         return SeekPreviewNetworkPolicy.aether(
-            beyondBuffer: SeekPreviewNetworkPolicy.beyondBufferEnabled,
+            beyondBuffer: duringPlayback,
             isPaused: phase == .paused && !isTransportPlaying,
             pausedFor: previewPausedSince.map { Date().timeIntervalSince($0) },
             isPlaying: phase == .playing,
-            forwardBufferSeconds: telemetry?.forwardBufferSeconds,
-            throughputMbps: telemetry?.networkThroughputMbps,
+            forwardBufferSeconds: forwardBufferSeconds,
+            throughputMbps: telemetry?.networkThroughputMbps.map { max($0, linkMbps) },
             bitrateMbps: telemetry?.averageBitrateMbps ?? containerBitrate,
             playbackHoldsConnection: !UsenetStreamServer.isStreamURL(thumbnailSourceContext?.playbackURL))
     }
@@ -4196,6 +4263,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         suspendCoarseThumbnailWork()
         // Playback takes the source back; the lane re-checks admission on its next request.
         seekPreviewLaneHost.revokeNetwork()
+        openingSampler?.revokeNetwork()
         let generation = loadGeneration
         let sourceContext = thumbnailSourceContext
         let cleanupEngine = engine
@@ -6433,6 +6501,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             isLive: isLive,
             isTrailer: isTrailer
         )
+        playsRemoteHLS = useNativeRemoteHLS
         let referenceForwardBufferSegments = request.cacheProfile.aetherForwardBufferSegments(
             isBackedByHybridDiskCache: isLocalPlaybackCache)
         let forwardBufferSegments = PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
@@ -8386,5 +8455,60 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             let candidatePrimary = candidate.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? candidate
             return !candidatePrimary.isEmpty && candidatePrimary == requestedPrimary
         })?.id
+    }
+}
+
+/// What `makeOpeningSampler` hands out.
+@MainActor
+private final class SoundSampler: OpeningSampler {
+    typealias Source = (sampler: AudioSampler, reader: SeekPreviewRangeReader?)
+
+    private let transport: SeekPreviewRangeTransport?
+    private let open: @MainActor () -> Source?
+    private let mayRead: @MainActor (_ place: Double) async -> Bool
+    private var source: Source?
+    private var isReading = false
+    private var isClosed = false
+
+    init(over transport: SeekPreviewRangeTransport? = nil, open: @escaping @MainActor () -> Source?,
+         mayRead: @escaping @MainActor (_ place: Double) async -> Bool = { _ in true }) {
+        (self.transport, self.open, self.mayRead) = (transport, open, mayRead)
+    }
+
+    func sample(at place: Double) async -> AudioSampler.Outcome {
+        guard !isClosed, transport?.trippedReason == nil else { return .unavailable }
+        guard await mayRead(place) else { return .yielded }
+        guard !isClosed, let current = source ?? open() else { return .unavailable }
+        source = current
+        current.reader?.setNetworkPermitted(true)
+        isReading = true
+        // The next file doesn't wait for a read of this one.
+        let outcome = await withTaskCancellationHandler {
+            await current.sampler.sample(at: place, length: OpeningSamples.seconds)
+        } onCancel: {
+            current.sampler.close()
+            current.reader?.close()
+        }
+        isReading = false
+        return isClosed || source != nil ? outcome : .yielded
+    }
+
+    /// Playback goes on and takes the connection back: a read under way ends now. The next one, once it
+    /// is allowed, opens the file again.
+    func revokeNetwork() {
+        guard isReading, source?.reader != nil else { return }
+        closeSource()
+    }
+
+    func close() {
+        isClosed = true
+        closeSource()
+        transport?.invalidate()
+    }
+
+    private func closeSource() {
+        source?.sampler.close()
+        source?.reader?.close()
+        source = nil
     }
 }

@@ -14290,6 +14290,8 @@ enum ProfileSettings {
     /// They are deliberately not copied when a new profile is created: a profile
     /// must connect its own accounts explicitly.
     private static let profileLocalIntegrationKeys: Set<String> = [
+        // Sharing openings
+        SettingsKey.askedToShareOpenings,
         // Trakt
         SettingsKey.traktConnected,
         SettingsKey.traktClientID,
@@ -14536,6 +14538,7 @@ enum ProfileSettings {
             StreamBadgeSettingsStore.removeRules(for: id)
             AniListAccount.removeLogin(for: id)
             MALKeychain.remove(for: id)
+            OpeningShare.removeProfile(id)
             UserDefaults.standard.removePersistentDomain(forName: "\(suitePrefix).\(id)")
         }
         HomeCatalogPayloadStore.removeAll(in: .standard)
@@ -14548,6 +14551,7 @@ enum ProfileSettings {
         AniListAccount.removeLogin(for: "default")
         AniListAccount.clearStates()
         MALKeychain.remove(for: "default")
+        OpeningShare.removeProfile("default")
         Task { await MALAccount.lists.forget() }
         Task { await AISubtitleTranslationCache.shared.removeAll(profileScope: "default") }
         StreamBadgeSettingsStore.removeRules(for: "default")

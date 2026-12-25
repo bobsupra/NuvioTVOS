@@ -97,6 +97,7 @@ extension PlayerViewModel {
             setSpeedByVoice(PlaybackSpeed.allCases.min { abs(Double($0.rawValue) - wanted) < abs(Double($1.rawValue) - wanted) } ?? .normal)
         case .unknown: showPlayerToast("Nuvio can't do that")
         case .skipIntro: skipSegmentByGesture()
+        case .watch(let kind): watchByVoice(kind)
         case .restart: seek(to: 0)
         case .nextChapter: jumpChapter(forward: true)
         case .previousChapter: jumpChapter(forward: false)
@@ -106,6 +107,15 @@ extension PlayerViewModel {
             if let seconds { jumpByVoice(forward ? seconds : -seconds) } else if forward { skipForward() } else { skipBackward() }
         case .seek(let seconds): jumpByVoice(seconds - time.current, toast: Duration.seconds(seconds).formatted(.time(pattern: seconds < 3600 ? .minuteSecond : .hourMinuteSecond)))
         }
+    }
+
+    private func watchByVoice(_ kind: PlaybackChapters.Kind) {
+        guard let segment = skipSegments.first(where: { kind == .opening ? $0.isIntro : $0.isEnding || $0.isMovieCredits }) else {
+            showPlayerToast(kind == .opening ? "No opening is known here" : "No ending is known here")
+            return
+        }
+        watchInterval(segment)
+        showPlayerToast(kind == .opening ? "Opening" : "Ending")
     }
 
     /// Not past the end, which would start the next episode: a misheard number.

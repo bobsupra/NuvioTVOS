@@ -227,6 +227,8 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_playback_player_buttons": ["transport controls", "osd", "pip", "picture in picture", "speed"],
     "tvos_settings_chapters_skip": ["skip intro", "skip credits", "introdb", "aniskip"],
     "auto_skip_intro": ["skip intro", "introdb", "aniskip"],
+    "tvos_settings_opening_ahead": ["skip intro", "skip opening", "skip ending", "second connection", "find ahead", "dopředu", "druhé spojení"],
+    "tvos_settings_opening_by_sound": ["skip intro", "skip opening", "skip ending", "fingerprint", "animethemes", "shazam", "podle zvuku", "znělka"],
     "auto_skip_movie_credits": ["skip credits"],
     "tvos_settings_auto_play_next_episode": ["binge", "up next"],
     "tvos_settings_still_watching_prompt": ["binge", "idle", "sleep", "auto pause", "countdown"],

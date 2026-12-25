@@ -1245,6 +1245,7 @@ struct ContentView: View {
         }) {
             AppNoticeDetailsSheet(notice: $0)
         }
+        .modifier(OpeningSharingQuestion(isPlaying: activeScreen.isPlayer))
         .onChange(of: watchPartyOwner.presentation?.id) { old, new in
             if old == nil, let new, activeScreen.isPlayer, playbackPartyID == nil {
                 // InSight adopted the already-playing PlayerViewModel. Keep its view identity stable.

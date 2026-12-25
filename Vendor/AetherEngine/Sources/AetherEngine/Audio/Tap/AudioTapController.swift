@@ -18,6 +18,17 @@ final class AudioTapController {
     /// already queued.
     nonisolated static let streamCapacity = 256
 
+    /// A longer lead is that much more in flight, at the same 100 ms floor.
+    nonisolated static func streamCapacity(leadSeconds: Double) -> Int {
+        streamCapacity + Int((max(0, leadSeconds - AudioTapDefaults.leadSeconds) * 10).rounded(.up))
+    }
+
+    private let capacity: Int
+
+    init(leadSeconds: Double = AudioTapDefaults.leadSeconds) {
+        capacity = Self.streamCapacity(leadSeconds: leadSeconds)
+    }
+
     private var continuation: AsyncStream<AudioTapBuffer>.Continuation?
     private var filter: AudioTapMonotonicFilter?
     private var stopReader: (() -> Void)?
@@ -27,7 +38,7 @@ final class AudioTapController {
     /// synchronously; it registers a stop closure via its callback.
     func makeStream(startReader: StartReader) -> AsyncStream<AudioTapBuffer> {
         let (stream, cont) = AsyncStream.makeStream(of: AudioTapBuffer.self,
-                                                    bufferingPolicy: .bufferingOldest(Self.streamCapacity))
+                                                    bufferingPolicy: .bufferingOldest(capacity))
         continuation = cont
         filter = AudioTapMonotonicFilter(downstream: { buf in
             if case .dropped = cont.yield(buf) { return false }
