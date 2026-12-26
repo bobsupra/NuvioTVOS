@@ -26,8 +26,12 @@ public final class AudioSampler: @unchecked Sendable {
     private let lock = NSLock()
     private var closed = false
     private var demuxer: Demuxer?
-    /// Queue only.
+    // Queue only.
     private var isOpen = false
+    /// For `packets`: read already, for the next call.
+    private var nextPacket: SoftwareStoredPacket?
+    /// For `packets`: there is no sound from here on.
+    private var soundEnd = Double.infinity
 
     init(streamIndex: Int32, yieldWhile: @escaping @Sendable () -> Bool, openSource: @escaping @Sendable (Demuxer) throws -> Void) {
         self.streamIndex = streamIndex
@@ -43,6 +47,51 @@ public final class AudioSampler: @unchecked Sendable {
         await withCheckedContinuation { continuation in
             queue.async { [self] in continuation.resume(returning: read(at: seconds, length: length)) }
         }
+    }
+
+    /// `span` seconds of the track from `seconds` on as packets, for a tap that reads a local file ahead of
+    /// the player. It goes on from the last call, or with `startsThere` from anywhere, and then begins a
+    /// little earlier for a decoder to warm up. Empty where the track pauses; nil once it is over or can't
+    /// be read. It blocks, and doesn't stand back for playback: a file on the disk has no link to share.
+    /// Not to be mixed with `sample`.
+    func packets(from seconds: Double, span: Double, startsThere: Bool) -> [SoftwareStoredPacket]? {
+        queue.sync {
+            guard !isClosed, seconds.isFinite, seconds < soundEnd, let demuxer = openedDemuxer(),
+                  let unit = demuxer.stream(at: streamIndex)?.pointee.time_base, unit.den > 0 else { return nil }
+            if startsThere {
+                nextPacket = nil
+                guard demuxer.seek(to: max(0, seconds)) else { return nil }
+            }
+            var run: [SoftwareStoredPacket] = []
+            while !isClosed {
+                guard let packet = nextPacket ?? readPacket(from: demuxer) else {
+                    soundEnd = run.isEmpty ? seconds : seconds + span
+                    break
+                }
+                let time = Double(packet.pts) * Double(unit.num) / Double(unit.den)
+                if time >= seconds + span {
+                    nextPacket = packet
+                    return run
+                }
+                nextPacket = nil
+                if !startsThere || time >= seconds - Self.warmUpSeconds { run.append(packet) }
+            }
+            return run.isEmpty ? nil : run
+        }
+    }
+
+    private static let warmUpSeconds = 1.0
+
+    /// The track's next packet that has a time.
+    private func readPacket(from demuxer: Demuxer) -> SoftwareStoredPacket? {
+        while !isClosed, let packet = (try? demuxer.readPacket()) ?? nil {
+            var held: UnsafeMutablePointer<AVPacket>? = packet
+            defer { trackedPacketFree(&held) }
+            guard packet.pointee.stream_index == streamIndex, packet.pointee.pts != Int64.min,
+                  let stored = try? SoftwareStoredPacket(copying: packet) else { continue }
+            return stored
+        }
+        return nil
     }
 
     /// Ends a read that is under way. The sampler can't be used again.

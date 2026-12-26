@@ -3,11 +3,12 @@ import AVFAudio
 
 /// The software path's tap when it is asked to run further ahead than the player decodes (Nuvio host
 /// patch). It decodes the audio packets the packet read-ahead has stored for playback already, so
-/// nothing is downloaded for it. Runs on its own thread at utility QoS and never moves playback's cursor.
+/// nothing is downloaded for it; a local file has no read-ahead and is read a second time instead. Runs
+/// on its own thread at utility QoS and never moves playback's cursor.
 final class StoredAudioTapReader: @unchecked Sendable {
     struct Dependencies: @unchecked Sendable {
         let playhead: @Sendable () -> Double
-        /// Stored packets from a time on (`SoftwarePacketReadAhead.audioRun`).
+        /// Packets from a time on (`SoftwarePacketReadAhead.audioRun`, `AudioSampler.packets`).
         let packets: @Sendable (_ from: Double, _ span: Double, _ warmsUp: Bool) -> [SoftwareStoredPacket]?
         let decode: @Sendable (SoftwareStoredPacket) -> [AudioTapChunk]
         /// The next packet doesn't follow the last one.

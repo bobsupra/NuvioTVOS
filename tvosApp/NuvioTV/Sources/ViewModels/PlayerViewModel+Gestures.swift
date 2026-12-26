@@ -154,7 +154,7 @@ extension PlayerViewModel {
             return
         }
         let position = time.current
-        if let segment = skipSegments.first(where: { $0.startTime <= position && position < $0.endTime - 1 }) {
+        if let segment = skipSegments.first(where: { $0.startTime <= position && position < skippableEnd(of: $0) - 1 }) {
             skipInterval(segment)
             showPlayerToast("Skipped")
         } else {

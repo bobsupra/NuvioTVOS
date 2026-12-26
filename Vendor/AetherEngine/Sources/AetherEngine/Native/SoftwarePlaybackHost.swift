@@ -245,7 +245,11 @@ final class SoftwarePlaybackHost {
     /// session-zero offset on live and mid-stream-joined sources (#107). The engine
     /// publishes this as `clock.sourceTime` so the subtitle overlay drainer scans the
     /// packet store on the right axis.
-    @Published private(set) var sourceClockSeconds: Double = 0
+    @Published private(set) var sourceClockSeconds: Double = 0 {
+        didSet { sourceClockMirror.set(sourceClockSeconds) }
+    }
+    /// The same for a reader on another thread.
+    private let sourceClockMirror = AtomicDouble(0)
     /// The pump has paused the synchronizer to refill: the live feeder at a dry ring (#107, a
     /// source that paused or delivers below real time) or the on-demand loop with its audio lead
     /// exhausted. The engine folds it into `isBuffering`, so `playbackPhase` reads `.rebuffering`
@@ -537,17 +541,30 @@ final class SoftwarePlaybackHost {
     var cachedVODBytes: Int64? { vodPacketReadAhead.map { Int64($0.snapshot.residentBytes) } }
     var vodPacketCacheSnapshot: SoftwarePacketReadAhead.Snapshot? { vodPacketReadAhead?.snapshot }
 
-    /// Reads the audio stored ahead of the player for the tap (Nuvio host patch). Nil without a packet
-    /// read-ahead (live, a local file) or a decoder.
+    /// Reads the audio ahead of the player for the tap (Nuvio host patch): what the packet read-ahead has
+    /// stored or, for a local file, which has none, the file itself once more through `localFile`. Nil
+    /// without either (live) or without a decoder.
     func makeStoredTapReader(
-        channels: AudioTapChannels, leadSeconds: Double, emit: @escaping @Sendable (AudioTapBuffer) -> Void
+        channels: AudioTapChannels, leadSeconds: Double, localFile: () -> AudioSampler?,
+        emit: @escaping @Sendable (AudioTapBuffer) -> Void
     ) -> StoredAudioTapReader? {
-        guard let source = vodPacketReadAhead, let stream = demuxer?.stream(at: audioStreamIndex) else { return nil }
+        guard let stream = demuxer?.stream(at: audioStreamIndex) else { return nil }
+        let playhead: @Sendable () -> Double
+        let packets: @Sendable (Double, Double, Bool) -> [SoftwareStoredPacket]?
+        if let source = vodPacketReadAhead {
+            playhead = { [weak source] in source?.playheadSeconds ?? 0 }
+            packets = { [weak source] in source?.audioRun(from: $0, span: $1, warmsUp: $2) }
+        } else if let file = localFile() {
+            playhead = { [sourceClockMirror] in sourceClockMirror.get() }
+            packets = { file.packets(from: $0, span: $1, startsThere: $2) }
+        } else {
+            return nil
+        }
         let decoder = AudioTapDecoder(channels: channels)
         guard (try? decoder.open(stream: stream)) != nil else { return nil }
         return StoredAudioTapReader(deps: .init(
-            playhead: { [weak source] in source?.playheadSeconds ?? 0 },
-            packets: { [weak source] in source?.audioRun(from: $0, span: $1, warmsUp: $2) },
+            playhead: playhead,
+            packets: packets,
             decode: { stored in
                 guard let packet = try? stored.makeAVPacket() else { return [] }
                 defer { av_packet_free_safe(packet) }

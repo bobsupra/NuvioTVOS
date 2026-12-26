@@ -3748,10 +3748,13 @@ struct SkipSegmentOverlay: View {
                 Text(interval.label(targetsPostCredits: targetsPostCredits))
                     .font(.system(size: 26, weight: .bold))
                     .foregroundColor(isFocused ? .black : .white)
-                Text(detailText)
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundColor(isFocused ? .black.opacity(0.62) : .white.opacity(0.62))
-                    .contentTransition(.numericText())
+                // Where another season's opening ends in this one isn't known until it was heard.
+                if interval.provider != OpeningSound.unsureProvider {
+                    Text(detailText)
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundColor(isFocused ? .black.opacity(0.62) : .white.opacity(0.62))
+                        .contentTransition(.numericText())
+                }
             }
         }
         .padding(.leading, 14)

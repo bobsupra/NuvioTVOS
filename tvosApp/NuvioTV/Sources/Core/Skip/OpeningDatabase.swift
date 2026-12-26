@@ -257,6 +257,16 @@ actor OpeningDatabase {
         return []
     }
 
+    /// The same of its other seasons, for a season that has none.
+    func sounds(_ show: String, otherSeasons seasons: [Int]) async -> [HeardEpisode] {
+        for kind in SharedOpenings.Kind.allCases {
+            guard let shared = await shared(show, by: kind) else { continue }
+            let found = OpeningSoundStore.ofOtherSeasons(seasons, openings: shared.sounds)
+            if !found.isEmpty { return found }
+        }
+        return []
+    }
+
     // MARK: Found here
 
     static let maxOwnFiles = 500

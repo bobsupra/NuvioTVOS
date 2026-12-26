@@ -441,7 +441,7 @@ Read `audioTapHasDeliverySource` synchronously after installing. `false` means t
 - A source that states only a channel count is read in the default order for that count.
 - Dialogue that lives only in Atmos objects is not in the centre channel and is missed either way.
 
-**Further ahead.** `installAudioTap(channels:leadSeconds:)` hands the audio over up to `leadSeconds` ahead of the playhead (10 s without it, on the software path about 4 s). It reaches as far as the session has loaded for playback and downloads nothing for it, so the real lead is the buffer's. A live or remote HLS session, and a local file on the software path, ignore it.
+**Further ahead.** `installAudioTap(channels:leadSeconds:)` hands the audio over up to `leadSeconds` ahead of the playhead (10 s without it, on the software path about 4 s). It reaches as far as the session has loaded for playback and downloads nothing for it, so the real lead is the buffer's. A local file on the software path isn't loaded ahead, so there the tap reads the file's sound a second time, from the disk. A live or remote HLS session ignores it.
 
 ### Sound from elsewhere in the title
 

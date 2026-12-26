@@ -35,6 +35,7 @@ Releases of the same episode often start differently: a studio logo, a recap, a 
 | Anime that isn't in the database yet, such as a new season | AnimeThemes.moe: Nuvio downloads the short song once, makes the fingerprint itself and deletes the song | The first episode |
 | Anime movies | The same database: over 400 movies | The first time |
 | Another series somebody shared | Nuvio's database | The first episode |
+| A new season of a series whose opening is known from another season | The same database, or your own Apple TV | The first episode, if the season kept the opening |
 | Any other series, and an anime so new that AnimeThemes has no song yet | Your own Apple TV learns the opening from the episodes you watch | The second or third episode |
 
 - **Openings** are looked for in the first 15 minutes.
@@ -49,6 +50,9 @@ Releases of the same episode often start differently: a studio logo, a recap, a 
 - An episode with a marked opening teaches it right away. No third one is needed then.
 - **The middle may change.** Some title sequences are a few seconds longer or shorter from episode to episode, with the same music before and after. Nuvio knows the opening by both parts and puts the end of the button right as soon as it hears the second one, up to 15 seconds earlier or later.
 - Every season is learned on its own, because the opening often changes. The order you watch in doesn't matter.
+- **A season nobody knows yet** is first compared with the openings of the other seasons, the nearest ones first. The button comes a few seconds after the opening begins in the loaded sound, usually before you see it. If the season has a new opening, or a new recording of the old one, two of its episodes tell it as above.
+  - **It may be shorter in the new season.** So until Nuvio has heard where it ends, a skip goes only as far as the song was heard, and never into the story. When little of the video is loaded, one press skips it in a few steps. It isn't skipped by itself until then.
+  - **It may be longer in the new season.** The first episode can't tell, so its button ends where the opening ended before. The second one compares both episodes and puts the end right, for the rest of the season as well. The opening is shared with others only after that.
 
 ## See what's in the database
 [The database's page](https://david325345.github.io/nuvio-openings/) shows every anime Nuvio knows with its poster, its openings and endings, and which episodes somebody has already checked in Nuvio. Search for a title or a song to see whether yours is there.
@@ -99,6 +103,7 @@ As far as your Apple TV has downloaded the video. So how early the button is rea
 | An ordinary link | Up to about 100 seconds with the larger choices of [Buffer Profile](setting:tvos_settings_buffer_profile), about 16 seconds with the smallest |
 | A link with [Hybrid Disk Cache](setting:tvos_settings_hybrid_disk_cache) on | As far as the disk cache has got, up to 10 minutes |
 | Usenet | As far as its read-ahead has got: with [Read Ahead on Disk](setting:usenet_disk_read_ahead_title) on, often the whole episode after a while |
+| A video in Downloads | At least as far as an ordinary link. It is read from the disk |
 
 It doesn't matter whether the Apple TV has a hardware decoder for the video. Nothing more is downloaded for it: Nuvio listens to what is loaded anyway. The button is there as soon as the song is recognized. Nuvio then hears the opening to its end, in case it is longer or shorter in this episode, and stops.
 
@@ -149,8 +154,8 @@ In short:
 What that brings:
 - **The same file**: whoever plays it after you has the button right from the start, without waiting for the sound.
 - **Another file of the same episode**: the opening's fingerprint you sent finds the song there too, wherever it is.
-- **The next episodes**: one fingerprint is enough for the whole season, as long as the opening stays the same.
-- **Series that aren't anime**: nobody has their openings ready. The first viewer who shares one saves the others from learning it. It's sent once three episodes had the same music, so a scene that only two of them share doesn't get to the others.
+- **The next episodes**: one fingerprint is enough for the whole season, as long as the opening stays the same. It is tried in the other seasons too.
+- **Series that aren't anime**: nobody has their openings ready. The first viewer who shares one saves the others from learning it. It's sent once three episodes had the same music, so a scene that only two of them share doesn't get to the others. One known from another season is sent once a second episode has confirmed where it ends.
 
 You don't have to do anything for it. You watch, and Nuvio sends what is new.
 
@@ -231,7 +236,7 @@ With sharing off, nothing about you or your files is sent. Nuvio only downloads 
 ## Problems
 - **The button came after the song had begun**: too little of the video was loaded ahead, or you jumped right before the opening. The next time you play the file, it's there from the start. A larger [Buffer Profile](setting:tvos_settings_buffer_profile) helps, and so does [Look Through the Whole File](setting:tvos_settings_opening_ahead).
 - **No button in an anime**: the episode may use another version of the song or talk over it, the opening may be too new for AnimeThemes, or the add-on's numbers may point to another season.
-- **No button in another series**: Nuvio needs two episodes of the season first. Openings under 30 seconds or with different music every time can't be learned.
+- **No button in another series**: Nuvio needs two episodes of the season first, unless another season had the same opening. Openings under 30 seconds or with different music every time can't be learned.
 - **No button at all**: it needs AetherEngine, so check [Player Engine](setting:tvos_settings_player_engine). It doesn't work in an external player, or while a Plex, Jellyfin or Emby server converts the video.
 - **The button is in the wrong place**: the time most likely comes from IntroDB and was made for another release. Press **Opening Doesn't Fit**, see "When the button is in the wrong place".
 - **There is no Opening Doesn't Fit**: this episode has no opening marked, or [Recognize Openings and Endings by Sound](setting:tvos_settings_opening_by_sound) is off.
