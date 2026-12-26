@@ -9839,13 +9839,8 @@ struct TVHomeView: View {
                                 requestLoadingFocus()
                             }
                         }
-                } else if let errorMessage, profileGateStartupFocusTarget == nil {
-                    TVErrorView(message: errorMessage) {
-                        homeReloadTask?.cancel()
-                        homeReloadTask = Task { @MainActor in
-                            await loadWithAutomaticRetry(for: contentIdentity)
-                        }
-                    }
+                } else if let errorMessage, catalogErrorPlacement == .page {
+                    TVErrorView(message: errorMessage, onRetry: retryCatalogs)
                 } else {
                     // Header Hero Meta block (static, outside the rows). Folder
                     // focus swaps poster meta for emoji + folder title (browse-style).
@@ -9871,6 +9866,16 @@ struct TVHomeView: View {
                         }
                     }
                     
+                    // Outside the scroll view: each card of the first row that takes focus scrolls
+                    // that row to the top, and Retry would take focus out of sight. The grid
+                    // layouts have the hero in their scroll view, and the error under it.
+                    if !isGridLayout, let errorMessage, catalogErrorPlacement == .aboveRows {
+                        TVCatalogErrorBannerView(message: errorMessage, onRetry: retryCatalogs)
+                            .padding(.leading, TVLayout.rowLeading)
+                            // Without a hero, below the sidebar's button in this corner of the page.
+                            .padding(.top, heroEnabled ? 0 : 110)
+                    }
+
                     // Android uses a LazyColumn of LazyRows: only viewport rows
                     // and cards own render work. Keep the vertical Home strip
                     // lazy as well; rows retain their horizontal position in
@@ -11184,6 +11189,13 @@ struct TVHomeView: View {
                         .id("home-grid-hero-top")
                     }
 
+                    if let errorMessage, catalogErrorPlacement == .aboveRows {
+                        TVCatalogErrorBannerView(message: errorMessage, onRetry: retryCatalogs)
+                            .padding(.leading, isTVApp ? 0 : TVLayout.rowLeading)
+                            // Without a hero, below the sidebar's button in this corner of the page.
+                            .padding(.top, showsHero ? 0 : 110)
+                    }
+
                 if isTVApp {
                     // Keep lightweight height placeholders outside the focus window (matching
                     // Modern Home) so offscreen rows stay unbuilt while rows above the viewport
@@ -12367,6 +12379,23 @@ struct TVHomeView: View {
             && (store.sections.isEmpty || hasOnlyLoadingPlaceholders)
             && continueWatching.isEmpty
             && profileGateStartupFocusTarget == nil
+    }
+
+    private var catalogErrorPlacement: TVHomeCatalogErrorPlacement? {
+        TVHomeCatalogErrorPlacement.placement(
+            hasError: errorMessage != nil,
+            hasFocusTarget: profileGateStartupFocusTarget != nil,
+            isRetrying: store.isMainCatalogLoadRunning
+        )
+    }
+
+    private func retryCatalogs() {
+        // With a collection row on Home, the store counts a failed load as done.
+        let forceReload = catalogErrorPlacement == .aboveRows
+        homeReloadTask?.cancel()
+        homeReloadTask = Task { @MainActor in
+            await loadWithAutomaticRetry(for: contentIdentity, forceReload: forceReload)
+        }
     }
 
     private var initialDefaultFocusCardID: String? {
@@ -19024,6 +19053,21 @@ struct TVHomeMainCatalogLoadKey: Hashable {
     let isGridLayout: Bool
 }
 
+/// Where Home says that its catalogs could not load.
+enum TVHomeCatalogErrorPlacement: Equatable {
+    /// Nothing on Home can take focus: the error and its Retry are the page.
+    case page
+    /// Home has rows that need no catalog (Continue Watching): they stay, under the error.
+    case aboveRows
+
+    static func placement(hasError: Bool, hasFocusTarget: Bool, isRetrying: Bool) -> Self? {
+        guard hasError else { return nil }
+        guard hasFocusTarget else { return .page }
+        // Each attempt clears the error: shown between two, it would move the rows each time.
+        return isRetrying ? nil : .aboveRows
+    }
+}
+
 /// Home's first focus at launch, in Grid View with the hero on.
 ///
 /// The hero is the first target, but only once it has titles. Continue Watching is read from
@@ -19207,6 +19251,9 @@ final class TVHomeStore: ObservableObject {
     func isLoaded(for identity: TVHomeContentIdentity) -> Bool {
         hasLoaded && loadedContentIdentity == identity
     }
+
+    /// True from the first attempt to the last, the waits between two attempts included.
+    var isMainCatalogLoadRunning: Bool { activeMainCatalogTask != nil }
 
     func isLoading(for identity: TVHomeContentIdentity) -> Bool {
         loadingContentIdentity == identity || (mainCatalogIsLoading && activeMainCatalogKey?.identity == identity)
@@ -22926,6 +22973,37 @@ private struct TVErrorView: View {
         .focusSection()
         .defaultFocusIfAvailable($retryFocused, enabled: true, priority: .userInitiated)
         .onAppear { retryFocused = true }
+    }
+}
+
+/// `TVErrorView` for a Home that still has rows. It never asks for focus: a row has it.
+private struct TVCatalogErrorBannerView: View {
+    let message: String
+    let onRetry: () -> Void
+
+    var body: some View {
+        // Retry comes first: the grid's rows make its content wider than the screen, so the far end is out of view.
+        HStack(spacing: 20) {
+            Button(L10n.string("action_retry", fallback: "Retry"), action: onRetry)
+                .buttonStyle(.borderedProminent)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L10n.string("catalog_load_failed", fallback: "Catalog failed"))
+                    .font(.system(size: 22, weight: .bold))
+                Text(message)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundColor(.white.opacity(0.75))
+            }
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 16)
+        // Dark on TV App's light page too, for the white text.
+        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Up reaches Retry from any card of the first row.
+        .focusSection()
     }
 }
 
