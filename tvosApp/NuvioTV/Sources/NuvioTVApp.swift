@@ -859,6 +859,22 @@ enum TopShelfContinueWatchingResumeSelection: Equatable {
     }
 }
 
+/// Keeps the models of the Search, Library and Home tabs for `ContentView`, which shows none of
+/// their values. It publishes nothing, so a typed letter or a Home row doesn't evaluate the root:
+/// each tab observes its own model.
+@MainActor
+final class TVTabModels: ObservableObject {
+    let search: SearchViewModel
+    let netflixSearch: NetflixSearchViewModel
+    let library = LibraryViewModel()
+    let home = TVHomeStore()
+
+    init(search: SearchViewModel? = nil, netflixSearch: NetflixSearchViewModel? = nil) {
+        self.search = search ?? SearchViewModel()
+        self.netflixSearch = netflixSearch ?? NetflixSearchViewModel()
+    }
+}
+
 struct ContentView: View {
     private enum ContinueWatchingResumePositionMode: Sendable {
         case currentItem
@@ -1015,20 +1031,21 @@ struct ContentView: View {
     @StateObject private var watchPartyOwner = WatchPartyAppOwner()
     @StateObject private var profileViewModel = ProfileViewModel()
     @StateObject private var syncManager = NuvioSyncManager()
+    @StateObject private var tabModels = TVTabModels()
     // Both search screens are backed by their own view model. Only the one
     // picked by `SettingsKey.searchStyle` is rendered, but both are held here
     // so switching styles doesn't tear down and refetch the other's state.
     // They share the same recent-search storage key.
-    @StateObject private var searchViewModel = SearchViewModel()
-    @StateObject private var netflixSearchViewModel = NetflixSearchViewModel()
-    @StateObject private var libraryViewModel = LibraryViewModel()
+    private var searchViewModel: SearchViewModel { tabModels.search }
+    private var netflixSearchViewModel: NetflixSearchViewModel { tabModels.netflixSearch }
+    private var libraryViewModel: LibraryViewModel { tabModels.library }
     @StateObject private var releaseUpdateService = ReleaseUpdateService()
     @EnvironmentObject private var atvloadlyService: AtvloadlyService
     @StateObject private var announcementService = AnnouncementService()
     // Owned here (not inside TVHomeView) so the Home catalog + focused card
     // survive the details/player push, which tears TVHomeView down. Returning
     // then restores the exact card instead of reloading and jumping to the top.
-    @StateObject private var homeStore = TVHomeStore()
+    private var homeStore: TVHomeStore { tabModels.home }
 
     var body: some View {
         ZStack {
@@ -1895,7 +1912,7 @@ struct ContentView: View {
     /// updates once the first screen has loaded. Out of `body`: its long chain of
     /// modifiers is all the type checker gets through in time.
     private func startAIOStreamsAndPlugins() {
-        AIOStreamsHost.shared.startIfWanted()
+        AIOStreamsHost.startWithNuvioIfWanted()
         Task(priority: .utility) {
             try? await Task.sleep(nanoseconds: 8_000_000_000)
             await PluginStore.shared.appBecameActive()

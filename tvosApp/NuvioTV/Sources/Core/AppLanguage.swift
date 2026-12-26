@@ -289,8 +289,7 @@ final class AppLocaleManager: ObservableObject {
 
 /// Lightweight string table backed by `AppLanguageCatalog.json` (ported from Android).
 enum L10n {
-    private static var catalog: [String: [String: String]] = loadCatalog()
-    private static var activeTag: String?
+    private static var catalog = Catalog()
     private static var explicitLanguageTag: String?
     private static var activeTable: [String: String] = [:]
 
@@ -301,37 +300,36 @@ enum L10n {
         return AppLocaleManager.shared.locale
     }
 
+    /// The languages whose table is decoded, for tests.
+    static var loadedLanguageTags: Set<String> { Set(catalog.tables.keys) }
+
     static func reload(languageTag: String?) {
-        formatTemplates.removeAllObjects()
-        activeTag = languageTag
         explicitLanguageTag = languageTag
-        let english = catalog["en"] ?? [:]
-        let selected: [String: String]
-        if let tag = languageTag, let table = catalog[tag] {
-            selected = table
-        } else if let preferred = Locale.preferredLanguages.first {
-            // System: pick best matching catalog entry.
-            let match = resolveCatalogTag(for: preferred)
-            selected = catalog[match] ?? english
-            activeTag = match
-        } else {
-            selected = english
-            activeTag = "en"
+        if catalog.tables[tableTag(for: languageTag, in: catalog.tags)] == nil {
+            catalog = loadCatalog(languageTag: languageTag)
         }
+        let english = catalog.tables["en"] ?? [:]
+        let selected = catalog.tables[tableTag(for: languageTag, in: catalog.tags)] ?? english
         // English underlay so partial locales (and tvOS-only keys) still resolve.
         var merged = english
         for (key, value) in selected where !value.isEmpty {
             merged[key] = value
         }
         activeTable = merged
+        // After the table is in place: a label formatted during the load caches the previous language.
+        formatTemplates.removeAllObjects()
     }
 
-    static func string(_ key: String, fallback: String) -> String {
+    private static func loadIfNeeded() {
         if activeTable.isEmpty {
             reload(languageTag: AppLocaleManager.shared.language == .system
                 ? nil
                 : AppLocaleManager.shared.language.tag)
         }
+    }
+
+    static func string(_ key: String, fallback: String) -> String {
+        loadIfNeeded()
         if let value = activeTable[key], !value.isEmpty {
             return value
         }
@@ -340,7 +338,8 @@ enum L10n {
 
     /// The English text of `key`, whatever the app's language (Search in Settings matches both).
     static func englishString(_ key: String, fallback: String) -> String {
-        if let value = catalog["en"]?[key], !value.isEmpty {
+        loadIfNeeded()
+        if let value = catalog.tables["en"]?[key], !value.isEmpty {
             return value
         }
         return fallback
@@ -525,9 +524,16 @@ enum L10n {
         }
     }
 
-    private static func resolveCatalogTag(for preferred: String) -> String {
+    /// The catalog tag of the language in use: the one asked for, or the best match for the system's.
+    private static func tableTag(for languageTag: String?, in tags: Set<String>) -> String {
+        if let languageTag, tags.contains(languageTag) { return languageTag }
+        guard let preferred = Locale.preferredLanguages.first else { return "en" }
+        return resolveCatalogTag(for: preferred, in: tags)
+    }
+
+    private static func resolveCatalogTag(for preferred: String, in tags: Set<String>) -> String {
         let preferred = preferred.replacingOccurrences(of: "_", with: "-")
-        if catalog[preferred] != nil { return preferred }
+        if tags.contains(preferred) { return preferred }
         // Try language-region variants used by Android.
         let lower = preferred.lowercased()
         if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") || lower == "zh-hk" {
@@ -559,24 +565,48 @@ enum L10n {
             return "sr-Latn"
         }
         let lang = String(preferred.split(separator: "-").first ?? Substring(preferred))
-        if catalog[lang] != nil { return lang }
+        if tags.contains(lang) { return lang }
         // Indonesian stored as "in" in Android resources.
-        if lang == "id", catalog["in"] != nil { return "in" }
+        if lang == "id", tags.contains("in") { return "in" }
         return "en"
     }
 
-    private static func loadCatalog() -> [String: [String: String]] {
+    /// The catalog's languages, with only the tables of English and the language in use decoded:
+    /// nothing reads the others.
+    private struct Catalog: DecodableWithConfiguration {
+        private struct LanguageKey: CodingKey {
+            let stringValue: String
+            var intValue: Int? { nil }
+            init(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { nil }
+        }
+
+        var tags: Set<String> = []
+        var tables: [String: [String: String]] = [:]
+
+        init() {}
+
+        init(from decoder: Decoder, configuration languageTag: String?) throws {
+            let container = try decoder.container(keyedBy: LanguageKey.self)
+            tags = Set(container.allKeys.map(\.stringValue))
+            for tag in ["en", L10n.tableTag(for: languageTag, in: tags)] where tables[tag] == nil {
+                tables[tag] = try container.decodeIfPresent([String: String].self, forKey: LanguageKey(stringValue: tag))
+            }
+        }
+    }
+
+    private static func loadCatalog(languageTag: String?) -> Catalog {
         let candidates: [URL?] = [
             Bundle.main.url(forResource: "AppLanguageCatalog", withExtension: "json"),
             Bundle.main.url(forResource: "AppLanguageCatalog", withExtension: "json", subdirectory: "Resources"),
         ]
         for url in candidates.compactMap({ $0 }) {
             if let data = try? Data(contentsOf: url),
-               let decoded = try? JSONDecoder().decode([String: [String: String]].self, from: data) {
+               let decoded = try? JSONDecoder().decode(Catalog.self, from: data, configuration: languageTag) {
                 return decoded
             }
         }
-        return [:]
+        return Catalog()
     }
 }
 

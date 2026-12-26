@@ -425,4 +425,54 @@ final class AppLanguageTests: XCTestCase {
         L10n.reload(languageTag: "fr")
         XCTAssertEqual(SettingsCategory.whatsNew.title, "Nouveautés")
     }
+
+    func testOnlyEnglishAndTheLanguageInUseAreDecoded() {
+        defer { L10n.reload(languageTag: nil) }
+
+        L10n.reload(languageTag: "fr")
+        XCTAssertEqual(L10n.loadedLanguageTags, ["en", "fr"])
+        XCTAssertEqual(L10n.string("tvos_status_released", fallback: ""), "SORTI")
+        XCTAssertEqual(L10n.englishString("tvos_status_released", fallback: ""), "RELEASED")
+
+        L10n.reload(languageTag: "de")
+        XCTAssertEqual(L10n.loadedLanguageTags, ["en", "de"])
+        XCTAssertEqual(L10n.string("tvos_status_released", fallback: ""), "VERÖFFENTLICHT")
+        XCTAssertEqual(L10n.englishString("tvos_status_released", fallback: ""), "RELEASED")
+    }
+
+    func testDecodedTablesGiveTheStringsOfTheWholeCatalog() throws {
+        defer { L10n.reload(languageTag: nil) }
+
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "AppLanguageCatalog", withExtension: "json"))
+        let whole = try JSONDecoder().decode([String: [String: String]].self, from: Data(contentsOf: url))
+        let english = try XCTUnwrap(whole["en"])
+
+        for tag in ["fr", "zh-TW", "pt-BR"] {
+            let table = try XCTUnwrap(whole[tag])
+            L10n.reload(languageTag: tag)
+            let different = english.keys.filter { key in
+                let expected = [table[key], english[key]].compactMap { $0 }.first { !$0.isEmpty }
+                return L10n.string(key, fallback: "") != expected ?? ""
+            }
+            XCTAssertEqual(different.sorted(), [], tag)
+        }
+    }
+
+    func testSystemLanguageVariantsDecodeTheirTable() {
+        let defaults = UserDefaults.standard
+        let previous = defaults.persistentDomain(forName: Bundle.main.bundleIdentifier!)?["AppleLanguages"]
+        defer {
+            defaults.set(previous, forKey: "AppleLanguages")
+            L10n.reload(languageTag: nil)
+        }
+
+        for (preferred, tag, settings) in [
+            ("zh-Hant-HK", "zh-TW", "設定"), ("pt-BR", "pt-BR", "Ajustes"), ("fr-CA", "fr", "Paramètres"),
+        ] {
+            defaults.set([preferred], forKey: "AppleLanguages")
+            L10n.reload(languageTag: nil)
+            XCTAssertEqual(L10n.loadedLanguageTags, ["en", tag], preferred)
+            XCTAssertEqual(L10n.string("nav_settings", fallback: ""), settings, preferred)
+        }
+    }
 }

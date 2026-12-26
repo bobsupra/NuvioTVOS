@@ -502,6 +502,57 @@ final class ProfileManagerLimitTests: XCTestCase {
         XCTAssertEqual(try manager.getProfiles().count, 6)
     }
 
+    /// Counts what one load asks of the profile store.
+    private final class CountingProfileManager: ProfileManager {
+        private(set) var listReads = 0
+        private(set) var pinQuestions: [String: Int] = [:]
+
+        override func getProfiles() throws -> [Profile] {
+            listReads += 1
+            return try super.getProfiles()
+        }
+
+        override func hasPin(id: String) -> Bool {
+            pinQuestions[id, default: 0] += 1
+            return super.hasPin(id: id)
+        }
+
+        func resetCounts() {
+            listReads = 0
+            pinQuestions = [:]
+        }
+    }
+
+    @MainActor
+    func testEachProfileLoadReadsTheListAndAsksEachPinOnce() async throws {
+        let profiles = ["First", "Second"].map { Profile(id: UUID().uuidString, name: $0) }
+        fixtureProfileIDs = profiles.map(\.id)
+        fixtureProfileIDs.forEach(ProfileManagerTestDefaults.seedIsolatedProfileScope)
+        try JSONEncoder().encode(profiles.map(StoredProfile.init(from:)))
+            .write(to: tempDir.appendingPathComponent("nuvio-profiles.json"))
+        let manager = try CountingProfileManager(baseDir: tempDir.path)
+        try manager.switchProfile(id: profiles[1].id)
+        let askedOnce = [profiles[0].id: 1, profiles[1].id: 1]
+
+        let viewModel = ProfileViewModel(profileManager: manager)
+        XCTAssertEqual(viewModel.profiles.map(\.id), profiles.map(\.id))
+        XCTAssertEqual(viewModel.activeProfile?.id, profiles[1].id)
+        XCTAssertEqual(manager.listReads, 1)
+        XCTAssertEqual(manager.pinQuestions, askedOnce)
+
+        // A rename through the manager is what another writer does: the model hears of it by the notification.
+        try manager.updateProfileName(id: profiles[1].id, name: "Renamed")
+        manager.resetCounts()
+        let reloaded = expectation(description: "active profile reloaded")
+        let observer = viewModel.$activeProfile.dropFirst().first().sink { _ in reloaded.fulfill() }
+        await fulfillment(of: [reloaded], timeout: 5)
+        observer.cancel()
+        XCTAssertEqual(viewModel.profiles.map(\.name), ["First", "Renamed"])
+        XCTAssertEqual(viewModel.activeProfile?.name, "Renamed")
+        XCTAssertEqual(manager.listReads, 1)
+        XCTAssertEqual(manager.pinQuestions, askedOnce)
+    }
+
     @MainActor
     func testProfileViewModelCanAddProfileAndErrorHandling() throws {
         let profiles = (1...6).map { Profile(id: UUID().uuidString, name: "User \($0)") }

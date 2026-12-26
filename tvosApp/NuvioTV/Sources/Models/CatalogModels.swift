@@ -8633,7 +8633,8 @@ enum LargePayloadStore {
             "nuvio.simkl.activities",
             "nuvio.simkl.playbacks"
         ]
-        for key in legacyKeys {
+        // Removing an absent key still tells every observer of the store that it changed.
+        for key in legacyKeys where store.object(forKey: key) != nil {
             store.removeObject(forKey: key)
         }
         let legacyPrefixes = [

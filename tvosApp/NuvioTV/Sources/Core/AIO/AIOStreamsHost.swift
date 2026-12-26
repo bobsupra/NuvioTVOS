@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import Security
+import UIKit
 import os
 
 /// The original AIOStreams running inside Nuvio on Apple TV, in Node.js 24
@@ -193,7 +194,7 @@ final class AIOStreamsHost: ObservableObject {
     /// Nuvio's memory in the log while AIOStreams runs (`MemoryLog`).
     private var memoryTimer: DispatchSourceTimer?
 
-    private init() {
+    init() {
         autoStart = UserDefaults.standard.bool(forKey: Self.autoStartKey)
         addonEnabled = UserDefaults.standard.object(forKey: Self.addonKey) as? Bool ?? true
         detailedLog = UserDefaults.standard.bool(forKey: Self.detailedLogKey)
@@ -209,6 +210,8 @@ final class AIOStreamsHost: ObservableObject {
         hasBackup = Self.loadBackup() != nil
         syncToAccount = AIOSettingsSync.syncChoice() ?? false
         loadPreviousRun()
+        // Built after launch, it missed Nuvio becoming active.
+        Self.isOnScreen = UIApplication.shared.applicationState == .active
         let center = NotificationCenter.default
         _ = center.addObserver(forName: Notification.Name("UIApplicationDidReceiveMemoryWarningNotification"), object: nil, queue: nil) { _ in
             Self.note("memory warning · \(Self.memoryDescription())")
@@ -689,6 +692,16 @@ final class AIOStreamsHost: ObservableObject {
 
     // MARK: - Start
 
+    /// At launch: the host is only built when AIOStreams starts with Nuvio.
+    /// Otherwise its first use builds it (Settings, an account pull).
+    static func startWithNuvioIfWanted(
+        defaults: UserDefaults = .standard,
+        start: @MainActor () -> Void = { AIOStreamsHost.shared.startIfWanted() }
+    ) {
+        guard defaults.bool(forKey: autoStartKey) else { return }
+        start()
+    }
+
     func startIfWanted() {
         guard autoStart else { return }
         // A start that crashed must not crash every launch.
@@ -978,7 +991,7 @@ final class AIOStreamsHost: ObservableObject {
     }
 
     /// Main thread only.
-    private nonisolated(unsafe) static var isOnScreen = false
+    private(set) nonisolated(unsafe) static var isOnScreen = false
 
     /// Nuvio on screen (active) or not, for the run record: written once this
     /// run started Node.js (before, the record is the previous run's).
