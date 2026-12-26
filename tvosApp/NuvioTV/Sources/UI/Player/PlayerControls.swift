@@ -171,6 +171,7 @@ struct PlayerControls: View {
                     || PlayerCurrentTimeVisibility.shouldShow(status: viewModel.status, enabled: playerShowCurrentTime)) {
                 PlayerEstimatedFinishTime(
                     clock: viewModel.clock,
+                    ticks: viewModel.clock.ticks(controlsVisible: isControlsLayerVisible),
                     playbackSpeed: Double(viewModel.playbackSpeed.rawValue),
                     status: viewModel.status,
                     showsCurrentTime: playerShowCurrentTime,
@@ -2985,7 +2986,9 @@ enum PlayerFinishTimeVisibility {
 }
 
 private struct PlayerEstimatedFinishTime: View {
-    @ObservedObject var clock: PlaybackClock
+    let clock: PlaybackClock
+    /// `clock` while the controls show (`PlaybackClock.ticks(controlsVisible:)`).
+    @ObservedObject var ticks: PlaybackClock
     let playbackSpeed: Double
     let status: PlayerStatus
     let showsCurrentTime: Bool
@@ -2997,7 +3000,8 @@ private struct PlayerEstimatedFinishTime: View {
         let showCurrent = PlayerCurrentTimeVisibility.shouldShow(status: status, enabled: showsCurrentTime)
         let showFinish = PlayerFinishTimeVisibility.shouldShow(status: status, enabled: showsFinishTime)
         if showCurrent || showFinish {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            // Hidden, its own ticker stops too: once a day stands for never.
+            TimelineView(.periodic(from: .now, by: ticks === clock ? 1 : 86_400)) { context in
                 let position = isScrubbing ? (clock.scrubTarget ?? clock.position) : clock.position + pendingSeekDelta
                 VStack(alignment: .trailing, spacing: 4) {
                     // The Apple TV's own wall clock, above the estimate, on the pause screen.
@@ -3026,6 +3030,8 @@ private struct PlayerEstimatedFinishTime: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
+            // Right at once when the controls show, not faded in from what it showed last.
+            .animation(nil, value: ticks === clock)
         }
     }
 }
