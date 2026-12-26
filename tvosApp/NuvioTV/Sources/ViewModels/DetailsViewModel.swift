@@ -784,10 +784,11 @@ class DetailsViewModel: ObservableObject {
 
     func cancelAllTasks() {
         TVHomeDebugTrace.log("details.cancelAllTasks")
-        restoreSeriesGraphVideoBaselineIfCurrent()
         seriesGraphRatingsByGeneration = nil
-        seriesGraphVideoBaselineByGeneration = nil
         detailsRequestGeneration &+= 1
+        // The page is on its way out: putting its episode list back here would draw it again.
+        // The list without the applied ratings is kept, and the next load of this title restores it.
+        seriesGraphVideoBaselineByGeneration?.generation = detailsRequestGeneration
         metadataTask?.cancel()
         metadataTask = nil
         deferredLoadTask?.cancel()
