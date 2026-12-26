@@ -1232,7 +1232,10 @@ struct ContentView: View {
             cancelTopShelfResumeProgressRefresh()
             partySourceNavigationRevision &+= 1
             // CloudStream searches stop once the search screen is left: nobody waits for them (CS3Bridge).
-            if oldTab == .search, tab != .search { CS3Runtime.shared.stop([.search]) }
+            if oldTab == .search, tab != .search {
+                CS3Runtime.shared.stop([.search])
+                clearSearchSession()
+            }
             if isPreparingProfile, tab != .home, tab != .profile {
                 liftProfileGate(generation: profileGateGeneration)
             }
@@ -1392,6 +1395,7 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background:
+                clearSearchSession()
                 watchPartyOwner.suspendForInactivity()
                 backgroundedAt = Date()
                 backgroundedDuringPlayback = isBuiltInPlaybackOpen
@@ -2437,6 +2441,14 @@ struct ContentView: View {
             guard !Task.isCancelled else { return }
             resumeTopShelfContinueWatching(item, shelfID: item.meta.id)
         }
+    }
+
+    // Details and transient inactivity keep the query. Clearing the text also
+    // cancels pending searches in each model without touching profile history.
+    private func clearSearchSession() {
+        searchViewModel.lastFocusedResultID = nil
+        if !searchViewModel.searchText.isEmpty { searchViewModel.clear() }
+        if !netflixSearchViewModel.searchText.isEmpty { netflixSearchViewModel.clear() }
     }
 
     private var usesNetflixSearch: Bool {
@@ -5695,6 +5707,7 @@ struct ContentView: View {
             } : nil)),
             onPlaybackStarted: {
                 playbackDidStart = true
+                clearSearchSession()
                 if !isStandalonePlaybackSession, let provenance,
                    ProfileSettings.activeProfileID == provenance.profileID {
                     CollectionPlaybackOriginStore.recordStarted(
