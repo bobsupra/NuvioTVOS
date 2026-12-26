@@ -4771,92 +4771,83 @@ enum ContinueWatchingStore {
         let refreshStarted = TVHomeDebugTrace.now()
         let profileId = activeProfileId
         let current = items()
-        guard current.contains(where: needsEpisodeGuideRefresh) else { return }
+        let plan = current.filter(needsEpisodeGuideRefresh)
+        guard !plan.isEmpty else { return }
 
         let repository = CinemetaCatalogRepository()
-        let indices = current.indices.filter { needsEpisodeGuideRefresh(current[$0]) }
-        guard !indices.isEmpty else { return }
 
         // Resolve missing episode guides concurrently. A row with a big series
         // guide used to refresh one title at a time, so a handful of missing
         // overviews translated into just as many sequential network round-trips
-        // before the row finished rebuilding. The index keeps the original
-        // order no matter which request finishes first.
-        struct RefreshPlan {
-            let index: Int
-            let item: ContinueWatchingItem
-        }
-        let plan = indices.map { RefreshPlan(index: $0, item: current[$0]) }
+        // before the row finished rebuilding.
         TVHomeDebugTrace.log(
             "cw.episodeRefresh.begin items=\(current.count) missing=\(plan.count)"
         )
 
-        let refreshedByIndex: [Int: ContinueWatchingItem] = await withTaskGroup(
-            of: (Int, ContinueWatchingItem?).self
+        let latestByID: [String: NuvioMeta] = await withTaskGroup(
+            of: (String, NuvioMeta?).self
         ) { group in
-            var results: [Int: ContinueWatchingItem] = [:]
+            var results: [String: NuvioMeta] = [:]
             var iterator = plan.makeIterator()
             var inFlight = 0
 
             func addNext() {
-                guard let entry = iterator.next() else { return }
+                guard let meta = iterator.next()?.meta else { return }
                 inFlight += 1
                 group.addTask {
                     guard let raw = try? await repository.refreshMetadata(
-                        id: entry.item.meta.id,
-                        type: entry.item.meta.type
+                        id: meta.id,
+                        type: meta.type
                     ) else {
-                        return (entry.index, nil)
+                        return (meta.id, nil)
                     }
-                    let latest = await TmdbDetailsService.localizedMetadata(for: raw)
-                    let numbers = entry.item.episodeNumbers
-                    let latestEpisode = latest.videos?.first(where: {
-                        $0.season == numbers?.season && $0.episode == numbers?.episode
-                    })
-
-                    let refreshed = ContinueWatchingItem(
-                        meta: latest,
-                        streamUrl: entry.item.streamUrl,
-                        position: entry.item.position,
-                        duration: entry.item.duration,
-                        lastWatchedAt: entry.item.lastWatchedAt,
-                        season: entry.item.season,
-                        episode: entry.item.episode,
-                        released: latestEpisode?.released ?? entry.item.released,
-                        episodeTitleOverride: entry.item.episodeTitleOverride,
-                        episodeOverviewOverride: entry.item.episodeOverviewOverride,
-                        episodeThumbnailOverride: entry.item.episodeThumbnailOverride,
-                        isUpNext: entry.item.isUpNext,
-                        upNextSeedSeason: entry.item.upNextSeedSeason
-                    )
-                    return (entry.index, refreshed)
+                    return (meta.id, await TmdbDetailsService.localizedMetadata(for: raw))
                 }
             }
 
             for _ in 0..<min(4, plan.count) { addNext() }
             while inFlight > 0 {
-                guard let (index, item) = await group.next() else { break }
+                guard let (id, latest) = await group.next() else { break }
                 inFlight -= 1
-                if let item { results[index] = item }
+                if let latest { results[id] = latest }
                 addNext()
             }
             return results
         }
 
-        guard !refreshedByIndex.isEmpty else { return }
-        var refreshedItems = current
-        for (index, item) in refreshedByIndex {
-            refreshedItems[index] = item
-        }
-        // The profile can change during the requests, and `persist` writes to the
-        // active one. Profiles switch on the main actor, so none can slip in here.
-        let stored = await MainActor.run { [refreshedItems] in
+        guard !latestByID.isEmpty else { return }
+        // The profile and the row can change during the requests, and `persist`
+        // writes to the active profile: read the row again and only add details to
+        // it. Profiles switch on the main actor, so none can slip in here.
+        let stored = await MainActor.run {
             guard activeProfileId == profileId else { return false }
-            return persist(refreshedItems)
+            return persist(items().map { item in
+                guard let latest = latestByID[item.meta.id],
+                      needsEpisodeGuideRefresh(item) else { return item }
+                let numbers = item.episodeNumbers
+                let latestEpisode = latest.videos?.first(where: {
+                    $0.season == numbers?.season && $0.episode == numbers?.episode
+                })
+                return ContinueWatchingItem(
+                    meta: latest,
+                    streamUrl: item.streamUrl,
+                    position: item.position,
+                    duration: item.duration,
+                    lastWatchedAt: item.lastWatchedAt,
+                    season: item.season,
+                    episode: item.episode,
+                    released: latestEpisode?.released ?? item.released,
+                    episodeTitleOverride: item.episodeTitleOverride,
+                    episodeOverviewOverride: item.episodeOverviewOverride,
+                    episodeThumbnailOverride: item.episodeThumbnailOverride,
+                    isUpNext: item.isUpNext,
+                    upNextSeedSeason: item.upNextSeedSeason
+                )
+            })
         }
         guard stored else { return }
         TVHomeDebugTrace.log(
-            "cw.episodeRefresh.end refreshed=\(refreshedByIndex.count) "
+            "cw.episodeRefresh.end refreshed=\(latestByID.count) "
                 + "ms=\(TVHomeDebugTrace.elapsedMilliseconds(since: refreshStarted))"
         )
     }
