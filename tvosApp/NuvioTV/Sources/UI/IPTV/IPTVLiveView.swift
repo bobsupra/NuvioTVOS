@@ -7135,7 +7135,7 @@ final class IPTVLogoImageCache: @unchecked Sendable {
         return cache
     }()
 
-    private let session: URLSession = {
+    private static let logoSession: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 8
         config.timeoutIntervalForResource = 12
@@ -7143,6 +7143,7 @@ final class IPTVLogoImageCache: @unchecked Sendable {
         config.urlCache = URLCache(memoryCapacity: 8 * 1024 * 1024, diskCapacity: 32 * 1024 * 1024)
         return URLSession(configuration: config)
     }()
+    private let session: URLSession
 
     private let lock = NSLock()
     private var inFlight: [NSURL: Task<UIImage?, Never>] = [:]
@@ -7150,6 +7151,17 @@ final class IPTVLogoImageCache: @unchecked Sendable {
     private static let failureTTL: TimeInterval = 5 * 60
     private static let maxFailureEntries = 500
     private static let maxLogoBytes = 2 * 1024 * 1024
+
+    init(session: URLSession? = nil) {
+        self.session = session ?? Self.logoSession
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.cache.removeAllObjects()
+        }
+    }
 
     func cachedImage(for url: URL) -> UIImage? {
         cache.object(forKey: url as NSURL)

@@ -25,6 +25,13 @@ final class StreamBadgeImageStore: @unchecked Sendable {
         .urls(for: .cachesDirectory, in: .userDomainMask).first?
         .appendingPathComponent("StreamBadgeImages", isDirectory: true)) {
         self.directory = directory
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.memory.removeAllObjects()
+        }
     }
 
     /// The image when it is already in memory. Never reads the disk or downloads.

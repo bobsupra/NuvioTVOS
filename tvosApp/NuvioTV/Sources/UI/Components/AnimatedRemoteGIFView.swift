@@ -299,6 +299,18 @@ final class AnimatedGIFCache: @unchecked Sendable {
         cache.countLimit = 16
         cache.totalCostLimit = Self.tracker.maxCost
         cache.delegate = Self.tracker
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            AnimatedGIFCache.shared.purge()
+        }
+    }
+
+    func purge() {
+        cache.removeAllObjects()
+        Self.tracker.reset()
     }
 
     private func cacheKey(for url: URL, maxPixelSize: Int) -> String {
