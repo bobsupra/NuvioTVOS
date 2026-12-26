@@ -878,6 +878,24 @@ final class TVTabModels: ObservableObject {
     }
 }
 
+/// When the root loads the stores of the media servers. The active profile is published again when
+/// it is only renamed or pulled from the account, and loading decodes every library of its servers.
+@MainActor
+final class MediaServerReloadRule {
+    private var loadedProfileID: String?
+
+    /// The viewer picked a profile. The active one picked again is loaded again: the account pull may
+    /// have brought servers since.
+    func profileChosen() { loadedProfileID = nil }
+
+    /// Whether the stores must be loaded for the profile just published.
+    func needsReload(for profileID: String?) -> Bool {
+        guard profileID != loadedProfileID else { return false }
+        loadedProfileID = profileID
+        return profileID != nil
+    }
+}
+
 struct ContentView: View {
     private enum ContinueWatchingResumePositionMode: Sendable {
         case currentItem
@@ -1035,6 +1053,7 @@ struct ContentView: View {
     @StateObject private var profileViewModel = ProfileViewModel()
     @StateObject private var syncManager = NuvioSyncManager()
     @StateObject private var tabModels = TVTabModels()
+    @State private var mediaServerReloadRule = MediaServerReloadRule()
     // Both search screens are backed by their own view model. Only the one
     // picked by `SettingsKey.searchStyle` is rendered, but both are held here
     // so switching styles doesn't tear down and refetch the other's state.
@@ -1131,6 +1150,7 @@ struct ContentView: View {
                         // $activeProfile here would auto-enter a profile the
                         // moment the sync refreshes it mid-selection.
                         .onReceive(profileViewModel.profileChosen) { _ in
+                            mediaServerReloadRule.profileChosen()
                             selectedTab = .home
                             beginProfileGate()
                             withAnimation(.easeInOut(duration: 0.28)) {
@@ -1399,7 +1419,7 @@ struct ContentView: View {
         }
         .onReceive(profileViewModel.$activeProfile.receive(on: RunLoop.main)) { profile in
             syncManager.activeProfileChanged(profile)
-            guard profile != nil else { return }
+            guard mediaServerReloadRule.needsReload(for: profile?.id) else { return }
             SMBServerStore.shared.reload()
             SMBLibraryIndex.shared.reload()
             JellyfinServerStore.shared.reload()
