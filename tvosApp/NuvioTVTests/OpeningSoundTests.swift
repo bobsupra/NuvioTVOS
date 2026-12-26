@@ -650,6 +650,33 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(both.first?.opening, opening)
     }
 
+    /// IntroDB said 63 s, the music began at 60 s, where a piece of the sound ends as well. Without the
+    /// one before it, nothing shows that the opening doesn't go on there.
+    func testAnOpeningOnlyIntroDBToldKeepsWhatIsAroundIt() throws {
+        var first = episode(2)
+        first.pieces = stride(from: 0.0, to: 240, by: 60).map { .init(start: $0, duration: 60, signature: Data([1])) }
+        (first.opening, first.isUnsure) = (HeardOpening(start: 63, end: 153), true)
+        let kept = try XCTUnwrap(OpeningSoundStore.merged([], with: first, taught: [:]).first)
+        XCTAssertEqual(kept, first)
+
+        func told(by other: HeardEpisode) -> [OpeningMatcher.Finding] {
+            var matcher = OpeningMatcher(episodes: [other])
+            return findings(&matcher, to: 200, same: 51...145, shift: -7).map(\.finding)
+        }
+        XCTAssertEqual(told(by: first.trimmed).map(\.basis), [.unsure])
+        XCTAssertEqual(told(by: kept).map(\.basis), [.unsure, .repeated])
+        let taught = try XCTUnwrap(told(by: kept).last?.taught)
+        XCTAssertEqual(taught.start, 60, accuracy: 1)
+        XCTAssertEqual(taught.end, 153, accuracy: 1)
+
+        // Once it is certain, only the opening is kept.
+        var second = episode(3, opening: .init(start: 53, end: 146))
+        second.pieces = first.pieces
+        let season = OpeningSoundStore.merged([kept], with: second, taught: [2: taught])
+        XCTAssertEqual(season.map(\.isCertain), [true, true])
+        XCTAssertEqual(season.map { $0.pieces.map(\.start) }, [[60, 120], [0, 60, 120]])
+    }
+
     func testASeasonKeepsFewEpisodesAndTheNewestOpening() {
         var season: [HeardEpisode] = []
         for number in 1...8 { season = OpeningSoundStore.merged(season, with: episode(number), taught: [:]) }

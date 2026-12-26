@@ -947,9 +947,9 @@ enum OpeningSoundStore {
         }
         if let better { episodes.append(better) }
 
-        // What only two episodes told may be wrong: the next one needs the rest to find the real one. It
-        // needs what is around another season's opening too.
-        var known = episodes.map { $0.sameIn == nil && $0.isInherited != true ? $0.trimmed : $0 }.filter { $0.opening != nil && $0.heardOpeningSeconds >= OpeningListener.shortestPiece }
+        // What only two episodes or IntroDB told may be wrong or a few seconds off: the next one needs
+        // the rest to find the real one. It needs what is around another season's opening too.
+        var known = episodes.map { $0.isCertain && $0.isInherited != true ? $0.trimmed : $0 }.filter { $0.opening != nil && $0.heardOpeningSeconds >= OpeningListener.shortestPiece }
         while known.count > maxKnown {
             // Never the last one: it may be the first with the season's new opening.
             guard let poorest = known.dropLast().indices.min(by: {
