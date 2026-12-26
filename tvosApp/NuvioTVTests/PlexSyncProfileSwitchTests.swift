@@ -38,6 +38,7 @@ final class PlexSyncProfileSwitchTests: XCTestCase {
     )
     private let syncProfileID = "plex-switch-a-\(UUID().uuidString)"
     private let otherProfileID = "plex-switch-b-\(UUID().uuidString)"
+    private var requestedPaths: [String] = []
     private var previousProfileID: String?
     private var previousProfileIsPrimary = false
 
@@ -56,6 +57,7 @@ final class PlexSyncProfileSwitchTests: XCTestCase {
         PlexSyncProfileSwitchMockURLProtocol.requestHandler = nil
         session = nil
         PlexSessionManager.shared.disconnect(server)
+        PlexCollectionStore.waitForPendingWrites()
         if let previousProfileID {
             ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousProfileIsPrimary)
         } else {
@@ -64,12 +66,13 @@ final class PlexSyncProfileSwitchTests: XCTestCase {
         for profileID in [syncProfileID, otherProfileID] {
             UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profileID)")
         }
+        PlexServerStore.shared.reload()
+        PlexCollectionStore.shared.reload()
         super.tearDown()
     }
 
     func testASyncAbandonedByAProfileSwitchStopsShowingAsSyncing() async throws {
-        var requestedPaths: [String] = []
-        PlexSyncProfileSwitchMockURLProtocol.requestHandler = { request in
+        PlexSyncProfileSwitchMockURLProtocol.requestHandler = { [unowned self] request in
             requestedPaths.append(request.url!.path)
             let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             return (response, Data(#"{"MediaContainer":{}}"#.utf8))
@@ -94,5 +97,73 @@ final class PlexSyncProfileSwitchTests: XCTestCase {
 
         XCTAssertEqual(requestedPaths, ["/library/sections"], "The sync should have run before giving up")
         XCTAssertEqual(manager.syncState(for: server.id), .idle)
+    }
+
+    func testACollectionSyncAbandonedByAProfileSwitchRunsAgainInTheOtherProfile() async throws {
+        try await abandonCollectionSync()
+
+        try await assertDueCollectionSyncRunsOnce()
+    }
+
+    func testACollectionSyncAbandonedByAProfileSwitchRunsAgainBackInItsProfile() async throws {
+        try await abandonCollectionSync()
+
+        useServer(inProfile: syncProfileID)
+        try await assertDueCollectionSyncRunsOnce()
+    }
+
+    /// Starts a collection sync in one profile and lets it end in the other.
+    private func abandonCollectionSync() async throws {
+        PlexSyncProfileSwitchMockURLProtocol.requestHandler = { [unowned self] request in
+            requestedPaths.append(request.url!.path)
+            // No collection list: a sync that keeps its profile asks for it, then ends.
+            let status = request.url!.path == "/library/sections" ? 200 : 404
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"MediaContainer":{}}"#.utf8))
+        }
+        let manager = PlexSessionManager.shared
+        useServer(inProfile: syncProfileID)
+
+        let abandoned = Task { await manager.syncCollections(forServerID: server.id) }
+        for _ in 0..<1000 where manager.isSyncingCollections[server.id] != true { await Task.yield() }
+        useServer(inProfile: otherProfileID)
+        await abandoned.value
+
+        XCTAssertEqual(manager.isSyncingCollections[server.id], false)
+    }
+
+    /// The first due check syncs, so the abandoned sync left neither its flag
+    /// nor a date. That sync ends in its own profile and leaves a date, so the
+    /// second check doesn't.
+    private func assertDueCollectionSyncRunsOnce() async throws {
+        let manager = PlexSessionManager.shared
+        XCTAssertEqual(requestedPaths, ["/library/sections"], "The abandoned sync should have given up")
+        for _ in 0..<2 {
+            manager.syncDueCollections(runsInTests: true)
+            await Task.yield()
+            for _ in 0..<100 where manager.isSyncingCollections[server.id] == true {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTAssertEqual(requestedPaths.filter { $0 == "/library/sections" }.count, 2)
+        }
+    }
+
+    private func useServer(inProfile profileID: String) {
+        ProfileSettings.setActiveProfile(profileID, isPrimary: false)
+        PlexServerStore.shared.reload()
+        PlexCollectionStore.shared.reload()
+        PlexServerStore.shared.upsert(server)
+        PlexCollectionStore.shared.add(
+            PlexCollection(
+                ratingKey: "c1", key: nil, title: "Collection", summary: nil, thumb: nil, art: nil,
+                childCount: 1, addedAt: 1, updatedAt: 1, smart: false, subtype: "movie",
+                libraryID: "1", libraryName: "Movies"
+            ),
+            serverID: server.id
+        )
+        PlexSessionManager.shared.setClientForTesting(
+            PlexClient(baseURL: baseURL, token: "token", session: session), forServerID: server.id
+        )
+        PlexSessionManager.shared.setConnectionStateForTesting(.connected(libraries: []), forServerID: server.id)
     }
 }

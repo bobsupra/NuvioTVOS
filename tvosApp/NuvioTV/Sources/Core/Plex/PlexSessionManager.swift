@@ -838,8 +838,11 @@ final class PlexSessionManager: ObservableObject {
 
     /// Lightweight foreground / Home-appear check that refreshes any server with
     /// selected collections once `minimumInterval` has elapsed.
-    func syncDueCollections(minimumInterval: TimeInterval = PlexSessionManager.collectionAutoSyncInterval) {
-        guard NSClassFromString("XCTestCase") == nil else { return }
+    func syncDueCollections(
+        minimumInterval: TimeInterval = PlexSessionManager.collectionAutoSyncInterval,
+        runsInTests: Bool = false
+    ) {
+        guard runsInTests || NSClassFromString("XCTestCase") == nil else { return }
         let configsByServer = Dictionary(grouping: PlexCollectionStore.shared.collections, by: \.serverID)
         let now = Date()
         for (serverID, configs) in configsByServer where !configs.isEmpty {
@@ -916,8 +919,10 @@ final class PlexSessionManager: ObservableObject {
         let profileID = activeProfileID
         isSyncingCollections[serverID] = true
         defer {
+            // The flag is the server's, not the profile's: a sync given up for a
+            // profile switch would otherwise hold back the next ones.
+            isSyncingCollections[serverID] = false
             if activeProfileID == profileID {
-                isSyncingCollections[serverID] = false
                 lastCollectionSyncDate[serverID] = Date()
             }
         }
