@@ -17341,7 +17341,7 @@ private struct TvStreamBadgeRowWidthKey: PreferenceKey {
     }
 }
 
-private struct TvStreamImportedBadgeRow: View {
+struct TvStreamImportedBadgeRow: View {
     let badges: [StreamBadgeFilter]
     var nuvioBadges: [NuvioStreamBadge] = []
     let fileSizeLabel: String?
@@ -17352,6 +17352,7 @@ private struct TvStreamImportedBadgeRow: View {
     /// The space between badges against the default (`StreamListStyle.badgeGapFactor`).
     var gap: CGFloat = 1
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var contentWidth: CGFloat = 0
     @State private var animationStart = Date()
 
@@ -17389,9 +17390,15 @@ private struct TvStreamImportedBadgeRow: View {
         }
     }
 
+    /// Whether badges that do not fit scroll: never under the system's Reduce Motion,
+    /// where they stand still from their start, as a long title does (`MarqueeText`).
+    static func scrollsOverflow(isScrolling: Bool, reduceMotion: Bool) -> Bool {
+        isScrolling && !reduceMotion
+    }
+
     @ViewBuilder
     private var overflowContent: some View {
-        if isScrolling {
+        if Self.scrollsOverflow(isScrolling: isScrolling, reduceMotion: reduceMotion) {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                 let cycleWidth = max(contentWidth + 28, 1)
                 let elapsed = max(0, timeline.date.timeIntervalSince(animationStart))
