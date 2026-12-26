@@ -3430,6 +3430,22 @@ enum EpisodeSpoilerPolicy {
         }
     }
 
+    /// The evidence of one title, for a page that shows only that title: its completed episodes
+    /// under each id it is known by, so a cached copy also says which title it was read for.
+    static func completedLedgerEpisodeKeysByContentID(
+        for meta: NuvioMeta?,
+        from records: [WatchProgressRecord] = WatchProgressLedger.records()
+    ) -> [String: Set<String>] {
+        guard let meta else { return [:] }
+        let episodeKeys = completedLedgerEpisodeKeys(for: meta, from: records)
+        return Dictionary(uniqueKeysWithValues: exactProgressContentIDs(for: meta).map { ($0, episodeKeys) })
+    }
+
+    /// False when the title gained an id, or another title took its place, since `evidence` was read.
+    static func completedLedgerEvidence(_ evidence: [String: Set<String>], isFor meta: NuvioMeta?) -> Bool {
+        Set(evidence.keys) == (meta.map { exactProgressContentIDs(for: $0) } ?? [])
+    }
+
     /// Watch evidence for spoiler decisions uses stable IDs and completed
     /// playback records. The catalog title/year fallback is intentionally
     /// excluded because two different series can share a title.

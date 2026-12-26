@@ -243,8 +243,9 @@ struct PlayerView: View {
 
     func refreshNextEpisodeSpoilerEligibility(refreshCompletedLedgerEvidence: Bool = false) {
         var ledgerEvidenceChanged = false
-        if refreshCompletedLedgerEvidence || !hasCachedCompletedLedgerEvidence {
-            let latestEvidence = EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID()
+        if refreshCompletedLedgerEvidence || !hasCachedCompletedLedgerEvidence
+            || !EpisodeSpoilerPolicy.completedLedgerEvidence(completedLedgerEpisodeKeysByContentID, isFor: meta) {
+            let latestEvidence = EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID(for: meta)
             ledgerEvidenceChanged = !hasCachedCompletedLedgerEvidence
                 || latestEvidence != completedLedgerEpisodeKeysByContentID
             completedLedgerEpisodeKeysByContentID = latestEvidence
