@@ -2595,6 +2595,75 @@ final class StreamsDiscoveryTests: XCTestCase {
         XCTAssertEqual(subtitles.map(\.url), ["https://subs.example/en.srt"])
     }
 
+    func testAddonSubtitlesKeepTheAddonOrderWhicheverAddonAnswersFirst() async throws {
+        let manifestURLs = ["first", "second"].compactMap { URL(string: "https://\($0)-subs.invalid/manifest.json") }
+        let manifestJSON = { (addon: String) in
+            #"{"id":"subs.\#(addon)","name":"\#(addon)","resources":["subtitles"],"types":["movie"],"idPrefixes":["tt"]}"#
+        }
+        let manifests = try Dictionary(uniqueKeysWithValues: zip(manifestURLs, ["First", "Second"]).map {
+            ($0, try JSONDecoder().decode(StreamAddonManifest.self, from: Data(manifestJSON($1).utf8)))
+        })
+        let previousProfileID = ProfileSettings.activeProfileID
+        let previousProfileIsPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+        let testProfileID = "subtitle-order-\(UUID().uuidString)"
+        ProfileSettings.setActiveProfile(testProfileID, isPrimary: false)
+        CinemetaCatalogRepository.setConfiguredStreamAddonPreferences(
+            manifestURLs.map { StreamAddonPreference(url: $0.absoluteString, enabled: true) },
+            in: ProfileSettings.current,
+            isLocalEdit: false
+        )
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockStreamHTTPURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        await StremioManifestDataCache.shared.setSessionForTesting(session)
+        CinemetaCatalogRepository.setNetworkSessionForTesting(session)
+        // Each add-on returns a subtitle of its own and one the other returns too, all English,
+        // and names them after the file when it is asked with the file's hash.
+        MockStreamHTTPURLProtocol.handler = { request in
+            let url = try XCTUnwrap(request.url)
+            let addon = url.host == "first-subs.invalid" ? "First" : "Second"
+            let title = url.path.contains("videoHash=") ? "file" : "id"
+            let payload = url.path == "/manifest.json"
+                ? manifestJSON(addon)
+                : #"{"subtitles":[{"url":"https://subs.example/\#(addon).srt","lang":"eng","title":"\#(title)"},{"url":"https://subs.example/shared.srt","lang":"eng","title":"\#(title)"}]}"#
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(payload.utf8))
+        }
+
+        var lists: [String: [NuvioSubtitle]] = [:]
+        for slowHost in ["first-subs.invalid", "second-subs.invalid"] {
+            // Half a second apart: the order of the two answers is the thing tested.
+            MockStreamHTTPURLProtocol.delay = { $0.url?.host == slowHost && $0.url?.path != "/manifest.json" ? 0.5 : 0 }
+            lists["discovery, slow \(slowHost)"] = await StreamsRepository.fetchExternalSubtitles(
+                type: "movie", videoId: "tt1234567", manifestURLs: manifestURLs, videoHash: "8e245d9679d31e12",
+                preloadedManifests: manifests, session: session)
+            for await subtitles in CinemetaCatalogRepository().subtitlesProgressively(
+                id: "tt1234567", type: "movie", videoHash: "8e245d9679d31e12") {
+                lists["player, slow \(slowHost)"] = subtitles
+            }
+        }
+
+        MockStreamHTTPURLProtocol.handler = nil
+        MockStreamHTTPURLProtocol.delay = nil
+        CinemetaCatalogRepository.setNetworkSessionForTesting(nil)
+        await StremioManifestDataCache.shared.setSessionForTesting(nil)
+        await StremioManifestDataCache.shared.clear()
+        if let previousProfileID {
+            ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousProfileIsPrimary)
+        } else {
+            ProfileSettings.clearActiveProfile()
+        }
+        UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(testProfileID)")
+
+        XCTAssertEqual(lists.count, 4)
+        for (path, subtitles) in lists {
+            // On discovery's list, the automatic choice for a language is its first entry.
+            XCTAssertEqual(subtitles.map(\.url), ["First", "shared", "Second"].map { "https://subs.example/\($0).srt" }, path)
+            XCTAssertEqual(subtitles.map(\.source), ["First", "First", "Second"], path)
+            XCTAssertEqual(subtitles.map(\.label), ["file", "file", "file"], path)
+        }
+    }
+
     func testCachedOnlyFilteredOutAllStreamsDetectsHiddenUncachedTorrentStreams() {
         let cometStream = NuvioStream(
             url: "https://comet.example/resolve/torbox/hash123",
@@ -3054,6 +3123,8 @@ private final class MemoryJellyfinCredentialStorage: JellyfinCredentialStorage {
 
 private final class MockStreamHTTPURLProtocol: URLProtocol {
     static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+    /// Seconds to hold a request's answer back, so a test decides which of two answers comes first.
+    static var delay: ((URLRequest) -> TimeInterval)?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -3065,6 +3136,14 @@ private final class MockStreamHTTPURLProtocol: URLProtocol {
         }
         do {
             let (response, data) = try handler(request)
+            if let delay = Self.delay?(request), delay > 0 {
+                DispatchQueue.global().asyncAfter(deadline: .now() + delay) { [self] in
+                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: data)
+                    client?.urlProtocolDidFinishLoading(self)
+                }
+                return
+            }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)

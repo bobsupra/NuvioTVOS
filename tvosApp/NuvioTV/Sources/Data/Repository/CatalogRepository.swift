@@ -2794,21 +2794,23 @@ final class CinemetaCatalogRepository: CatalogRepository {
                     pluginQuery = nil
                     pluginProviders = []
                 }
-                var accumulated: [NuvioSubtitle] = []
+                // Answers by position: the add-ons in their order (two lookups each), then the plugins.
+                var batches: [Int: [NuvioSubtitle]] = [:]
+                let pluginPosition = addons.count * 2
 
-                await withTaskGroup(of: [NuvioSubtitle].self) { group in
+                await withTaskGroup(of: (Int, [NuvioSubtitle]).self) { group in
                     // Subtitle plugins (Settings → Plugins) beside the add-ons.
                     if let pluginQuery {
-                        for provider in pluginProviders {
-                            group.addTask { await PluginSubtitleDiscovery.subtitles(from: provider, query: pluginQuery) }
+                        for (offset, provider) in pluginProviders.enumerated() {
+                            group.addTask { (pluginPosition + offset, await PluginSubtitleDiscovery.subtitles(from: provider, query: pluginQuery)) }
                         }
                     }
 
-                    for entry in addons {
+                    for (offset, entry) in addons.enumerated() {
                         // 1. Fast base ID-query endpoint (instant cache response < 300ms)
                         if let baseURL = entry.addon.subtitleURL(type: subtitleType, id: entry.requestID) {
                             let name = entry.addon.name
-                            group.addTask { await Self.fetchSubtitles(from: baseURL, source: name) }
+                            group.addTask { (offset * 2, await Self.fetchSubtitles(from: baseURL, source: name)) }
                         }
 
                         // 2. If videoHash / videoSize / filename extras are present, query the extra endpoint in parallel
@@ -2820,14 +2822,15 @@ final class CinemetaCatalogRepository: CatalogRepository {
                             filename: filename
                         ), extraURL != entry.addon.subtitleURL(type: subtitleType, id: entry.requestID) {
                             let name = entry.addon.name
-                            group.addTask { await Self.fetchSubtitles(from: extraURL, source: name) }
+                            group.addTask { (offset * 2 + 1, await Self.fetchSubtitles(from: extraURL, source: name)) }
                         }
                     }
 
-                    for await subtitles in group {
+                    for await (position, subtitles) in group {
                         guard !Task.isCancelled else { break }
-                        accumulated = Self.mergedSubtitles(accumulated, subtitles)
-                        continuation.yield(accumulated)
+                        // Merged in that order, not the order the answers come in.
+                        batches[position] = subtitles
+                        continuation.yield(batches.keys.sorted().reduce([]) { Self.mergedSubtitles($0, batches[$1] ?? []) })
                     }
                 }
                 continuation.finish()
@@ -2842,7 +2845,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
             var request = URLRequest(url: url)
             request.timeoutInterval = 8
             request.setValue("Mozilla/5.0 (AppleTV; tvOS 18.0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await (networkSessionOverrideForTesting ?? .shared).data(for: request)
             guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else { return [] }
             let decoded = try JSONDecoder().decode(StremioSubtitleResponse.self, from: data)
             return (decoded.subtitles ?? []).compactMap { $0.toNuvioSubtitle(source: source) }
@@ -2986,7 +2989,10 @@ final class CinemetaCatalogRepository: CatalogRepository {
         }
         for sub in rhs {
             if let index = indexByURL[sub.url] {
-                result[index] = sub
+                // An add-on's second answer updates its own entry; an earlier add-on's entry is kept.
+                if result[index].source == sub.source {
+                    result[index] = sub
+                }
             } else {
                 indexByURL[sub.url] = result.count
                 result.append(sub)
