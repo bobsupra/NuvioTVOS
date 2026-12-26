@@ -86,6 +86,8 @@ An add-on can send its own servers with each stream (AIOStreams' NNTP service do
 - Password-protected RAR and 7z when the NZB carries the password.
 - Blu-ray and DVD disc images (.iso, .img) and Blu-ray folders (BDMV): they play as a disc, with the main title, chapters and track languages. For an episode, a disc plays only when its name is that episode.
 - Subtitle files posted with the video (.srt, .ass, .ssa, .vtt, .sub) are offered in the player with the stream's subtitles.
+- Releases can also be downloaded to watch later: hold Select on the source and choose **Download**. It runs while Nuvio is open; while the Apple TV sleeps it comes in parts (see the guide Downloads and recordings).
+
 Not playable: zip archives, files compressed inside their archive, and passworded releases whose NZB has no password. Pick another release.
 
 ## Starting time

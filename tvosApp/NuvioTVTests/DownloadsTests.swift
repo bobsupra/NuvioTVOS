@@ -24,7 +24,7 @@ final class DownloadsTests: XCTestCase {
         }
         XCTAssertNil(obstacle("https://example.com/film.mkv"))
         XCTAssertEqual(obstacle("https://example.com/live/index.m3u8"), "No Download: HLS")
-        XCTAssertEqual(obstacle("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"), "No Download: Torrent (needs debrid)")
+        XCTAssertEqual(obstacle("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"), "No Download: Torrent (needs debrid or P2P)")
     }
 
     func testATorrentComesThroughDebrid() async throws {
@@ -204,6 +204,23 @@ final class DownloadsTests: XCTestCase {
         try Data([1]).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         XCTAssertEqual(DownloadFiles.current(old), file.absoluteString)
+    }
+
+    func testTheLimitIsKeptWhenTheSystemLetsMoreThrough() {
+        // What tvOS lets through is more than it is told, and a source has its own speed.
+        func speed(after steps: Int, limit: Double, excess: Double, source: Double) -> (speed: Double, factor: Double) {
+            var factor = 1.0
+            func now() -> Double { min(source, limit * factor * excess) }
+            for _ in 0..<steps { factor = DownloadManager.factor(after: factor, speed: now(), limit: limit) }
+            return (now(), factor)
+        }
+        XCTAssertEqual(speed(after: 6, limit: 2e6, excess: 1.7, source: 9e6).speed, 2e6, accuracy: 5e4)
+        XCTAssertEqual(speed(after: 6, limit: 5e6, excess: 1.6, source: 30e6).speed, 5e6, accuracy: 5e4)
+        let slow = speed(after: 9, limit: 5e6, excess: 1.6, source: 3e6)
+        XCTAssertEqual(slow.speed, 3e6, accuracy: 1)
+        XCTAssertEqual(slow.factor, 1)
+        XCTAssertEqual(DownloadManager.factor(after: 1, speed: 1e9, limit: 1e6), 0.2)
+        XCTAssertEqual(DownloadManager.factor(after: 0.5, speed: 0, limit: 1e6), 1)
     }
 }
 

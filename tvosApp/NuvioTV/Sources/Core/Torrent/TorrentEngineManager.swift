@@ -102,6 +102,7 @@ final class TorrentEngineManager: ObservableObject {
 
         currentInfoHash = requestedIdentity.infoHash
         isStreaming = true
+        await DownloadManager.shared.makeWay(for: .torrent)
         activeStats = SwarmStats()
         activeDiagnostics = nil
         startupStage = "Initializing torrent engine..."

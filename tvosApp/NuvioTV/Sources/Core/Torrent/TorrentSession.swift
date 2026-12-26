@@ -158,40 +158,42 @@ actor TorrentSession {
         try selectStreamFile()
     }
 
+    /// The file a stream means: by its name, else its place, else the largest video.
+    static func film(among files: [TKFile], filename: String?, index: Int?) -> TKFile? {
+        if let filename, !filename.isEmpty {
+            let basename = (filename as NSString).lastPathComponent
+            if let exact = files.first(where: {
+                URL(fileURLWithPath: $0.path).lastPathComponent
+                    .caseInsensitiveCompare(basename) == .orderedSame
+            }) {
+                return exact
+            }
+            if let contains = files.first(where: {
+                $0.path.range(of: filename, options: .caseInsensitive) != nil
+            }) {
+                return contains
+            }
+        }
+
+        if let index, index >= 0 {
+            if let indexed = files.first(where: { $0.index == index }) {
+                return indexed
+            }
+            if files.indices.contains(index) {
+                return files[index]
+            }
+        }
+
+        let videoFiles = files.filter { Self.videoExtensions.contains(URL(fileURLWithPath: $0.path).pathExtension.lowercased()) }
+        return videoFiles.max(by: { $0.length < $1.length })
+            ?? files.max(by: { $0.length < $1.length })
+    }
+
     private func selectStreamFile() throws {
         let files = engine.files()
-        guard !files.isEmpty else { throw TorrentEngineError.noPlayableFile }
-
-        let chosen: TKFile = {
-            if let filename = preferredFilename, !filename.isEmpty {
-                let basename = (filename as NSString).lastPathComponent
-                if let exact = files.first(where: {
-                    URL(fileURLWithPath: $0.path).lastPathComponent
-                        .caseInsensitiveCompare(basename) == .orderedSame
-                }) {
-                    return exact
-                }
-                if let contains = files.first(where: {
-                    $0.path.range(of: filename, options: .caseInsensitive) != nil
-                }) {
-                    return contains
-                }
-            }
-
-            if let index = preferredFileIndex, index >= 0 {
-                if let indexed = files.first(where: { $0.index == index }) {
-                    return indexed
-                }
-                if files.indices.contains(index) {
-                    return files[index]
-                }
-            }
-
-            let videoFiles = files.filter { Self.videoExtensions.contains(URL(fileURLWithPath: $0.path).pathExtension.lowercased()) }
-            return videoFiles.max(by: { $0.length < $1.length })
-                ?? files.max(by: { $0.length < $1.length })
-                ?? files[0]
-        }()
+        guard let chosen = Self.film(among: files, filename: preferredFilename, index: preferredFileIndex) else {
+            throw TorrentEngineError.noPlayableFile
+        }
         streamFile = chosen
         filePaths = files.map(\.path)
         let sizeMB = chosen.length / (1024 * 1024)

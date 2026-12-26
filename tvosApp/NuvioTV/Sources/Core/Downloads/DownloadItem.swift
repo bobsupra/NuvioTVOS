@@ -46,8 +46,11 @@ struct DownloadItem: Codable, Identifiable, Equatable, Sendable {
     var sent: Int64?
     /// A TV programme, not a film.
     var recording: Recording?
-    /// Comes through the viewer's debrid service, which is asked for the link when it begins.
+    /// Comes through the viewer's debrid service, which is asked for the link when it begins, or
+    /// else from other people (P2P).
     var torrent: Torrent?
+    /// Nuvio downloads it itself, not tvOS: only while Nuvio runs (`mayRun`).
+    var inApp: Bool?
 
     struct Torrent: Codable, Equatable, Sendable {
         let infoHash: String
@@ -76,6 +79,18 @@ struct DownloadItem: Codable, Identifiable, Equatable, Sendable {
     }
 
     var isMoving: Bool { state == .downloading || state == .sending }
+    var needsNuvio: Bool { inApp == true }
+    /// What Nuvio fetches with an engine of its own. nil for a plain link, also one of its own servers.
+    var inAppKind: InAppDownload.Kind? {
+        guard needsNuvio else { return nil }
+        if torrent != nil { return .torrent }
+        return link.flatMap(URL.init(string:)).flatMap(UsenetStreamSpec.init(url:)) == nil ? nil : .usenet
+    }
+    /// One with an engine of its own can use the moments tvOS gives Nuvio while the Apple TV sleeps.
+    /// A link of Nuvio's own server can't: nothing starts that server then.
+    var goesOnInSleep: Bool { state == .downloading && inAppKind != nil }
+    /// `isWoken`: in such a moment.
+    func mayRun(isInFront: Bool, isWoken: Bool) -> Bool { !needsNuvio || isInFront || (isWoken && inAppKind != nil) }
     /// A recording has to go on while the programme does.
     var canPause: Bool { state == .downloading && recording == nil }
     var isOnNAS: Bool { state == .done && nas != nil }
@@ -151,8 +166,24 @@ extension NuvioStream {
     var isDownload: Bool { addonLogoURL == IntegrationLogo.downloads.streamLogoReference }
 }
 
-/// Which sources tvOS can download by itself: a plain http(s) link to one file.
+/// Which sources can be downloaded. tvOS does it by itself with a plain http(s) link to one file.
 enum DownloadLink {
+    /// How a source is downloaded: by tvOS, whatever Nuvio and the Apple TV do, or by Nuvio.
+    enum Way { case system, inApp }
+
+    /// nil for a source that can't be downloaded.
+    static func way(for stream: NuvioStream, hasDebrid: Bool, hasP2P: Bool) -> Way? {
+        if url(for: stream) != nil { return .system }
+        if usenet(stream) != nil { return .inApp }
+        guard DownloadItem.Torrent(stream) != nil else { return nil }
+        return hasDebrid ? .system : hasP2P ? .inApp : nil
+    }
+
+    static func usenet(_ stream: NuvioStream) -> UsenetStreamSpec? {
+        guard !stream.isNotPlayable, stream.unavailabilityReason == nil, !stream.isDownload else { return nil }
+        return stream.directURL.flatMap(URL.init(string:)).flatMap(UsenetStreamSpec.init(url:))
+    }
+
     /// nil for what needs Nuvio running (Usenet, torrents) and for playlists, which are not one file.
     /// A torrent can still come through debrid (`DownloadItem.Torrent`).
     static func url(for stream: NuvioStream) -> URL? {
@@ -173,11 +204,11 @@ enum DownloadLink {
 
     /// Why a source that plays can't be downloaded, for its menu.
     static func obstacle(for stream: NuvioStream) -> String? {
-        guard !stream.isNotPlayable, stream.unavailabilityReason == nil, !stream.isDownload, url(for: stream) == nil else { return nil }
+        guard !stream.isNotPlayable, stream.unavailabilityReason == nil, !stream.isDownload,
+              url(for: stream) == nil, usenet(stream) == nil else { return nil }
         guard let raw = stream.directURL, let url = URL(string: raw) else {
-            return L10n.string("downloads_not_torrent", fallback: "No Download: Torrent (needs debrid)")
+            return L10n.string("downloads_not_torrent_p2p", fallback: "No Download: Torrent (needs debrid or P2P)")
         }
-        if UsenetStreamSpec(url: url) != nil { return L10n.string("downloads_not_usenet", fallback: "No Download: Usenet") }
         let isPlaylist = PlaybackBackendPolicy.isHLS(raw) || url.pathExtension.lowercased() == "mpd"
         return isPlaylist ? L10n.string("downloads_not_hls", fallback: "No Download: HLS") : nil
     }
@@ -186,7 +217,7 @@ enum DownloadLink {
     static func name(of stream: NuvioStream) -> String? { stream.directURL ?? DownloadItem.Torrent(stream)?.link }
 
     enum Problem: Error, Equatable {
-        /// Nuvio passes the video on, so tvOS could not go on without it.
+        /// Nuvio passes the video on, so tvOS could not go on without it: Nuvio downloads it (`inApp`).
         case served
         case playlist
         case refused(Int)
@@ -295,6 +326,10 @@ enum DownloadFiles {
 
     static func url(_ name: String) -> URL { folder.appendingPathComponent(name) }
 
+    static func size(_ file: URL) -> Int64 {
+        ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
     static func exists(_ name: String?) -> Bool {
         name.map { FileManager.default.fileExists(atPath: url($0).path) } ?? false
     }
@@ -306,7 +341,10 @@ enum DownloadFiles {
 
     /// Whole files and what is here of the ones still coming.
     static func used(by items: [DownloadItem], exists: (String?) -> Bool = exists) -> Int64 {
-        items.reduce(0) { $0 + (exists($1.file) || $1.state == .downloading || $1.state == .paused ? $1.received : 0) }
+        items.reduce(0) {
+            let isPartHere = $1.state == .downloading || $1.state == .paused || ($1.needsNuvio && $1.state == .failed)
+            return $0 + (exists($1.file) || isPartHere ? $1.received : 0)
+        }
     }
 
     /// Whether `bytes` more fit.

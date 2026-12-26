@@ -956,6 +956,27 @@ final class UsenetSourceTests: XCTestCase {
         XCTAssertEqual(UsenetStreamSession.diskAheadSegments(partSize: part, budgetBytes: 50 << 20, memory: 107), 107)
     }
 
+    /// Reading on at an even pace with the read-ahead full, as a player and a download do.
+    func testTheReadAheadStaysInMemoryUntilItsTurn() {
+        let ahead = 55, room = 91   // Balanced, articles of 700 KB
+        var memory: [Int] = [], asked: [Int: Int] = [:]
+        for playhead in 0..<400 {
+            for index in playhead...(playhead + ahead) where !memory.contains(index) {
+                asked[index, default: 0] += 1
+                memory.append(index)
+                while memory.count > room,
+                      let first = UsenetStreamSession.leastNeeded(memory, playhead: playhead, isKept: { $0 == index }) {
+                    memory.removeAll { $0 == first }
+                }
+            }
+            memory.removeAll { $0 == playhead }
+            memory.append(playhead)
+        }
+        XCTAssertEqual(asked.values.max(), 1, "an article was downloaded again")
+        XCTAssertEqual(UsenetStreamSession.leastNeeded([9, 3, 4], playhead: 4, isKept: { $0 == 3 }), 9, "nothing behind is left")
+        XCTAssertNil(UsenetStreamSession.leastNeeded([3], playhead: 4, isKept: { _ in true }))
+    }
+
     func testDiskEvictionsDropTheFarthestBehindFirst() {
         let onDisk = Dictionary(uniqueKeysWithValues: (0..<10).map { ($0, 100) })
         // 1000 bytes, budget 700: down to 630, keeping the read-ahead (4...6) and the pinned 0.

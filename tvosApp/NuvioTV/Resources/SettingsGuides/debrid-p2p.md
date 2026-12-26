@@ -36,6 +36,8 @@ Plays raw torrents (Torrentio, TPB+ and similar add-ons without debrid) directly
 - [Hide Swarm Stats](setting:tvos_settings_p2p_hide_stats_title): hides the peer and seed counts and speeds while buffering and playing.
 - [Cache Storage Limit](setting:tvos_settings_p2p_cache_limit_title) (2–40 GB): storage for buffered torrent pieces. [Clear Torrent Cache](setting:tvos_settings_p2p_clear_cache_title) deletes them.
 
+Torrents can also be downloaded to watch later: hold Select on the source and choose **Download**. Through debrid the download goes on with Nuvio closed; over P2P it runs while Nuvio is open, and while the Apple TV sleeps it comes in parts (see the guide Downloads and recordings).
+
 ## Problems
 - **Torrent streams don't start**: without debrid, turn on P2P Torrent Streaming; a torrent with few seeds may be slow or never start.
 - **"Cached Only"** hides uncached torrents: see Playback › Source Filters & Sorting.

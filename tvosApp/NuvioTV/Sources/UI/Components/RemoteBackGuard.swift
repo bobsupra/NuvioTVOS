@@ -28,6 +28,15 @@ struct RemoteBackGuard: UIViewRepresentable {
     static func dismantleUIView(_ uiView: BackGuardHostView, coordinator: ()) {
         uiView.removeRecognizers()
     }
+
+    /// Whether the focus is in a menu opened by holding Select: what is behind it didn't lose it,
+    /// and gets it back when the menu closes.
+    static var isMenuFocused: Bool {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).contains { window in
+            guard let focused = UIFocusSystem.focusSystem(for: window)?.focusedItem as? UIView else { return false }
+            return String(describing: type(of: focused)).hasPrefix("_UIContextMenu")
+        }
+    }
 }
 
 final class BackGuardHostView: UIView, UIGestureRecognizerDelegate {

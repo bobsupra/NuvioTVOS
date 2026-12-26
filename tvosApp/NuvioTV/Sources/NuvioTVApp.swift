@@ -34,6 +34,7 @@ struct NuvioTVApp: App {
         SubtitleFontLibrary.prepareAtLaunch()
         // Before launch finishes, as BGTaskScheduler requires.
         TopShelfBackgroundRefresh.register()
+        SleepDownloads.register()
         // Takes over the downloads tvOS went on with, also when it starts Nuvio only for that.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil { _ = DownloadManager.shared }
         // A deleted profile's IPTV sources that Keychain refused to delete earlier.

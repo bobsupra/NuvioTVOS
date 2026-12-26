@@ -944,11 +944,18 @@ actor UsenetStreamSession {
         cache[index] = data
         touch(index)
         while cachedBytes > profile.cacheBytes,
-              let oldest = cacheOrder.first(where: { $0 != index && !pinned.contains($0) }) {
+              let oldest = Self.leastNeeded(cacheOrder, playhead: playhead, isKept: { $0 == index || pinned.contains($0) }) {
             cacheOrder.removeAll { $0 == oldest }
             cachedBytes -= cache.removeValue(forKey: oldest)?.count ?? 0
             if oldest > playhead, !have(oldest) { rescan(from: oldest) }
         }
+    }
+
+    /// The article to forget first, of those in memory, oldest use first: what was read already.
+    /// By use alone it would be the read-ahead: it came before what was read since, and would be
+    /// gone, and downloaded again, just before its turn.
+    static func leastNeeded(_ order: [Int], playhead: Int, isKept: (Int) -> Bool) -> Int? {
+        order.first { $0 < playhead && !isKept($0) } ?? order.first { !isKept($0) }
     }
 
     private func touch(_ index: Int) {

@@ -111,7 +111,10 @@ struct UsenetDiscListing: Sendable, Equatable {
 final class UsenetEngineManager: ObservableObject {
     static let shared = UsenetEngineManager()
 
-    @Published private(set) var isStreaming = false
+    @Published private(set) var isStreaming = false { didSet { noteBusy() } }
+    /// A stream is starting or playing: a download leaves the servers' connections to it.
+    @Published private(set) var isBusy = false
+    private var starting = 0 { didSet { noteBusy() } }
     @Published private(set) var lastError: String?
     @Published private(set) var activeStats = UsenetStreamStats()
     /// Set when the playing release turns out too damaged; the player then
@@ -155,7 +158,10 @@ final class UsenetEngineManager: ObservableObject {
     func startStream(_ spec: UsenetStreamSpec, skippingFailedUploads: Bool = false) async throws -> URL {
         generation &+= 1
         let current = generation
+        starting += 1
+        defer { starting -= 1 }
         await stopCurrent()
+        await DownloadManager.shared.makeWay(for: .usenet)
         lastError = nil
 
         let servers = UsenetSettings.servers(for: spec)
@@ -376,6 +382,11 @@ final class UsenetEngineManager: ObservableObject {
         let health: UsenetHealthCheck.Result?
     }
 
+    /// The file of a release for a download (`InAppDownload`), found and checked as for playing.
+    static func release(_ spec: UsenetStreamSpec, pool: UsenetConnectionPool) async throws -> UsenetStreamSource {
+        do { return try await readyRelease(spec, pool: pool).source } catch let failure as ReleaseCheckFailure { throw failure.underlying }
+    }
+
     /// The NZB read, the file worked out and the release checked: what a start waits for
     /// before the session opens.
     private static func readyRelease(
@@ -582,6 +593,11 @@ final class UsenetEngineManager: ObservableObject {
         case .noServers, .serverRejected: return false
         default: return true
         }
+    }
+
+    private func noteBusy() {
+        let busy = isStreaming || starting > 0
+        if isBusy != busy { isBusy = busy }
     }
 
     private func stopCurrent() async {

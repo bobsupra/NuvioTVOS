@@ -11,6 +11,7 @@ struct DownloadsView: View {
     @State private var asked: DownloadItem?
     @State private var free: Int64 = 0
     @State private var editsNAS = false
+    @State private var picksLimit = false
     @FocusState private var focused: String?
     /// The screen is built again after the player, and the focus goes back to what was played.
     private static var lastPlayed: String?
@@ -38,6 +39,20 @@ struct DownloadsView: View {
             free = DownloadFiles.free()
         }
         .fullScreenCover(isPresented: $editsNAS) { NASFolderSheet() }
+        .confirmationDialog(
+            L10n.string("downloads_limit_title", fallback: "Download Speed Limit"), isPresented: $picksLimit, titleVisibility: .visible
+        ) {
+            ForEach(DownloadManager.speedLimits, id: \.self) { limit in
+                Button { manager.speedLimit = limit } label: {
+                    Text((limit == manager.speedLimit ? "✓ " : "") + DownloadText.limit(limit))
+                }
+            }
+        } message: {
+            Text(L10n.string(
+                "downloads_limit_text",
+                fallback: "All downloads share it. Set it lower than your line, so that streaming and other devices have enough. P2P, recordings and what is sent to a NAS are not limited."
+            ))
+        }
         .onChange(of: manager.items.map(\.state)) { _, _ in free = DownloadFiles.free() }
         // While something comes, now and then is enough.
         .onChange(of: used / 50_000_000) { _, _ in free = DownloadFiles.free() }
@@ -83,6 +98,20 @@ struct DownloadsView: View {
                 .padding(.horizontal, 28)
                 .padding(.vertical, 18)
             }
+            DownloadRowButton(focus: $focused, id: "limit") {
+                picksLimit = true
+            } content: {
+                HStack(spacing: 14) {
+                    Image(systemName: "gauge.with.dots.needle.33percent")
+                    Text(L10n.string("downloads_limit", fallback: "Speed Limit"))
+                    Text(manager.speedLimit == 0 ? L10n.string("tvos_common_off", fallback: "Off") : DownloadText.speed(Double(manager.speedLimit)))
+                        .foregroundColor(.white.opacity(0.6))
+                }
+                .font(.appFont(size: 24, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 18)
+            }
             DownloadRowButton(focus: $focused, id: "corner") {
                 manager.showsCorner.toggle()
             } content: {
@@ -117,6 +146,14 @@ struct DownloadsView: View {
             .foregroundColor(.white.opacity(0.65))
             .multilineTextAlignment(.center)
             .frame(maxWidth: 980)
+            Text(L10n.string(
+                "downloads_in_app_text",
+                fallback: "Usenet and torrents over P2P download at full speed while Nuvio is open. While it is closed or the Apple TV sleeps, they download in parts, whenever tvOS gives Nuvio a moment."
+            ))
+            .font(.appFont(size: 26))
+            .foregroundColor(.white.opacity(0.65))
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 980)
             if ProfileSettings.current.bool(forKey: SettingsKey.nativeIPTVEnabled) {
                 Text(L10n.string("downloads_empty_recordings", fallback: "To record a TV program, hold Select on it in the TV guide."))
                     .font(.appFont(size: 26))
@@ -127,6 +164,17 @@ struct DownloadsView: View {
         .padding(.bottom, 80)
     }
 
+    private var notes: String {
+        let storage = L10n.string(
+            "downloads_storage_note", fallback: "The Apple TV may delete downloads by itself when it runs out of space and Nuvio is closed."
+        )
+        guard manager.items.contains(where: { $0.needsNuvio && ($0.state == .downloading || $0.state == .paused) }) else { return storage }
+        return L10n.string(
+            "downloads_in_app_text",
+            fallback: "Usenet and torrents over P2P download at full speed while Nuvio is open. While it is closed or the Apple TV sleeps, they download in parts, whenever tvOS gives Nuvio a moment."
+        ) + "\n" + storage
+    }
+
     private var list: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
@@ -134,14 +182,11 @@ struct DownloadsView: View {
                     DownloadRowButton(focus: $focused, id: item.id) {
                         if item.state == .done { play(item) } else { asked = item }
                     } content: {
-                        DownloadRow(item: item, speed: manager.speeds[item.id], secondsLeft: manager.secondsLeft(item))
+                        DownloadRow(item: item, speed: manager.speeds[item.id], secondsLeft: manager.secondsLeft(item), holdup: manager.holdups[item.id])
                     }
                     .contextMenu { DownloadChoices(item: item, onPlay: play) }
                 }
-                Text(L10n.string(
-                    "downloads_storage_note",
-                    fallback: "The Apple TV may delete downloads by itself when it runs out of space and Nuvio is closed."
-                ))
+                Text(notes)
                 .font(.appFont(size: 20))
                 .foregroundColor(.white.opacity(0.5))
                 .padding(.top, 10)
@@ -256,6 +301,8 @@ private struct DownloadRow: View {
     let item: DownloadItem
     let speed: Double?
     let secondsLeft: Double?
+    /// Why it stands still.
+    let holdup: String?
 
     var body: some View {
         HStack(spacing: 26) {
@@ -270,13 +317,13 @@ private struct DownloadRow: View {
                         .foregroundColor(.white)
                         .lineLimit(1)
                     if item.recording != nil {
-                        Label("IPTV", systemImage: "tv")
-                            .font(.appFont(size: 18, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(Color(red: 0.45, green: 0.20, blue: 0.65)))
-                            .fixedSize()
+                        badge("IPTV", systemImage: "tv")
+                    } else if item.needsNuvio, item.state == .downloading || item.state == .paused {
+                        if item.inAppKind == nil {
+                            badge(L10n.string("downloads_while_open", fallback: "While Nuvio is open"), systemImage: "eye")
+                        } else {
+                            badge(L10n.string("downloads_in_parts", fallback: "In parts while asleep"), systemImage: "moon.zzz")
+                        }
                     }
                 }
                 if !line.isEmpty {
@@ -302,6 +349,16 @@ private struct DownloadRow: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func badge(_ title: String, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(.appFont(size: 18, weight: .bold))
+            .foregroundColor(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(Color(red: 0.45, green: 0.20, blue: 0.65)))
+            .fixedSize()
     }
 
     @ViewBuilder
@@ -379,7 +436,12 @@ private struct DownloadRow: View {
             let end = (item.recording?.finish ?? Date()).formatted(date: .omitted, time: .shortened)
             return [L10n.format("recording_until", fallback: "Recording until %@", end), DownloadText.size(item.received)].joined(separator: "  ·  ")
         case .downloading:
-            guard item.received > 0 else { return L10n.string("downloads_waiting", fallback: "Waiting for the server…") }
+            if let holdup { return [item.fraction.map(DownloadText.percent), holdup].compactMap { $0 }.joined(separator: "  ·  ") }
+            guard item.received > 0 else {
+                return item.inAppKind == .torrent
+                    ? L10n.string("downloads_waiting_peers", fallback: "Looking for people who share it…")
+                    : L10n.string("downloads_waiting", fallback: "Waiting for the server…")
+            }
             var parts = [item.fraction.map(DownloadText.percent)]
             parts.append(item.total > 0
                 ? L10n.format("downloads_of", fallback: "%1$@ of %2$@", DownloadText.size(item.received), DownloadText.size(item.total))
@@ -622,6 +684,9 @@ private struct DownloadPill: ViewModifier {
 enum DownloadText {
     static func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file, allowedUnits: [.mb, .gb])) }
     static func speed(_ bytes: Double) -> String { size(Int64(bytes)) + "/s" }
+    static func limit(_ bytes: Int64) -> String {
+        bytes == 0 ? L10n.string("downloads_no_limit", fallback: "No Limit") : "\(speed(Double(bytes)))  (\(bytes / 125_000) Mbit/s)"
+    }
     static func percent(_ fraction: Double) -> String { "\(Int(fraction * 100)) %" }
 
     static func left(_ seconds: Double) -> String? {

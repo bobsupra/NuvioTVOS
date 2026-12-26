@@ -1,4 +1,5 @@
-import Foundation
+import Combine
+import UIKit
 import os
 
 let downloadLog = Logger(subsystem: "com.pyksel.nuviotvos", category: "Downloads")
@@ -7,7 +8,8 @@ let downloadLog = Logger(subsystem: "com.pyksel.nuviotvos", category: "Downloads
 ///
 /// The work is done by tvOS (a background `URLSession`), in a process of its own: it goes on when
 /// Nuvio is closed, when tvOS ends Nuvio, and while the Apple TV sleeps. When a file is here, tvOS
-/// wakes Nuvio for a moment to take it over.
+/// wakes Nuvio for a moment to take it over. What tvOS can't fetch, Nuvio does itself while it is
+/// open (`InAppDownload`).
 @MainActor
 final class DownloadManager: ObservableObject {
     static let shared = DownloadManager()
@@ -30,11 +32,37 @@ final class DownloadManager: ObservableObject {
         didSet { UserDefaults.standard.set(showsCorner, forKey: Self.cornerKey) }
     }
 
+    static let speedLimits: [Int64] = [0, 20_000_000, 10_000_000, 5_000_000, 2_000_000, 1_000_000]
+    /// Bytes per second all downloads may take together. 0: as fast as they can.
+    @Published var speedLimit: Int64 {
+        didSet {
+            UserDefaults.standard.set(speedLimit, forKey: Self.limitKey)
+            shareLimit()
+        }
+    }
+    /// Why a download Nuvio does itself stands still, by item.
+    @Published private(set) var holdups: [String: String] = [:]
+
     private static let cornerKey = "nuvio.tv.downloads.showsCorner"
+    private static let limitKey = "nuvio.tv.downloads.speedLimit"
     private let receiver = DownloadReceiver()
     private var session: URLSession!
+    /// For links only Nuvio's own servers answer: ends with Nuvio.
+    private var ownSession: URLSession!
+    /// Of the downloads Nuvio does itself, by item.
+    private var inApp: [String: (kind: InAppDownload.Kind, task: Task<Void, Never>, pace: DownloadPace)] = [:]
+    /// The last one of a kind that was stopped: until it has ended, its engine has the files and connections.
+    private var ending: [InAppDownload.Kind: Task<Void, Never>] = [:]
+    private var isInFront = false
+    /// tvOS has given Nuvio a moment while the Apple TV sleeps (`SleepDownloads`).
+    private var isWoken = false
+    private var observers: Set<AnyCancellable> = []
     private var noteTask: Task<Void, Never>?
     private var samples: [String: (date: Date, bytes: Int64)] = [:]
+    /// What part of its share tvOS is told (`keepToLimit`), and since when that is measured.
+    private var factors: [String: Double] = [:]
+    private var lastFactor = 0.65
+    private var windows: [String: (date: Date, bytes: Int64, share: Int64)] = [:]
     /// Started since Nuvio was: `markStopped` looks only for older ones.
     private var started: Set<String> = []
     /// The sessions tvOS has told everything about, since Nuvio was woken for them.
@@ -56,6 +84,7 @@ final class DownloadManager: ObservableObject {
 
     private init() {
         showsCorner = UserDefaults.standard.object(forKey: Self.cornerKey) as? Bool ?? true
+        speedLimit = Int64(UserDefaults.standard.integer(forKey: Self.limitKey))
         try? FileManager.default.createDirectory(at: DownloadFiles.folder, withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: Self.listURL), let saved = try? JSONDecoder().decode([DownloadItem].self, from: data) {
             items = saved
@@ -64,6 +93,7 @@ final class DownloadManager: ObservableObject {
         removeStrays()
         receiver.manager = self
         session = open(Self.sessionID)
+        ownSession = URLSession(configuration: .default, delegate: receiver, delegateQueue: nil)
         for item in items where item.isRecordingAhead {
             for identifier in Self.sessions(of: item) { _ = recordingSession(identifier) }
         }
@@ -76,6 +106,7 @@ final class DownloadManager: ObservableObject {
                 await self.checkRecordings()
             }
         }
+        followNuvio()
     }
 
     private func open(_ identifier: String) -> URLSession {
@@ -135,8 +166,11 @@ final class DownloadManager: ObservableObject {
 
     func start(_ stream: NuvioStream, meta: NuvioMeta, episode: NuvioVideo?, toNAS: Bool = false) {
         let torrent = DownloadItem.Torrent(stream)
-        guard let link = DownloadLink.url(for: stream)?.absoluteString ?? torrent?.link else {
-            show(L10n.string("downloads_not_direct", fallback: "Only direct links can be downloaded."))
+        let way = DownloadLink.way(
+            for: stream, hasDebrid: DebridResolver(store: ProfileSettings.current).isEnabled, hasP2P: TorrentSettings.isEnabled()
+        )
+        guard let way, let link = DownloadLink.name(of: stream) else {
+            show(DownloadLink.obstacle(for: stream) ?? L10n.string("downloads_not_direct", fallback: "Only direct links can be downloaded."))
             return
         }
         if let known = item(for: stream, meta: meta, episode: episode) {
@@ -173,12 +207,15 @@ final class DownloadManager: ObservableObject {
             link: link, headers: torrent == nil ? stream.httpHeaders ?? [:] : [:]
         )
         item.torrent = torrent
+        item.inApp = way == .inApp ? true : nil
         item.total = size
         item.toNAS = toNAS
         items.insert(item, at: 0)
         save()
         begin(item.id)
-        show(L10n.format("downloads_added", fallback: "Downloading %@", meta.name))
+        show(way == .inApp
+            ? Self.startedInApp(item)
+            : L10n.format("downloads_added", fallback: "Downloading %@", meta.name))
     }
 
     /// Goes on from where it stopped when the server allows it.
@@ -206,7 +243,16 @@ final class DownloadManager: ObservableObject {
         items[index].state = .paused
         forget(id)
         save()
-        pausing[id] = Task {
+        putAway(items[index])
+        runInApp()
+    }
+
+    /// Stops a download so that it can go on from the same place.
+    @discardableResult
+    private func putAway(_ item: DownloadItem) -> Task<Void, Never> {
+        let id = item.id, session = session(of: item), stopping = stopInApp(id)
+        let task = Task {
+            await stopping?.value
             for task in await session.allTasks where task.taskDescription == id {
                 guard let download = task as? URLSessionDownloadTask else { continue }
                 pausedTasks.insert(task.taskIdentifier)
@@ -216,6 +262,8 @@ final class DownloadManager: ObservableObject {
             }
             pausing[id] = nil
         }
+        pausing[id] = task
+        return task
     }
 
     /// What "stop the downloads" is about: not a recording, nor what goes to the NAS.
@@ -314,9 +362,15 @@ final class DownloadManager: ObservableObject {
             recording.parts.forEach { try? FileManager.default.removeItem(at: DownloadFiles.url($0.file)) }
             ContinueWatchingStore.remove(metaId: item.meta.id)
         }
-        session.getAllTasks { tasks in tasks.filter { $0.taskDescription == id }.forEach { $0.cancel() } }
-        try? FileManager.default.removeItem(at: Self.partURL(id))
+        cancelTasks(id)
         if let file = item.file { try? FileManager.default.removeItem(at: DownloadFiles.url(file)) }
+        let stopping = stopInApp(id) ?? item.inAppKind.flatMap { ending[$0] }
+        defer { runInApp() }
+        Task {
+            // An engine still writes until it has stopped.
+            await stopping?.value
+            for place in [Self.partURL(id), Self.wholeURL(id), Self.torrentURL(id)] { try? FileManager.default.removeItem(at: place) }
+        }
     }
 
     /// tvOS deletes files without a word.
@@ -574,10 +628,13 @@ final class DownloadManager: ObservableObject {
         if samples[id] == nil, total > 0, !DownloadFiles.hasRoom(for: total - received, free: DownloadFiles.free()) {
             // Only the server knew how large it is.
             fail(id, Self.noRoom, resumeData: nil)
-            session.getAllTasks { tasks in tasks.filter { $0.taskDescription == id }.forEach { $0.cancel() } }
+            cancelTasks(id)
+            stopInApp(id)
+            runInApp()
             return
         }
         guard measure(id, received) else { return }
+        if items[index].inAppKind == nil { keepToLimit(id, received) }
         items[index].received = received
         if total > 0 { items[index].total = total }
     }
@@ -693,6 +750,18 @@ final class DownloadManager: ObservableObject {
     }
 
     private static func partURL(_ id: String) -> URL { DownloadFiles.url("\(id).part") }
+    /// What Nuvio has of a file it downloads itself, and the folder a torrent is written to.
+    private static func wholeURL(_ id: String) -> URL { DownloadFiles.url("\(id).partial") }
+    private static func torrentURL(_ id: String) -> URL { DownloadFiles.url("\(id).torrent") }
+
+    /// The one that downloads its link.
+    private func session(of item: DownloadItem) -> URLSession { item.needsNuvio ? ownSession : session }
+
+    private func cancelTasks(_ id: String) {
+        for session in [session, ownSession] {
+            session?.getAllTasks { tasks in tasks.filter { $0.taskDescription == id }.forEach { $0.cancel() } }
+        }
+    }
 
     /// Goes on from the part that is here, or begins with the file's address. Once at a time: it can
     /// be paused and started again while a source still looks for the address.
@@ -704,10 +773,12 @@ final class DownloadManager: ObservableObject {
             defer { beginning.remove(id) }
             await pausing[id]?.value
             guard let index = wanted(), let link = items[index].link.flatMap(URL.init(string:)) else { return }
+            if items[index].inAppKind != nil { return runInApp() }
+            if items[index].needsNuvio, !isInFront { return }
             let part = Self.partURL(id), task: URLSessionDownloadTask
             if let data = try? Data(contentsOf: part) {
                 try? FileManager.default.removeItem(at: part)
-                task = session.downloadTask(withResumeData: data)
+                task = session(of: items[index]).downloadTask(withResumeData: data)
             } else {
                 items[index].received = 0
                 let url: URL
@@ -722,20 +793,252 @@ final class DownloadManager: ObservableObject {
                             save()
                         }
                     } else {
-                        url = DownloadLink.isOwn(link) ? try await DownloadLink.address(of: link, headers: items[index].headers) : link
+                        url = DownloadLink.isOwn(link) && !items[index].needsNuvio
+                            ? try await DownloadLink.address(of: link, headers: items[index].headers) : link
                     }
+                } catch let problem as DownloadLink.Problem where goesOnInApp(id, instead: problem) {
+                    // After this one has ended.
+                    Task { begin(id) }
+                    return
                 } catch {
                     return fail(id, (error as? DownloadLink.Problem)?.text ?? error.localizedDescription, resumeData: nil)
                 }
                 guard let index = wanted() else { return }
                 var request = URLRequest(url: url)
                 for (name, value) in items[index].headers { request.setValue(value, forHTTPHeaderField: name) }
-                task = session.downloadTask(with: request)
+                task = session(of: items[index]).downloadTask(with: request)
                 if items[index].total > 0 { task.countOfBytesClientExpectsToReceive = items[index].total }
             }
             task.taskDescription = id
+            task.limit(to: told(id))
             task.resume()
+            shareLimit()
         }
+    }
+
+    // MARK: What Nuvio downloads itself
+
+    private static func startedInApp(_ item: DownloadItem) -> String {
+        item.inAppKind == nil
+            ? L10n.format("downloads_added_in_app", fallback: "Downloading %@ while Nuvio is open", item.meta.name)
+            : L10n.format("downloads_added_in_parts", fallback: "Downloading %@, in parts while the Apple TV sleeps", item.meta.name)
+    }
+
+    /// Whether Nuvio can do what tvOS can't: read what its own server passes on, or, as playback
+    /// does, get a torrent from other people when debrid doesn't have it.
+    private func goesOnInApp(_ id: String, instead problem: DownloadLink.Problem) -> Bool {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
+        switch problem {
+        case .served: break
+        case .notCached, .debridBusy, .debridFailed:
+            guard items[index].torrent != nil, TorrentSettings.isEnabled() else { return false }
+        case .playlist, .refused: return false
+        }
+        items[index].inApp = true
+        save()
+        show(Self.startedInApp(items[index]))
+        return true
+    }
+
+    /// Stops with Nuvio, goes on with it, and leaves the line to a film of the same kind that plays.
+    private func followNuvio() {
+        let center = NotificationCenter.default
+        center.publisher(for: UIApplication.didEnterBackgroundNotification).sink { [weak self] _ in self?.leftFront() }.store(in: &observers)
+        center.publisher(for: UIApplication.didBecomeActiveNotification).sink { [weak self] _ in self?.cameToFront() }.store(in: &observers)
+        UsenetEngineManager.shared.$isBusy.combineLatest(TorrentEngineManager.shared.$isStreaming)
+            .dropFirst()
+            // One episode after another: not in between.
+            .debounce(for: .seconds(3), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in self?.runInApp() }
+            .store(in: &observers)
+        if UIApplication.shared.applicationState == .active { cameToFront() }
+    }
+
+    private func cameToFront() {
+        guard !isInFront else { return }
+        isInFront = true
+        for item in items where item.needsNuvio && item.inAppKind == nil && item.state == .downloading { begin(item.id) }
+        runInApp()
+    }
+
+    /// tvOS leaves Nuvio about half a minute, enough to put away what is here.
+    private func leftFront() {
+        guard isInFront else { return }
+        isInFront = false
+        stopWhatMayNotRun()
+        SleepDownloads.ask()
+    }
+
+    /// Something that tvOS may wake Nuvio for.
+    var hasWorkForSleep: Bool { items.contains(where: \.goesOnInSleep) }
+
+    func wokeInSleep() {
+        isWoken = true
+        runInApp()
+    }
+
+    /// Ends once all is put away.
+    func sleepsAgain() async {
+        isWoken = false
+        await stopWhatMayNotRun()?.value
+    }
+
+    private func mayRun(_ item: DownloadItem) -> Bool { item.mayRun(isInFront: isInFront, isWoken: isWoken) }
+
+    @discardableResult
+    private func stopWhatMayNotRun() -> Task<Void, Never>? {
+        shareLimit()
+        let running = items.filter { $0.state == .downloading && !mayRun($0) }
+        guard !running.isEmpty else { return nil }
+        var time = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            UIApplication.shared.endBackgroundTask(time)
+            time = .invalid
+        }
+        time = UIApplication.shared.beginBackgroundTask { end() }
+        return Task {
+            running.forEach { forget($0.id) }
+            for stopping in running.map(putAway) { await stopping.value }
+            save()
+            end()
+        }
+    }
+
+    /// Before a film of the kind plays: the account's connections are the film's.
+    func makeWay(for kind: InAppDownload.Kind) async {
+        for item in items where item.inAppKind == kind { stopInApp(item.id) }
+        runInApp()
+        await ending[kind]?.value
+    }
+
+    @discardableResult
+    private func stopInApp(_ id: String) -> Task<Void, Never>? {
+        guard let run = inApp.removeValue(forKey: id) else { return nil }
+        run.task.cancel()
+        ending[run.kind] = run.task
+        return run.task
+    }
+
+    /// Starts what can go on: one of a kind at a time, the oldest first.
+    private func runInApp() {
+        var busy: Set<InAppDownload.Kind> = [], reasons: [String: String] = [:]
+        if UsenetEngineManager.shared.isBusy { busy.insert(.usenet) }
+        if TorrentEngineManager.shared.isStreaming { busy.insert(.torrent) }
+        let isPlaying = busy
+        for item in items { if let kind = item.inAppKind, inApp[item.id] != nil { busy.insert(kind) } }
+        for item in items.reversed() where item.state == .downloading && inApp[item.id] == nil {
+            guard let kind = item.inAppKind else { continue }
+            if busy.contains(kind) {
+                reasons[item.id] = isPlaying.contains(kind)
+                    ? L10n.string("downloads_waits_playing", fallback: "Goes on after the video that is playing")
+                    : L10n.string("downloads_waits_turn", fallback: "Waits for the download before it")
+            } else if mayRun(item) {
+                busy.insert(kind)
+                run(item, kind)
+            }
+        }
+        if holdups != reasons { holdups = reasons }
+        shareLimit()
+    }
+
+    private func run(_ item: DownloadItem, _ kind: InAppDownload.Kind) {
+        let id = item.id, pace = DownloadPace(), before = ending[kind]
+        let progress: InAppDownload.Progress = { [weak self] received, total in
+            Task { @MainActor in self?.progressed(id, received: received, total: total) }
+        }
+        let task = Task { [weak self] in
+            await before?.value
+            await pace.set(self?.share ?? 0)
+            do {
+                try Task.checkCancellation()
+                let file: InAppDownload.File, name: String
+                switch kind {
+                case .usenet:
+                    guard let spec = item.link.flatMap(URL.init(string:)).flatMap(UsenetStreamSpec.init(url:)) else { return }
+                    file = try await InAppDownload.usenet(spec, into: Self.wholeURL(id), expecting: item.total, pace: pace, progress: progress)
+                    name = "\(id).\(DownloadFiles.fileExtension(names: [file.name, item.filename], mimeType: nil))"
+                    try? FileManager.default.removeItem(at: DownloadFiles.url(name))
+                    try FileManager.default.moveItem(at: Self.wholeURL(id), to: DownloadFiles.url(name))
+                case .torrent:
+                    guard let torrent = item.torrent else { return }
+                    name = "\(id).\(DownloadFiles.fileExtension(names: [item.filename], mimeType: nil))"
+                    file = try await InAppDownload.torrent(
+                        torrent, in: Self.torrentURL(id), resume: Self.partURL(id), to: DownloadFiles.url(name), progress: progress
+                    )
+                }
+                self?.endedInApp(id, name, file)
+            } catch {
+                // Else it was taken back: by the viewer, or until Nuvio may go on.
+                if !Task.isCancelled { self?.endedInApp(id, error) }
+            }
+        }
+        inApp[id] = (kind, task, pace)
+    }
+
+    private func endedInApp(_ id: String, _ name: String, _ file: InAppDownload.File) {
+        // Paused and started again in the moment it ended: nothing is left to do.
+        inApp.removeValue(forKey: id)?.task.cancel()
+        if let index = items.firstIndex(where: { $0.id == id }) { items[index].filename = items[index].filename ?? file.name }
+        arrived(id, file: name, size: file.size)
+        runInApp()
+    }
+
+    private func endedInApp(_ id: String, _ error: Error) {
+        inApp[id] = nil
+        fail(id, error.localizedDescription, resumeData: nil)
+        runInApp()
+    }
+
+    // MARK: The speed limit
+
+    /// What each of the running downloads may take of it. A recording is left alone: it has to keep
+    /// up with its programme. So is a torrent: its engine can't be told a limit.
+    private var share: Int64 {
+        let running = items.filter {
+            $0.state == .downloading && $0.recording == nil && $0.inAppKind != .torrent && holdups[$0.id] == nil && mayRun($0)
+        }
+        return speedLimit > 0 ? max(1, speedLimit / Int64(max(1, running.count))) : 0
+    }
+
+    private func shareLimit() {
+        let share = share, told = Dictionary(uniqueKeysWithValues: items.map { ($0.id, told($0.id)) })
+        for session in [session, ownSession] {
+            session?.getAllTasks { tasks in
+                for case let task as URLSessionDownloadTask in tasks { task.limit(to: told[task.taskDescription ?? ""] ?? share) }
+            }
+        }
+        for run in inApp.values { Task { await run.pace.set(share) } }
+    }
+
+    private func told(_ id: String) -> Int64 {
+        let share = share
+        return share > 0 ? max(1, Int64(Double(share) * (factors[id] ?? lastFactor))) : 0
+    }
+
+    /// tvOS lets through more than it is told: 3.4 MB/s for 2, 8 for 5. So it is told less, by what
+    /// really comes. That stays when Nuvio is closed, and is where the next download begins.
+    private func keepToLimit(_ id: String, _ bytes: Int64) {
+        let share = share, now = Date()
+        guard share > 0 else { return windows[id] = nil }
+        // A long gap means the Apple TV slept.
+        guard let window = windows[id], window.share == share, now.timeIntervalSince(window.date) < 15 else {
+            return windows[id] = (now, bytes, share)
+        }
+        let elapsed = now.timeIntervalSince(window.date)
+        guard elapsed >= 10 else { return }
+        windows[id] = (now, bytes, share)
+        let factor = factors[id] ?? lastFactor
+        let new = Self.factor(after: factor, speed: Double(bytes - window.bytes) / elapsed, limit: Double(share))
+        guard abs(new - factor) > 0.02 else { return }
+        factors[id] = new
+        lastFactor = new
+        shareLimit()
+    }
+
+    /// Never more than the limit itself: a source that is slow by itself needs none. Half the way at
+    /// a time, as tvOS lets the bytes through in gusts.
+    nonisolated static func factor(after factor: Double, speed: Double, limit: Double) -> Double {
+        min(1, max(0.2, factor * (limit / max(1, speed)).squareRoot()))
     }
 
     /// What is free once the running downloads are here.
@@ -744,10 +1047,16 @@ final class DownloadManager: ObservableObject {
     private func forget(_ id: String) {
         samples[id] = nil
         speeds[id] = nil
+        factors[id] = nil
+        windows[id] = nil
+        shareLimit()
     }
 
     private func markStopped(except running: Set<String>) {
-        for item in items where item.state == .downloading && item.recording == nil && !running.contains(item.id) && !started.contains(item.id) {
+        // tvOS may have deleted the list, not what it was downloading for it.
+        for id in running where !items.contains(where: { $0.id == id }) { cancelTasks(id) }
+        for item in items where item.state == .downloading && item.recording == nil && !item.needsNuvio
+            && !running.contains(item.id) && !started.contains(item.id) {
             fail(item.id, L10n.string("downloads_stopped", fallback: "The download was stopped."), resumeData: nil)
         }
         // Its answer may have come while Nuvio had no time left: the NAS knows.
@@ -773,6 +1082,16 @@ final class DownloadManager: ObservableObject {
         do { try data.write(to: Self.listURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } catch {
             downloadLog.error("the list was not saved: \(error.localizedDescription, privacy: .public)")
         }
+    }
+}
+
+private extension URLSessionTask {
+    /// tvOS keeps to it by itself, also while Nuvio is closed. There is no public way to say so:
+    /// on a tvOS that doesn't know this one, the download goes as fast as it can.
+    func limit(to bytesPerSecond: Int64) {
+        guard responds(to: NSSelectorFromString("set_bytesPerSecondLimit:")),
+              (value(forKey: "_bytesPerSecondLimit") as? NSNumber)?.int64Value != bytesPerSecond else { return }
+        setValue(NSNumber(value: bytesPerSecond), forKey: "_bytesPerSecondLimit")
     }
 }
 

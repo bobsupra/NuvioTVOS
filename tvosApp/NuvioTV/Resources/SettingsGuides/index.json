@@ -1,5 +1,5 @@
 {
-  "version": 20,
+  "version": 21,
   "guides": [
     {
       "id": "aiostreams",
@@ -1181,7 +1181,15 @@
         "v rohu",
         "free up space",
         "delete download",
-        "smazat stažen"
+        "smazat stažen",
+        "speed limit",
+        "download speed",
+        "limit speed",
+        "bandwidth",
+        "omezit rychlost",
+        "omezení rychlosti",
+        "download usenet",
+        "download torrent"
       ]
     },
     {

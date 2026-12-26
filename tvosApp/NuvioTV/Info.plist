@@ -127,6 +127,7 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.nuvio.tv.topshelf.refresh</string>
+		<string>com.nuvio.tv.downloads.sleep</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Allow $(PRODUCT_NAME) to access your local network</string>
@@ -148,6 +149,7 @@
 	<array>
 		<string>audio</string>
 		<string>fetch</string>
+		<string>processing</string>
 	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
