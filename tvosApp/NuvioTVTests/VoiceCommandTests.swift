@@ -81,6 +81,20 @@ final class VoiceCommandTests: XCTestCase {
         guard case .name = command("season infinity", inPlayer: true) else { return XCTFail("a name") }
     }
 
+    /// The player turns the seconds into an `Int`: a time below zero or that no `Int` holds, from a link, is no time.
+    func testATimeNoIntHoldsIsNoTime() {
+        for said in ["1:nan", "nan:30", "1:inf", "1:infinity", "1:1e30", "9000000000000000000:00", "0:-9223372036854774784", "0:-5",
+                     "9000000000000000000 hours", "hour 9000000000000000000"] {
+            XCTAssertNil(VoiceNumber.seconds(said.split(separator: " ").map(String.init)), said)
+            for start in ["go to", "skip back"] {
+                if case .player = command("\(start) \(said)", inPlayer: true) { XCTFail("\(start) \(said)") }
+            }
+        }
+        for (said, seconds) in [("0:00", 0.0), ("1:30", 90), ("1:05:00", 3900), ("2 hours", 7200), ("minute twenty", 1200)] {
+            XCTAssertEqual(command("go to \(said)", inPlayer: true), .player(.seek(seconds: seconds)), said)
+        }
+    }
+
     func testDownloads() {
         // During a video too, which goes on.
         for inPlayer in [false, true] {

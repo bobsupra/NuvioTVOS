@@ -435,7 +435,8 @@ enum VoiceNumber {
     ]
 
     /// `Double` reads "infinity", "nan" and "1e30" too: only what an `Int` holds is a number here.
-    static func value(_ word: String) -> Double? { Double(word).flatMap { Int(exactly: $0.rounded()) != nil ? $0 : nil } ?? words[word] }
+    static func value(_ word: String) -> Double? { Double(word).flatMap(held) ?? words[word] }
+    private static func held(_ number: Double) -> Double? { Int(exactly: number.rounded()) != nil ? number : nil }
 
     /// Seconds in "90 seconds", "1 minute 30 seconds", "five minutes", "1:30"; a bare number is seconds.
     static func seconds(_ said: [String]) -> Double? {
@@ -443,12 +444,13 @@ enum VoiceNumber {
         if said.count == 1, said[0].contains(":") {
             let parts = said[0].split(separator: ":").map { Double($0) }
             guard parts.count > 1, !parts.contains(where: { $0 == nil }) else { return nil }
-            return parts.reduce(0) { $0 * 60 + ($1 ?? 0) }
+            let total = parts.reduce(0) { $0 * 60 + ($1 ?? 0) }
+            return total >= 0 ? held(total) : nil
         }
         var total = 0.0, number: Double?, lastUnit: Double?
         var words = said.flatMap { $0.split(separator: "-").map(String.init) }
         // "Minute twenty" is where it is, not how long.
-        if words.count == 2, let unit = units[words[0]], let value = value(words[1]), value >= 1 { return value * unit }
+        if words.count == 2, let unit = units[words[0]], let value = value(words[1]), value >= 1 { return held(value * unit) }
         if words.first == "the" { words.removeFirst() }
         for word in words {
             if word == "and" || word == "of" { continue }
@@ -473,7 +475,7 @@ enum VoiceNumber {
             guard number >= 1 else { return nil }
             total += number * (lastUnit == 3600 ? 60 : 1)
         }
-        return total > 0 ? total : nil
+        return total > 0 ? held(total) : nil
     }
 }
 
