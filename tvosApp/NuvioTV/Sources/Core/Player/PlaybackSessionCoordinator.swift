@@ -865,6 +865,11 @@ final class PlaybackSessionCoordinator: ObservableObject {
             lastLoadError = message
             return
         }
+        guard PlaybackBackendPolicy.mpvMayRecover(from: aetherController?.engine.errorInfo) else {
+            print("[PlaybackCoordinator] terminal Aether error MPV would meet too; no fallback: \(message)")
+            lastLoadError = message
+            return
+        }
         // Ignore recoverable wording — Aether phase already filters rebuffering/stalled.
         handoffToMPV(reason: message, resumeSeconds: nil)
     }
