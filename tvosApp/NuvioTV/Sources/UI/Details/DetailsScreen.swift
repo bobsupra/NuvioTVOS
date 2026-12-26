@@ -446,7 +446,7 @@ struct DetailsScreen: View {
                     emptyReason: viewModel.uiState.streamsEmptyReason,
                     includeDebrid: true,
                     isResolvingDebrid: isResolvingDebrid,
-                    initialAvailabilityMessage: streamPickerAvailabilityMessage,
+                    availabilityMessage: $streamPickerAvailabilityMessage,
                     onSelect: { stream, player in
                         let startupToken = ensureStartupRequest(title: meta.name)
                         streamPickerAvailabilityMessage = nil
@@ -1842,9 +1842,9 @@ struct DetailsScreen: View {
             var resolvedURL: URL? = nil
             var debridFilename: String? = nil
             var debridVideoSize: Int64? = nil
-            var rateLimited = false
+            var failureMessage: String? = nil
             var episodeMismatch = false
-            if debridResolver.isEnabled {
+            if debridResolver.isChosen {
                 let result = await debridResolver
                     .resolvedURL(for: stream, season: season, episode: episode)
                 if case let .success(url, filename, videoSize)? = result {
@@ -1859,8 +1859,8 @@ struct DetailsScreen: View {
                         debridFilename = filename
                         debridVideoSize = videoSize
                     }
-                } else if case .rateLimited? = result {
-                    rateLimited = true
+                } else {
+                    failureMessage = result?.failureMessage
                 }
             }
 
@@ -1917,10 +1917,8 @@ struct DetailsScreen: View {
                     cancelStartupRequest(token: startupToken)
                     isPreparingPlayback = false
                     isSmartPlaybackPending = false
+                    streamPickerAvailabilityMessage = failureMessage
                     isStreamPickerPresented = true
-                    if rateLimited {
-                        print("[DetailsScreen] Debrid provider rate limit reached (HTTP 429).")
-                    }
                 }
             }
         }
@@ -14096,7 +14094,8 @@ private struct TvStreamPickerOverlay: View {
     var includeDebrid: Bool = true
     /// A torrent stream is being turned into a playable link right now.
     let isResolvingDebrid: Bool
-    var initialAvailabilityMessage: String? = nil
+    /// Why the last pick didn't play. Cleared once shown: this picker appears again, state kept, after a failed pick.
+    @Binding var availabilityMessage: String?
     let onSelect: (NuvioStream, ExternalPlayer?) -> Void
     var onRefresh: (() -> Void)? = nil
     let onDismiss: () -> Void
@@ -14184,7 +14183,6 @@ private struct TvStreamPickerOverlay: View {
     @State private var isRefreshing = false
     @State private var refreshTask: Task<Void, Never>?
     @State private var unavailableAlertMessage: String?
-    @State private var didPresentInitialAvailabilityMessage = false
     @State private var episodeRatings: [NuvioExternalRating] = []
     @State private var isFillerEpisode = false
     @State private var isRecapEpisode = false
@@ -14357,9 +14355,9 @@ private struct TvStreamPickerOverlay: View {
                 pickerProfileID = ProfileSettings.activeProfileID
                 refreshDisplayedStreamsIfNeeded()
                 seedInitialFocus()
-                if !didPresentInitialAvailabilityMessage {
-                    didPresentInitialAvailabilityMessage = true
-                    unavailableAlertMessage = initialAvailabilityMessage
+                if let message = availabilityMessage {
+                    unavailableAlertMessage = message
+                    availabilityMessage = nil
                 }
             }
             // Progressive add-on results, filter chips, sort, and debrid toggle
@@ -14496,10 +14494,12 @@ private struct TvStreamPickerOverlay: View {
                 pendingTorrentSelection = nil
             }
         } message: {
-            Text(L10n.string(
+            let consent = L10n.string(
                 "tvos_settings_p2p_consent_message",
                 fallback: "P2P connects directly to other peers. Your public IP address may be visible to them, and your device may upload data. Enable this only for content you have the legal right to access."
-            ))
+            )
+            let missingKey = DebridResolver(store: ProfileSettings.current).missingKeyMessage
+            Text([missingKey, consent].compactMap { $0 }.joined(separator: "\n\n"))
         }
     }
 
