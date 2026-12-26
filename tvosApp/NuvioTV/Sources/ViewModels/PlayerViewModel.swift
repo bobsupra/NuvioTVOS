@@ -175,6 +175,8 @@ final class PlaybackClock: ObservableObject {
     @Published var liveBuffered: Double = 0
     /// Live scrub position while the Infuse scrub HUD is up.
     @Published var scrubTarget: Double?
+    /// Accumulated D-pad skip preview (seconds). Written through `PlayerViewModel.pendingSeekDelta`.
+    @Published fileprivate(set) var pendingSeekDelta: Double = 0
     @Published var wheelAngle: Double = 0
 }
 
@@ -378,8 +380,16 @@ class PlayerViewModel: ObservableObject {
     /// The card shows a still from somewhere else than where the remote rests (a position it
     /// passed on the way), while the target's own still is on its way: the card dims it.
     @Published private(set) var scrubThumbnailIsStale = false
-    /// Accumulated D-pad skip preview (seconds). Zero when idle.
-    @Published var pendingSeekDelta: Double = 0
+    /// Accumulated D-pad skip preview (seconds). Zero when idle. A held seek changes it ten times
+    /// a second: the clock publishes the amount to the seek display, the player only its start and end.
+    var pendingSeekDelta: Double {
+        get { clock.pendingSeekDelta }
+        set {
+            guard newValue != clock.pendingSeekDelta else { return }
+            if newValue == 0 || clock.pendingSeekDelta == 0 { objectWillChange.send() }
+            clock.pendingSeekDelta = newValue
+        }
+    }
     /// True while holding down D-pad Left/Right for continuous fast-seeking with live preview.
     @Published var isHoldingSeek: Bool = false
     /// Speed multiplier badge (1x, 2x, 3x, 4x) active during hold-to-seek.
@@ -5695,7 +5705,7 @@ class PlayerViewModel: ObservableObject {
     private func schedulePauseOverlay() {
         guard canSchedulePauseOverlay else {
             cancelPauseOverlaySchedule()
-            showPauseOverlay = false
+            if showPauseOverlay { showPauseOverlay = false }
             return
         }
         cancelPauseOverlaySchedule()
@@ -6829,9 +6839,8 @@ class PlayerViewModel: ObservableObject {
         seekRepeatTimer = timer
     }
 
-    private func advanceHoldSeek() {
+    func advanceHoldSeek(now: Date = Date()) {
         guard isHoldingSeek, hasStartedPlayback, !isScrubbing, !showSettingsPanel, !showScenePanel, !isSceneDetailVisible else { return }
-        let now = Date()
         let holdDuration = now.timeIntervalSince(seekHoldStartDate ?? now)
 
         let multiplier: Int
@@ -6856,16 +6865,14 @@ class PlayerViewModel: ObservableObject {
 
         let ratePerSecond = Double(seekStepSeconds) * speedFactor
         let tickDelta = seekHoldDirection * (ratePerSecond * Self.seekRepeatInterval)
-        pendingSeekDelta += tickDelta
 
         let duration = playbackDuration
         let position = playbackPosition
+        var targetPosition = position + pendingSeekDelta + tickDelta
         if duration > 0 {
-            let target = min(max(position + pendingSeekDelta, 0), duration - 1)
-            pendingSeekDelta = target - position
+            targetPosition = min(max(targetPosition, 0), duration - 1)
         }
-
-        let targetPosition = position + pendingSeekDelta
+        pendingSeekDelta = targetPosition - position
         requestScrubThumbnail(at: targetPosition)
 
         if showPauseOverlay {
@@ -7100,7 +7107,7 @@ class PlayerViewModel: ObservableObject {
               selectedBackend == .aether || selectedBackend == .mpv,
               sessionCoordinator.activeBackend == selectedBackend,
               selectedProvider.supportsScrubThumbnails else {
-            scrubThumbnail = nil
+            if scrubThumbnail != nil { scrubThumbnail = nil }
             scrubThumbnailTargetSeconds = nil
             return
         }

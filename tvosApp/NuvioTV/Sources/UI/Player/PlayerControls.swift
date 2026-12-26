@@ -176,8 +176,7 @@ struct PlayerControls: View {
                     status: viewModel.status,
                     showsCurrentTime: playerShowCurrentTime,
                     showsFinishTime: playerShowFinishTime,
-                    isScrubbing: viewModel.isScrubbing,
-                    pendingSeekDelta: viewModel.pendingSeekDelta
+                    isScrubbing: viewModel.isScrubbing
                 )
                 .padding(.top, 50)
                 .padding(.horizontal, 60)
@@ -1951,7 +1950,6 @@ struct PlayerControls: View {
             isTimelineFocused: isTimelineFocused,
             isScrubbing: viewModel.isScrubbing,
             isHoldingSeek: viewModel.isHoldingSeek,
-            pendingSeekDelta: viewModel.pendingSeekDelta,
             speedMultiplier: viewModel.seekSpeedMultiplier,
             seekStepSeconds: viewModel.seekStepSeconds,
             chapters: viewModel.chapters,
@@ -1966,7 +1964,6 @@ struct PlayerControls: View {
                 ticks: viewModel.clock.ticks(controlsVisible: isControlsLayerVisible),
                 isScrubbing: viewModel.isScrubbing,
                 isHoldingSeek: viewModel.isHoldingSeek,
-                pendingSeekDelta: viewModel.pendingSeekDelta,
                 image: ((viewModel.isHoldingSeek || viewModel.isScrubbing) && viewModel.isSeekPreviewEnabled) ? viewModel.scrubThumbnail : nil,
                 isStale: viewModel.scrubThumbnailIsStale,
                 naturalSize: viewModel.videoNaturalSize,
@@ -2003,7 +2000,6 @@ struct PlayerControls: View {
             handleMove(direction, from: .timeline)
         }
         .animation(.easeOut(duration: 0.14), value: focusedControl)
-        .animation(.easeOut(duration: 0.12), value: viewModel.pendingSeekDelta)
         .animation(.easeOut(duration: 0.16), value: viewModel.isScrubbing)
     }
 }
@@ -2911,7 +2907,7 @@ private struct SeekPreviewTimelineCard: View {
     @ObservedObject var ticks: PlaybackClock
     let isScrubbing: Bool
     var isHoldingSeek: Bool = false
-    let pendingSeekDelta: Double
+    private var pendingSeekDelta: Double { clock.pendingSeekDelta }
     let image: CGImage?
     var isStale: Bool = false
     var naturalSize: CGSize = CGSize(width: 16, height: 9)
@@ -2994,7 +2990,7 @@ private struct PlayerEstimatedFinishTime: View {
     let showsCurrentTime: Bool
     let showsFinishTime: Bool
     let isScrubbing: Bool
-    let pendingSeekDelta: Double
+    private var pendingSeekDelta: Double { clock.pendingSeekDelta }
 
     var body: some View {
         let showCurrent = PlayerCurrentTimeVisibility.shouldShow(status: status, enabled: showsCurrentTime)
@@ -3254,7 +3250,7 @@ private struct PlayerTimelineBar: View {
     let isTimelineFocused: Bool
     let isScrubbing: Bool
     var isHoldingSeek: Bool = false
-    let pendingSeekDelta: Double
+    private var pendingSeekDelta: Double { clock.pendingSeekDelta }
     var speedMultiplier: Int? = nil
     var seekStepSeconds: Int = PlayerSeekSettings.defaultStep
     /// Chapters of the file: marks on the track and the chapter's name by the time.
@@ -3437,6 +3433,7 @@ private struct PlayerTimelineBar: View {
         }
         // At the position at once when the controls show, not moved there from where it stopped.
         .animation(nil, value: ticks === clock)
+        .animation(.easeOut(duration: 0.12), value: pendingSeekDelta)
     }
 }
 
