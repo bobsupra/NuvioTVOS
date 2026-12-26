@@ -1,4 +1,5 @@
 import Combine
+import SwiftUI
 import XCTest
 @testable import NuvioTV
 
@@ -115,6 +116,72 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
         counting.cancel()
         watching.cancel()
         return announcedWhenDone ?? 0
+    }
+
+    private struct FocusableView {
+        let frame: CGRect
+        let isInScrollView: Bool
+    }
+
+    /// Home with an expired session: what can take focus, once the banner can (after a card or
+    /// the hero had it). The banner's last button is told apart by its size.
+    @MainActor
+    private func signedOutHome(layout: String) async throws -> (dismiss: FocusableView, views: [CGRect]) {
+        ProfileSettings.current.set(layout, forKey: SettingsKey.homeLayout)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = UIWindow(windowScene: try XCTUnwrap(scene))
+        let store = await loadedHome()
+        window.rootViewController = UIHostingController(rootView: TVHomeView(
+            store: store, repository: MockCatalogRepository(), isActive: true,
+            isFullScreenOverlayPresented: false, isDetailsOrPlayerOverlayPresented: false,
+            isVisibleCardMenuPresented: false, detailsDidDisappearGeneration: 0,
+            contentIdentity: TVHomeContentIdentity(profileId: profileID, catalogRevision: 0),
+            collectionsRevision: 0, sessionNeedsReauthentication: true,
+            onNavigateToDetails: { _, _ in }, onPlayTitle: { _, _ in },
+            onOpenCollectionFolder: { _, _ in }, onResumePlayback: { _ in }
+        ).defaultAppStorage(ProfileSettings.current))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func views(in container: UIFocusItemContainer, isInScrollView: Bool) -> [FocusableView] {
+            let isInScrollView = isInScrollView || container is UIScrollView
+            return container.focusItems(in: CGRect(x: -10_000, y: -10_000, width: 20_000, height: 20_000)).flatMap {
+                [FocusableView(frame: container.coordinateSpace.convert($0.frame, to: window), isInScrollView: isInScrollView)]
+                    + ($0.focusItemContainer.map { views(in: $0, isInScrollView: isInScrollView) } ?? [])
+            }
+        }
+        for _ in 0..<600 {
+            try await Task.sleep(for: .milliseconds(100))
+            guard UIFocusSystem.focusSystem(for: window)?.focusedItem != nil,
+                  let container = window.rootViewController?.view.focusItemContainer else { continue }
+            let views = views(in: container, isInScrollView: false)
+            if let dismiss = views.first(where: { $0.frame.size == CGSize(width: 44, height: 44) }) {
+                return (dismiss, views.map(\.frame))
+            }
+        }
+        return try XCTUnwrap(nil, "The banner cannot take focus")
+    }
+
+    /// A row that takes focus scrolls to the top of the rows: a banner among them left the screen.
+    @MainActor
+    func testTheSignInBannerIsOnScreenOutsideTheRows() async throws {
+        let dismiss = try await signedOutHome(layout: "Modern").dismiss
+        XCTAssertTrue(UIScreen.main.bounds.contains(dismiss.frame), "\(dismiss.frame)")
+        XCTAssertFalse(dismiss.isInScrollView)
+    }
+
+    /// The hero scrolls to the top when it takes focus: a banner above it left the screen.
+    @MainActor
+    func testTheSignInBannerIsBetweenTheHeroAndTheRowsInTheGridLayouts() async throws {
+        for layout in ["Grid View", "TV App"] {
+            let home = try await signedOutHome(layout: layout)
+            let dismiss = home.dismiss.frame
+            let heroButton = try XCTUnwrap(home.views.first { $0.size == CGSize(width: 64, height: 64) }, layout)
+            let cards = home.views.filter { $0.width < 300 && $0.height > 300 }
+            XCTAssertLessThan(dismiss.maxX, UIScreen.main.bounds.maxX, layout)
+            XCTAssertGreaterThan(dismiss.minY, heroButton.maxY, layout)
+            XCTAssertLessThan(dismiss.maxY, try XCTUnwrap(cards.map(\.minY).min(), layout), layout)
+        }
     }
 
     @MainActor

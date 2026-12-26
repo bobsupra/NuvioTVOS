@@ -9057,8 +9057,6 @@ struct TVReauthBannerView: View {
                 .lineLimit(2)
             }
 
-            Spacer(minLength: 16)
-
             Button(action: onSignIn) {
                 HStack(spacing: 8) {
                     Image(systemName: "qrcode")
@@ -9107,6 +9105,11 @@ struct TVReauthBannerView: View {
         )
         .padding(.top, 8)
         .padding(.bottom, 6)
+        // No spacer before the buttons: the rows can make the page wider than the screen, and its
+        // far end is then out of view.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Up reaches the buttons from any card of the first row.
+        .focusSection()
     }
 }
 
@@ -10248,13 +10251,10 @@ struct TVHomeView: View {
                     }
                     
                     // Outside the scroll view: each card of the first row that takes focus scrolls
-                    // that row to the top, and Retry would take focus out of sight. The grid
-                    // layouts have the hero in their scroll view, and the error under it.
-                    if !isGridLayout, let errorMessage, catalogErrorPlacement == .aboveRows {
-                        TVCatalogErrorBannerView(message: errorMessage, onRetry: retryCatalogs)
-                            .padding(.leading, TVLayout.rowLeading)
-                            // Without a hero, below the sidebar's button in this corner of the page.
-                            .padding(.top, heroEnabled ? 0 : 110)
+                    // that row to the top, and Sign In or Retry would take focus out of sight. The
+                    // grid layouts have the hero in their scroll view, and the banners under it.
+                    if !isGridLayout {
+                        homeBanners(leading: TVLayout.rowLeading, isUnderHero: heroEnabled)
                     }
 
                     // Android uses a LazyColumn of LazyRows: only viewport rows
@@ -10299,18 +10299,6 @@ struct TVHomeView: View {
                             ScrollViewReader { verticalScrollProxy in
                                 ScrollView(.vertical, showsIndicators: false) {
                                     VStack(alignment: .leading, spacing: TVHomeLayout.sectionSpacing) {
-                                        if sessionNeedsReauthentication && !isBannerDismissed {
-                                            TVReauthBannerView(
-                                                onSignIn: onRequestReauth,
-                                                onDismiss: {
-                                                    withAnimation(.easeInOut(duration: 0.2)) {
-                                                        isBannerDismissed = true
-                                                    }
-                                                }
-                                            )
-                                            .padding(.horizontal, horizontalEdgeInset)
-                                        }
-
                                         ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
                                             // A row this run built stays until focus rests (see
                                             // `rowsBuiltDuringRun`); the eight-row bound keeps a long run
@@ -10369,8 +10357,7 @@ struct TVHomeView: View {
                                             // Sync SwiftUI's ScrollViewProxy with the settled row so
                                             // HostingScrollView does not revert to an older offset after
                                             // moveHome on tab or overlay transitions.
-                                            if let focusedSectionId,
-                                               row > 0 || !(sessionNeedsReauthentication && !isBannerDismissed) {
+                                            if let focusedSectionId {
                                                 focusWork.verticalScrollBox.releaseHold()
                                                 verticalScrollProxy.scrollTo(focusedSectionId, anchor: .top)
                                             }
@@ -11472,6 +11459,32 @@ struct TVHomeView: View {
         clearDetailsPlayerReturnRestore()
     }
 
+    /// What Home says above its rows: the session has expired, the catalogs could not load.
+    @ViewBuilder
+    private func homeBanners(leading: CGFloat, isUnderHero: Bool) -> some View {
+        let showsReauth = sessionNeedsReauthentication && !isBannerDismissed
+        // Without a hero, the first one is below the sidebar's button in this corner of the page.
+        if showsReauth {
+            TVReauthBannerView(
+                onSignIn: onRequestReauth,
+                onDismiss: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isBannerDismissed = true
+                    }
+                }
+            )
+            .padding(.leading, leading)
+            .padding(.top, isUnderHero ? 0 : 110)
+            // The sign-in sheet covers Home at launch. Once closed, focus goes to a card, not here.
+            .disabled(!hasReceivedNativeHomeFocusSinceLaunch && profileGateStartupFocusTarget != nil)
+        }
+        if let errorMessage, catalogErrorPlacement == .aboveRows {
+            TVCatalogErrorBannerView(message: errorMessage, onRetry: retryCatalogs)
+                .padding(.leading, leading)
+                .padding(.top, isUnderHero || showsReauth ? 0 : 110)
+        }
+    }
+
     /// - Parameter heroBleed: Horizontal safe-area inset this grid sits inside.
     ///   The scroll view gives it back so the hero backdrop runs to the physical
     ///   screen edges; every row below re-applies it so the posters keep the
@@ -11487,20 +11500,6 @@ struct TVHomeView: View {
                 // scrolled the first row to the top, a lazily dropped hero left Up with
                 // nothing to move to until Back scrolled it into view again.
                 VStack(alignment: .leading, spacing: TVHomeGridLayout.sectionSpacing) {
-                    if sessionNeedsReauthentication && !isBannerDismissed {
-                        TVReauthBannerView(
-                            onSignIn: onRequestReauth,
-                            onDismiss: {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    isBannerDismissed = true
-                                }
-                            }
-                        )
-                        .padding(.horizontal, heroBleed)
-                        // TV App: the banner sits on the light page, above the hero's art.
-                        .environment(\.tvAppLightPage, isTVApp && !tvAppPageIsDark)
-                    }
-
                     if heroEnabled && !heroItems.isEmpty {
                         TVGridHeroSlideshowView(
                             items: heroItems,
@@ -11587,12 +11586,11 @@ struct TVHomeView: View {
                         .id("home-grid-hero-top")
                     }
 
-                    if let errorMessage, catalogErrorPlacement == .aboveRows {
-                        TVCatalogErrorBannerView(message: errorMessage, onRetry: retryCatalogs)
-                            .padding(.leading, isTVApp ? 0 : TVLayout.rowLeading)
-                            // Without a hero, below the sidebar's button in this corner of the page.
-                            .padding(.top, showsHero ? 0 : 110)
-                    }
+                    homeBanners(leading: isTVApp ? 0 : TVLayout.rowLeading, isUnderHero: showsHero)
+                        .environment(\.tvAppLightPage, isTVApp && !tvAppPageIsDark)
+                        // Like the hero: a held Up jumped over the rows not built yet to land here.
+                        .disabled(TVHomeLayout.showsOneRowPerCatalog(homeLayout)
+                            && !TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: focusedSectionId, in: sections))
 
                 if isTVApp {
                     // Keep lightweight height placeholders outside the focus window (matching
@@ -13262,7 +13260,7 @@ struct TVHomeView: View {
         let spacing = isGridLayout ? TVHomeGridLayout.sectionSpacing : TVHomeLayout.sectionSpacing
         let usesTVAppHeroOffset = TVAppHome.isActive(homeLayout) && heroEnabled && !gridHeroItems.isEmpty
         var currentTop: CGFloat = usesTVAppHeroOffset ? 0 : TVHomeLayout.rowsTopPadding
-        if sessionNeedsReauthentication && !isBannerDismissed {
+        if isGridLayout && sessionNeedsReauthentication && !isBannerDismissed {
             currentTop += 90 + spacing
         }
         if usesTVAppHeroOffset {
