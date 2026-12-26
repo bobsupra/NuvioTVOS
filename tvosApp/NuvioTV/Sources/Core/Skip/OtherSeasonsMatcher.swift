@@ -91,6 +91,12 @@ struct OtherSeasonsMatcher {
         return found
     }
 
+    /// How far the opening was heard, or infinity once it is over. Nil when it isn't one of these.
+    func heardEnd(of opening: HeardOpening) -> Double? {
+        let same = plays.filter { abs($0.start - opening.start) <= OpeningSound.sameTimes }, going = same.filter { !$0.isOver }
+        return same.isEmpty ? nil : going.map { $0.last + OpeningMatcher.overlap }.max() ?? .infinity
+    }
+
     private mutating func note(_ hit: OpeningMatcher.Hit, at time: Double) {
         let shift = time - hit.time
         guard let index = runs.firstIndex(where: {
@@ -145,7 +151,7 @@ struct OtherSeasonsMatcher {
             $0.episode != play.episode && !$0.isOver && $0.start <= play.start + OpeningSound.sameTimes && $0.last > play.last + OpeningSound.sameTimes
         }
         guard !isPartOfLonger else { return nil }
-        return finding(index, hasEnd && play.isWhole ? .known : .guessed, isCorrection: true)
+        return finding(index, hasEnd && play.isWhole ? .inherited : .guessed, isCorrection: true)
     }
 
     private func finding(_ index: Int, _ basis: OpeningMatcher.Basis, isCorrection: Bool) -> OpeningMatcher.Finding {

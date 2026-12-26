@@ -22,6 +22,10 @@ final class OpeningSoundRun {
     var isAgreed = false
     /// Only two episodes told it so far, or another season whose opening may be longer.
     var isOpen = false
+    /// Another season told all of it, and this one may play more: nobody else gets it yet.
+    var isInherited = false
+    /// How far another season's opening was heard, in seconds of the sound, once nobody listens.
+    var heardEnd: Double?
     /// Found in samples taken ahead, before it was listened to.
     var ahead: (heard: HeardEpisode, basis: OpeningMatcher.Basis)?
     /// Where the opening ends. It is heard until then: its end may be elsewhere than in the other
@@ -436,6 +440,7 @@ extension PlayerViewModel {
         let nameHash = SharedOpenings.nameHash(openingSoundFileName)
         let language = audioTracks.first(where: \.isSelected).map(\.language).flatMap { $0.isEmpty ? nil : $0 }
         let saved = Self.openingSoundSave, isOpen = openingSoundRuns[.opening]?.isOpen ?? false
+        let isInherited = openingSoundRuns[.opening]?.isInherited ?? false
         let profile = ProfileSettings.activeProfileScope, share = OpeningShare.of(profile)
         Task.detached(priority: .utility) { [numbersElsewhere] in
             await saved?.value
@@ -467,10 +472,13 @@ extension PlayerViewModel {
                 // An anime's own song is ready made, but a dub can have another one.
                 finding.learned = heard
                 finding.learned?.sameIn = nil
+                finding.learned?.isInherited = nil
             }
-            // Only two episodes told it so far: it may be a scene or a piece of music they share.
-            if opening?.source == OpeningSound.provider, heard.map({ $0.sameIn != nil }) ?? isOpen {
-                if let pair = heard?.sameIn ?? stored.lazy.compactMap(\.sameIn).first {
+            // Only two episodes told it so far: it may be a scene or a piece of music they share. And
+            // where another season's opening ends in this one, its next episode tells.
+            let isInherited = heard.map { $0.isInherited == true } ?? isInherited
+            if opening?.source == OpeningSound.provider, isInherited || heard.map({ $0.sameIn != nil }) ?? isOpen {
+                if let pair = isInherited ? [numbers.episode] : heard?.sameIn ?? stored.lazy.compactMap(\.sameIn).first {
                     await share.hold(finding.onlyOpening, of: showID, season: numbers.season, episode: numbers.episode, toldBy: pair)
                 }
                 (finding.opening, finding.learned) = (nil, nil)
@@ -588,6 +596,7 @@ extension PlayerViewModel {
             if basis == .repeated, agrees == false { return }
             run.isAgreed = agrees == true
             run.isOpen = (basis == .repeated || basis == .paired || basis == .guessed) && !run.isAgreed
+            run.isInherited = basis == .inherited
         }
         let start = max(0, heard.start + run.shift), end = heard.end + run.shift
         let found: SkipInterval? = switch part {
@@ -603,16 +612,27 @@ extension PlayerViewModel {
         showFoundBySound(found)
         // Something better may still tell it.
         guard basis > .unsure else { return }
-        keepFound(found)
+        // Where another season's ends here may be put right the next time.
+        if basis != .inherited { keepFound(found) }
         // The button is there already, and the rest tells whether the end is right.
         guard part != .opening || run.isFinished else {
             // What two episodes only just told can go on after a middle that isn't the same, and that is
-            // known once it is over.
-            run.end = basis == .repeated ? max(end, start + PlaybackChapters.maxOpeningSeconds) : end
+            // known once it is over. This season may also play more than the other one did.
+            run.end = basis == .repeated || basis == .inherited ? max(end, start + PlaybackChapters.maxOpeningSeconds) : end
             return
         }
         run.isDone = true
         finishOpeningSound(part)
+    }
+
+    /// Where a skip may go for now. Another season's opening can be longer than here, so while it goes
+    /// on, only as far as it was heard.
+    func skippableEnd(of interval: SkipInterval) -> Double {
+        guard interval.isIntro, interval.provider == OpeningSound.unsureProvider, let run = openingSoundRuns[.opening],
+              let heard = run.listener.map({ $0.heardEnd.withLock { $0 } }) ?? run.heardEnd else { return interval.endTime }
+        return OpeningSound.skippableEnd(
+            interval.endTime, heardTo: heard + run.shift, current: time.current, isSoftware: aetherController?.isSoftwareBackend == true
+        )
     }
 
     /// The opening somebody else told, in seconds of the sound.
@@ -647,6 +667,7 @@ extension PlayerViewModel {
         run.subscription = nil
         guard let listener = run.listener else { return }
         run.listener = nil
+        run.heardEnd = listener.heardEnd.withLock { $0 }
         // A film has no other episodes to teach.
         guard part == .opening, openingFilm == nil else { return }
         let marked = marked(shift: run.shift), isSure = OpeningSound.marked(in: skipSegments).map(OpeningSound.isSure) ?? false
@@ -663,7 +684,13 @@ extension PlayerViewModel {
             let heard = OpeningSound.learned(sound, by: basis, marked: marked, isSure: isSure)
             // A scene played again teaches the other episode nothing.
             let isOpening = heard.opening.flatMap { h in sound.opening.map { OpeningSound.isSamePlace(h, $0) } } == true
-            let proven = isOpening && heard.isCertain ? agreeing : []
+            var proven = isOpening && heard.isCertain ? agreeing : []
+            // An episode that had it from another season was compared past both ends now.
+            for one in OpeningSoundStore.load(show: show, season: season) where isOpening && one.isInherited == true {
+                guard let there = taught[one.episode] else { continue }
+                // Its times were too short, and this episode has the right ones.
+                if one.opening == there { proven.insert(one.episode) } else { await share.drop(show: show, season: season, episode: one.episode) }
+            }
             OpeningSoundStore.save(heard, taught: isOpening ? taught : [:], proven: proven, show: show, season: season)
             // The next episode waits for the saving, not for GitHub.
             if !proven.isEmpty {

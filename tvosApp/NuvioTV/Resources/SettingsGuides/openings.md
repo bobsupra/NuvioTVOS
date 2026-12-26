@@ -50,7 +50,9 @@ Releases of the same episode often start differently: a studio logo, a recap, a 
 - An episode with a marked opening teaches it right away. No third one is needed then.
 - **The middle may change.** Some title sequences are a few seconds longer or shorter from episode to episode, with the same music before and after. Nuvio knows the opening by both parts and puts the end of the button right as soon as it hears the second one, up to 15 seconds earlier or later.
 - Every season is learned on its own, because the opening often changes. The order you watch in doesn't matter.
-- **A season nobody knows yet** is first compared with the openings of the other seasons, the nearest ones first. The button comes a few seconds after the opening begins in the loaded sound, usually before you see it. A new season may play a shorter version of it, so Nuvio listens to it to the end and puts the end of the button right. Until then it isn't skipped by itself. If the season has a new opening, two of its episodes tell it as above.
+- **A season nobody knows yet** is first compared with the openings of the other seasons, the nearest ones first. The button comes a few seconds after the opening begins in the loaded sound, usually before you see it. If the season has a new opening, or a new recording of the old one, two of its episodes tell it as above.
+  - **It may be shorter in the new season.** So until Nuvio has heard where it ends, a skip goes only as far as the song was heard, and never into the story. When little of the video is loaded, one press skips it in a few steps. It isn't skipped by itself until then.
+  - **It may be longer in the new season.** The first episode can't tell, so its button ends where the opening ended before. The second one compares both episodes and puts the end right, for the rest of the season as well. The opening is shared with others only after that.
 
 ## See what's in the database
 [The database's page](https://david325345.github.io/nuvio-openings/) shows every anime Nuvio knows with its poster, its openings and endings, and which episodes somebody has already checked in Nuvio. Search for a title or a song to see whether yours is there.
@@ -152,7 +154,7 @@ What that brings:
 - **The same file**: whoever plays it after you has the button right from the start, without waiting for the sound.
 - **Another file of the same episode**: the opening's fingerprint you sent finds the song there too, wherever it is.
 - **The next episodes**: one fingerprint is enough for the whole season, as long as the opening stays the same. It is tried in the other seasons too.
-- **Series that aren't anime**: nobody has their openings ready. The first viewer who shares one saves the others from learning it. It's sent once three episodes had the same music, so a scene that only two of them share doesn't get to the others.
+- **Series that aren't anime**: nobody has their openings ready. The first viewer who shares one saves the others from learning it. It's sent once three episodes had the same music, so a scene that only two of them share doesn't get to the others. One known from another season is sent once a second episode has confirmed where it ends.
 
 You don't have to do anything for it. You watch, and Nuvio sends what is new.
 

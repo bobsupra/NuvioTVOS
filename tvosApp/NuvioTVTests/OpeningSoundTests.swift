@@ -143,7 +143,6 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertTrue(findings(&matcher, to: 400, parts: [(20...45, 5), (70...95, 9)]).isEmpty)
     }
 
-    /// The other episode has the refrain twice, so the opening sounds like two places of it at once.
     // MARK: Another season's
 
     private func ofAnotherSeason(_ opening: HeardOpening) -> HeardEpisode {
@@ -155,7 +154,7 @@ final class OpeningSoundTests: XCTestCase {
     func testAnotherSeasonsOpeningIsOfferedAtOnceAndKnownWhenItIsOver() throws {
         var matcher = OpeningMatcher(episodes: [ofAnotherSeason(.init(start: 100, end: 190))])
         let found = findings(&matcher, to: 400, same: 198...289, shift: 100)
-        XCTAssertEqual(found.map(\.finding.basis), [.guessed, .known])
+        XCTAssertEqual(found.map(\.finding.basis), [.guessed, .inherited])
         XCTAssertEqual(found.map(\.finding.opening), [HeardOpening(start: 200, end: 290), HeardOpening(start: 200, end: 290)])
         XCTAssertLessThanOrEqual(try XCTUnwrap(found.first).at, 205)
         XCTAssertGreaterThan(try XCTUnwrap(found.last).at, 289)
@@ -206,7 +205,7 @@ final class OpeningSoundTests: XCTestCase {
             default: nil
             }
         }
-        XCTAssertEqual(found.last?.basis, .known)
+        XCTAssertEqual(found.last?.basis, .inherited)
         XCTAssertEqual(found.last?.opening, HeardOpening(start: 200, end: 240))
     }
 
@@ -214,7 +213,7 @@ final class OpeningSoundTests: XCTestCase {
         // The picture runs 4 % faster here, as on European discs.
         var matcher = OpeningMatcher(episodes: [ofAnotherSeason(.init(start: 100, end: 190))])
         let found = parts(&matcher) { (199...286).contains($0) ? 100 + ($0 - 200) * 1.0427 : nil }
-        XCTAssertEqual(found.last?.basis, .known)
+        XCTAssertEqual(found.last?.basis, .inherited)
         XCTAssertEqual(try XCTUnwrap(found.last).opening.start, 200, accuracy: 0.5)
         XCTAssertEqual(try XCTUnwrap(found.last).opening.end, 286.3, accuracy: 0.5)
     }
@@ -223,7 +222,7 @@ final class OpeningSoundTests: XCTestCase {
         var matcher = OpeningMatcher(episodes: [ofAnotherSeason(.init(start: 100, end: 190))])
         let found = parts(&matcher) { ((198...230).contains($0) || (240...282).contains($0)) ? $0 - 100 : nil }
         XCTAssertEqual(found.map(\.opening.end), [290, 231, 290, 290], "it seemed over, and then it went on")
-        XCTAssertEqual(found.last?.basis, .known)
+        XCTAssertEqual(found.last?.basis, .inherited)
     }
 
     func testASeekLeavesAnotherSeasonsOpeningAsItWas() {
@@ -246,7 +245,7 @@ final class OpeningSoundTests: XCTestCase {
             return matcher.add(at: time, hits: hits)
         }
         XCTAssertEqual(found.last?.opening, HeardOpening(start: 200, end: 290))
-        XCTAssertEqual(found.filter { $0.basis == .known }.count, 1)
+        XCTAssertEqual(found.filter { $0.basis == .inherited }.count, 1)
     }
 
     func testWhatIsAroundAnotherSeasonsOpeningIsNoPartOfIt() throws {
@@ -271,7 +270,7 @@ final class OpeningSoundTests: XCTestCase {
             return matcher.add(at: time, hits: hits)
         }
         XCTAssertEqual(found.first?.basis, .guessed)
-        XCTAssertEqual(found.last?.basis, .known)
+        XCTAssertEqual(found.last?.basis, .inherited)
         XCTAssertEqual(found.last?.opening, HeardOpening(start: 200, end: 295))
     }
 
@@ -294,6 +293,66 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(many.count, OpeningSoundStore.maxOfOtherSeasons)
     }
 
+    /// The season's first episode had the opening from another season, which plays only its first minute.
+    private func inherited(heard: ClosedRange<Double> = 0...600) -> HeardEpisode {
+        var one = episode(1, heard: heard, opening: .init(start: 100, end: 160))
+        one.isInherited = true
+        return one
+    }
+
+    func testTheNextEpisodeTellsThatThisSeasonPlaysMoreOfTheOpening() throws {
+        var matcher = OpeningMatcher(episodes: [inherited()])
+        var found = findings(&matcher, to: 400, same: 198...289, shift: 100)
+        XCTAssertEqual(found.map(\.finding.basis), [.inherited, .known])
+        XCTAssertLessThanOrEqual(try XCTUnwrap(found.first).at, 204, "the button doesn't wait for it")
+        XCTAssertEqual(found.first?.finding.opening, HeardOpening(start: 200, end: 260))
+        XCTAssertEqual(found.last?.finding.opening, HeardOpening(start: 200, end: 290))
+        XCTAssertEqual(found.last?.finding.taught, HeardOpening(start: 100, end: 190))
+        // More before it.
+        matcher = OpeningMatcher(episodes: [inherited()])
+        found = findings(&matcher, to: 400, same: 178...259, shift: 100)
+        XCTAssertEqual(found.last?.finding.opening, HeardOpening(start: 180, end: 260))
+        // All of it was heard before the skip or not: the rest plays after it.
+        matcher = OpeningMatcher(episodes: [inherited()])
+        _ = findings(&matcher, to: 230, same: 198...229, shift: 100)
+        matcher.gap()
+        found = findings(&matcher, from: 260, to: 400, same: 260...289, shift: 100)
+        XCTAssertEqual(found.last?.finding.opening, HeardOpening(start: 200, end: 290))
+        XCTAssertEqual(found.last?.finding.basis, .known)
+    }
+
+    func testTheNextEpisodeTellsThatAnotherSeasonsOpeningIsAllOfIt() throws {
+        var matcher = OpeningMatcher(episodes: [inherited()])
+        let found = findings(&matcher, to: 400, same: 198...259, shift: 100).map(\.finding)
+        XCTAssertEqual(found.map(\.basis), [.inherited, .known])
+        XCTAssertEqual(found.map(\.opening), [HeardOpening(start: 200, end: 260), HeardOpening(start: 200, end: 260)])
+        XCTAssertEqual(found.last?.taught, HeardOpening(start: 100, end: 160))
+        // Nobody heard how the first episode goes on, or this one was heard only up to the middle.
+        matcher = OpeningMatcher(episodes: [inherited(heard: 0...161)])
+        XCTAssertEqual(findings(&matcher, to: 400, same: 198...259, shift: 100).map(\.finding.basis), [.inherited])
+        matcher = OpeningMatcher(episodes: [inherited()])
+        XCTAssertEqual(findings(&matcher, to: 400, same: 198...230, shift: 100).map(\.finding.basis), [.inherited])
+        // A scene both episodes play is no opening, and what is right before it in another place no part of it.
+        matcher = OpeningMatcher(episodes: [inherited()])
+        XCTAssertTrue(findings(&matcher, to: 500, same: 300...380, shift: 20).isEmpty)
+        matcher = OpeningMatcher(episodes: [inherited()])
+        let recap = findings(&matcher, to: 400, parts: [(180...194, 110), (198...259, 100)])
+        XCTAssertTrue(recap.allSatisfy { $0.opening == HeardOpening(start: 200, end: 260) })
+    }
+
+    func testAnotherSeasonsOpeningIsHeardAsFarAsItGoesHere() throws {
+        let opening = HeardOpening(start: 200, end: 290)
+        var matcher = OpeningMatcher(episodes: [ofAnotherSeason(.init(start: 100, end: 190))])
+        XCTAssertNil(matcher.heardEnd(of: opening))
+        _ = findings(&matcher, to: 231, same: 198...249, shift: 100)
+        XCTAssertEqual(try XCTUnwrap(matcher.heardEnd(of: opening)), 231, accuracy: 1)
+        _ = findings(&matcher, from: 231, to: 255, same: 198...249, shift: 100)
+        XCTAssertEqual(try XCTUnwrap(matcher.heardEnd(of: opening)), 250, accuracy: 1, "nothing of it comes any more")
+        _ = findings(&matcher, from: 255, to: 260, same: 198...249, shift: 100)
+        XCTAssertEqual(matcher.heardEnd(of: opening), .infinity, "it is over, and its end was put right")
+    }
+
+    /// The other episode has the refrain twice, so the opening sounds like two places of it at once.
     func testARefrainMovesNoEnd() {
         var matcher = OpeningMatcher(episodes: [episode(1, opening: .init(start: 100, end: 190))])
         let found = findings(&matcher, to: 400, parts: [(198...289, 100), (218...230, 88), (232...245, 112)])
@@ -658,9 +717,13 @@ final class OpeningSoundTests: XCTestCase {
     }
 
     private func play(_ samples: [Float], to listener: OpeningListener) async throws {
-        let format = AetherEngine.audioTapFormat
-        for start in stride(from: 0, to: samples.count, by: 4_800) {
-            let part = samples[start..<min(start + 4_800, samples.count)]
+        try await play(samples, from: 0, to: Double(samples.count) / 48_000, in: listener)
+    }
+
+    private func play(_ samples: [Float], from: Double, to: Double, in listener: OpeningListener) async throws {
+        let format = AetherEngine.audioTapFormat, end = min(samples.count, Int(to * 48_000))
+        for start in stride(from: Int(from * 48_000), to: end, by: 4_800) {
+            let part = samples[start..<min(start + 4_800, end)]
             let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(part.count)))
             buffer.frameLength = buffer.frameCapacity
             part.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: part.count) }
@@ -815,11 +878,12 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertFalse(knowsSeason)
         try await play(melody(seconds: 33, seed: 4) + opening + melody(seconds: 20, seed: 5), to: new)
         let (heard, basis) = (await new.finish(), await new.basis)
-        XCTAssertEqual(basis, .known)
+        XCTAssertEqual(basis, .inherited)
         XCTAssertEqual(try XCTUnwrap(heard.opening).start, 33, accuracy: 0.5)
         XCTAssertEqual(try XCTUnwrap(heard.opening).end, 73, accuracy: 0.5)
         XCTAssertTrue(heard.isCertain)
         XCTAssertTrue(heard.hasWholeOpening, "the season has its own from now on")
+        XCTAssertEqual(heard.isInherited, true, "and its next episode tells whether it is all of it")
         XCTAssertNil(heard.isOfAnotherSeason)
         XCTAssertNil(heard.isNewSong)
         XCTAssertEqual(times.all.count, 2)
@@ -854,6 +918,81 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertNil(left.opening)
     }
 
+    /// The new season plays 15 s more of the opening than the one before.
+    func testTheSecondEpisodeOfANewSeasonPutsTheEndRight() async throws {
+        let opening = melody(seconds: 30, seed: 7), rest = melody(seconds: 15, seed: 21)
+        var known = HeardEpisode(episode: 1)
+        let last = OpeningListener(episode: 1, others: []) { _, _ in }
+        try await play(melody(seconds: 20, seed: 1) + opening + melody(seconds: 10, seed: 2), to: last)
+        known = await last.finish()
+        known.opening = .init(start: 20, end: 50)
+
+        let one = OpeningListener(episode: 1, others: OpeningSoundStore.ofOtherSeasons([1]) { _ in [known] }) { _, _ in }
+        try await play(melody(seconds: 12, seed: 3) + opening + rest + melody(seconds: 20, seed: 4), to: one)
+        var season = OpeningSoundStore.merged([], with: await one.finish(), taught: await one.taught)
+        XCTAssertEqual(try XCTUnwrap(season.first?.opening).end, 42, accuracy: 0.5)
+        XCTAssertEqual(season.first?.isInherited, true)
+        XCTAssertGreaterThan(try XCTUnwrap(season.first).pieces.map(\.end).max() ?? 0, 70, "what is around it stays")
+
+        // The same episode again tells nothing new.
+        let again = OpeningListener(episode: 1, others: season) { _, _ in }
+        try await play(melody(seconds: 12, seed: 3) + opening + rest + melody(seconds: 20, seed: 4), to: again)
+        let twice = await again.finish()
+        XCTAssertEqual(twice.isInherited, true)
+        XCTAssertEqual(try XCTUnwrap(twice.opening).end, 42, accuracy: 0.5)
+
+        let ends = Ends(), two = OpeningListener(episode: 2, others: season) { opening, _ in ends.add(opening.end) }
+        try await play(melody(seconds: 25, seed: 5) + opening + rest + melody(seconds: 20, seed: 6), to: two)
+        let heard = await two.finish()
+        XCTAssertEqual(try XCTUnwrap(ends.all.first), 55, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(heard.opening).start, 25, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(heard.opening).end, 70, accuracy: 1.5)
+        XCTAssertTrue(heard.isCertain)
+        XCTAssertNil(heard.isInherited)
+        season = OpeningSoundStore.merged(season, with: heard, taught: await two.taught)
+        XCTAssertEqual(try XCTUnwrap(season.first { $0.episode == 1 }?.opening).end, 57, accuracy: 1.5)
+        XCTAssertTrue(season.allSatisfy { $0.isInherited == nil })
+
+        // The third one has it all at once.
+        let third = Ends(), three = OpeningListener(episode: 3, others: season) { opening, _ in third.add(opening.end) }
+        try await play(melody(seconds: 15, seed: 8) + opening + rest + melody(seconds: 10, seed: 9), to: three)
+        XCTAssertEqual(try XCTUnwrap(third.all.first), 60, accuracy: 1.5)
+        let basis = await three.basis
+        XCTAssertEqual(basis, .known)
+    }
+
+    /// The sound is heard ahead of the picture, and a skip lands in what was heard.
+    func testASkipIntoWhatWasHeardIsNoGap() async throws {
+        let opening = melody(seconds: 40, seed: 7), last = OpeningListener(episode: 1, others: []) { _, _ in }
+        try await play(melody(seconds: 20, seed: 1) + opening + melody(seconds: 10, seed: 2), to: last)
+        var known = await last.finish()
+        known.opening = .init(start: 20, end: 60)
+        let others = OpeningSoundStore.ofOtherSeasons([1]) { _ in [known] }
+
+        // Only its first 25 seconds are played here.
+        let sound = melody(seconds: 33, seed: 4) + opening.prefix(25 * 48_000) + melody(seconds: 30, seed: 5)
+        let listener = OpeningListener(episode: 1, others: others) { _, _ in }
+        try await play(sound, from: 0, to: 50, in: listener)
+        let first = try XCTUnwrap(listener.heardEnd.withLock { $0 })
+        XCTAssertEqual(first, 48, accuracy: 1.5)
+        let expected = await listener.heard.opening
+        XCTAssertEqual(try XCTUnwrap(expected).end, 73, accuracy: 0.5)
+        try await play(sound, from: first, to: 88, in: listener)
+        XCTAssertEqual(listener.heardEnd.withLock { $0 }, .infinity)
+        let heard = await listener.finish()
+        XCTAssertEqual(try XCTUnwrap(heard.opening).start, 33, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(heard.opening).end, 58, accuracy: 1.5)
+        XCTAssertTrue(heard.covers(1, 87), "nothing is missing in what is kept")
+
+        // Further than it was heard, nobody knows where it ended.
+        let gap = OpeningListener(episode: 1, others: others) { _, _ in }
+        try await play(sound, from: 0, to: 45, in: gap)
+        try await play(sound, from: 70, to: 88, in: gap)
+        let left = await gap.heard.opening
+        XCTAssertEqual(try XCTUnwrap(left).end, 73, accuracy: 0.5)
+        XCTAssertLessThan(try XCTUnwrap(gap.heardEnd.withLock { $0 }), 46)
+    }
+
     /// Two episodes can share a scene too, and an automatic skip would take it from the viewer.
     @MainActor
     func testAnOpeningOnlyTwoEpisodesToldIsNotSkippedByItself() {
@@ -873,5 +1012,88 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertFalse(viewModel.shouldAutoSkip(interval: guessed))
         run.isOpen = false
         XCTAssertTrue(viewModel.shouldAutoSkip(interval: heard))
+    }
+
+    /// A shorter cut of another season's opening: nobody may land in the story behind it.
+    @MainActor
+    func testAnOpeningFromAnotherSeasonIsSkippedAsFarAsItWasHeard() {
+        let viewModel = PlayerViewModel(), run = OpeningSoundRun(show: "tt1", season: 2, shift: 1)
+        viewModel.openingSoundRuns[.opening] = run
+        let guessed = SkipInterval(startTime: 60, endTime: 150, type: "intro", provider: OpeningSound.unsureProvider)
+        XCTAssertEqual(viewModel.skippableEnd(of: guessed), 150)
+        run.heardEnd = 95
+        XCTAssertEqual(viewModel.skippableEnd(of: guessed), 96)
+        run.heardEnd = .infinity
+        XCTAssertEqual(viewModel.skippableEnd(of: guessed), 150)
+        run.heardEnd = 95
+        for other in [
+            SkipInterval(startTime: 60, endTime: 150, type: "intro", provider: OpeningSound.provider),
+            SkipInterval(startTime: 60, endTime: 150, type: "intro", provider: "introdb"),
+            SkipInterval(startTime: 60, endTime: 150, type: "outro", provider: OpeningSound.unsureProvider),
+        ] { XCTAssertEqual(viewModel.skippableEnd(of: other), 150) }
+    }
+
+    /// One press is enough, though only a part of the opening was heard by then.
+    @MainActor
+    func testTheRestOfASkippedOpeningIsSkippedAsItIsHeard() async throws {
+        let viewModel = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(aetherControllerFactory: { nil }))
+        defer { viewModel.shutdown() }
+        let run = OpeningSoundRun(show: "tt1", season: 2, shift: 0)
+        viewModel.openingSoundRuns[.opening] = run
+        (viewModel.time, viewModel.status) = (PlayerTime(current: 62, duration: 1_400), .playing)
+        let guessed = SkipInterval(startTime: 60, endTime: 150, type: "intro", provider: OpeningSound.unsureProvider)
+        run.heardEnd = 64
+        viewModel.showFoundBySound(guessed)
+        XCTAssertNil(viewModel.activeSkipInterval, "two seconds aren't worth a button")
+        run.heardEnd = 95
+        viewModel.showFoundBySound(guessed)
+        XCTAssertEqual(viewModel.activeSkipInterval, guessed)
+
+        viewModel.skipActiveInterval()
+        XCTAssertEqual(viewModel.time.current, 95, accuracy: 0.5)
+        XCTAssertNil(viewModel.activeSkipInterval)
+        run.heardEnd = 120
+        viewModel.showFoundBySound(guessed)
+        XCTAssertEqual(viewModel.time.current, 95, accuracy: 0.5, "more is loaded first")
+        try await Task.sleep(for: .seconds(OpeningSound.betweenSkips + 0.1))
+        viewModel.showFoundBySound(guessed)
+        XCTAssertEqual(viewModel.time.current, 120, accuracy: 0.5)
+
+        // It ends sooner than in the other season, and the story goes on.
+        try await Task.sleep(for: .seconds(OpeningSound.betweenSkips + 0.1))
+        run.heardEnd = .infinity
+        viewModel.showFoundBySound(SkipInterval(startTime: 60, endTime: 121, type: "intro", provider: OpeningSound.unsureProvider))
+        XCTAssertEqual(viewModel.time.current, 120, accuracy: 0.5)
+        XCTAssertNil(viewModel.activeSkipInterval)
+    }
+
+    func testSoundFourSecondsAheadIsTooLittleToSkipBy() {
+        func end(heardTo heard: Double, isSoftware: Bool) -> Double {
+            OpeningSound.skippableEnd(150, heardTo: heard, current: 62, isSoftware: isSoftware)
+        }
+        XCTAssertEqual(end(heardTo: 95, isSoftware: false), 95)
+        XCTAssertEqual(end(heardTo: .infinity, isSoftware: false), 150)
+        XCTAssertEqual(end(heardTo: 64, isSoftware: false), 64, "more of it is being loaded")
+        XCTAssertEqual(end(heardTo: 64, isSoftware: true), 150)
+        XCTAssertEqual(end(heardTo: 95, isSoftware: true), 95, "a link is loaded far ahead")
+    }
+
+    /// The first episode had the end from another season; the second one tells that there is more.
+    @MainActor
+    func testAnEndPutRightAfterTheSkipOffersTheRest() {
+        let viewModel = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(aetherControllerFactory: { nil }))
+        defer { viewModel.shutdown() }
+        (viewModel.time, viewModel.status) = (PlayerTime(current: 62, duration: 1_400), .playing)
+        viewModel.showFoundBySound(SkipInterval(startTime: 60, endTime: 120, type: "intro", provider: OpeningSound.provider))
+        viewModel.skipActiveInterval()
+        XCTAssertEqual(viewModel.time.current, 120, accuracy: 0.5)
+        let longer = SkipInterval(startTime: 60, endTime: 150, type: "intro", provider: OpeningSound.provider)
+        viewModel.showFoundBySound(longer)
+        XCTAssertEqual(viewModel.activeSkipInterval, longer)
+        // Not when it was left on purpose.
+        viewModel.skipActiveInterval()
+        viewModel.seek(to: 100)
+        viewModel.showFoundBySound(longer)
+        XCTAssertNil(viewModel.activeSkipInterval)
     }
 }

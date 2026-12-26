@@ -813,6 +813,9 @@ class PlayerViewModel: ObservableObject {
     /// even while the asynchronous seek is still reporting the old position.
     private var dismissedSkipIntervalIds: Set<String> = []
     private var autoSkippedIntervalIds: Set<String> = []
+    /// Where the last skip of the opening went, whether that was its end, and when. Its end can be put
+    /// right later.
+    private var skippedOpening: (to: Double, isWhole: Bool, at: Date)?
     /// The viewer went to watch these: they aren't skipped by themselves.
     private var watchedIntervalIds: Set<String> = []
 
@@ -2145,6 +2148,7 @@ class PlayerViewModel: ObservableObject {
         self.autoHiddenSkipIntervalId = nil
         self.dismissedSkipIntervalIds = []
         self.autoSkippedIntervalIds = []
+        self.skippedOpening = nil
         self.watchedIntervalIds = []
         self.skipSegmentAutoHideDeadline = nil
         self.showNextEpisodeCard = false
@@ -3417,9 +3421,29 @@ class PlayerViewModel: ObservableObject {
             }
         }
 
+        // It goes on after the place the skip went to.
+        if let skipped = skippedOpening, current >= skipped.to - 1, let segment = segments.first(where: {
+            $0.isIntro && dismissedSkipIntervalIds.contains($0.id) && current >= $0.startTime
+                && skippableEnd(of: $0) - max(current, skipped.to) >= OpeningSound.shortestSkip
+        }) {
+            if skipped.isWhole {
+                // Its end was put right, so there is a button for the rest.
+                skippedOpening = nil
+                dismissedSkipIntervalIds.remove(segment.id)
+                autoSkippedIntervalIds.remove(segment.id)
+                if autoHiddenSkipIntervalId == segment.id { autoHiddenSkipIntervalId = nil }
+            } else if status == .playing, Date().timeIntervalSince(skipped.at) >= OpeningSound.betweenSkips {
+                // The viewer asked for all of it, and more of it was heard by now.
+                skipInterval(segment)
+                return
+            }
+        }
+
         let interval = segments.first { segment in
-            !segment.isPostCredits &&
-            current >= max(segment.startTime - 0.35, 0) && current < segment.endTime - 0.25
+            guard !segment.isPostCredits, current >= max(segment.startTime - 0.35, 0) else { return false }
+            let end = skippableEnd(of: segment)
+            // A second or two aren't worth a button that would come back for the rest.
+            return current < end - (end < segment.endTime && activeSkipInterval?.id != segment.id ? OpeningSound.shortestSkip : 0.25)
         }
 
         guard let interval else {
@@ -6498,6 +6522,7 @@ class PlayerViewModel: ObservableObject {
     /// Back to its start, with the button to skip it.
     func watchInterval(_ interval: SkipInterval) {
         watchedIntervalIds.insert(interval.id)
+        skippedOpening = nil
         dismissedSkipIntervalIds.remove(interval.id)
         if autoHiddenSkipIntervalId == interval.id { autoHiddenSkipIntervalId = nil }
         seek(to: max(interval.startTime, 0))
@@ -6533,7 +6558,10 @@ class PlayerViewModel: ObservableObject {
         if skipsToEnd {
             postPlayController.showImmediately()
         }
-        let targetTime = postCredits?.startTime ?? interval.endTime
+        let targetTime = postCredits?.startTime ?? skippableEnd(of: interval)
+        if interval.isIntro {
+            skippedOpening = (targetTime, targetTime > interval.endTime - OpeningSound.sameTimes, Date())
+        }
         let wasPlaying = status == .playing
         // Stay inside the file: a segment can end on the last frame (Plex's
         // credits and IntroDB outros do) or a hair past it, and a seek at or
@@ -6553,6 +6581,7 @@ class PlayerViewModel: ObservableObject {
         if target <= 1.0 {
             autoSkippedIntervalIds.removeAll()
         }
+        skippedOpening = nil
         // Reset auto-hidden or dismissed skip intervals only when rewinding before their start
         for segment in effectiveSkipIntervals {
             if target < max(segment.startTime - 0.35, 0) {
