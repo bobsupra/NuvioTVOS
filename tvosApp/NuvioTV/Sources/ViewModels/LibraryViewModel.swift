@@ -451,7 +451,10 @@ public class LibraryViewModel: ObservableObject {
         }
         displayedSource = currentContext.source
         displayedWatchedContext = currentContext
-        items = snapshot.items
+        // An unchanged library is not published again: it would be filtered and sorted again too.
+        if items != snapshot.items {
+            items = snapshot.items
+        }
         isLoadingCachedLibrary = false
         updateLoadingState()
         validateFilters()

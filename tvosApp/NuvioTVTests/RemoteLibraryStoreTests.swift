@@ -260,6 +260,48 @@ final class RemoteLibraryStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testUnchangedLibraryIsPublishedOnceOverTwoLoads() async {
+        ProfileSettings.setActiveProfile(testProfileA, isPrimary: false)
+        LibraryStore.setActiveProfile(testProfileA)
+        TraktSettingsStore.librarySourceMode = .local
+        let saved = makeItem(id: "tt-unchanged", name: "Unchanged", type: "movie")
+        LibraryStore.replaceAll([saved])
+
+        let viewModel = LibraryViewModel()
+        var publications = 0
+        let subscription = viewModel.$items.dropFirst().sink { _ in publications += 1 }
+        await viewModel.loadLibraryAndWait()
+        XCTAssertEqual(viewModel.items.map(\.id), [saved.meta.id])
+        await viewModel.loadLibraryAndWait(forceReload: true)
+
+        XCTAssertEqual(viewModel.items.map(\.id), [saved.meta.id])
+        XCTAssertEqual(publications, 1)
+        withExtendedLifetime(subscription) {}
+    }
+
+    @MainActor
+    func testTitleAddedBetweenTwoLoadsIsPublished() async {
+        ProfileSettings.setActiveProfile(testProfileA, isPrimary: false)
+        LibraryStore.setActiveProfile(testProfileA)
+        TraktSettingsStore.librarySourceMode = .local
+        let saved = makeItem(id: "tt-saved", name: "Saved", type: "movie")
+        LibraryStore.replaceAll([saved])
+
+        let viewModel = LibraryViewModel()
+        await viewModel.loadLibraryAndWait()
+        var published: [Set<String>] = []
+        let subscription = viewModel.$items.dropFirst().sink { published.append(Set($0.map(\.id))) }
+        LibraryStore.add(NuvioMeta(id: "tt-added", name: "Added", type: "movie"))
+        // Adding a title also starts a load of its own, which can replace the one awaited here.
+        for _ in 0..<10 where published.isEmpty {
+            await viewModel.loadLibraryAndWait()
+        }
+
+        XCTAssertEqual(published, [["tt-saved", "tt-added"]])
+        withExtendedLifetime(subscription) {}
+    }
+
+    @MainActor
     func testLibraryMetadataBatchRejectsStaleProfileContext() {
         ProfileSettings.setActiveProfile(testProfileA, isPrimary: false)
         CinemetaCatalogRepository.clearMetadataCache()
