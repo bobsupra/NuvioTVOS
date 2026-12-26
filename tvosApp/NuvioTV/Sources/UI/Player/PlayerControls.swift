@@ -2048,6 +2048,12 @@ enum PlayerQuickMenuItem: Equatable {
     case row(PlayerQuickMenuRow)
     case separator(id: String)
     case sectionHeader(id: String, title: String, isCompactTop: Bool)
+
+    /// Whether the view built for `other` can show this item. Only a row has an in-place update.
+    func canReuseView(of other: PlayerQuickMenuItem) -> Bool {
+        if case .row(let row) = self, case .row(let otherRow) = other { return row.id == otherRow.id }
+        return self == other
+    }
 }
 
 struct PlayerQuickMenuContent: Equatable {
@@ -2571,10 +2577,16 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
         let isPageChange = snapshot.content.pageID != content.pageID
         let previousOffset = scrollView.contentOffset
         let preservedFocusID = lastFocusedRowID
+        let keepsRows = !isPageChange
+            && snapshot.content.items.elementsEqual(content.items) { $0.canReuseView(of: $1) }
         content = snapshot.content
 
         let targetFocusID = isPageChange ? content.initialFocusID : (preservedFocusID ?? content.initialFocusID)
-        buildRows(resetScroll: isPageChange, preferredID: targetFocusID)
+        if keepsRows {
+            updateRows(preferredID: targetFocusID)
+        } else {
+            buildRows(resetScroll: isPageChange, preferredID: targetFocusID)
+        }
 
         superview?.layoutIfNeeded()
         layoutIfNeeded()
@@ -2587,12 +2599,33 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
         }
         updateScrollFadeMask()
 
+        if keepsRows {
+            // SwiftUI calls this inside its own update: the focus moves once that update is over.
+            DispatchQueue.main.async { [weak self] in self?.focusPendingRow() }
+        } else {
+            focusPendingRow()
+        }
+    }
+
+    private func focusPendingRow() {
         setNeedsFocusUpdate()
         updateFocusIfNeeded()
         if let target = pendingFocus, let focusSystem = UIFocusSystem.focusSystem(for: self) {
             focusSystem.requestFocusUpdate(to: target)
             focusSystem.updateFocusIfNeeded()
         }
+    }
+
+    private func updateRows(preferredID: String?) {
+        headerLabel.text = content.header
+        let rows = content.items.compactMap { item -> PlayerQuickMenuRow? in
+            if case .row(let row) = item { return row }
+            return nil
+        }
+        for (button, row) in zip(rowButtons, rows) where button.row != row {
+            button.configure(with: row)
+        }
+        pendingFocus = resolveFocusRow(preferredID: preferredID)
     }
 
     private func buildRows(resetScroll: Bool, preferredID: String?) {
@@ -2609,8 +2642,8 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
             switch item {
             case .row(let row):
                 let button = PlayerQuickMenuRowButton(row: row)
-                button.onTap = { [weak self] in
-                    guard let self, !row.isDisabled else { return }
+                button.onTap = { [weak self, weak button] in
+                    guard let self, let row = button?.row, !row.isDisabled else { return }
                     self.actions[row.id]?()
                     if row.closesMenu {
                         self.onRequestDismiss?()
@@ -2758,7 +2791,7 @@ final class PlayerQuickMenuPill: UIView {
 /// One menu row cloned from Rivulet's `CardTrackRowButton`, with flush left-margin
 /// alignment for icons, checkmarks, and titles.
 final class PlayerQuickMenuRowButton: UIControl {
-    let row: PlayerQuickMenuRow
+    private(set) var row: PlayerQuickMenuRow
     var onTap: (() -> Void)?
 
     let pill = PlayerQuickMenuPill()
@@ -2772,10 +2805,24 @@ final class PlayerQuickMenuRowButton: UIControl {
     ))
 
     var checkmarkView: UIImageView { leadingIconView }
+    private var rowConstraints: [NSLayoutConstraint] = []
 
     init(row: PlayerQuickMenuRow) {
         self.row = row
         super.init(frame: .zero)
+        isAccessibilityElement = true
+        addSubview(pill)
+        addSubview(contentContainer)
+        [leadingIconView, titleLabel, subtitleLabel, chevronView].forEach {
+            contentContainer.addSubview($0)
+            $0.translatesAutoresizingMaskIntoConstraints = false
+        }
+        contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        configure(with: row)
+    }
+
+    func configure(with row: PlayerQuickMenuRow) {
+        self.row = row
         typealias M = PlayerQuickMenuListView.Metrics
 
         let hasSubtitle = !(row.subtitle?.isEmpty ?? true)
@@ -2812,16 +2859,7 @@ final class PlayerQuickMenuRowButton: UIControl {
 
         alpha = row.isDisabled ? 0.48 : 1.0
         accessibilityLabel = hasSubtitle ? "\(row.title), \(row.subtitle ?? "")" : row.title
-        isAccessibilityElement = true
         accessibilityTraits = row.isDisabled ? [.notEnabled] : (row.isSelected ? [.button, .selected] : [.button])
-
-        addSubview(pill)
-        addSubview(contentContainer)
-        [leadingIconView, titleLabel, subtitleLabel, chevronView].forEach {
-            contentContainer.addSubview($0)
-            $0.translatesAutoresizingMaskIntoConstraints = false
-        }
-        contentContainer.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLeadingX: CGFloat = hasLeadingGlyph
             ? M.leadingContentX + M.leadingGlyphWidth + M.leadingGlyphSpacing
@@ -2858,8 +2896,10 @@ final class PlayerQuickMenuRowButton: UIControl {
             constraints.append(titleLabel.centerYAnchor.constraint(equalTo: contentContainer.centerYAnchor))
         }
 
+        NSLayoutConstraint.deactivate(rowConstraints)
         NSLayoutConstraint.activate(constraints)
-        applyFocus(false)
+        rowConstraints = constraints
+        applyFocus(isFocused)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
