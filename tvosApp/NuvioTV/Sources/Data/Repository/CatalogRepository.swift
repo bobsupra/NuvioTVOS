@@ -4588,7 +4588,7 @@ struct AddonManifestCatalogExtra: Decodable {
     }
 }
 
-private extension KeyedDecodingContainer {
+extension KeyedDecodingContainer {
     /// `decodeIfPresent` for a list, without the elements that fail to decode:
     /// one malformed catalog or option must not cost the add-on its whole manifest.
     func decodeValidElementsIfPresent<Element: Decodable>(of type: Element.Type, forKey key: Key) throws -> [Element]? {
