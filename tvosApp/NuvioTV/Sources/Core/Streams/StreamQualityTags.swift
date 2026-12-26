@@ -434,8 +434,9 @@ enum LastStreamQualityStore {
         records[trimmedId] = tags
         persistRecords(records, profileId: profileId)
 
-        // Clear legacy UserDefaults key if present
-        defaults(for: profileId).removeObject(forKey: prefix + trimmedId)
+        // Clear legacy UserDefaults key if present: removing an absent key still tells
+        // every observer of the profile's settings that they changed.
+        defaults(for: profileId).setIfChanged(nil, forKey: prefix + trimmedId)
     }
 
     static func save(metaId: String, stream: NuvioStream, profileId: String? = nil) {
