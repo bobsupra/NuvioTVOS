@@ -69,6 +69,12 @@ final class StreamBadgeImageStore: @unchecked Sendable {
         }
     }
 
+    /// Settings › Clear cache: every image, in memory and on disk.
+    func clear() {
+        memory.removeAllObjects()
+        if let directory { try? FileManager.default.removeItem(at: directory) }
+    }
+
     /// The badge image links in `rules`, each once.
     static func imageURLs(in rules: StreamBadgeRules) -> [URL] {
         var seen = Set<String>()
