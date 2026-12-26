@@ -1665,17 +1665,45 @@ final class HomeHeroRatingsCache: @unchecked Sendable {
     }
 }
 
-/// Thread-safe in-memory cache for per-episode external ratings.
+private extension Dictionary {
+    /// Drops the entries past `lifetime`, then the oldest one when a write went over `limit`.
+    mutating func trimAfterWrite(limit: Int, lifetime: TimeInterval, now: Date, storedAt: KeyPath<Value, Date>) {
+        for (key, entry) in self where now.timeIntervalSince(entry[keyPath: storedAt]) >= lifetime {
+            self[key] = nil
+        }
+        if count > limit, let oldest = self.min(by: { $0.value[keyPath: storedAt] < $1.value[keyPath: storedAt] }) {
+            self[oldest.key] = nil
+        }
+    }
+}
+
+/// Thread-safe in-memory cache for per-episode external ratings. Bounded, and
+/// entries expire as in `HomeHeroRatingsCache`: a long session opens many series.
 actor AddonEpisodeRatingsCache {
     static let shared = AddonEpisodeRatingsCache()
-    private var cache: [String: [NuvioExternalRating]] = [:]
 
-    func cachedRatings(for episodeId: String) -> [NuvioExternalRating]? {
-        cache[episodeId.lowercased()]
+    private struct Entry {
+        let ratings: [NuvioExternalRating]
+        let storedAt: Date
     }
 
-    func setRatings(_ ratings: [NuvioExternalRating], for episodeId: String) {
-        cache[episodeId.lowercased()] = ratings
+    private var cache: [String: Entry] = [:]
+    private let limit: Int
+    private let timeToLive: TimeInterval = 30 * 60
+
+    init(limit: Int = 1_000) {
+        self.limit = limit
+    }
+
+    func cachedRatings(for episodeId: String, now: Date = Date()) -> [NuvioExternalRating]? {
+        guard let entry = cache[episodeId.lowercased()],
+              now.timeIntervalSince(entry.storedAt) < timeToLive else { return nil }
+        return entry.ratings
+    }
+
+    func setRatings(_ ratings: [NuvioExternalRating], for episodeId: String, now: Date = Date()) {
+        cache[episodeId.lowercased()] = Entry(ratings: ratings, storedAt: now)
+        cache.trimAfterWrite(limit: limit, lifetime: timeToLive, now: now, storedAt: \.storedAt)
     }
 
     func clear() {
@@ -1928,8 +1956,12 @@ actor SeriesGraphRatingsService {
     private var inFlight: [Int: Task<[String: SeriesGraphEpisodeRating], Never>] = [:]
     private var imdbToTmdbCache: [String: Int] = [:]
     private let ttl: TimeInterval = 1800 // 30 minutes
+    private let limit: Int
 
-    init() {}
+    /// - Parameter limit: series kept at once, each with the ratings of all its episodes.
+    init(limit: Int = 50) {
+        self.limit = limit
+    }
 
     func cachedRating(forTmdbId tmdbId: Int, season: Int, episode: Int) -> SeriesGraphEpisodeRating? {
         guard let entry = cache[tmdbId],
@@ -1943,7 +1975,7 @@ actor SeriesGraphRatingsService {
         return entry.ratingsBySeasonEpisode
     }
 
-    func setCachedRatings(_ ratings: [String: SeriesGraphEpisodeRating], forTmdbId tmdbId: Int) {
+    func setCachedRatings(_ ratings: [String: SeriesGraphEpisodeRating], forTmdbId tmdbId: Int, now: Date = Date()) {
         var byImdb: [String: SeriesGraphEpisodeRating] = [:]
         for rating in ratings.values {
             if let imdbId = rating.imdbEpisodeId?.lowercased(), !imdbId.isEmpty {
@@ -1953,8 +1985,9 @@ actor SeriesGraphRatingsService {
         cache[tmdbId] = CacheEntry(
             ratingsBySeasonEpisode: ratings,
             ratingsByImdbId: byImdb,
-            timestamp: Date()
+            timestamp: now
         )
+        cache.trimAfterWrite(limit: limit, lifetime: ttl, now: now, storedAt: \.timestamp)
     }
 
     func registerTmdbId(_ tmdbId: Int, forImdbId imdbId: String) {
@@ -2079,6 +2112,7 @@ actor SeriesGraphRatingsService {
                 ratingsByImdbId: byImdb,
                 timestamp: Date()
             )
+            self.cache.trimAfterWrite(limit: self.limit, lifetime: self.ttl, now: Date(), storedAt: \.timestamp)
             return bySE
         }
 
