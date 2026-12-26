@@ -6431,7 +6431,7 @@ private struct CardStyleLivePreview: View {
 /// as they are, so a profile keeps its layout.
 enum HomeLayoutOption {
     /// Classic was never a distinct layout (behaved like Modern).
-    static let stored = ["Modern", "Grid View", "Compact", TVAppHome.layout]
+    static let stored = ["Modern", "Grid View", "Compact", "Desktop", TVAppHome.layout]
 
     /// What the row shows for a stored value. "Modern" is the default rows layout and "Grid
     /// View" a slideshow hero over a poster grid, so they are named for that.
@@ -8542,8 +8542,8 @@ private struct LayoutDiscoverySettingsView: View {
                 SettingsOptionRow(
                     title: L10n.string("tvos_layout_layout", fallback: "Layout"),
                     subtitle: L10n.string(
-                        "tvos_layout_layout_subtitle_tv_app",
-                        fallback: "Default and Compact follow the focused title with a hero above rows of posters. Poster Grid opens on a slideshow hero above a grid of posters. TV App opens on a full-screen hero above one row per catalog, like the Apple TV app."
+                        "tvos_layout_layout_subtitle_desktop",
+                        fallback: "Default and Compact follow the focused title with a hero above rows of posters. Poster Grid opens on a slideshow hero above a grid of posters. TV App opens on a full-screen hero above one row per catalog, like the Apple TV app. Desktop scrolls a slideshow hero away above one row per catalog, like the desktop app."
                     ),
                     selection: $homeLayout,
                     options: layouts,

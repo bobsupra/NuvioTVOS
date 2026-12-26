@@ -1156,8 +1156,8 @@
    "leaf": "home",
    "pages": [],
    "section": "HOME LAYOUT",
-   "subtitle": "tvos_layout_layout_subtitle_tv_app",
-   "subtitleText": "Default and Compact follow the focused title with a hero above rows of posters. Poster Grid opens on a slideshow hero above a grid of posters. TV App opens on a full-screen hero above one row per catalog, like the Apple TV app.",
+   "subtitle": "tvos_layout_layout_subtitle_desktop",
+   "subtitleText": "Default and Compact follow the focused title with a hero above rows of posters. Poster Grid opens on a slideshow hero above a grid of posters. TV App opens on a full-screen hero above one row per catalog, like the Apple TV app. Desktop scrolls a slideshow hero away above one row per catalog, like the desktop app.",
    "title": "tvos_layout_layout",
    "titleText": "Layout"
   },

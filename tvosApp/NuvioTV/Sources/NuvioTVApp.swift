@@ -9498,7 +9498,7 @@ struct TVHomeView: View {
     private var useTopNavigation: Bool { homeSettings.useTopNavigation }
     private var gridRows: Int { homeSettings.gridRows }
     private var gridItemsPerRow: Int { homeSettings.gridItemsPerRow }
-    /// Grid View or TV App: the hero slideshow above grid-style catalogs.
+    /// Grid View, Desktop or TV App: the hero slideshow above grid-style catalogs.
     private var isGridLayout: Bool { TVHomeLayout.isGrid(homeLayout) }
     private var heroCatalogsData: Data { homeSettings.heroCatalogsData }
     private var posterLabels: Bool { homeSettings.posterLabels }
@@ -9630,6 +9630,9 @@ struct TVHomeView: View {
     @State private var browsingSection: TVHomeSection?
     @State private var browsePresentationGeneration = 0
     @State private var gridHeroIndex = 0
+    /// Grid View hero titles taken from Home's collections when no catalog row
+    /// can supply them, as the desktop app does.
+    @State private var collectionHeroItems: [NuvioMeta] = []
     /// The launch cover has waited `TVHomeStartupFocus.heroWaitLimit` for the hero's titles.
     @State private var heroStartupWaitExpired = false
     @State private var didRequestInitialGridHeroFocus = false
@@ -11133,15 +11136,17 @@ struct TVHomeView: View {
                                 playTitleFromHome(id: selectedMeta.id, type: selectedMeta.type, fromGridHero: true)
                             },
                             backdropBleed: heroBleed,
+                            parallax: homeLayout == "Desktop",
                             holdsPage: gridHeroHoldsPage,
                             shouldAllowUpwardEntry: {
-                                guard isTVApp else { return true }
+                                // Desktop has the same hero above one row per catalog.
+                                guard TVHomeLayout.showsOneRowPerCatalog(homeLayout) else { return true }
                                 return TVGridHeroUpwardEntry.allowsUpwardEntry(
                                     focusedSectionID: focusedSectionId,
                                     in: sections
                                 )
                             },
-                            onBlockedUpwardEntry: isTVApp ? {
+                            onBlockedUpwardEntry: TVHomeLayout.showsOneRowPerCatalog(homeLayout) ? {
                                 handleBlockedGridHeroUpwardEntry(
                                     sections: sections,
                                     using: verticalScrollProxy
@@ -11369,6 +11374,9 @@ struct TVHomeView: View {
                         )
                     }
                 }
+                .task(id: collectionHeroRequestKey) {
+                    await loadCollectionHero(key: collectionHeroRequestKey)
+                }
                 .onChange(of: isGridHeroFocused) { wasFocused, isFocused in
                     if isFocused {
                         guard pendingInitialFocusCardKey == nil, overlayRestoreCardID == nil else { return }
@@ -11469,6 +11477,9 @@ struct TVHomeView: View {
             // leading edge under the collapsed sidebar, and the focus engine reads
             // that geometry when deciding where a left press should land.
             .scrollClipDisabledIfAvailable()
+            // The hero's parallax reads its scroll offset in this space, so the
+            // space belongs to the scroll view, not to the content it scrolls.
+            .coordinateSpace(name: TVGridHeroParallax.scrollSpace)
             // TV App: the light page under the rows. The hero's art covers it at the top. A dark
             // page is Nuvio's own background, already behind Home.
             .background {
@@ -13297,7 +13308,7 @@ struct TVHomeView: View {
         sections: [TVHomeSection],
         using proxy: ScrollViewProxy
     ) {
-        guard TVAppHome.isActive(homeLayout),
+        guard TVHomeLayout.showsOneRowPerCatalog(homeLayout),
               isActive,
               !isFullScreenOverlayPresented,
               !isGridHeroFocused,
@@ -14420,7 +14431,78 @@ struct TVHomeView: View {
                 if result.count == TVHomeGridLayout.heroPageLimit { return result }
             }
         }
-        return result
+        return result.isEmpty ? collectionHeroItems : result
+    }
+
+    /// Identifies the collections and sources the fallback hero is built from;
+    /// nil when the catalog rows supply the hero or no grid layout is showing it.
+    private var collectionHeroRequestKey: String? {
+        guard isGridLayout, heroEnabled else { return nil }
+        let sections = visibleSections
+        let hasCatalogHero = sections.contains {
+            $0.id != TVHomeSection.continueWatchingId && $0.id != TVHomeSection.upcomingId
+                && $0.id != TVHomeSection.calendarTodayId && $0.collectionFolders.isEmpty
+                && !$0.items.isEmpty
+        }
+        guard !hasCatalogHero else { return nil }
+        // Each folder's sources are part of the key, as in the desktop app,
+        // because editing them changes neither the catalog revision nor the
+        // folder ids.
+        let folderKeys = collectionHeroFolders(in: sections).map { folder in
+            folder.id + "[" + folder.sources.map(\.routeKey).joined(separator: "\u{1f}") + "]"
+        }
+        guard !folderKeys.isEmpty else { return nil }
+        return "\(contentIdentity.profileId)|\(contentIdentity.catalogRevision)|" + folderKeys.joined(separator: ",")
+    }
+
+    /// The folders of Home's own collection rows. Jellyfin box-set rows have
+    /// folders too, but the desktop app builds this hero from the user's
+    /// collections only. The request key and the loader both use this list.
+    private func collectionHeroFolders(in sections: [TVHomeSection]) -> [TVCollectionFolderItem] {
+        sections.filter(\.isCollectionRow).flatMap(\.collectionFolders)
+    }
+
+    /// The desktop app's collection hero: the first sources of Home's
+    /// collections, the first titles of each, merged in turn, without
+    /// duplicates, in a fixed shuffled order seeded by the request key.
+    private func loadCollectionHero(key: String?) async {
+        guard let key else {
+            if !collectionHeroItems.isEmpty { collectionHeroItems = [] }
+            return
+        }
+        let sources = Array(collectionHeroFolders(in: visibleSections)
+            .flatMap(\.sources)
+            .prefix(TVHomeGridLayout.collectionHeroSourceLimit))
+        let profileID = contentIdentity.profileId
+        let resolver = CollectionSourceResolver(
+            repository: repository,
+            settings: ProfileSettings.store(for: profileID)
+        )
+        let results: [[NuvioMeta]] = await withTaskGroup(of: (Int, [NuvioMeta]).self) { group in
+            for (index, source) in sources.enumerated() {
+                group.addTask {
+                    let page = try? await resolver.browse(source, cursor: 0)
+                    return (index, Array((page?.items ?? []).prefix(TVHomeGridLayout.collectionHeroSourceItemLimit)))
+                }
+            }
+            var byIndex: [Int: [NuvioMeta]] = [:]
+            for await (index, items) in group { byIndex[index] = items }
+            return sources.indices.map { byIndex[$0] ?? [] }
+        }
+        guard !Task.isCancelled, collectionHeroRequestKey == key else { return }
+        var merged: [NuvioMeta] = []
+        var seen: Set<String> = []
+        let longest = results.map(\.count).max() ?? 0
+        for position in 0..<longest {
+            for items in results where position < items.count {
+                if seen.insert(items[position].homeTitleIdentity).inserted {
+                    merged.append(items[position])
+                }
+            }
+        }
+        var generator = TVHomeSeededGenerator(seed: UInt64(truncatingIfNeeded: key.hashValueStable))
+        merged.shuffle(using: &generator)
+        collectionHeroItems = Array(merged.prefix(TVHomeGridLayout.heroPageLimit))
     }
 
     private func landscapeFocusedId(for sectionId: String) -> String? {
@@ -21687,6 +21769,9 @@ private struct TVGridHeroSlideshowView: View {
     let onInitialFocusRequested: () -> Void
     let onPlay: (NuvioMeta) -> Void
     var backdropBleed: CGFloat = 0
+    /// Desktop: the art moves at about a third of the page's speed as Home
+    /// scrolls, and stays inside the hero, as the desktop app's hero does.
+    var parallax: Bool = false
     /// Shared Apple TV-style hero slideshow for Grid View and TV App: the hero has focus, or had
     /// it last (the sidebar opened from it), so its art fills the screen behind the first row.
     /// Once a row takes focus, the art ends above that row.
@@ -21898,6 +21983,7 @@ private struct TVGridHeroSlideshowView: View {
                 placeholder: background,
                 alignment: .top
             )
+            .modifier(TVGridHeroParallax(isOn: parallax))
 
             #if os(tvOS)
             let previewIdentity = currentTrailerPreviewIdentity ?? trailerPreviewIdentity(for: item)
@@ -21943,6 +22029,7 @@ private struct TVGridHeroSlideshowView: View {
                     }
                 )
                 .id(previewIdentity)
+                .modifier(TVGridHeroParallax(isOn: parallax))
                 .task(id: "\(previewIdentity)|\(activeTrailerPreviewIdentity == previewIdentity)|\(readyTrailerPreviewIdentity == previewIdentity)") {
                     await enforceTrailerRenderReadinessTimeout(for: previewIdentity)
                 }
@@ -22023,6 +22110,7 @@ private struct TVGridHeroSlideshowView: View {
                     .frame(height: Self.artHeight, alignment: .top)
                     .mask(alignment: .top) {
                         // A straight bottom edge, above the first row once a row has focus.
+                        // Desktop's lagging art stays inside it too.
                         Rectangle()
                             .frame(height: visibleArtHeight)
                             .padding(.horizontal, -backdropBleed - 200)
@@ -23048,5 +23136,22 @@ extension String {
             index += n
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+
+/// The Desktop hero's art keeps 38% of Home's scroll, as in NuvioDesktop
+/// (DESKTOP_HERO_SCROLL_PARALLAX), so it moves back down by the other 62%. As a visual
+/// effect, it moves without the hero being drawn again for every frame of the scroll.
+struct TVGridHeroParallax: ViewModifier {
+    /// The scroll view's own space: in the space of the content it scrolls, the art never moves.
+    nonisolated static let scrollSpace = "home-grid-scroll"
+
+    let isOn: Bool
+
+    func body(content: Content) -> some View {
+        content.visualEffect { [isOn] art, proxy in
+            art.offset(y: isOn ? max(0, -proxy.frame(in: .named(Self.scrollSpace)).minY) * 0.62 : 0)
+        }
     }
 }

@@ -10,9 +10,9 @@ import Foundation
 
 /// Shared Home vertical rhythm for catalog *and* collection folder rows.
 enum TVHomeLayout {
-    /// Grid View and TV App share the hero slideshow and grid catalog code.
+    /// Grid View, Desktop and TV App share the hero slideshow and grid catalog code.
     static func isGrid(_ layout: String) -> Bool {
-        layout == "Grid View" || TVAppHome.isActive(layout)
+        layout == "Grid View" || layout == "Desktop" || TVAppHome.isActive(layout)
     }
     /// Switching into TV App from another layout should land on the hero slideshow
     /// instead of restoring the previous layout's saved card and scrolling down to it.
@@ -29,9 +29,10 @@ enum TVHomeLayout {
               hasHeroItems else { return false }
         return true
     }
-    /// TV App: one row per catalog with every title, as the Apple TV app's Home.
+    /// Desktop and TV App: one row per catalog with every title, as the desktop app's Home
+    /// and the Apple TV app's.
     static func showsOneRowPerCatalog(_ layout: String) -> Bool {
-        TVAppHome.isActive(layout)
+        layout == "Desktop" || TVAppHome.isActive(layout)
     }
     static func effectiveGridRows(_ stored: Int, layout: String) -> Int {
         showsOneRowPerCatalog(layout) ? 1 : stored
@@ -1949,6 +1950,9 @@ enum TVHomeGridLayout: ScalablePosterMetrics {
     static let itemSpacing: CGFloat = 28
     static let sectionSpacing: CGFloat = 54
     static let heroPageLimit = 7
+    /// The desktop app's collection hero limits: sources read, titles per source.
+    static let collectionHeroSourceLimit = 6
+    static let collectionHeroSourceItemLimit = 8
     static let seeAllID = "__see_all__"
     /// Inset inside tvOS's 80pt safe area (80 + 61 = 141pt from screen edges) to center the 7-column grid symmetrically.
     static let horizontalPadding: CGFloat = 61
@@ -2152,7 +2156,8 @@ struct TVHomeCatalogGridSection: View {
         }
         // TV App's row starts at the safe area's edge, as the Apple TV app's does.
         .padding(.horizontal, isTVApp ? 0 : TVHomeGridLayout.horizontalPadding)
-        .modifier(OptionalFocusSection(enabled: isTVApp))
+        // Desktop and TV App: a row is a focus section, so Up finds the row above.
+        .modifier(OptionalFocusSection(enabled: TVHomeLayout.showsOneRowPerCatalog(gridHomeLayout)))
         .defaultFocusIfAvailable(externalFocus, defaultFocusCardKey)
     }
 }
