@@ -4293,6 +4293,26 @@ final class CinemetaCatalogRepository: CatalogRepository {
 /// through `@testable import` to verify field mapping (e.g. `logo` → logoUrl).
 struct CinemetaCatalogResponse: Decodable {
     let metas: [CinemetaMeta]
+
+    private enum CodingKeys: String, CodingKey {
+        case metas
+    }
+
+    /// A title that fails to decode (an `id` that is not a string, or none) is
+    /// skipped, like `videos` in `CinemetaMeta`: it must not cost the row its other titles.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        var metasContainer = try container.nestedUnkeyedContainer(forKey: .metas)
+        var parsedMetas: [CinemetaMeta] = []
+        while !metasContainer.isAtEnd {
+            if let meta = try? metasContainer.decode(CinemetaMeta.self) {
+                parsedMetas.append(meta)
+            } else {
+                _ = try? metasContainer.decode(DiscardedJSONValue.self)
+            }
+        }
+        metas = parsedMetas
+    }
 }
 
 /// The slice of a Stremio manifest the home screen needs: identity plus the

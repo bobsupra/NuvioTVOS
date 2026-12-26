@@ -142,4 +142,29 @@ final class CatalogLoadMoreAddonInstanceTests: XCTestCase {
         XCTAssertEqual(viewModel.items.count, 35)
         requests.forEach { AddonHTTPCache.discard($0) }
     }
+
+    /// A title whose `id` is a number, or missing, failed the whole page and the row was missing.
+    private let pageWithMalformedTitles = Data(
+        #"{"metas":[{"id":"list-a-1","name":"One"},{"id":7,"name":"Bad"},{"name":"NoId"},{"id":"list-a-2","name":"Two"}]}"#.utf8
+    )
+
+    func testAPageDecodesItsValidTitlesWhenOthersAreMalformed() throws {
+        let page = try JSONDecoder().decode(CinemetaCatalogResponse.self, from: pageWithMalformedTitles)
+        XCTAssertEqual(page.metas.map(\.id), ["list-a-1", "list-a-2"])
+        XCTAssertEqual(page.metas.map(\.name), ["One", "Two"])
+        // An answer that is not a catalog page is still an error.
+        XCTAssertThrowsError(try JSONDecoder().decode(CinemetaCatalogResponse.self, from: Data("{}".utf8)))
+    }
+
+    func testARowLoadsItsValidTitlesWhenOthersAreMalformed() async throws {
+        FixtureURLProtocol.replies["lists-a.invalid/token-a/catalog/movie/list-a.json"] = pageWithMalformedTitles
+        defer { FixtureURLProtocol.catalogRequests.forEach { AddonHTTPCache.discard($0) } }
+
+        let page = try await CinemetaCatalogRepository().browseCatalog(
+            addonId: "com.lists", manifestURL: copyA,
+            contentType: "movie", catalogId: "list-a", skip: 0, genre: nil
+        )
+
+        XCTAssertEqual(page.items.map(\.id), ["list-a-1", "list-a-2"])
+    }
 }
