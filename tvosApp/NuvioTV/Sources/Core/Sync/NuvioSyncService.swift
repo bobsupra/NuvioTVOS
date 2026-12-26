@@ -670,8 +670,9 @@ final class NuvioSyncManager: ObservableObject {
     /// until the app was backgrounded or the profile switched.
     ///
     /// Startup already owns its initial pull, so an account/profile whose bootstrap
-    /// has not completed is refreshed only once that pull has failed without a
-    /// visible error (the error has its own Retry). Never replace an in-flight pull.
+    /// has not completed is refreshed only once that pull has failed. While the account's
+    /// profiles have never loaded, a visible error is left to its own Retry. Never replace
+    /// an in-flight pull.
     ///
     /// Under the player, a refresh that comes due waits until it closes: playback must
     /// not compete with a sync nobody sees.
@@ -691,6 +692,7 @@ final class NuvioSyncManager: ObservableObject {
                 // The profile picker's own recovery holds the gate without a `pullTask`.
                 isPulling: self.pullTask != nil || self.isPullingAccountProfiles,
                 hasVisibleError: self.profileSyncError != nil,
+                hasAccountProfiles: self.profileViewModel?.profiles.allSatisfy(Self.isPlaceholderProfile) == false,
                 isPlayerOpen: isPlayerOpen,
                 lastPulledAt: self.lastCompletedPullAt[key],
                 now: Date()
@@ -704,12 +706,14 @@ final class NuvioSyncManager: ObservableObject {
         completedInitialPull: Bool,
         isPulling: Bool,
         hasVisibleError: Bool,
+        hasAccountProfiles: Bool,
         isPlayerOpen: Bool,
         lastPulledAt: Date?,
         now: Date
     ) -> Bool {
         guard !isPulling else { return false }
-        if !completedInitialPull, hasVisibleError { return false }
+        // With real profiles the viewer can be on Home, where neither the error nor its Retry shows.
+        if !completedInitialPull, hasVisibleError, !hasAccountProfiles { return false }
         // A failed first pull is retried even then: a film must not leave the account unsynced.
         if completedInitialPull, isPlayerOpen { return false }
         guard let lastPulledAt else { return completedInitialPull }
@@ -1723,7 +1727,6 @@ final class NuvioSyncManager: ObservableObject {
             guard profilesApplied else {
                 throw AuthError(message: "The downloaded profiles could not be applied on this Apple TV.")
             }
-            profileSyncError = nil
             print("Nuvio sync pulled \(remoteProfiles.count) account profile(s).")
 
             guard let activeProfile = profileViewModel.activeProfile ?? profileViewModel.profiles.first else {
@@ -2040,6 +2043,7 @@ final class NuvioSyncManager: ObservableObject {
                 Self.accountSyncDiagnostic = "account data partially loaded"
             } else {
                 automaticAccountPullRetryCount = 0
+                // Not before the end: during a passive retry the picker keeps its message and focus.
                 profileSyncError = nil
             }
 
