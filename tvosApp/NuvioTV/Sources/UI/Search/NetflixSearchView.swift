@@ -75,6 +75,7 @@ struct NetflixSearchView: View {
     let isActive: Bool
     let onContentClick: (String, String) -> Void
     var onLongPress: ((NuvioMeta) -> Void)? = nil
+    let onCardRedraw: ((String) -> Void)?
     @Environment(\.cardAppearance) private var cardAppearance
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
@@ -149,7 +150,8 @@ struct NetflixSearchView: View {
         isActive: Bool = true,
         onContentClick: @escaping (String, String) -> Void,
         onLongPress: ((NuvioMeta) -> Void)? = nil,
-        resultsMemo: ReleasedTitlesMemo = ReleasedTitlesMemo()
+        resultsMemo: ReleasedTitlesMemo = ReleasedTitlesMemo(),
+        onCardRedraw: ((String) -> Void)? = nil
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         self.showDiscover = showDiscover
@@ -160,6 +162,7 @@ struct NetflixSearchView: View {
         self.onContentClick = onContentClick
         self.onLongPress = onLongPress
         _resultsMemo = State(initialValue: resultsMemo)
+        self.onCardRedraw = onCardRedraw
     }
 
     var body: some View {
@@ -1112,7 +1115,8 @@ struct NetflixSearchView: View {
                             forceShowLabels: true,
                             onMove: { direction in
                                 handlePosterGridCardMove(index: index, colCount: colCount, direction: direction)
-                            }
+                            },
+                            onRedraw: onCardRedraw
                         ) {
                             clearOverlayRestoreLeftPressState()
                             overlayRestoreGeneration &+= 1
@@ -1128,6 +1132,18 @@ struct NetflixSearchView: View {
                             onContentClick(item.id, item.type)
                         }
                         .accessibilityIdentifier("netflix-search-result-\(focusID)")
+                        // Kept as it was while it shows the same, as in Native search. The lock for
+                        // putting focus back stays outside it.
+                        .cardSnapshot(GridCardSnapshotKey(
+                            meta: item,
+                            index: index,
+                            columns: colCount,
+                            mode: detectedKeyboardMode == .grid ? 1 : 0,
+                            retainsFocusAppearance: overlayRestoreItemID == focusID,
+                            width: NetflixSearchMetrics.scaledWidth(cardSizeScale),
+                            isScreenEnabled: isEnabled,
+                            isUnderFullScreenOverlay: isFullScreenOverlayPresented
+                        ))
                         .disabled(overlayRestoreItemID != nil && overlayRestoreItemID != focusID)
                         .background {
                             GeometryReader { geometry in

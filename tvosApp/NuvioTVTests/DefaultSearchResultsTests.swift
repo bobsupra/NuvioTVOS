@@ -2,8 +2,8 @@ import SwiftUI
 import XCTest
 @testable import NuvioTV
 
-/// Every move along the results redraws the default Search layout, which tested the release date of
-/// every title again at each reading of the list.
+/// Every move along the results redraws the default Search layout. It tested the release date of
+/// every title again at each reading of the list, and rebuilt every card on screen.
 @MainActor
 final class DefaultSearchResultsTests: XCTestCase {
     private let suite = "default-search-results-\(UUID().uuidString)"
@@ -11,7 +11,9 @@ final class DefaultSearchResultsTests: XCTestCase {
     private let repository = OpenEndedSearchRepository()
     private lazy var viewModel = NetflixSearchViewModel(repository: repository, searchTimeout: 600)
     private var window: UIWindow!
+    private let screen = ScreenState()
     private var releaseTests = 0
+    private var redrawn: [String] = []
 
     override func setUp() async throws {
         settings.set(true, forKey: SettingsKey.hideUnreleased)
@@ -34,6 +36,40 @@ final class DefaultSearchResultsTests: XCTestCase {
         releaseTests = 0
         try await moveFocus(toCard: 1)
         XCTAssertEqual(releaseTests, 0)
+    }
+
+    func testAMoveRedrawsOnlyTheTwoCards() async throws {
+        try await show(titles: 40)
+        try await moveUntilOnlyTheTwoCardsRedraw()
+        XCTAssertGreaterThan(cards.count, 4)
+        redrawn = []
+        try await moveFocus(toCard: 0)
+        try await moveFocus(toCard: 1)
+        // Titles 1, 4, 7... are not released: cards 0, 1 and 2 show titles 2, 3 and 5.
+        XCTAssertTrue(Set(redrawn).isSubset(of: ["title_2", "title_3", "title_5"]), "\(redrawn)")
+    }
+
+    /// Seen at the start of the process on a busy machine: every card redraws, though none of its values changed.
+    private func moveUntilOnlyTheTwoCardsRedraw(line: UInt = #line) async throws {
+        for move in 0..<600 {
+            try await Task.sleep(for: .milliseconds(50))
+            redrawn = []
+            try await moveFocus(toCard: move % 2 + 1)
+            if Set(redrawn) == ["title_3", "title_5"] { return }
+        }
+        XCTFail("every move redraws \(Set(redrawn).count) cards", line: line)
+    }
+
+    /// A card's closures keep these two states of the screen as they were when it was built: a card kept
+    /// from a disabled screen would no longer open the keyboard.
+    func testCardsAreRebuiltWhenTheScreenIsDisabledOrCovered() async throws {
+        try await show(titles: 8)
+        try await moveUntilOnlyTheTwoCardsRedraw()
+        for (state, value) in [(\ScreenState.isDisabled, true), (\.isDisabled, false), (\.isCovered, true), (\.isCovered, false)] {
+            redrawn = []
+            screen[keyPath: state] = value
+            try await waitUntil { Set(self.redrawn).count == 5 }
+        }
     }
 
     func testTheListFollowsTheResultsTheTypeAndTheSetting() async throws {
@@ -59,10 +95,15 @@ final class DefaultSearchResultsTests: XCTestCase {
             releaseTests += 1
             return ContentReleasePolicy.isUnreleased($0)
         }
-        window.rootViewController = FocusHost(rootView: AnyView(NetflixSearchView(
-            viewModel: viewModel, showDiscover: false, onContentClick: { _, _ in }, resultsMemo: memo
-        )
+        window.rootViewController = FocusHost(rootView: AnyView(SearchHost(screen: screen) { [unowned self] in
+            NetflixSearchView(
+                viewModel: viewModel, showDiscover: false, isFullScreenOverlayPresented: $0,
+                onContentClick: { _, _ in }, resultsMemo: memo, onCardRedraw: { self.redrawn.append($0) }
+            )
+        }
         .transaction { $0.animation = nil }
+        // Given by the root: without it, every update of the environment redraws every card.
+        .environment(\.cardAppearance, CardAppearance())
         .defaultAppStorage(settings)))
         window.makeKeyAndVisible()
         repository.titles = titles
@@ -109,6 +150,19 @@ private final class FocusHost: UIHostingController<AnyView> {
     override var preferredFocusEnvironments: [UIFocusEnvironment] {
         preferredItem.map { [$0] } ?? super.preferredFocusEnvironments
     }
+}
+
+private final class ScreenState: ObservableObject {
+    @Published var isDisabled = false
+    /// By Details or the player.
+    @Published var isCovered = false
+}
+
+private struct SearchHost: View {
+    @ObservedObject var screen: ScreenState
+    let search: (_ isCovered: Bool) -> NetflixSearchView
+
+    var body: some View { search(screen.isCovered).disabled(screen.isDisabled) }
 }
 
 /// Answers a search and leaves it open, so that no title is refreshed behind the results.
