@@ -2279,6 +2279,8 @@ actor WebVTTStoryboardProvider: TrickplayProviding {
 
     private let cues: [Cue]
     private var spriteCache: [URL: CGImage] = [:]
+    /// The cached sheets in the order they were stored: a dictionary has none.
+    private var spriteOrder: [URL] = []
 
     init(cues: [Cue]) {
         self.cues = cues.sorted(by: { $0.startSeconds < $1.startSeconds })
@@ -2395,9 +2397,12 @@ actor WebVTTStoryboardProvider: TrickplayProviding {
             return nil
         }
 
-        spriteCache[url] = image
-        if spriteCache.count > 10 {
-            spriteCache.remove(at: spriteCache.startIndex)
+        // Two requests can load the same sheet at once: it is listed once.
+        if spriteCache.updateValue(image, forKey: url) == nil {
+            spriteOrder.append(url)
+        }
+        if spriteOrder.count > 10 {
+            spriteCache.removeValue(forKey: spriteOrder.removeFirst())
         }
 
         return image
