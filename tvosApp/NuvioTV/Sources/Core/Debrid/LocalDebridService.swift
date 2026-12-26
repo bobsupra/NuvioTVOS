@@ -123,6 +123,7 @@ struct LocalDebridService: Sendable {
         guard let url = URL(string: "https://api.torbox.app/v1/api/torrents/checkcached?format=object") else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.timeoutInterval = 8
         request.setValue("Bearer \(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
@@ -181,6 +182,7 @@ struct LocalDebridService: Sendable {
                 continue
             }
             var request = URLRequest(url: url)
+            request.timeoutInterval = 8
             request.setValue(
                 "Bearer \(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))",
                 forHTTPHeaderField: "Authorization"
@@ -255,7 +257,8 @@ struct LocalDebridService: Sendable {
         }
         components?.queryItems = queryItems
         guard let url = components?.url else { return nil }
-        let request = URLRequest(url: url)
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
 
         do {
             let (data, response) = try await session.data(for: request)

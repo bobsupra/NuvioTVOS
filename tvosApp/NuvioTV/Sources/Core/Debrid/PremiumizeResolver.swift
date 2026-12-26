@@ -19,6 +19,7 @@ struct PremiumizeResolver: DebridProvider {
 
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
+        req.timeoutInterval = 15
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         let src = request.magnetURI.addingPercentEncoding(withAllowedCharacters: .urlQueryValueAllowed) ?? request.magnetURI
