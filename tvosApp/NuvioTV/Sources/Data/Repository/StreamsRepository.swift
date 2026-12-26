@@ -2230,9 +2230,10 @@ struct StreamAddonSubtitleDTO: Decodable {
     let title: String?
     let name: String?
     let id: String?
+    let label: String?
 
     enum CodingKeys: String, CodingKey {
-        case url, language, lang, title, name, id
+        case url, language, lang, title, name, id, label
     }
 
     init(from decoder: Decoder) throws {
@@ -2251,15 +2252,17 @@ struct StreamAddonSubtitleDTO: Decodable {
         } else {
             self.id = nil
         }
+        self.label = try? container.decodeIfPresent(String.self, forKey: .label)
     }
 
-    init(url: String?, language: String?, lang: String?, title: String?, name: String?, id: String?) {
+    init(url: String?, language: String?, lang: String?, title: String?, name: String?, id: String?, label: String?) {
         self.url = url
         self.language = language
         self.lang = lang
         self.title = title
         self.name = name
         self.id = id
+        self.label = label
     }
 
     func toNuvioSubtitle(source: String? = nil) -> NuvioSubtitle? {
@@ -2268,7 +2271,7 @@ struct StreamAddonSubtitleDTO: Decodable {
         return NuvioSubtitle(
             url: subtitleURL,
             language: subtitleLanguage,
-            label: cleaned(title) ?? cleaned(name) ?? cleaned(id),
+            label: cleaned(label) ?? cleaned(title) ?? cleaned(name) ?? cleaned(id),
             source: source
         )
     }
