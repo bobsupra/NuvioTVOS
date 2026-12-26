@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import NuvioTV
 
@@ -604,6 +605,94 @@ final class DetailsSavedPlaybackTargetResolverTests: XCTestCase {
             reuseEnabled: true, manualPicker: false, lookup: { _, _, _, _ in ("https://", [:]) }
         ))
         XCTAssertEqual(lookupCalls, 0)
+    }
+}
+
+/// Presses Play on a hosted Details screen, since the saved link is read and handed to the player there.
+@MainActor
+final class DetailsSavedLinkSourceTests: XCTestCase {
+    private let profileID = "details-saved-source-\(UUID().uuidString)"
+    private let savedURL = "https://debrid.example/resolved/video.mkv"
+    private var previousProfileID: String?
+    private var previousProfileWasPrimary = false
+
+    override func setUp() {
+        super.setUp()
+        previousProfileID = ProfileSettings.activeProfileID
+        previousProfileWasPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+        ProfileSettings.setActiveProfile(profileID, isPrimary: false)
+        ProfileSettings.current.set(true, forKey: SettingsKey.reuseLastLink)
+        ProfileSettings.current.set(false, forKey: SettingsKey.backgroundStreamPreFetch)
+    }
+
+    override func tearDown() {
+        if let previousProfileID {
+            ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousProfileWasPrimary)
+        } else {
+            ProfileSettings.clearActiveProfile()
+        }
+        UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profileID)")
+        super.tearDown()
+    }
+
+    func testResumingAMovieFromDetailsKeepsTheSourceItsSavedLinkCameFrom() async throws {
+        let movie = NuvioMeta(id: "saved-source-movie", name: "Movie", type: "movie")
+
+        let played = try await playFromDetails(movie, savedFrom: "addon-source-movie")
+
+        XCTAssertEqual(played.url, savedURL)
+        XCTAssertEqual(played.sourceID, "addon-source-movie")
+    }
+
+    func testResumingAnEpisodeFromDetailsKeepsTheSourceItsSavedLinkCameFrom() async throws {
+        let episode = NuvioVideo(id: "saved-source-series:2:3", title: "Episode", season: 2, episode: 3)
+        let series = NuvioMeta(id: "saved-source-series", name: "Series", type: "series", videos: [episode])
+
+        let played = try await playFromDetails(series, episode: episode, savedFrom: "addon-source-episode")
+
+        XCTAssertEqual(played.url, savedURL)
+        XCTAssertEqual(played.sourceID, "addon-source-episode")
+    }
+
+    private func playFromDetails(
+        _ meta: NuvioMeta,
+        episode: NuvioVideo? = nil,
+        savedFrom sourceID: String
+    ) async throws -> (url: String, sourceID: String?) {
+        LastPlaybackStreamStore.save(
+            metaId: meta.id, url: savedURL, sourceID: sourceID,
+            season: episode?.season, episode: episode?.episode, profileId: profileID
+        )
+        defer { LastPlaybackStreamStore.remove(metaId: meta.id, profileId: profileID) }
+
+        var played: (url: String, sourceID: String?)?
+        let playback = expectation(description: "Details hands the saved link to playback")
+        let screen = DetailsScreen(
+            id: meta.id,
+            type: meta.type,
+            repository: PrimaryPlaybackCatalogRepository(metadata: meta),
+            initialPlaybackRequestID: 1,
+            initialFocusEpisode: episode.map {
+                DetailsEpisodeFocus(metaID: meta.id, season: $0.season, episode: $0.episode)
+            },
+            onPlayClick: { url, _, _, _, _, _, _, _, _, _, _, _, _, _, sourceID, _ in
+                played = (url, sourceID)
+                playback.fulfill()
+            },
+            onBack: {}
+        )
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: screen.defaultAppStorage(ProfileSettings.store(for: profileID))
+        )
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        await fulfillment(of: [playback], timeout: 10)
+        return try XCTUnwrap(played)
     }
 }
 

@@ -907,7 +907,14 @@ struct DetailsScreen: View {
                 nil,
                 nil,
                 startupToken,
-                nil,
+                // The saved link is the resolved one, which matches no source in the player's list.
+                LastPlaybackStreamStore.sourceID(
+                    metaId: meta.id,
+                    season: pendingEpisode?.season,
+                    episode: pendingEpisode?.episode,
+                    meta: meta,
+                    profileId: activeProfileId
+                ),
                 false
             )
             return
