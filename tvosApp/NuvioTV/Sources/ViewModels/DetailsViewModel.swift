@@ -1527,11 +1527,13 @@ class DetailsViewModel: ObservableObject {
     /// - cancelling observation (leaving Details / opening player) does **not**
     ///   cancel the shared search
     ///
-    /// `forceRefresh` restarts discovery for the same key (explicit refresh).
+    /// `forceRefresh` restarts discovery for the same key (explicit refresh);
+    /// `ignoresStoredAnswers` also asks add-ons whose last answer could be reused.
     func prepareStreams(
         forId streamId: String,
         type: String,
         forceRefresh: Bool = false,
+        ignoresStoredAnswers: Bool = false,
         episode: NuvioVideo? = nil,
         isBackgroundPrefetch: Bool = false
     ) {
@@ -1564,13 +1566,18 @@ class DetailsViewModel: ObservableObject {
         requestedStreamIsBackgroundPrefetch = isBackgroundPrefetch
 
         if streamDiscoveryMode == .shared {
-            prepareSharedStreams(forId: targetId, type: type, forceRefresh: forceRefresh, episode: episode)
+            prepareSharedStreams(
+                forId: targetId, type: type, forceRefresh: forceRefresh,
+                ignoresStoredAnswers: ignoresStoredAnswers, episode: episode)
         } else {
             prepareRepositoryStreams(forId: targetId, type: type)
         }
     }
 
-    private func prepareSharedStreams(forId streamId: String, type: String, forceRefresh: Bool, episode: NuvioVideo?) {
+    private func prepareSharedStreams(
+        forId streamId: String, type: String, forceRefresh: Bool,
+        ignoresStoredAnswers: Bool, episode: NuvioVideo?
+    ) {
         let se: (season: Int?, episode: Int?) = episode.map { ($0.season, $0.episode) }
             ?? StreamsRepository.seasonEpisode(fromVideoId: streamId)
         let key = StreamsRepository.requestKey(
@@ -1589,6 +1596,7 @@ class DetailsViewModel: ObservableObject {
             season: se.season,
             episode: se.episode,
             forceRefresh: forceRefresh,
+            ignoresStoredAnswers: ignoresStoredAnswers,
             titleHint: uiState.meta?.name,
             yearHint: uiState.meta?.year,
             tmdbIDHint: uiState.meta?.tmdbId
