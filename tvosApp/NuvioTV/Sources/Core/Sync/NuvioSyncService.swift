@@ -591,8 +591,9 @@ final class NuvioSyncManager: ObservableObject {
     /// whatever the last pull left behind, and a title deleted elsewhere stayed
     /// until the app was backgrounded or the profile switched.
     ///
-    /// Startup already owns its initial pull, so only refresh an account/profile
-    /// whose bootstrap completed, and never replace an in-flight pull.
+    /// Startup already owns its initial pull, so an account/profile whose bootstrap
+    /// has not completed is refreshed only once that pull has failed without a
+    /// visible error (the error has its own Retry). Never replace an in-flight pull.
     ///
     /// Rate-limited per account+profile, matching the Android client's
     /// `FORCE_RESYNC_MIN_INTERVAL_MS`. Returning to Home is a hint that the row
@@ -602,13 +603,29 @@ final class NuvioSyncManager: ObservableObject {
     /// window the row keeps rendering from the local ledger, which a local edit
     /// updates immediately anyway.
     func refreshAccountIfIdle() {
-        guard let key = currentSyncKey(), completedInitialPullKeys.contains(key) else { return }
-        guard pullTask == nil else { return }
-        if let lastPulledAt = lastCompletedPullAt[key],
-           Date().timeIntervalSince(lastPulledAt) < Self.minimumRefreshInterval {
-            return
-        }
+        guard let key = currentSyncKey() else { return }
+        guard Self.shouldRefreshIdleAccount(
+            completedInitialPull: completedInitialPullKeys.contains(key),
+            // The profile picker's own recovery holds the gate without a `pullTask`.
+            isPulling: pullTask != nil || isPullingAccountProfiles,
+            hasVisibleError: profileSyncError != nil,
+            lastPulledAt: lastCompletedPullAt[key],
+            now: Date()
+        ) else { return }
         schedulePull(force: true)
+    }
+
+    nonisolated static func shouldRefreshIdleAccount(
+        completedInitialPull: Bool,
+        isPulling: Bool,
+        hasVisibleError: Bool,
+        lastPulledAt: Date?,
+        now: Date
+    ) -> Bool {
+        guard !isPulling else { return false }
+        if !completedInitialPull, hasVisibleError { return false }
+        guard let lastPulledAt else { return completedInitialPull }
+        return now.timeIntervalSince(lastPulledAt) >= minimumRefreshInterval
     }
 
     /// Retries the complete account bootstrap, not just the profile list. This
