@@ -12,6 +12,7 @@
 //  Prints the timings and the log.
 //
 
+import Combine
 import XCTest
 @testable import NuvioTV
 
@@ -171,6 +172,86 @@ final class AIOStreamsHostTests: XCTestCase {
         XCTAssertEqual(AIOStreamsHost.nodeHeapLimitMB(setting: 0, availableMB: 3000), 1024)
         XCTAssertEqual(AIOStreamsHost.nodeHeapLimitMB(setting: 0, availableMB: 500), 384)
         XCTAssertEqual(AIOStreamsHost.nodeHeapLimitMB(setting: 768, availableMB: 500), 768)
+    }
+
+    /// The state is read every 5 s for as long as AIOStreams runs: what it repeats must
+    /// not redraw the views that watch the host.
+    func testUnchangedStateIsPublishedOnce() throws {
+        let host = AIOStreamsHost(runKind: .aio)
+        XCTAssertEqual(try publications(of: host, reading: ["status": "running"], times: 20), 1,
+                       "Nuvio's memory, at the first read")
+        XCTAssertEqual(try publications(of: host, reading: runningState, times: 20), 3,
+                       "the start-up time, Node.js' memory and the times of the start, once each")
+    }
+
+    func testChangedStateIsPublished() throws {
+        let host = AIOStreamsHost(runKind: .aio)
+        var state = runningState
+        _ = try publications(of: host, reading: state)
+
+        XCTAssertEqual(try publications(of: host, reading: state, footprintMB: 301), 1)
+        XCTAssertEqual(host.appMemoryMB, 301)
+
+        state["rssMB"] = 210
+        XCTAssertEqual(try publications(of: host, reading: state, footprintMB: 301), 1)
+        XCTAssertEqual(host.nodeMemoryMB, 210)
+
+        state["startupSeconds"] = 9.5
+        XCTAssertEqual(try publications(of: host, reading: state, footprintMB: 301), 1)
+        XCTAssertEqual(host.startupSeconds, 9.5)
+
+        state["startup"] = ["loaded": 4.0, "ready": 9.5]
+        XCTAssertEqual(try publications(of: host, reading: state, footprintMB: 301), 1)
+        XCTAssertEqual(host.startupProfile, "Start, seconds after Node.js started: AIOStreams loaded 4.0 · answering 9.5")
+
+        state["status"] = "installing"
+        state["installing"] = "Downloading 40%"
+        XCTAssertEqual(try publications(of: host, reading: state, footprintMB: 301), 1)
+        XCTAssertEqual(host.installProgress, "Downloading 40%")
+
+        state["status"] = "running"
+        XCTAssertEqual(try publications(of: host, reading: state, footprintMB: 301), 1)
+        XCTAssertNil(host.installProgress, "installed")
+    }
+
+    /// Searches wait for a starting AIOStreams: its state is read every 0.25 s until it
+    /// answers (or doesn't), then every 5 s.
+    func testStateIsReadFastUntilTheStartEnds() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["AIO_TESTS"] == "1", "AIOStreams runs in this test process")
+        AIOStreamsHost.shared.testNodeOnly()
+        XCTAssertEqual(AIOStreamsHost.shared.stateTimer?.timeInterval, 0.25)
+
+        // Off: this host must not announce an addon to the rest of the app.
+        let addon = UserDefaults.standard.object(forKey: AIOStreamsHost.addonKey)
+        UserDefaults.standard.set(false, forKey: AIOStreamsHost.addonKey)
+        defer { UserDefaults.standard.set(addon, forKey: AIOStreamsHost.addonKey) }
+        let host = AIOStreamsHost(phase: .starting, runKind: .aio)
+        defer { host.stateTimer?.invalidate() }
+
+        _ = try publications(of: host, reading: ["status": "installing", "installing": "Downloading 40%"], times: 20)
+        XCTAssertNil(host.stateTimer, "still starting: the reads leave the fast check alone")
+
+        _ = try publications(of: host, reading: ["status": "not answering"])
+        XCTAssertEqual(host.phase, .notAnswering)
+        XCTAssertEqual(host.stateTimer?.timeInterval, 5)
+    }
+
+    private let runningState: [String: Any] = [
+        "status": "running", "startupSeconds": 9.0, "rssMB": 200, "startup": ["loaded": 4.0, "ready": 9.0],
+    ]
+
+    /// What `host` announces while it reads `state` `times` times.
+    private func publications(
+        of host: AIOStreamsHost, reading state: [String: Any], footprintMB: Int = 300, times: Int = 1
+    ) throws -> Int {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("AIOStreamsState-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try JSONSerialization.data(withJSONObject: state).write(to: file)
+        var count = 0
+        let observer = host.objectWillChange.sink { count += 1 }
+        defer { observer.cancel() }
+        for _ in 1...times { host.readState(file, backupFile: nil, footprintMB: footprintMB) }
+        return count
     }
 
     /// An AniList title: the ids the AIOStreams addon is asked by, per setting.
