@@ -701,6 +701,21 @@ final class ProfilePinFailureMessageTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testPickerAsksForThePinInTheAppLanguage() throws {
+        let prompts = [
+            "en": ("Enter your PIN to access Locked.", "Enter the 4-digit PIN to continue."),
+            "fr": ("Saisissez votre code PIN pour accéder à Locked.", "Saisissez le code PIN à 4 chiffres pour continuer.")
+        ]
+        for (language, expected) in prompts {
+            L10n.reload(languageTag: language)
+            let viewModel = ProfileViewModel(profileManager: try ProfileManager(baseDir: tempDir.path))
+            XCTAssertEqual(ProfilePinView(viewModel: viewModel).instructions, expected.1)
+            viewModel.requestSwitch(to: profile)
+            XCTAssertEqual(ProfilePinView(viewModel: viewModel).instructions, expected.0)
+        }
+    }
+
     private func check(_ json: String) throws -> ProfilePinCheck {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
