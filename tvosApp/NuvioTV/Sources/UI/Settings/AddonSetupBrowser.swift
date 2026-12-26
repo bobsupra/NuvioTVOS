@@ -244,6 +244,26 @@ enum AddonSetupBookmarks {
 
 // MARK: - Web view delegate
 
+/// WebKit ends the app when a dialog's completion is released uncalled or is
+/// called twice. A dialog closed with the browser, or refused because another
+/// sheet is up, drops its buttons: the page then gets `ifDropped`.
+private final class AddonSetupDialogAnswer<Answer> {
+    private let ifDropped: Answer
+    private var completion: ((Answer) -> Void)?
+
+    init(ifDropped: Answer, _ completion: @escaping (Answer) -> Void) {
+        self.ifDropped = ifDropped
+        self.completion = completion
+    }
+
+    deinit { completion?(ifDropped) }
+
+    func give(_ answer: Answer) {
+        completion?(answer)
+        completion = nil
+    }
+}
+
 /// Navigation and UI delegate for the run-time `WKWebView`. Its methods carry
 /// the WebKit selectors; WebKit only checks `respondsToSelector:`.
 final class AddonSetupWebDelegate: NSObject {
@@ -309,12 +329,14 @@ final class AddonSetupWebDelegate: NSObject {
 
     @objc(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:)
     func webView(_ webView: NSObject, alert message: String, frame: NSObject, completionHandler: @escaping () -> Void) {
-        onAlert(message, completionHandler)
+        let answer = AddonSetupDialogAnswer(ifDropped: (), completionHandler)
+        onAlert(message) { answer.give(()) }
     }
 
     @objc(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:)
     func webView(_ webView: NSObject, confirm message: String, frame: NSObject, completionHandler: @escaping (Bool) -> Void) {
-        onConfirm(message, completionHandler)
+        let answer = AddonSetupDialogAnswer(ifDropped: false, completionHandler)
+        onConfirm(message) { answer.give($0) }
     }
 }
 

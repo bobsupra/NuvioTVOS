@@ -188,4 +188,50 @@ final class AddonSetupInstallLinkTests: XCTestCase {
     func testJavaScriptStringEscaping() {
         XCTAssertEqual(AddonSetupBrowserViewController.jsString("a\"b\\c\n"), "\"a\\\"b\\\\c\\n\"")
     }
+
+    /// Closing the browser releases its dialog, buttons and all: WebKit ends
+    /// the app when that happens before the page got its answer.
+    func testDialogsClosedWithTheBrowserAreAnsweredOnce() {
+        let delegate = AddonSetupWebDelegate()
+        var alertButton: (() -> Void)?
+        var alertAnswers = 0
+        delegate.onAlert = { _, done in alertButton = done }
+        delegate.webView(NSObject(), alert: "Copied", frame: NSObject()) { alertAnswers += 1 }
+        XCTAssertNotNil(alertButton)
+        XCTAssertEqual(alertAnswers, 0)
+        alertButton = nil
+        XCTAssertEqual(alertAnswers, 1)
+
+        var confirmButton: ((Bool) -> Void)?
+        var confirmAnswers: [Bool] = []
+        delegate.onConfirm = { _, done in confirmButton = done }
+        delegate.webView(NSObject(), confirm: "Install?", frame: NSObject()) { confirmAnswers.append($0) }
+        XCTAssertNotNil(confirmButton)
+        XCTAssertEqual(confirmAnswers, [])
+        confirmButton = nil
+        XCTAssertEqual(confirmAnswers, [false])
+    }
+
+    func testDialogsTheViewerAnswersPassThatAnswerOnce() {
+        let delegate = AddonSetupWebDelegate()
+        var alertButton: (() -> Void)?
+        var alertAnswers = 0
+        delegate.onAlert = { _, done in alertButton = done }
+        delegate.webView(NSObject(), alert: "Copied", frame: NSObject()) { alertAnswers += 1 }
+        alertButton?()
+        alertButton?()
+        alertButton = nil
+        XCTAssertEqual(alertAnswers, 1)
+
+        for answer in [true, false] {
+            var confirmButton: ((Bool) -> Void)?
+            var confirmAnswers: [Bool] = []
+            delegate.onConfirm = { _, done in confirmButton = done }
+            delegate.webView(NSObject(), confirm: "Install?", frame: NSObject()) { confirmAnswers.append($0) }
+            confirmButton?(answer)
+            confirmButton?(!answer)
+            confirmButton = nil
+            XCTAssertEqual(confirmAnswers, [answer])
+        }
+    }
 }
