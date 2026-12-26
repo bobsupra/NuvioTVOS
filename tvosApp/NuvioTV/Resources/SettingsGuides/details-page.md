@@ -31,7 +31,7 @@ Below the buttons, in the order set in Layout & Discovery › Details Page:
 
 ![Settings › Integrations › TMDB › Modules › Collections](images/integrations-tmdb-modules-collections.jpg)
 
-- **Related** (anime: AniList's related entries, such as sequels, prequels and side stories), [Collections](setting:settings_tmdb_module_collections) (the other films of the same collection, in release order), **More Like This** (TMDB's, Trakt's or Simkl's recommendations).
+- **Related** (anime: AniList's related entries, such as sequels, prequels and side stories), [Collections](setting:settings_tmdb_module_collections) (the other films of the same collection, in release order), [More Like This](setting:settings_tmdb_module_more_like_this) (TMDB's, Trakt's or Simkl's recommendations).
 - **Network** and **Production**: choose a TV network or studio to browse its titles.
 
 ![Settings › Integrations › Anime Integrations › AniList › AniList Reviews](images/integrations-anime-integrations-anilist-anilist-anilist-reviews.jpg)

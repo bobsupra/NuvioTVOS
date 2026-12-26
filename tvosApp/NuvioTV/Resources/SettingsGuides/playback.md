@@ -11,7 +11,7 @@ Where: Settings › Playback. The player, what happens around playback (next epi
 - [Forward Subtitles Externally](setting:tvos_settings_forward_subtitles_externally) (on): sends your preferred add-on subtitles to Infuse or VLC with the stream.
 - [Frame Rate Matching](setting:tvos_settings_frame_rate_matching) (default Always; choices Off, On start/stop, Always): switches the TV's refresh rate to the video's. Apple TV's own Settings › Video and Audio › Match Content › Match Frame Rate must be on too.
 - [Buffer Profile](setting:tvos_settings_buffer_profile) (default Auto; choices Auto, Conservative, Medium, Large, Max, Ultra): how much of the stream is kept ahead. AetherEngine stores stream segments on disk, MPVKit caches packets on disk. Larger helps unstable connections and big files.
-- [Audio & Video Processing](setting:tvos_settings_audio_video_processing): opens the processing settings (see the audio and video processing guide).
+- **Audio & Video Processing**: opens the processing settings (see the audio and video processing guide).
 - [Generated Subtitles (English)](setting:tvos_settings_generated_subtitles) (off): on-device English speech-to-text subtitles for English audio when the file has no English dialogue track (AetherEngine only; ~230 MB–630 MB download on first use). Choose Standard (110M) or High Accuracy (Ultra) in [Generated Subtitles Model](setting:tvos_settings_generated_subtitles_model) (saved per device).
 
 ## Playback Behavior
@@ -47,7 +47,7 @@ The Skip button, automatic skipping, the colors on the timeline and "skip intro"
 
 - [Autoplay Trailers](setting:tvos_settings_autoplay_trailers) (on): previews start after the focus settles on a card. [Trailer Delay](setting:tvos_settings_trailer_delay) (default 7 s, 0–15).
 - [Background Trailers](setting:tvos_settings_background_trailers) (on): trailers in the background of details pages.
-- [Card Trailer Sound](setting:tvos_settings_card_trailer_sound) (off): sound for focused-card trailers. [Trailer Sound](setting:tvos_settings_trailer_sound): sound for details, post-play and the Grid hero trailers.
+- [Focus Preview Sound](setting:tvos_settings_focus_preview_sound) (off): sound for focused-card trailers. [Detail Trailer Sound](setting:tvos_settings_detail_trailer_sound): sound for details, post-play and the Grid hero trailers.
 - [Trailer Source](setting:tvos_settings_trailer_source) (default Auto; also Trailerio only, add-on trailers only, YouTube only): Auto prefers trailers the add-ons give, then Trailerio, IMDb or YouTube by language.
 - [Trailer Language](setting:tvos_settings_trailer_language) (default Auto; App Language or a language): independent of the TMDB language. Auto uses English when TMDB trailers are off.
 

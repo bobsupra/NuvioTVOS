@@ -11,7 +11,7 @@ Top Shelf only works after sideloading when **both** hold:
 
 ![Settings › Advanced › Diagnostics › Top Shelf](images/advanced-diagnostics-top-shelf.jpg)
 
-You can check the result anytime in Settings › Advanced › Diagnostics › [Top Shelf](setting:tvos_settings_topshelf_status). It reads **OK** when both the extension and its shared App Group are signed properly, or **Unavailable** with **What's Missing** explaining what the installer left out.
+You can check the result anytime in Settings › Advanced › Diagnostics › **Top Shelf**. It reads **OK** when both the extension and its shared App Group are signed properly, or **Unavailable** with **What's Missing** explaining what the installer left out.
 
 ## Recommended for Windows, Linux and macOS: atvloadly
 **atvloadly** (`https://github.com/bitxeno/atvloadly`) works wirelessly with every Apple TV (including portless Apple TV 4K models) across Windows, Linux and macOS. It keeps `TopShelf.appex` by default, registers a shared App Group on both the app and the extension—even with a **free Apple ID**—refreshes before the 7-day expiry, and integrates with Nuvio's built-in updater.
@@ -58,11 +58,11 @@ docker run --security-opt seccomp:unconfined -d --name=atvloadly --restart=alway
 ![Settings › Layout › Top Shelf › Home Screen Cards](images/layout-discovery-top-shelf-home-screen-cards.jpg)
 
 2. Open Settings › Layout & Discovery › Top Shelf, turn on [Home Screen Cards](setting:tvos_settings_topshelf_enabled), and visit Nuvio's Home screen once so it writes the shelf rows.
-3. Open Settings › Advanced › Diagnostics › [Top Shelf](setting:tvos_settings_topshelf_status) and verify it says **OK**.
+3. Open Settings › Advanced › Diagnostics › **Top Shelf** and verify it says **OK**.
 
 ![Settings › About › Sideload Updates › atvloadly › Use atvloadly](images/about-sideload-updates-atvloadly-use-atvloadly.jpg)
 
-4. To install future Nuvio updates directly from the TV using `atvloadly`, open Settings › About › Sideload Updates, turn on [Use atvloadly](setting:atvloadly_use), set [Server](setting:atvloadly_server) to your `atvloadly` address (for example `http://192.168.1.10:5533`), pick your [Apple TV](setting:atvloadly_device) if `atvloadly` manages more than one, and check [Status](setting:atvloadly_status). You can also enable [Install Updates Automatically](setting:atvloadly_auto_install), [Check for Updates](setting:release_update_check_toggle), and run [Check Now](setting:release_update_check_now). [Open atvloadly](setting:atvloadly_open_web) opens the `atvloadly` page on the TV itself, with a bookmark to Nuvio's latest release on GitHub: see the add-on setup browser guide for installing an update from there.
+4. To install future Nuvio updates directly from the TV using `atvloadly`, open Settings › About › Sideload Updates, turn on [Use atvloadly](setting:atvloadly_use), set [Server](setting:atvloadly_server) to your `atvloadly` address (for example `http://192.168.1.10:5533`), pick your [Apple TV](setting:atvloadly_device) if `atvloadly` manages more than one, and check [Status](setting:atvloadly_status). You can also enable [Install Updates Automatically](setting:atvloadly_auto_install), **Check for Updates**, and run [Check Now](setting:release_update_check_now). [Open atvloadly](setting:atvloadly_open_web) opens the `atvloadly` page on the TV itself, with a bookmark to Nuvio's latest release on GitHub: see the add-on setup browser guide for installing an update from there.
 
 ## Other sideloading tools and sources
 - **AltStore / SideStore / Feather source (`apps.json`)**: `https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json` is updated automatically for every release.
@@ -73,7 +73,7 @@ docker run --security-opt seccomp:unconfined -d --name=atvloadly --restart=alway
 - **Sideloadly (macOS / Windows)**: on Windows, Sideloadly only detects Apple TVs with a USB port (portless Apple TV 4K models require macOS for Wi-Fi pairing). With a free Apple ID, Sideloadly cannot provision shared App Groups so Top Shelf stays **Unavailable**; Top Shelf in Sideloadly requires a paid Apple Developer profile granting the shared App Group on both `NuvioTV` and `TopShelf.appex` with app extensions kept (or **Normal Install** for an already-signed IPA).
 
 ## Problems
-- **Top Shelf shows "Unavailable" in Diagnostics**: open Settings › Advanced › Diagnostics › [Top Shelf](setting:tvos_settings_topshelf_status) and read **What's Missing**. `extension missing` means the installer removed `TopShelf.appex` (turn off **Remove extensions** or switch to `atvloadly`). `app without App Group` or `extension without App Group` means the signing tool or profile didn't enable the shared App Group on both targets (`atvloadly` sets it up for both, even on a free Apple ID).
+- **Top Shelf shows "Unavailable" in Diagnostics**: open Settings › Advanced › Diagnostics › **Top Shelf** and read **What's Missing**. `extension missing` means the installer removed `TopShelf.appex` (turn off **Remove extensions** or switch to `atvloadly`). `app without App Group` or `extension without App Group` means the signing tool or profile didn't enable the shared App Group on both targets (`atvloadly` sets it up for both, even on a free Apple ID).
 - **Top Shelf says "OK", but the Home Screen row is empty**: make sure Nuvio is in the **top row** of the Apple TV Dock, [Home Screen Cards](setting:tvos_settings_topshelf_enabled) is on, you have items in Continue Watching, Today or Library, and restart the Apple TV (**Settings › System › Restart**) if tvOS cached an empty shelf.
 - **atvloadly cannot find the Apple TV**: keep the Apple TV open on **Settings › Remotes and Devices › Remote App and Devices**, disconnect any VPN, ensure the computer and Apple TV are on the same subnet (no guest Wi-Fi isolation), allow mDNS in Windows Firewall, or on Linux restart `avahi-daemon` and try `--privileged` instead of `--security-opt seccomp:unconfined` in Docker.
 - **`plugins are busy` or install timeout when updating**: Top Shelf can hold a plugin lock while Nuvio is highlighted on the Apple TV Home Screen; open Settings or another app on the Apple TV and retry the update.

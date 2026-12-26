@@ -27,10 +27,13 @@ enum WhatsNewSettings {
     static func searchEntry(
         title: String,
         page: SettingsSearchPage? = nil,
+        leaf: SettingsLeaf? = nil,
         in index: SettingsSearchIndex = .shared
     ) -> SettingsSearchEntry? {
         index.entries.first { entry in
-            entry.title == title && (page.map { entry.pages.contains($0) } ?? true)
+            entry.title == title
+                && (page.map { entry.pages.contains($0) } ?? true)
+                && (leaf.map { entry.settingsLeaf == $0 } ?? true)
         }
     }
 }
@@ -102,7 +105,7 @@ struct WhatsNewSettingsView: View {
                     ),
                     value: L10n.string("tvos_settings_open", fallback: "Open"),
                     accentColor: accentColor,
-                    action: { openSetting(title: "tvos_settings_addon_install_browser_title", page: .addons, fallback: .integrations) }
+                    action: { openSetting(title: "tvos_settings_addon_install_browser_title", leaf: .addons, fallback: .integrations) }
                 )
 
                 SettingsToggleRow(
@@ -275,10 +278,16 @@ struct WhatsNewSettingsView: View {
                 )
             }
         }
+        .environment(\.isSettingsSearchTarget, false)
     }
 
-    private func openSetting(title: String, page: SettingsSearchPage? = nil, fallback: SettingsCategory) {
-        if let entry = WhatsNewSettings.searchEntry(title: title, page: page) {
+    private func openSetting(
+        title: String,
+        page: SettingsSearchPage? = nil,
+        leaf: SettingsLeaf? = nil,
+        fallback: SettingsCategory
+    ) {
+        if let entry = WhatsNewSettings.searchEntry(title: title, page: page, leaf: leaf) {
             onOpenSetting(entry)
         } else {
             onOpenCategory(fallback)

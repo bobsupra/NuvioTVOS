@@ -55,7 +55,7 @@ The same show can reach you in several ways, each with its own id:
 
 ![Settings › Integrations › Metadata Providers › TMDB](images/integrations-metadata-providers-tmdb.jpg)
 
-- [TMDB](setting:settings_tmdb_title) (`tmdb:ID`) and other add-ons' own ids.
+- **TMDB** (`tmdb:ID`) and other add-ons' own ids.
 A card in Search and on Home carries a small mark of the site it's from. [Find on AniList](setting:settings_anilist_find_in_menu), [Find on MyAnimeList](setting:settings_mal_find_in_menu) and [Find on Kitsu](setting:settings_kitsu_find_in_menu) (hold Select on a card) open a Cinemeta or TMDB anime as the AniList or MAL title it maps to (a series by its first season, the whole show with One Title), an AniList title as its MAL one and the other way round. It only offers titles the offline tables know; nothing is looked up by name.
 
 ## How add-ons are asked (ids)

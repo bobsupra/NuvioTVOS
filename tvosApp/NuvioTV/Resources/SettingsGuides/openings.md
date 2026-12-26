@@ -63,7 +63,8 @@ Several sources can know the opening. Nuvio takes the first of these that has it
 4. **Another viewer's times** for the very same file, shared with a GitHub account.
 5. **Another viewer's times** for the very same file, shared without an account.
 6. **IntroDB**: times people entered. They fit when your file starts the same way as theirs.
-7. A guess from the season's other episodes.
+7. **Anime Skip**, when it's on: times people entered at anime-skip.com, for the parts IntroDB has none for.
+8. A guess from the season's other episodes.
 
 So a time from another viewer or from IntroDB is there from the start, and when Nuvio hears the song somewhere else, it moves the button there by itself. That needs a fingerprint of the song. In a series without one, or when the episode plays another song, the marked time stays until you say it's wrong.
 

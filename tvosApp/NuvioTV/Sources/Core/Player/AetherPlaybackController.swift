@@ -6956,6 +6956,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let preserveSubwooferBass = ProfileSettings.current.bool(forKey: SettingsKey.preserveSubwooferBassInStereo)
         let binauralMode = ProfileSettings.current.string(forKey: SettingsKey.binauralAudio)
         let isHeadphoneRoute = PlaybackSystemMonitor.isHeadphoneAudioRouteActive
+        let downmixMaxChannels = AudioDownmix.maxChannels(in: ProfileSettings.current)
         return Self.resolvedAudioShaping(
             dialogue: activeDialogue,
             reduceLoud: activeReduceLoud,
@@ -6964,6 +6965,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             preserveSubwooferBassInStereo: preserveSubwooferBass,
             binauralMode: binauralMode,
             isHeadphoneRoute: isHeadphoneRoute,
+            downmixMaxChannels: downmixMaxChannels,
             isStereoRoute: preserveSubwooferBass && PlaybackSystemMonitor.isStereoAudioRouteActive
         )
     }
@@ -7014,6 +7016,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         preserveSubwooferBassInStereo: Bool,
         binauralMode: String?,
         isHeadphoneRoute: Bool,
+        downmixMaxChannels: Int? = nil,
         isStereoRoute: Bool
     ) -> AudioShaping {
         let targetLUFS: Double?
@@ -7034,7 +7037,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // surround and Atmos.
         let foldsBassIntoStereo = !binaural && preserveSubwooferBassInStereo && isStereoRoute
         let lfeMixDB: Double? = foldsBassIntoStereo ? 0.0 : nil
-        let maxChannels: Int? = foldsBassIntoStereo ? 2 : nil
+        // Folding the bass already gives two channels. Otherwise Settings → Audio → Downmix sets
+        // the ceiling, when it is on.
+        let maxChannels: Int? = binaural ? nil : (foldsBassIntoStereo ? 2 : downmixMaxChannels)
 
         let dialogueGainDB: Double
         switch dialogue {

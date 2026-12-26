@@ -51,7 +51,7 @@ The player's **Sources** panel shows the same list with the same cards, so you c
 - [Auto Select Stream](setting:tvos_settings_auto_select_stream) (off): skips the source list and plays the best link. Hold Select on Play on a details page to pick by hand anyway.
 - [Use Top Result](setting:tvos_settings_use_top_result) (off): with auto-select, take the first stream in the list's order. Off: when quality is tied, prefer a stream with a subtitle in your language.
 - [Reuse Last Link](setting:tvos_settings_reuse_last_link) (off): plays the last working stream of the same movie or episode again while it's still valid. [Last Link Cache](setting:tvos_settings_last_link_cache) (1 Hour to 7 Days): how long it's kept.
-- [Prefer Same Source / Binge Group](setting:tvos_settings_prefer_binge_group): across consecutive episodes and Continue Watching, plays streams from the same release group, add-on and resolution.
+- **Prefer Same Source / Binge Group**: across consecutive episodes and Continue Watching, plays streams from the same release group, add-on and resolution.
 - [Remember Last Source Focus](setting:tvos_settings_remember_last_source_focus) (off): when picking by hand, the focus starts on the source played last (doesn't play it).
 - [Background Pre-fetch](setting:tvos_settings_background_prefetch) (on): on a details page, sources are fetched and the best stream resolved ahead, for instant playback.
 - [Match Subtitle Language](setting:tvos_settings_match_subtitle_language) (on): turns on the subtitle track in your Preferred Subtitle language in the player; with Auto Select Stream also prefers links that have it.

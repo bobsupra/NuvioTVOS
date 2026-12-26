@@ -6,9 +6,6 @@ import SwiftUI
 /// open. The presenting view carries `.settingsSearchPage(_:isPresented:)` for it.
 enum SettingsSearchPage: String, CaseIterable, Codable, Sendable {
     case customPosters
-    case homeCatalogOrder
-    case collections
-    case detailsSections
     case streamList
     case streamBadges
     case trakt
@@ -21,20 +18,11 @@ enum SettingsSearchPage: String, CaseIterable, Codable, Sendable {
     case mal
     case kitsu
     case mdbList
-    case aiSubtitles
-    case surpriseMe
     case settingsAssistant
-    case addons
-    case plugins
-    case playerButtons
-    case inSightSections
-    case audioVideoProcessing
     case customFonts
     case subtitlePresets
     case sideloadUpdates
-    case aioStreams
     case usenetSettings
-    case pluginWebSetup
 }
 
 /// One setting (or group of settings) a search finds, as `scripts/generate_settings_search_index.py`
@@ -192,7 +180,8 @@ struct SettingsSearchIndex: Decodable, Sendable {
             if let info = pageInfo(page) { parts.append(info.localizedTitle) }
         }
         if let editor = entry.editor {
-            if let section = entry.focus?.localizedGroup, parts.last != section { parts.append(section) }
+            // The page may already be named after the group the row is in.
+            if let section = entry.focus?.localizedGroup, !parts.contains(section) { parts.append(section) }
             parts.append(editor.localizedTitle)
         }
         // A grouped page shows its groups as sections, so the group is named only for a setting
@@ -483,10 +472,14 @@ final class SettingsSearchNavigator: ObservableObject {
 
     /// A page the target is on can't be opened (its account isn't connected).
     func pageUnavailable(_ page: SettingsSearchPage) {
+        pageUnavailable(named: SettingsSearchIndex.shared.pageInfo(page)?.localizedTitle ?? "")
+    }
+
+    /// The same for a page that isn't listed now, named by the account's page above it.
+    func pageUnavailable(named name: String) {
         guard target != nil else { return }
         fallbackTask?.cancel()
         target = nil
-        let name = SettingsSearchIndex.shared.pageInfo(page)?.localizedTitle ?? ""
         show(notice: L10n.format("tvos_settings_search_page_unavailable", fallback: "Connect %@ first to see this setting", name))
     }
 
@@ -634,11 +627,22 @@ private struct SettingsSearchGroupKey: EnvironmentKey {
     static let defaultValue: String? = nil
 }
 
+private struct SettingsSearchTargetKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
 extension EnvironmentValues {
     /// The title of the `SettingsGroup` a row is in.
     var settingsSearchGroup: String? {
         get { self[SettingsSearchGroupKey.self] }
         set { self[SettingsSearchGroupKey.self] = newValue }
+    }
+
+    /// False on What's New: its rows have the titles of settings on other pages, and a jump
+    /// from there must not land on the row it started from.
+    var isSettingsSearchTarget: Bool {
+        get { self[SettingsSearchTargetKey.self] }
+        set { self[SettingsSearchTargetKey.self] = newValue }
     }
 }
 
@@ -665,6 +669,7 @@ private struct SettingsSearchAnchor: ViewModifier {
     let takeFocus: () -> Void
 
     @Environment(\.settingsSearchGroup) private var group
+    @Environment(\.isSettingsSearchTarget) private var isTarget
     @ObservedObject private var navigator = SettingsSearchNavigator.shared
 
     private var row: SettingsSearchNavigator.Row { .init(title: title, group: group) }
@@ -691,7 +696,7 @@ private struct SettingsSearchAnchor: ViewModifier {
     }
 
     private func check() {
-        guard navigator.isWaitingForRow, navigator.rowShown(title: title, group: group) else { return }
+        guard isTarget, navigator.isWaitingForRow, navigator.rowShown(title: title, group: group) else { return }
         focusSoon {}
     }
 

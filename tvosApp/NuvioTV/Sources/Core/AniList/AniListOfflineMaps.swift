@@ -268,6 +268,13 @@ actor AniListOfflineMaps {
         }
     }
 
+    /// Waits for the tables when they are being downloaded for the first
+    /// time, for a lookup that can wait. Returns at once when they are there.
+    func waitForFirstTables() async {
+        guard await ready() == nil else { return }
+        await refreshing?.value
+    }
+
     /// The tables for a plugin's anime id, also with every anime integration off: as they are, else
     /// downloaded now. A first download is waited for at most `seconds`; a stale index is used
     /// while a fresh one is fetched.

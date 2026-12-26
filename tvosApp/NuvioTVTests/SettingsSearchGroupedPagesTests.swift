@@ -8,17 +8,59 @@ final class SettingsSearchGroupedPagesTests: XCTestCase {
         try XCTUnwrap(SettingsSearchIndex.load(from: Bundle(for: SettingsSearchNavigator.self)))
     }
 
-    func testEverySettingOutsideTheSubtitleEditorIsOnAPageThatOpens() throws {
+    func testEverySettingIsOnAPageThatOpens() throws {
         for entry in try bundledIndex().entries {
-            if entry.settingsCategory == .subtitles {
-                // The subtitle editor draws whole on its own page, so its rows carry no tag.
-                XCTAssertNil(entry.settingsLeaf, entry.titleText)
-                continue
-            }
             let leaf = try XCTUnwrap(entry.settingsLeaf, "\(entry.titleText): placed on no page")
             XCTAssertNotNil(SettingsPageGroup.route(to: leaf), "\(entry.titleText): \(leaf) is in no group")
         }
         XCTAssertEqual(SettingsLeaf.firstPage(showing: .subtitles), .pbSubStyle)
+    }
+
+    /// A page draws a row only under a section it lists, by exactly that name. Under any other name
+    /// search finds the row and no page shows it.
+    func testEverySettingIsInASectionItsPageDraws() throws {
+        for entry in try bundledIndex().entries {
+            let leaf = try XCTUnwrap(entry.settingsLeaf, "\(entry.titleText): placed on no page")
+            let drawn = leaf.sections + leaf.sections(essentialMode: true)
+            XCTAssertTrue(
+                drawn.contains(entry.section),
+                "\(entry.titleText): \(leaf) draws no section \"\(entry.section ?? "without a name")\""
+            )
+        }
+    }
+
+    /// A page draws a section's heading and card only when a row in it has a `.settingsLeaf` tag of
+    /// its own. With a tag on the group alone, the group's rows show without either.
+    func testEverySectionHasARowThatBringsItsHeading() throws {
+        let folder = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("NuvioTV/Sources/UI/Settings")
+        let tag = try NSRegularExpression(
+            pattern: #"\.settingsLeaf\(\s*\.(\w+),\s*section:\s*("[^"]*"|[\w.]+)\s*\)"#
+        )
+        var tagged: [String: Set<String>] = [:]
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        where file.pathExtension == "swift" {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            for match in tag.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
+                guard let page = Range(match.range(at: 1), in: source),
+                      let section = Range(match.range(at: 2), in: source) else { continue }
+                tagged[String(source[page]), default: []].insert(String(source[section]))
+            }
+        }
+        XCTAssertFalse(tagged.isEmpty, "no tags found in \(folder.path)")
+        var pages = SettingsPageGroup.allCases.flatMap(\.pages)
+        while let leaf = pages.popLast() {
+            pages += leaf.subpages
+            let names = tagged["\(leaf)"] ?? []
+            // A view that names its section with a constant covers the ones it is drawn in.
+            guard names.allSatisfy({ $0.hasPrefix("\"") }) else { continue }
+            let drawn = Set(leaf.sections + leaf.sections(essentialMode: true))
+            for case let section? in drawn where leaf.children(in: section).isEmpty {
+                XCTAssertTrue(names.contains("\"\(section)\""), "\(leaf): no row brings the heading \"\(section)\"")
+            }
+        }
     }
 
     func testAPageOpensWithThePagesAboveIt() {
@@ -27,6 +69,33 @@ final class SettingsSearchGroupedPagesTests: XCTestCase {
         XCTAssertEqual(SettingsPageGroup.route(to: .pbSubStyle)?.group, .media)
         XCTAssertEqual(SettingsPageGroup.route(to: .pbSubStyle)?.pages, [.pb, .pbSubs, .pbSubStyle])
         XCTAssertEqual(SettingsPageGroup.route(to: .acc)?.pages, [.acc])
+        // Pages listed under a section heading of the page above them.
+        XCTAssertEqual(SettingsPageGroup.route(to: .addons)?.group, .media)
+        XCTAssertEqual(SettingsPageGroup.route(to: .addons)?.pages, [.cd, .addons])
+        XCTAssertEqual(SettingsPageGroup.route(to: .traktManage)?.pages, [.trk, .trakt, .traktManage])
+    }
+
+    func testASettingIsOnThePageThatDrawsItsView() throws {
+        let entries = try bundledIndex().entries
+        func entry(_ title: String, in group: String? = nil) throws -> SettingsSearchEntry {
+            try XCTUnwrap(entries.first { $0.titleText == title && (group == nil || $0.groupText == group) }, title)
+        }
+        // A former sheet that its page draws whole: the page, not the sheet.
+        let catalogOrder = try entry("Catalog Order", in: "Home Catalogs")
+        XCTAssertEqual(catalogOrder.settingsLeaf, .homeCatalogs)
+        XCTAssertEqual(catalogOrder.pages, [])
+        // A view drawn on one page only, with SettingsPageOnly.
+        XCTAssertEqual(try entry("Sync Now", in: "Watch Stats").settingsLeaf, .traktManage)
+        // A section the view names with its own constant.
+        let depth = try entry("Enable depth effect")
+        XCTAssertEqual(depth.settingsLeaf, .poster)
+        XCTAssertEqual(depth.section, "CARD DEPTH EFFECT")
+        // A page row that opens a sheet is a result, and the sheet's settings open from its place.
+        XCTAssertEqual(try entry("TMDB Enrichment").settingsLeaf, .int)
+        let tmdbSetting = try XCTUnwrap(entries.first { $0.pages == [.tmdb] }, "no TMDB setting")
+        XCTAssertEqual(tmdbSetting.settingsLeaf, .int)
+        // A row a view draws only as a sheet isn't listed: it's on no page.
+        XCTAssertNil(entries.first { $0.titleText == "Done" })
     }
 
     func testAPlacedSettingsPathIsTheOneThePagesShow() throws {
