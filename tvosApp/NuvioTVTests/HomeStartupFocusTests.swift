@@ -111,6 +111,38 @@ final class HomeStartupFocusTests: XCTestCase {
     }
 }
 
+/// What Home shows when its catalogs could not load (`TVHomeCatalogErrorPlacement`).
+final class HomeCatalogErrorPlacementTests: XCTestCase {
+    func testTheErrorGoesAboveTheRowsHomeStillHas() {
+        // No network and a resume point: Continue Watching holds focus, and Retry is still offered.
+        XCTAssertEqual(TVHomeCatalogErrorPlacement.placement(
+            hasError: true, hasFocusTarget: true, isRetrying: false
+        ), .aboveRows)
+    }
+
+    func testTheErrorIsThePageWhenNothingElseCanTakeFocus() {
+        for isRetrying in [false, true] {
+            XCTAssertEqual(TVHomeCatalogErrorPlacement.placement(
+                hasError: true, hasFocusTarget: false, isRetrying: isRetrying
+            ), .page)
+        }
+    }
+
+    func testTheRowsDoNotMoveBetweenTwoAutomaticAttempts() {
+        XCTAssertNil(TVHomeCatalogErrorPlacement.placement(
+            hasError: true, hasFocusTarget: true, isRetrying: true
+        ))
+    }
+
+    func testNoErrorIsShownWhenTheCatalogsLoaded() {
+        for hasFocusTarget in [false, true] {
+            XCTAssertNil(TVHomeCatalogErrorPlacement.placement(
+                hasError: false, hasFocusTarget: hasFocusTarget, isRetrying: false
+            ))
+        }
+    }
+}
+
 final class TopBarUpwardScrollPolicyTests: XCTestCase {
     func testBlocksUpwardExitWhenScrolledDown() {
         XCTAssertTrue(TopBarUpwardScrollPolicy.shouldBlockUpwardExit(
