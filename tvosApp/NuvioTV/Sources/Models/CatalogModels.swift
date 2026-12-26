@@ -4255,10 +4255,10 @@ enum ContinueWatchingStore {
     /// this, because a stale row is worse than a slow one.
     private static var cachedItems: [ContinueWatchingItem]?
     private static var cachedKey: String?
-    /// Raw bytes last written for `cachedKey`, so a no-op persist can be
-    /// detected exactly (same Encoding size, no `Equatable` conformance needed)
-    /// without re-decoding or re-encoding the multi-megabyte payload.
-    private static var cachedData: Data?
+    /// The row the file of `cachedKey` holds, so that saving it again writes nothing.
+    /// Its bytes cannot tell: `JSONEncoder` does not fix the order of the keys, so the same row
+    /// mostly gives other bytes.
+    private static var storedRow: [ContinueWatchingItem]?
     private static var writeGeneration: UInt64 = 0
     private static let cacheLock = NSLock()
     private static let topShelfSnapshotLock = NSLock()
@@ -4280,7 +4280,7 @@ enum ContinueWatchingStore {
             if let generation, generation != writeGeneration { return }
             cachedItems = nil
             cachedKey = nil
-            cachedData = nil
+            storedRow = nil
             writeGeneration &+= 1
         }
     }
@@ -4318,7 +4318,7 @@ enum ContinueWatchingStore {
             activeProfileId = profileId
             cachedItems = nil
             cachedKey = nil
-            cachedData = nil
+            storedRow = nil
             writeGeneration &+= 1
             return true
         }
@@ -4373,7 +4373,7 @@ enum ContinueWatchingStore {
                 guard activeProfileId == profileId, writeGeneration == generation else { return }
                 cachedItems = []
                 cachedKey = key
-                cachedData = nil
+                storedRow = nil
             }
             return []
         }
@@ -4401,7 +4401,7 @@ enum ContinueWatchingStore {
             guard activeProfileId == profileId, writeGeneration == generation else { return }
             cachedItems = kept
             cachedKey = key
-            cachedData = data
+            storedRow = decoded
         }
         return kept
     }
@@ -5195,18 +5195,18 @@ enum ContinueWatchingStore {
             }
 
             diskWrites.async {
+                let shouldProceed = cacheLock.withLock { () -> Bool in
+                    guard writeGeneration == generation, cachedKey == key, storedRow != storedItems else { return false }
+                    // The file is about to change, so a save made meanwhile must not skip its own write.
+                    storedRow = nil
+                    return true
+                }
+                guard shouldProceed else { return }
+
                 guard let data = try? makeEncoder().encode(storedItems) else {
                     persistenceDiagnostic = "encode failed"
                     return
                 }
-
-                let shouldProceed = cacheLock.withLock { () -> Bool in
-                    guard writeGeneration == generation, cachedKey == key, cachedData != data else { return false }
-                    // The file is about to change, so a save made meanwhile must not skip its own write.
-                    cachedData = nil
-                    return true
-                }
-                guard shouldProceed else { return }
 
                 guard let url = storageURL(for: key) else {
                     persistenceDiagnostic = "save failed: Caches unavailable"
@@ -5219,7 +5219,7 @@ enum ContinueWatchingStore {
 
                     let isStillCurrent = cacheLock.withLock { () -> Bool in
                         guard writeGeneration == generation, cachedKey == key else { return false }
-                        cachedData = data
+                        storedRow = storedItems
                         persistenceDiagnostic = "Caches: \(storedItems.count) item(s), \(data.count) bytes"
                         return true
                     }
@@ -5266,7 +5266,7 @@ enum ContinueWatchingStore {
             }
 
             if !isUnchanged, !ProgressAnnouncements.holds(changedNotification) {
-                TVHomeDebugTrace.log("cw.persist posting changedNotification dataBytes=\(cachedData?.count ?? 0) elapsed=\(TVHomeDebugTrace.elapsedMilliseconds(since: persistStarted))ms")
+                TVHomeDebugTrace.log("cw.persist posting changedNotification elapsed=\(TVHomeDebugTrace.elapsedMilliseconds(since: persistStarted))ms")
                 NotificationCenter.default.post(name: changedNotification, object: nil)
             }
             return true
