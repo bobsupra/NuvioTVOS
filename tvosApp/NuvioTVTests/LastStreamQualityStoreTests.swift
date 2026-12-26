@@ -27,6 +27,7 @@ final class LastStreamQualityStoreTests: XCTestCase {
     override func tearDown() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         LargePayloadStore.remove(key: "lastStreamQuality.\(profileID)", directory: "lastStreamQuality")
+        LargePayloadStore.remove(key: "bingeGroups.\(profileID)", directory: "bingeGroups")
         store.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profileID)")
         super.tearDown()
     }
@@ -48,5 +49,70 @@ final class LastStreamQualityStoreTests: XCTestCase {
 
         XCTAssertNil(store.object(forKey: legacyKey))
         XCTAssertEqual(LastStreamQualityStore.load(metaId: "tt0000002", profileId: profileID)?.resolution, 2160)
+    }
+
+    // MARK: - The source group of a started source
+
+    func testStartingAnHDSourceWritesItsGroupOnceAndTellsNobody() {
+        XCTAssertEqual(groupFileWrites(starting: source("1080p")), 1, "writes of the group store's file")
+        XCTAssertEqual(notices, 0, "no legacy value to remove: the profile's settings did not change")
+        XCTAssertEqual(LastStreamQualityStore.load(metaId: seriesID, profileId: profileID)?.resolution, 1080)
+        XCTAssertEqual(BingeGroupStore.load(seriesId: seriesID, profileId: profileID)?.bingeGroup, "Torrentio|1080p|NTb")
+    }
+
+    func testStartingASourceUnder720pStillSavesItsGroupOnce() {
+        XCTAssertEqual(groupFileWrites(starting: source("480p")), 1, "writes of the group store's file")
+        XCTAssertEqual(notices, 0, "no legacy value to remove: the profile's settings did not change")
+        XCTAssertEqual(BingeGroupStore.load(seriesId: seriesID, profileId: profileID)?.resolution, 480)
+        XCTAssertNil(LastStreamQualityStore.load(metaId: seriesID, profileId: profileID))
+    }
+
+    func testStartingASourceWithNoResolutionSavesNothing() {
+        XCTAssertEqual(groupFileWrites(starting: source("WEB")), 0)
+        XCTAssertNil(groupFile())
+        XCTAssertNil(LargePayloadStore.read(key: "lastStreamQuality.\(profileID)", directory: "lastStreamQuality"))
+    }
+
+    func testSavingAGroupRemovesItsLegacyValue() throws {
+        // The store's file exists, so the first read's migration does not take the legacy value.
+        BingeGroupStore.save(seriesId: "tt0000001", stream: source("1080p"), profileId: profileID)
+        let legacyKey = "nuvio.tv.bingeGroup.\(seriesID)"
+        store.set(try JSONEncoder().encode(BingeGroupRecord(bingeGroup: "old")), forKey: legacyKey)
+
+        BingeGroupStore.save(seriesId: seriesID, stream: source("1080p"), profileId: profileID)
+
+        XCTAssertNil(store.object(forKey: legacyKey))
+        XCTAssertEqual(BingeGroupStore.load(seriesId: seriesID, profileId: profileID)?.bingeGroup, "Torrentio|1080p|NTb")
+    }
+
+    private let seriesID = "tt0000003"
+
+    private func source(_ quality: String) -> NuvioStream {
+        NuvioStream(
+            url: "https://example.com/\(quality)",
+            name: "\(quality) NTb",
+            description: "Torrentio",
+            addonName: "Torrentio",
+            filename: "Series.S01E01.\(quality)-NTb.mkv",
+            bingeGroup: "Torrentio|\(quality)|NTb"
+        )
+    }
+
+    private func groupFile() -> Data? {
+        LargePayloadStore.read(key: "bingeGroups.\(profileID)", directory: "bingeGroups")
+    }
+
+    /// Does what each place that starts a source does, the quality save then the group save,
+    /// and counts how many of the two changed the group store's file. Every write of that
+    /// file changes it: a saved record carries the time of its save.
+    private func groupFileWrites(starting stream: NuvioStream) -> Int {
+        var writes = 0
+        var file = groupFile()
+        LastStreamQualityStore.save(metaId: seriesID, stream: stream, profileId: profileID)
+        if groupFile() != file { writes += 1 }
+        file = groupFile()
+        BingeGroupStore.save(seriesId: seriesID, stream: stream, profileId: profileID)
+        if groupFile() != file { writes += 1 }
+        return writes
     }
 }

@@ -439,6 +439,8 @@ enum LastStreamQualityStore {
         defaults(for: profileId).setIfChanged(nil, forKey: prefix + trimmedId)
     }
 
+    /// Saves the quality only. Every place that starts a source saves its group itself
+    /// (`BingeGroupStore.save`), which also keeps the group of a source under 720p.
     static func save(metaId: String, stream: NuvioStream, profileId: String? = nil) {
         if SmartPlaybackSelector.isLowQualityOrTicketStream(stream) { return }
         var tags = StreamQualityTags.parse(stream: stream)
@@ -447,7 +449,6 @@ enum LastStreamQualityStore {
         }
         guard tags.resolution >= 720 else { return }
         save(metaId: metaId, tags: tags, profileId: profileId)
-        BingeGroupStore.save(seriesId: metaId, stream: stream, profileId: profileId)
     }
 
     static func save(
