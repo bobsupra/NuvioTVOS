@@ -186,9 +186,15 @@ class NetflixSearchViewModel: ObservableObject {
             hasReceivedResultsForGeneration = false
         }
         enrichmentTask?.cancel()
-        isLoading = true
-        error = nil
-        emptyStateReason = nil
+        showLoading()
+    }
+
+    /// Runs at every keystroke and again when its search starts. `@Published`
+    /// redraws Search even for an equal value, so only a change is assigned.
+    private func showLoading() {
+        if !isLoading { isLoading = true }
+        if error != nil { error = nil }
+        if emptyStateReason != nil { emptyStateReason = nil }
     }
 
     func performSearch(query: String) {
@@ -244,9 +250,7 @@ class NetflixSearchViewModel: ObservableObject {
         }
 
         inFlightQueryKey = cacheKey
-        isLoading = true
-        error = nil
-        emptyStateReason = nil
+        showLoading()
 
         let timeoutSeconds = self.searchTimeout
         searchTimeoutTask = Task { [weak self] in

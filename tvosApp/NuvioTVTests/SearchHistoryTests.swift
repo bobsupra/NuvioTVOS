@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 import Foundation
 import SwiftUI
 import UIKit
@@ -1446,6 +1447,80 @@ final class SearchAndDiscoverLifecycleTests: XCTestCase {
         XCTAssertTrue(final.isFinal)
         XCTAssertTrue(final.isComplete)
         XCTAssertEqual(final.results.map(\.id), ["tt0000001", "tt0000002"])
+    }
+
+    @MainActor
+    func testSearchPublishesLoadingErrorAndReasonOnlyWhenTheyChange() async throws {
+        let repo = ControllableLifecycleRepository()
+        let viewModel = SearchViewModel(repository: repo, searchTimeout: 60)
+        try await assertTypingPublishesOnlyChanges(
+            viewModel,
+            repository: repo,
+            loading: viewModel.$isLoading.map { _ in () }.eraseToAnyPublisher(),
+            error: viewModel.$error.map { _ in () }.eraseToAnyPublisher(),
+            reason: viewModel.$emptyStateReason.map { _ in () }.eraseToAnyPublisher()
+        )
+    }
+
+    @MainActor
+    func testNetflixSearchPublishesLoadingErrorAndReasonOnlyWhenTheyChange() async throws {
+        let repo = ControllableLifecycleRepository()
+        let viewModel = NetflixSearchViewModel(repository: repo, searchTimeout: 60)
+        try await assertTypingPublishesOnlyChanges(
+            viewModel,
+            repository: repo,
+            loading: viewModel.$isLoading.map { _ in () }.eraseToAnyPublisher(),
+            error: viewModel.$error.map { _ in () }.eraseToAnyPublisher(),
+            reason: viewModel.$emptyStateReason.map { _ in () }.eraseToAnyPublisher()
+        )
+    }
+
+    @MainActor
+    private func assertTypingPublishesOnlyChanges(
+        _ viewModel: any SearchLifecycleModel,
+        repository: ControllableLifecycleRepository,
+        loading: AnyPublisher<Void, Never>,
+        error: AnyPublisher<Void, Never>,
+        reason: AnyPublisher<Void, Never>
+    ) async throws {
+        // Publications of loading, error and empty reason, in that order.
+        var counts = [0, 0, 0]
+        var cancellables = Set<AnyCancellable>()
+        for (index, publisher) in [loading, error, reason].enumerated() {
+            publisher.dropFirst().sink { counts[index] += 1 }.store(in: &cancellables)
+        }
+        let started = ["M", "Ma", "Mat", "Matr"].map { expectation(description: "search started for \($0)") }
+        repository.searchProgressivelyHandler = { query in
+            started[query.count - 1].fulfill()
+            return AsyncThrowingStream { continuation in
+                // "Mat" fails; the other searches stay in flight.
+                if query == "Mat" { continuation.finish(throwing: URLError(.notConnectedToInternet)) }
+            }
+        }
+        defer { viewModel.searchText = "" }
+
+        viewModel.searchText = "M"
+        await fulfillment(of: [started[0]], timeout: 5)
+        XCTAssertTrue(viewModel.isLoading)
+        XCTAssertEqual(counts, [1, 0, 0], "first letter in an idle Search")
+
+        counts = [0, 0, 0]
+        viewModel.searchText = "Ma"
+        XCTAssertEqual(counts, [0, 0, 0], "keystroke while a search is loading")
+        counts = [0, 0, 0]
+        await fulfillment(of: [started[1]], timeout: 5)
+        XCTAssertEqual(counts, [0, 0, 0], "search started while already loading")
+
+        viewModel.searchText = "Mat"
+        await fulfillment(of: [started[2]], timeout: 5)
+        try await waitForSearchToFinish(viewModel)
+        XCTAssertNotNil(viewModel.error)
+
+        counts = [0, 0, 0]
+        viewModel.searchText = "Matr"
+        await fulfillment(of: [started[3]], timeout: 5)
+        XCTAssertNil(viewModel.error)
+        XCTAssertEqual(counts, [1, 1, 1], "a failed search is cleared once")
     }
 
     @MainActor
