@@ -19,8 +19,18 @@ struct DebridResolver {
     /// Whether resolution is possible at all (the user enabled debrid link resolving,
     /// a provider with a backend is selected, and a key is present).
     var isEnabled: Bool {
+        isChosen && !apiKey.isEmpty
+    }
+
+    /// Whether the user chose a provider with a backend, even if its key is missing here.
+    var isChosen: Bool {
         let debridEnabled = store.object(forKey: SettingsKey.debridEnabled) as? Bool ?? true
-        return debridEnabled && provider(for: selectedKind) != nil && !apiKey.isEmpty
+        return debridEnabled && provider(for: selectedKind) != nil
+    }
+
+    /// What to tell a user whose chosen provider has no key here; nil otherwise.
+    var missingKeyMessage: String? {
+        isChosen && apiKey.isEmpty ? DebridResult.missingApiKey.failureMessage : nil
     }
 
     private var apiKey: String {
