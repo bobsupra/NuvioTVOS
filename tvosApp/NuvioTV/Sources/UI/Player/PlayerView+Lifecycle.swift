@@ -28,7 +28,8 @@ enum PlayerStartupPresentationPolicy {
             return status == .playing || hasRenderedFirstFrame
         }
         guard hasRenderedFirstFrame, !isAwaitingStreamStart else { return false }
-        if status == .playing { return true }
+        // `.ended` too: a next episode that fails to open after the end leaves nothing to wait for.
+        if status == .playing || status == .ended { return true }
         return isWatchPartyControlled && status == .paused
     }
 }
@@ -58,7 +59,7 @@ extension PlayerView {
         didReportPlaybackStarted = true
         _ = viewModel.completeStartupBenchmark()
         if focusOrRevealControls {
-            if isWatchParty, viewModel.status == .paused {
+            if isWatchParty, viewModel.status == .paused || viewModel.status == .ended {
                 viewModel.revealControls()
             } else if !viewModel.showControls {
                 focusRemoteInput()

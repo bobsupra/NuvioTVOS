@@ -3700,7 +3700,7 @@ class PlayerViewModel: ObservableObject {
                 self.lastAdvancedEpisodeId = nil
                 self.failedAutoAdvanceEpisodeId = next.id
                 self.cancelStartupBenchmark(token: startupToken)
-                self.status = .ended
+                self.resumePreviousStream(otherwise: .ended)
                 self.showPlayerToast(L10n.string("player_next_episode_failed", fallback: "Couldn't start the next episode"))
                 return
             }
@@ -3724,7 +3724,7 @@ class PlayerViewModel: ObservableObject {
                         self.isAwaitingStreamStart = false
                         self.lastAdvancedEpisodeId = nil
                         self.failedAutoAdvanceEpisodeId = next.id
-                        self.status = .ended
+                        self.resumePreviousStream(otherwise: .ended)
                         self.showPlayerToast(L10n.string("player_next_episode_failed", fallback: "Couldn't start the next episode"))
                     }
                     self.cancelStartupBenchmark(token: startupToken)
@@ -10142,7 +10142,7 @@ class PlayerViewModel: ObservableObject {
                 self.isSwitchingSource = false
                 self.showPlayerToast("Couldn't open this source")
                 self.isAwaitingStreamStart = false
-                self.status = .paused
+                self.resumePreviousStream(otherwise: .paused)
                 return
             }
             // The source resolver owns URL/debrid selection, while the source
@@ -10197,6 +10197,20 @@ class PlayerViewModel: ObservableObject {
         return token
     }
 
+    /// A switch or an advance found nothing to play: runs the stream it paused again. `fallback` applies
+    /// when no stream is loaded, when it ended or failed, or when a Watch Party room owns the transport.
+    private func resumePreviousStream(otherwise fallback: PlayerStatus) {
+        guard watchPartyPlayerBridge == nil,
+              sessionCoordinator.hasDispatchedCurrentLoad(generation: sessionCoordinator.loadGeneration),
+              !engine.isPlayerEnded, engine.currentErrorMessage.isEmpty else {
+            status = fallback
+            return
+        }
+        engine.playPlayback()
+        status = .playing
+        if showControls { scheduleControlsHide() }
+    }
+
     func selectEpisode(_ episode: NuvioVideo) {
         guard allowsManualEpisodeSelection else {
             showPlayerToast("Only the host can change the room episode")
@@ -10233,7 +10247,7 @@ class PlayerViewModel: ObservableObject {
                 self.isSwitchingSource = false
                 self.showPlayerToast("Couldn't load this episode")
                 self.isAwaitingStreamStart = false
-                self.status = .paused
+                self.resumePreviousStream(otherwise: .paused)
                 return
             }
             self.failedStreamURLs.removeAll()

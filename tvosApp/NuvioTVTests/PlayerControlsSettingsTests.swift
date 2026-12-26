@@ -4615,6 +4615,104 @@ final class NextEpisodeAetherTransitionRegressionTests: XCTestCase {
         XCTAssertFalse(controller.audioTracks.isEmpty, "The next file must expose its local AAC track")
     }
 
+    func testFailedSourceSwitchGivesThePreviousStreamBack() async throws {
+        try await assertFailureGivesThePreviousStreamBack { model, _ in
+            model.selectSource(NuvioStream(url: "https://example.test/other.mkv", name: "Other", description: "", addonName: "Addon"))
+        }
+    }
+
+    func testFailedEpisodeSwitchGivesThePreviousStreamBack() async throws {
+        try await assertFailureGivesThePreviousStreamBack { model, next in model.selectEpisode(next) }
+    }
+
+    func testFailedNextEpisodeGivesThePreviousStreamBack() async throws {
+        try await assertFailureGivesThePreviousStreamBack { model, _ in XCTAssertTrue(model.advance()) }
+    }
+
+    func testFailedSourceSwitchInAWatchPartyStaysPaused() async throws {
+        try await assertFailureGivesThePreviousStreamBack(inWatchParty: true) { model, _ in
+            model.selectSource(NuvioStream(url: "https://example.test/other.mkv", name: "Other", description: "", addonName: "Addon"))
+        }
+    }
+
+    /// Plays a local file, makes a change that resolves to nothing, and waits for the state in which
+    /// the player screen drops its loading overlay and forwards Select and Play/Pause.
+    private func assertFailureGivesThePreviousStreamBack(
+        inWatchParty: Bool = false,
+        _ change: (PlayerViewModel, NuvioVideo) -> Void
+    ) async throws {
+        guard let controller = AetherPlaybackController() else {
+            throw XCTSkip("AetherEngine is unavailable in this test environment")
+        }
+        let identity = UUID().uuidString
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("nuvio-failed-switch-\(identity).mp4")
+        try XCTUnwrap(Data(base64Encoded: Self.oneMinuteH264Fixture, options: .ignoreUnknownCharacters)).write(to: file)
+        let model = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(
+            aetherController: controller,
+            engineSettingProvider: { "AetherEngine" }
+        ))
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            model.cancelStartupBenchmark()
+            model.shutdown()
+            window.isHidden = true
+            window.rootViewController = nil
+            try? FileManager.default.removeItem(at: file)
+        }
+        let current = NuvioVideo(id: "\(identity):1:1", title: "Episode 1", season: 1, episode: 1)
+        let next = NuvioVideo(id: "\(identity):1:2", title: "Episode 2", season: 1, episode: 2, released: "2024-01-01T00:00:00.000Z")
+        model.load(
+            url: file,
+            meta: NuvioMeta(id: identity, name: "Failed Switch Fixture", type: "series"),
+            subtitle: "S1 · E1",
+            resumeFrom: nil,
+            currentEpisode: current
+        )
+        model.configureNextEpisode(
+            episodes: [current, next],
+            current: current,
+            autoPlayEnabled: false,
+            autoPlayCountdownSeconds: 10,
+            resolver: { _, _ in nil }
+        )
+        model.resolvePlaybackStream = { _, _, _, _ in nil }
+        let started = await waitForPlayback(timeout: 20) { model.status == .playing && model.hasRenderedFirstFrame }
+        XCTAssertTrue(started, "The local file must play before the change")
+
+        if inWatchParty { try model.attachWatchPartyPlayerBridge(isCurrent: { true }) }
+        change(model, next)
+        XCTAssertFalse(isReadyForRemote(model, inWatchParty: inWatchParty), "The change must show its loading state first")
+
+        let isReady = await waitForPlayback(timeout: 5) { isReadyForRemote(model, inWatchParty: inWatchParty) }
+        XCTAssertTrue(isReady, "The loading overlay must go and the remote must answer, status=\(model.status)")
+        XCTAssertNotEqual(model.status, .ended, "An ended status can close the player")
+        guard !inWatchParty else {
+            XCTAssertEqual(controller.engine.state, .paused, "The room owns the transport")
+            return
+        }
+        let isPlaying = await waitForPlayback(timeout: 5) { model.status == .playing && controller.isTransportPlaying }
+        XCTAssertTrue(isPlaying, "The previous stream must run again, status=\(model.status)")
+        model.togglePlayPause()
+        XCTAssertEqual(model.status, .paused, "Play/Pause must answer")
+    }
+
+    private func isReadyForRemote(_ model: PlayerViewModel, inWatchParty: Bool) -> Bool {
+        PlayerStartupPresentationPolicy.shouldReportPlaybackStarted(
+            status: model.status,
+            hasRenderedFirstFrame: model.hasRenderedFirstFrame,
+            isLiveStream: model.isLiveStream,
+            isAwaitingStreamStart: model.isAwaitingStreamStart,
+            isSwitchingSource: model.isSwitchingSource,
+            isReloadingStream: model.isReloadingStream,
+            didDetectReplacementStream: model.didDetectReplacementStream,
+            isAdvancingEpisode: model.isAdvancingEpisode,
+            didReportPlaybackStarted: false,
+            isWatchPartyControlled: inWatchParty
+        )
+    }
+
     private func makeLocalFixture() throws -> Data {
         try XCTUnwrap(Data(base64Encoded: Self.localH264AACFixture, options: .ignoreUnknownCharacters))
     }
@@ -4640,6 +4738,25 @@ final class NextEpisodeAetherTransitionRegressionTests: XCTestCase {
     }
 
     // 1.2-second H.264/AAC tone fixture, embedded so the test needs no network or external media tool.
+    /// One black frame per second for a minute: the short clip below ends before a switch can fail.
+    private static let oneMinuteH264Fixture = """
+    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
+    """
+
     private static let localH264AACFixture = """
 AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAarbW9vdgAAAGxtdmhkAAAAAAAAAAAA
 AAAAAAAD6AAABLAAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAA
