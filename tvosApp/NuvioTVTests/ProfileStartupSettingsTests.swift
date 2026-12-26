@@ -167,4 +167,37 @@ final class ProfileStartupSettingsTests: XCTestCase {
         ExternalPlayerReturn.clear(defaults: defaults)
         XCTAssertNil(defaults.object(forKey: ExternalPlayerReturn.profileIDKey))
     }
+
+    @MainActor
+    func testLaunchPreparesDolbyVisionForAProfileThatPrefersIt() {
+        XCTAssertEqual(dolbyVisionPreparationsAtLaunch(profilePrefers: true, sharedPrefers: false), 1)
+    }
+
+    @MainActor
+    func testLaunchSkipsDolbyVisionPreparationWhenOnlyTheSharedSettingsPreferIt() {
+        XCTAssertEqual(dolbyVisionPreparationsAtLaunch(profilePrefers: false, sharedPrefers: true), 0)
+    }
+
+    /// How often entering a profile asks for the preparation while the shared store is still
+    /// the current one, as when the app starts.
+    @MainActor
+    private func dolbyVisionPreparationsAtLaunch(profilePrefers: Bool, sharedPrefers: Bool) -> Int {
+        let key = SettingsKey.preferDualLayerDolbyVision
+        let id = "dolby-vision-launch-\(UUID().uuidString)"
+        let previousID = ProfileSettings.activeProfileID
+        let previousWasPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+        let previousShared = UserDefaults.standard.object(forKey: key)
+        defer {
+            UserDefaults.standard.set(previousShared, forKey: key)
+            UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(id)")
+            if let previousID { ProfileSettings.setActiveProfile(previousID, isPrimary: previousWasPrimary) }
+        }
+        ProfileSettings.clearActiveProfile()
+        UserDefaults.standard.set(sharedPrefers, forKey: key)
+        ProfileSettings.store(for: id).set(profilePrefers, forKey: key)
+
+        var preparations = 0
+        NuvioTVApp.prewarmDualLayerDolbyVision(for: id) { preparations += 1 }
+        return preparations
+    }
 }

@@ -58,12 +58,20 @@ struct NuvioTVApp: App {
         Task(priority: .utility) { @MainActor in
             _ = try? AetherEngine()
         }
-        if ProfileSettings.current.bool(forKey: SettingsKey.preferDualLayerDolbyVision) {
-            Task(priority: .utility) {
-                await AetherEngine.prewarmDualLayerDolbyVision()
-            }
+        #endif
+    }
+
+    /// Prepares dual-layer Dolby Vision before the first film when the profile being entered
+    /// prefers it. Not in `init`: no profile is active there, so it would read the shared settings.
+    static func prewarmDualLayerDolbyVision(for profileID: String?, prewarm: () -> Void = {
+        #if canImport(AetherEngine)
+        Task(priority: .utility) {
+            await AetherEngine.prewarmDualLayerDolbyVision()
         }
         #endif
+    }) {
+        guard ProfileSettings.store(for: profileID).bool(forKey: SettingsKey.preferDualLayerDolbyVision) else { return }
+        prewarm()
     }
 
     /// Injected here rather than in ContentView's long modifier chain.
@@ -2979,6 +2987,7 @@ struct ContentView: View {
         profileGateStartedAt = Date()
         let generation = profileGateGeneration
         TVHomeDebugTrace.log("profileGate.begin gen=\(generation) timeout=\(Self.profileGateTimeout)s minDuration=\(Self.profileGateMinimumDuration)s")
+        NuvioTVApp.prewarmDualLayerDolbyVision(for: profileViewModel.activeProfile?.id)
         libraryViewModel.loadLibrary()
         if NSClassFromString("XCTestCase") == nil {
             Task { @MainActor in
