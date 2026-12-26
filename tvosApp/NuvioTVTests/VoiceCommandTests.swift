@@ -169,4 +169,45 @@ final class VoiceCommandTests: XCTestCase {
         XCTAssertEqual(list.chapters(matching: "", in: "Play").map(\.title), ["Play"])
         XCTAssertTrue(list.chapters(matching: "xyzzy").isEmpty)
     }
+
+    // MARK: Settings
+
+    /// A profile whose voice settings were all changed.
+    private func changedProfile() -> (id: String, settings: UserDefaults) {
+        let id = "voice-settings-\(UUID().uuidString)"
+        let settings = ProfileSettings.store(for: id)
+        addTeardownBlock { settings.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(id)") }
+        settings.set(VoiceSettings.searchOnly, forKey: VoiceSettings.modeKey)
+        settings.set(VoiceSettings.chooseInSearch, forKey: VoiceSettings.sameNameKey)
+        VoiceShortcut.save([VoiceShortcut(phrase: "movie night", action: .resume)], in: settings)
+        settings.set("Modern", forKey: SettingsKey.homeLayout)
+        return (id, settings)
+    }
+
+    func testResetSettingsResetsTheVoiceSettingsToo() {
+        let settings = changedProfile().settings
+        settings.set("https://example.com/manifest.json", forKey: SettingsKey.streamAddonManifestURL)
+
+        SettingsKey.reset(in: settings)
+
+        XCTAssertNil(settings.string(forKey: VoiceSettings.modeKey))
+        XCTAssertNil(settings.string(forKey: VoiceSettings.sameNameKey))
+        XCTAssertTrue(VoiceShortcut.all(in: settings).isEmpty)
+        XCTAssertNil(settings.string(forKey: SettingsKey.homeLayout))
+        XCTAssertNotNil(settings.string(forKey: SettingsKey.streamAddonManifestURL), "installed add-ons stay")
+    }
+
+    @MainActor
+    func testVoiceSettingsStayOnThisAppleTV() {
+        let (id, settings) = changedProfile()
+        let synced = [
+            NuvioAPIClient().exportSettings(localProfileId: id),
+            ProfileSettingsSnapshot.capture(for: id),
+            ICloudSettingsSyncManager.shared.extractSettingsPayload(from: settings),
+        ]
+        for payload in synced {
+            XCTAssertNotNil(payload[SettingsKey.homeLayout])
+            for key in [VoiceSettings.modeKey, VoiceSettings.sameNameKey, VoiceShortcut.key] { XCTAssertNil(payload[key], key) }
+        }
+    }
 }

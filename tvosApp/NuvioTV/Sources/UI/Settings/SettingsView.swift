@@ -1016,6 +1016,15 @@ enum SettingsKey {
         essentialModeEnabled, debridNameTemplate, debridDescriptionTemplate,
         iCloudSyncEnabled, iCloudLastSyncDate
     ] + SubtitleStyleKey.all
+
+    /// What Reset Settings clears here. Installed add-ons stay, and sign-ins are removed apart.
+    static func reset(in defaults: UserDefaults) {
+        all.filter { !syncedViaAddonRPC.contains($0) && !ProviderCredentialStore.keys.contains($0) }
+            .forEach { defaults.removeObject(forKey: $0) }
+        // Not in `all`, which syncs: they stay on this Apple TV.
+        [VoiceSettings.modeKey, VoiceSettings.sameNameKey, VoiceShortcut.key]
+            .forEach { defaults.removeObject(forKey: $0) }
+    }
 }
 
 // MARK: - Subtitle styling (applied to every MPV playback session)
@@ -20936,12 +20945,7 @@ private struct AdvancedSettingsView: View {
         defaults.removeObject(forKey: PlaybackTimelineRecorder.enabledKey)
         _ = ProviderCredentialStore.removeAll(in: defaults, profileScope: ProfileSettings.activeProfileScope)
         ProviderCredentialStore.keys.forEach { defaults.removeObject(forKey: $0) }
-        SettingsKey.all
-            .filter {
-                !SettingsKey.syncedViaAddonRPC.contains($0)
-                    && !ProviderCredentialStore.keys.contains($0)
-            }
-            .forEach { defaults.removeObject(forKey: $0) }
+        SettingsKey.reset(in: defaults)
         ProfileSettings.resetTrailerSoundPreference(in: defaults)
         defaults.removeObject(forKey: SettingsKey.homeCatalogDisabledAddonIDs)
         defaults.removeObject(forKey: SettingsKey.homeCatalogDisabledAddonNames)
