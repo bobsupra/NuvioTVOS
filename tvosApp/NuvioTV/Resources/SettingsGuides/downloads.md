@@ -92,7 +92,7 @@ Select **Speed Limit** at the top of Downloads and pick from 20 to 1 MB/s, or **
 - The limit is for all downloads together: two running at 10 MB/s get 5 MB/s each.
 - It applies at once, also to downloads on their way, and stays in force with Nuvio closed. For Usenet at night pick **No Limit**, so that the short moments are used.
 - 1 MB/s is 8 Mbit/s, the unit internet providers use.
-- P2P, recordings and what is sent to a NAS aren't limited. To slow a P2P download down, pause it.
+- Recordings and what is sent to a NAS aren't limited.
 
 ## The progress in the corner
 ![The progress in the corner with its menu open](images/downloads-corner.jpg)

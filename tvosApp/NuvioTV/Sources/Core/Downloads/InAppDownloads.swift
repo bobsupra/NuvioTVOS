@@ -122,21 +122,21 @@ enum InAppDownload {
 
     // MARK: Torrents
 
-    /// Downloads the torrent's film into `folder` and moves it to `target` once it is whole. As fast
-    /// as it can: the engine has no way to set a speed limit.
+    /// Downloads the torrent's film into `folder` and moves it to `target` once it is whole.
     static func torrent(
-        _ torrent: DownloadItem.Torrent, in folder: URL, resume: URL, to target: URL, progress: @escaping Progress
+        _ torrent: DownloadItem.Torrent, in folder: URL, resume: URL, to target: URL, pace: DownloadPace, progress: @escaping Progress
     ) async throws -> File {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let trackers = TorrentSourceParser.normalizedTrackers(torrent.trackers ?? [])
         let engine = TorrentEngine(
             saveDirectory: folder.path, maxPeers: TorrentSettings.defaultMaxPeers, extraTrackers: Array(Set(trackers + TorrentSession.defaultTrackers))
         )
+        engine.downloadLimit = Int(await pace.bytesPerSecond)
         engine.startMagnet(
             TorrentSession.buildMagnetURI(infoHash: torrent.infoHash, trackers: torrent.trackers), resumeData: try? Data(contentsOf: resume)
         )
         let result: Result<URL, Error>
-        do { result = .success(try await film(of: torrent, from: engine, progress: progress)) } catch { result = .failure(error) }
+        do { result = .success(try await film(of: torrent, from: engine, pace: pace, progress: progress)) } catch { result = .failure(error) }
         // Without it all that is here would be looked through again.
         if engine.hasMetadata, let data = await engine.saveResumeData() { try? data.write(to: resume) }
         await Task.detached { engine.stop() }.value
@@ -154,7 +154,9 @@ enum InAppDownload {
     }
 
     /// The film once it is whole.
-    private static func film(of torrent: DownloadItem.Torrent, from engine: TorrentEngine, progress: Progress) async throws -> URL {
+    private static func film(
+        of torrent: DownloadItem.Torrent, from engine: TorrentEngine, pace: DownloadPace, progress: Progress
+    ) async throws -> URL {
         guard engine.isActive else { throw TorrentEngineError.failedToStart }
         try await waitForFiles(of: engine)
         guard let film = TorrentSession.film(among: engine.files(), filename: torrent.filename, index: torrent.fileIdx) else {
@@ -164,6 +166,7 @@ enum InAppDownload {
         var received: Int64 = -1, moved = Date()
         while true {
             try await Task.sleep(for: .seconds(1))
+            engine.downloadLimit = Int(await pace.bytesPerSecond)
             let now = engine.diagnostics()
             // The pieces at both ends hold a bit of the files next to it.
             if now.totalWantedDone > received {
@@ -190,7 +193,7 @@ enum InAppDownload {
     }
 }
 
-/// How fast a Usenet download may go. 0: as fast as it can.
+/// How fast a download that Nuvio does itself may go. 0: as fast as it can.
 actor DownloadPace {
     private(set) var bytesPerSecond: Int64 = 0
     private var due = ContinuousClock.now

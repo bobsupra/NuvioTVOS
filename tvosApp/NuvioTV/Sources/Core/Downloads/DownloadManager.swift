@@ -963,7 +963,7 @@ final class DownloadManager: ObservableObject {
                     guard let torrent = item.torrent else { return }
                     name = "\(id).\(DownloadFiles.fileExtension(names: [item.filename], mimeType: nil))"
                     file = try await InAppDownload.torrent(
-                        torrent, in: Self.torrentURL(id), resume: Self.partURL(id), to: DownloadFiles.url(name), progress: progress
+                        torrent, in: Self.torrentURL(id), resume: Self.partURL(id), to: DownloadFiles.url(name), pace: pace, progress: progress
                     )
                 }
                 self?.endedInApp(id, name, file)
@@ -992,10 +992,10 @@ final class DownloadManager: ObservableObject {
     // MARK: The speed limit
 
     /// What each of the running downloads may take of it. A recording is left alone: it has to keep
-    /// up with its programme. So is a torrent: its engine can't be told a limit.
+    /// up with its programme.
     private var share: Int64 {
         let running = items.filter {
-            $0.state == .downloading && $0.recording == nil && $0.inAppKind != .torrent && holdups[$0.id] == nil && mayRun($0)
+            $0.state == .downloading && $0.recording == nil && holdups[$0.id] == nil && mayRun($0)
         }
         return speedLimit > 0 ? max(1, speedLimit / Int64(max(1, running.count))) : 0
     }

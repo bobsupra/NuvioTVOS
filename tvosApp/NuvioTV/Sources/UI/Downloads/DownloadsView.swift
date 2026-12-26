@@ -50,7 +50,7 @@ struct DownloadsView: View {
         } message: {
             Text(L10n.string(
                 "downloads_limit_text",
-                fallback: "All downloads share it. Set it lower than your line, so that streaming and other devices have enough. P2P, recordings and what is sent to a NAS are not limited."
+                fallback: "All downloads share it. Set it lower than your line, so that streaming and other devices have enough. Recordings and what is sent to a NAS are not limited."
             ))
         }
         .onChange(of: manager.items.map(\.state)) { _, _ in free = DownloadFiles.free() }
