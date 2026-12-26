@@ -453,17 +453,29 @@ enum TopShelfRatingsBridge {
     }
 }
 
-private final class TopShelfRatingsConfigurationObserver: @unchecked Sendable {
+final class TopShelfRatingsConfigurationObserver: @unchecked Sendable {
     static let shared = TopShelfRatingsConfigurationObserver()
 
     private let lock = NSLock()
     private var identity: String?
     private var observers: [NSObjectProtocol] = []
+    private let currentIdentity: () -> String
+    private let refresh: () -> Void
+
+    init(
+        currentIdentity: @escaping () -> String = { TopShelfRatingsBridge.configurationIdentity() },
+        refresh: @escaping () -> Void = { TopShelfFeedStore.refreshArtwork() }
+    ) {
+        self.currentIdentity = currentIdentity
+        self.refresh = refresh
+    }
+
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
     func install() {
         let shouldInstall = lock.withLock {
             guard observers.isEmpty else { return false }
-            identity = TopShelfRatingsBridge.configurationIdentity()
+            identity = currentIdentity()
             return true
         }
         guard shouldInstall else { return }
@@ -489,18 +501,18 @@ private final class TopShelfRatingsConfigurationObserver: @unchecked Sendable {
         lock.withLock { observers = [configurationObserver, defaultsObserver] }
         // Refresh once after the bridge is installed so records written by the previous
         // single-source hero behavior are replaced with the new enabled provider row.
-        TopShelfFeedStore.refreshArtwork()
+        refresh()
     }
 
     private func settingsDidChange() {
-        let current = TopShelfRatingsBridge.configurationIdentity()
+        let current = currentIdentity()
         let changed = lock.withLock { () -> Bool in
             guard identity != current else { return false }
             identity = current
             return true
         }
         guard changed else { return }
-        TopShelfFeedStore.refreshArtwork()
+        refresh()
     }
 }
 
