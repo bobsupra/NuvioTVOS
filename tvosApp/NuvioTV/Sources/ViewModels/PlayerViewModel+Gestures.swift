@@ -120,7 +120,9 @@ extension PlayerViewModel {
 
     /// Not past the end, which would start the next episode: a misheard number.
     private func jumpByVoice(_ seconds: Double, toast: String? = nil) {
-        if time.duration > 0, time.current + seconds > time.duration - 1 {
+        let target = time.current + seconds
+        // Without a known length, only what the player can seek to.
+        if time.duration > 0 ? target > time.duration - 1 : Self.watchPartySeekMilliseconds(target) == nil {
             showPlayerToast("The video is not that long")
         } else {
             jumpBy(seconds)
