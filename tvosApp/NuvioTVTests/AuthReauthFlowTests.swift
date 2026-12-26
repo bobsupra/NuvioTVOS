@@ -511,6 +511,39 @@ final class ProfileManagerLimitTests: XCTestCase {
         XCTAssertEqual(AppLocaleManager.shared.language, .german)
     }
 
+    @MainActor
+    func testLaunchOpensInTheStartingProfilesFont() throws {
+        let key = AppFontManager.storageKey
+        let sharedFont = UserDefaults.standard.object(forKey: key)
+        let font = AppFontManager.shared.currentFont
+        defer {
+            AppFontManager.shared.setFont(font, persist: false)
+            UserDefaults.standard.set(sharedFont, forKey: key)
+        }
+        let untouched = Profile(id: UUID().uuidString, name: "Untouched")
+        let rounded = Profile(id: UUID().uuidString, name: "Rounded")
+        fixtureProfileIDs = [untouched.id, rounded.id]
+        fixtureProfileIDs.forEach(ProfileManagerTestDefaults.seedIsolatedProfileScope)
+        let manager = try ProfileManager(baseDir: tempDir.path)
+        try manager.replaceProfiles([untouched, rounded])
+        try manager.switchProfile(id: untouched.id)
+
+        // Only the Rounded profile ever chose a font, then the app starts again: with none
+        // saved in the starting profile, the font manager takes the shared one.
+        ProfileSettings.setActiveProfile(rounded.id, isPrimary: false)
+        AppFontManager.shared.setFont(.rounded)
+        ProfileSettings.clearActiveProfile()
+
+        let viewModel = ProfileViewModel(profileManager: manager)
+        XCTAssertEqual(viewModel.activeProfile?.id, untouched.id)
+        XCTAssertEqual(AppFontManager.shared.currentFont, .inter)
+
+        // A switch reloads the font as ContentView does when the active profile changes.
+        viewModel.requestSwitch(to: rounded)
+        AppFontManager.shared.reloadFromProfileStore()
+        XCTAssertEqual(AppFontManager.shared.currentFont, .rounded)
+    }
+
     func testProfileLimitEnforcedInProfileManager() throws {
         let manager = try ProfileManager(baseDir: tempDir.path)
 
