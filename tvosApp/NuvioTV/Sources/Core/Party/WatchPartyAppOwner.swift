@@ -22,6 +22,8 @@ final class WatchPartyAppOwner: ObservableObject {
     @Published private(set) var presentation: Presentation?
     @Published private(set) var incomingMediaTransition: IncomingMediaTransition?
     @Published var message: String?
+    /// The root reads the host from the session, which it does not observe: this tells it to read again.
+    @Published private var viewerIsHost = false
     private var preservePlayerAfterRoomExit = false
     private var isChangingRoomMedia = false
     private var incomingMediaTransitionID: UUID?
@@ -428,8 +430,10 @@ final class WatchPartyAppOwner: ObservableObject {
         if let roomObserverID { observedRoom?.removeChangeObserver(roomObserverID) }
         roomObserverID = nil
         observedRoom = room
+        updateViewerIsHost(room)
         guard let room else { return }
         roomObserverID = room.observeChanges { [weak self, weak room] in
+            self?.updateViewerIsHost(room)
             guard let self, let context = self.runtime?.currentContext else { return }
             if room?.playbackContext != context {
                 if self.isChangingRoomMedia {
@@ -462,6 +466,11 @@ final class WatchPartyAppOwner: ObservableObject {
                 if room?.playbackContext != nil { self.message = L10n.string("party_error_room_changed_title", fallback: "The room changed title. Choose your source again.") }
             }
         }
+    }
+
+    private func updateViewerIsHost(_ room: WatchPartySession?) {
+        let isHost = room?.bindingState?.isHost == true
+        if viewerIsHost != isHost { viewerIsHost = isHost }
     }
 
     private func beginIncomingMediaTransition(

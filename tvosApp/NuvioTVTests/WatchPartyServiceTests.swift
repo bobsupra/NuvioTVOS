@@ -1,5 +1,6 @@
 import XCTest
 import Combine
+import SwiftUI
 @testable import NuvioTV
 
 @MainActor
@@ -311,9 +312,82 @@ final class WatchPartyServiceTests: XCTestCase {
         service.invalidateContext()
     }
 
+    func testRootIsToldOnlyWhenTheViewerBecomesOrStopsBeingTheHost() async throws {
+        let env = environment(), remote = Remote(), channel = Channel()
+        remote.hostMemberID = "other"
+        let service = service(remote, channel: channel, sleep: { _ in }, environment: { env })
+        let owner = WatchPartyAppOwner(service: service, contextChanges: Empty().eraseToAnyPublisher())
+        defer { owner.stop() }
+        try await service.join(code: "ABC234")
+        let room = try XCTUnwrap(service.session)
+        var publications = 0
+        let subscription = owner.objectWillChange.sink { publications += 1 }
+        defer { subscription.cancel() }
+
+        await reconcile(room, over: channel, host: "other", in: remote)
+        XCTAssertEqual(publications, 0, "A reconnection under the same host is not the root's concern")
+        await reconcile(room, over: channel, host: "me", in: remote)
+        XCTAssertEqual(publications, 1)
+        await reconcile(room, over: channel, host: "other", in: remote)
+        XCTAssertEqual(publications, 2)
+    }
+
+    func testPlayerFollowsAHostChangeDuringPlayback() async throws {
+        let env = environment(), remote = Remote(), channel = Channel()
+        remote.media = WatchPartyMedia(type: "series", metaID: "tt1", metaType: "series", season: 1, episode: 1)
+        remote.hostMemberID = "other"
+        let service = service(remote, channel: channel, sleep: { _ in }, environment: { env })
+        let owner = WatchPartyAppOwner(service: service, contextChanges: Empty().eraseToAnyPublisher())
+        defer { owner.stop() }
+        try await service.join(code: "ABC234")
+        let room = try XCTUnwrap(service.session)
+        let mount = try owner.preparePlayback(media: remote.media).mount
+        let player = mount.viewModel
+        var changedEpisodes: [String] = []
+        let root = PartyRootStandIn(owner: owner, mount: mount) { changedEpisodes.append($0.id) }
+        // The episode is already playing when the view appears: its load is claimed here.
+        player.load(url: root.url, meta: root.meta, subtitle: "S1 · E1", resumeFrom: nil, currentEpisode: root.episodes[0])
+        XCTAssertTrue(try mount.attach().startsLoad)
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: root)
+        window.isHidden = false
+        defer { window.isHidden = true; window.rootViewController = nil }
+        await waitUntil { player.nextEpisode != nil }
+        XCTAssertFalse(player.canShowEpisodesPanel)
+
+        await reconcile(room, over: channel, host: "me", in: remote)
+        await waitUntil { player.canShowEpisodesPanel }
+        XCTAssertTrue(player.canShowEpisodesPanel, "The new host can choose the episode")
+        player.selectEpisode(root.episodes[1])
+        await waitUntil { !changedEpisodes.isEmpty }
+        XCTAssertEqual(changedEpisodes, ["tt1:1:2"], "The new host's choice changes the room's episode")
+
+        await reconcile(room, over: channel, host: "other", in: remote)
+        await waitUntil { !player.canShowEpisodesPanel }
+        XCTAssertFalse(player.canShowEpisodesPanel, "A former host no longer chooses the episode")
+    }
+
+    /// The server names a host, then tells the room's members to ask for the new state.
+    private func reconcile(_ room: WatchPartySession, over channel: Channel, host: String, in remote: Remote) async {
+        remote.hostMemberID = host
+        channel.receive?(.message(name: "control", payload: Data()))
+        XCTAssertEqual(room.connection, .recovering)
+        await waitUntil { room.connection == .ready }
+        XCTAssertEqual(room.connection, .ready)
+        XCTAssertEqual(room.party?.hostMemberID, host)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async {
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while !condition(), Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
+    }
+
     @MainActor
     private final class Remote: WatchPartyServiceRemote {
-        let media = WatchPartyMedia(type: "movie", metaID: "tt1", metaType: "movie")
+        var media = WatchPartyMedia(type: "movie", metaID: "tt1", metaType: "movie")
+        var hostMemberID = "me"
         var calls: [String] = []
         var identities: [WatchPartyIdentity] = []
         var isEnabled = true
@@ -325,7 +399,7 @@ final class WatchPartyServiceTests: XCTestCase {
         var onCreate: (@MainActor () async -> Void)?
         var joinedCode: String?
         var snapshot: WatchPartySnapshot {
-            WatchPartySnapshot(party: WatchPartyInfo(id: "room", code: "ABC234", hostMemberID: "me", media: media),
+            WatchPartySnapshot(party: WatchPartyInfo(id: "room", code: "ABC234", hostMemberID: hostMemberID, media: media),
                                members: [WatchPartyMember(id: "me", displayName: "Viewer")], memberID: "me", serverTimeMs: 100)
         }
         func enabled() async throws -> Bool { calls.append("enabled"); return isEnabled }
@@ -367,5 +441,32 @@ final class WatchPartyServiceTests: XCTestCase {
         func track(_ presence: WatchPartyPresence) async throws {}
         func refreshAuth() async throws {}
         func close() { isConnected = false }
+    }
+}
+
+/// Gives the player its host status as `ContentView.playerScreen` does: read from the session when
+/// the owner, the only model observed here, publishes.
+private struct PartyRootStandIn: View {
+    @ObservedObject var owner: WatchPartyAppOwner
+    let mount: WatchPartyPlayerMount
+    let onEpisodeResolved: @MainActor (NuvioVideo) -> Void
+    let url = URL(fileURLWithPath: "/tmp/watch-party-host-change.mp4")
+    let meta = NuvioMeta(id: "tt1", name: "Show", type: "series")
+    let episodes = (1...2).map {
+        NuvioVideo(id: "tt1:1:\($0)", title: "Episode \($0)", season: 1, episode: $0, released: "2024-01-01T00:00:00.000Z")
+    }
+
+    var body: some View {
+        let room = owner.service?.session
+        let isHost = room?.memberID != nil && room?.party?.hostMemberID == room?.memberID
+        PlayerView(
+            url: url, meta: meta, subtitle: "S1 · E1", httpHeaders: [:], externalSubtitles: [], resumeFrom: nil,
+            episodes: episodes, currentEpisode: episodes[0],
+            allowsManualEpisodeSelection: isHost,
+            resolveNextStream: { _, _ in PreparedNextStream(url: url, subtitleLine: "S1 · E2", subtitles: []) },
+            onWatchPartyEpisodeResolved: isHost ? { episode, _ in onEpisodeResolved(episode); return true } : nil,
+            partyPlayback: mount,
+            onBack: {}
+        )
     }
 }
