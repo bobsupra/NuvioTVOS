@@ -4262,11 +4262,22 @@ enum ContinueWatchingStore {
     private static var writeGeneration: UInt64 = 0
     private static let cacheLock = NSLock()
     private static let topShelfSnapshotLock = NSLock()
+    /// The saves' file writes, and the removals that must not be undone by one, in the order they were made.
+    private static let diskWrites = DispatchQueue(label: "nuvio.continueWatching.writes", qos: .utility)
+    /// Runs when a save is about to write its file; a test can hold the save there, or make it fail.
+    static var beforeFileWriteForTesting: (() throws -> Void)?
+
+    /// Waits for the writes made off the main thread.
+    static func waitForPendingWrites() {
+        diskWrites.sync {}
+    }
+
     /// True while the Top Shelf's feed lacks what the player's periodic saves recorded. Main thread only.
     private static var owesTopShelfFeed = false
 
-    private static func invalidateCache() {
+    private static func invalidateCache(ifStillAt generation: UInt64? = nil) {
         cacheLock.withLock {
+            if let generation, generation != writeGeneration { return }
             cachedItems = nil
             cachedKey = nil
             cachedData = nil
@@ -5183,15 +5194,17 @@ enum ContinueWatchingStore {
                 return (prev, writeGeneration)
             }
 
-            Task.detached(priority: .utility) {
+            diskWrites.async {
                 guard let data = try? makeEncoder().encode(storedItems) else {
                     persistenceDiagnostic = "encode failed"
                     return
                 }
 
                 let shouldProceed = cacheLock.withLock { () -> Bool in
-                    guard writeGeneration == generation, cachedKey == key else { return false }
-                    return cachedData != data
+                    guard writeGeneration == generation, cachedKey == key, cachedData != data else { return false }
+                    // The file is about to change, so a save made meanwhile must not skip its own write.
+                    cachedData = nil
+                    return true
                 }
                 guard shouldProceed else { return }
 
@@ -5201,13 +5214,11 @@ enum ContinueWatchingStore {
                 }
 
                 do {
+                    try beforeFileWriteForTesting?()
                     try writeAndVerify(data, to: url)
 
                     let isStillCurrent = cacheLock.withLock { () -> Bool in
-                        guard writeGeneration == generation, cachedKey == key else {
-                            try? FileManager.default.removeItem(at: url)
-                            return false
-                        }
+                        guard writeGeneration == generation, cachedKey == key else { return false }
                         cachedData = data
                         persistenceDiagnostic = "Caches: \(storedItems.count) item(s), \(data.count) bytes"
                         return true
@@ -5228,7 +5239,8 @@ enum ContinueWatchingStore {
 
                     if !holdsTopShelfFeed { writeTopShelfFeed() }
                 } catch {
-                    invalidateCache()
+                    // A newer save writes next: it must not be cancelled.
+                    invalidateCache(ifStillAt: generation)
                     persistenceDiagnostic = "save failed: \(diagnosticText(for: error))"
                 }
             }
@@ -5362,7 +5374,7 @@ enum ContinueWatchingStore {
         for key in [storageKey(for: profileId), episodeResumeStorageKey(for: profileId)] {
             UserDefaults.standard.removeObject(forKey: key)
             if let url = storageURL(for: key) {
-                try? FileManager.default.removeItem(at: url)
+                diskWrites.sync { try? FileManager.default.removeItem(at: url) }
             }
         }
         NotificationCenter.default.post(name: changedNotification, object: nil)
@@ -5381,7 +5393,7 @@ enum ContinueWatchingStore {
             .filter { $0.hasPrefix(baseKey) }
             .forEach { defaults.removeObject(forKey: $0) }
         if let directory = storageDirectoryURL {
-            try? FileManager.default.removeItem(at: directory)
+            diskWrites.sync { try? FileManager.default.removeItem(at: directory) }
         }
         for legacyDirectory in legacyStorageDirectoryURLs {
             try? FileManager.default.removeItem(at: legacyDirectory)
@@ -5554,10 +5566,9 @@ enum ContinueWatchingStore {
     /// Drops the derived file the way tvOS does when it reclaims Caches, leaving
     /// the ledger untouched. Exists so the recovery path is actually covered.
     ///
-    /// The cache is invalidated before the file is removed. A save still
-    /// writing in the background then sees a stale generation after its write
-    /// and deletes its own file. In the other order, a save could write the file
-    /// back after it was removed and still pass that check.
+    /// The cache is invalidated before the file is removed. The removal waits for
+    /// a save still writing in the background, and one that has not started then
+    /// sees a stale generation and writes nothing.
     static func simulateStorageEvictionForTesting() {
         invalidateCache()
         removeStorage(for: storageKey)
@@ -5568,7 +5579,7 @@ enum ContinueWatchingStore {
         UserDefaults.standard.removeObject(forKey: key)
         UserDefaults.standard.removeObject(forKey: fallbackMarkerKey(for: key))
         if let url = storageURL(for: key) {
-            try? FileManager.default.removeItem(at: url)
+            diskWrites.sync { try? FileManager.default.removeItem(at: url) }
         }
         for legacyURL in legacyStorageURLs(for: key) {
             try? FileManager.default.removeItem(at: legacyURL)
