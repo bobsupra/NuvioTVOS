@@ -495,7 +495,10 @@ class PlayerViewModel: ObservableObject {
             && activeEngineKind == .aether
             && (watchPartyPlayerBridge == nil || aetherController?.canUseWatchPartySoftwarePiP == true)
     }
-    @Published var isPictureInPictureActive: Bool = false
+    @Published var isPictureInPictureActive: Bool = false {
+        // Picture in Picture plays over the Home screen, where the Top Shelf shows.
+        didSet { if isPictureInPictureActive { ContinueWatchingStore.writeOwedTopShelfFeed() } }
+    }
     @Published var isPictureInPicturePossible: Bool = false
     @Published private(set) var isSubtitleLoading: Bool = false
     @Published private(set) var rebufferProgress: PlaybackRebufferProgress? = nil
@@ -11397,6 +11400,7 @@ class PlayerViewModel: ObservableObject {
         }
         if isQuietHeartbeat {
             ProgressAnnouncements.endHolding()
+            if isPictureInPictureActive { ContinueWatchingStore.writeOwedTopShelfFeed() }
             // What Nuvio Sync did on the Continue Watching notification it no longer gets.
             if shouldSaveNuvioSyncProgress {
                 NuvioSyncManager.current?.schedulePush(

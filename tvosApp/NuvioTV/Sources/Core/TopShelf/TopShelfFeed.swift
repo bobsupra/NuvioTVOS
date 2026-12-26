@@ -565,8 +565,11 @@ public enum TopShelfFeedStore {
         groupContainerURL != nil
     }
 
+    /// Stands in for the shared container, which the test runner does not have.
+    static var groupContainerURLForTesting: URL?
+
     private static var groupContainerURL: URL? {
-        FileManager.default.containerURL(
+        groupContainerURLForTesting ?? FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: topShelfAppGroupID
         )
     }

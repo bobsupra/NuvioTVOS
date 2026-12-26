@@ -3,6 +3,18 @@ import CoreGraphics
 
 // MARK: - Progress track
 
+private struct PlayerControlsVisibleKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// Off while the player's controls stay mounted at zero opacity.
+    var playerControlsVisible: Bool {
+        get { self[PlayerControlsVisibleKey.self] }
+        set { self[PlayerControlsVisibleKey.self] = newValue }
+    }
+}
+
 /// A stretch of the timeline drawn in its own color (the opening, the ending).
 struct PlayerTrackSegment: Equatable {
     var start: Double
@@ -58,6 +70,7 @@ struct PlayerProgressTrack: View {
     /// Optional position indicator.
     var position: Double? = nil
 
+    @Environment(\.playerControlsVisible) private var controlsVisible
     @State private var animatedBuffered: Double = 0
 
     var body: some View {
@@ -191,19 +204,20 @@ struct PlayerProgressTrack: View {
         }
     }
 
+    /// How the buffered part moves from `current` to `target`; nil snaps. A buffer that was reset
+    /// or jumped backwards (e.g. seek / track reload) snaps, and so does a bar nobody sees.
+    static func bufferedAnimation(from current: Double, to target: Double, controlsVisible: Bool) -> Animation? {
+        guard controlsVisible, target >= current, current != 0 else { return nil }
+        return .easeOut(duration: 0.45)
+    }
+
     private func updateAnimatedBuffered(to target: Double) {
-        // If buffer reset or jumped backwards (e.g. seek / track reload), snap without animation
-        if target < animatedBuffered || animatedBuffered == 0 {
-            var transaction = Transaction()
-            transaction.animation = nil
-            withTransaction(transaction) {
-                animatedBuffered = target
-            }
-        } else {
-            // Smoothly interpolate forward from current presentation position to new target
-            withAnimation(.easeOut(duration: 0.45)) {
-                animatedBuffered = target
-            }
+        var transaction = Transaction()
+        transaction.animation = Self.bufferedAnimation(
+            from: animatedBuffered, to: target, controlsVisible: controlsVisible
+        )
+        withTransaction(transaction) {
+            animatedBuffered = target
         }
     }
 }

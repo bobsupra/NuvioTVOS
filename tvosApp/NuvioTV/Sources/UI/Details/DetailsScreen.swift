@@ -11209,6 +11209,7 @@ struct AVPlayerFullscreenOverlay: View {
                 VStack {
                     Spacer(minLength: 0)
                     bottomControls
+                        .environment(\.playerControlsVisible, showControls && !showLiveInfoPanel)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onExitCommand(perform: handleControlsExit)

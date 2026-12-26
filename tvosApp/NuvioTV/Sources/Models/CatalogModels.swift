@@ -4221,6 +4221,8 @@ enum ContinueWatchingStore {
     private static var writeGeneration: UInt64 = 0
     private static let cacheLock = NSLock()
     private static let topShelfSnapshotLock = NSLock()
+    /// True while the Top Shelf's feed lacks what the player's periodic saves recorded. Main thread only.
+    private static var owesTopShelfFeed = false
 
     private static func invalidateCache() {
         cacheLock.withLock {
@@ -5130,6 +5132,8 @@ enum ContinueWatchingStore {
     private static func persist(_ items: [ContinueWatchingItem]) -> Bool {
         TVHomeDebugTrace.measure("cw.persist items=\(items.count)") {
             let persistStarted = TVHomeDebugTrace.now()
+            // The Top Shelf is not on screen while the player saves its position: see `ProgressAnnouncements`.
+            let holdsTopShelfFeed = ProgressAnnouncements.areHeld
             let storedItems = Array(items.prefix(maxItems))
             let key = storageKey
             let kept = storedItems
@@ -5190,7 +5194,7 @@ enum ContinueWatchingStore {
                         defaults.removeObject(forKey: markerKey)
                     }
 
-                    writeTopShelfFeed()
+                    if !holdsTopShelfFeed { writeTopShelfFeed() }
                 } catch {
                     invalidateCache()
                     persistenceDiagnostic = "save failed: \(diagnosticText(for: error))"
@@ -5210,6 +5214,13 @@ enum ContinueWatchingStore {
                 isUnchanged = false
             }
 
+            if holdsTopShelfFeed {
+                owesTopShelfFeed = true
+            } else if !isUnchanged, Thread.isMainThread {
+                // This save writes the feed itself.
+                owesTopShelfFeed = false
+            }
+
             if !isUnchanged, !ProgressAnnouncements.holds(changedNotification) {
                 TVHomeDebugTrace.log("cw.persist posting changedNotification dataBytes=\(cachedData?.count ?? 0) elapsed=\(TVHomeDebugTrace.elapsedMilliseconds(since: persistStarted))ms")
                 NotificationCenter.default.post(name: changedNotification, object: nil)
@@ -5226,6 +5237,13 @@ enum ContinueWatchingStore {
         defer { topShelfSnapshotLock.unlock() }
         guard TraktSettingsStore.watchProgressSource == .nuvioSync else { return }
         writeTopShelfFeedLocked(from: items())
+    }
+
+    /// Writes the feed the periodic saves left behind, unless a later save did.
+    static func writeOwedTopShelfFeed() {
+        guard owesTopShelfFeed else { return }
+        owesTopShelfFeed = false
+        writeTopShelfFeed()
     }
 
     /// Mirrors the visible provider snapshot after Home finishes fetching it.

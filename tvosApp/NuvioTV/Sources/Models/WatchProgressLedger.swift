@@ -875,7 +875,7 @@ enum WatchProgressLedger {
 /// Inside `holding` (or between `beginHolding` and `endHolding`), the ledger is written off the main thread and its change notification, and
 /// Continue Watching's, are owed instead of posted. `releaseOwed` posts each once. The player calls
 /// it after any save of its own (pausing, stopping, leaving, backgrounding, the end of a title),
-/// and those save anyway.
+/// and those save anyway. The Top Shelf's Continue Watching feed is owed in the same way.
 enum ProgressAnnouncements {
     /// Main thread only, both.
     private static var heldDepth = 0
@@ -913,6 +913,7 @@ enum ProgressAnnouncements {
     /// Posts what `holding` kept back, each once.
     static func releaseOwed() {
         dispatchPrecondition(condition: .onQueue(.main))
+        ContinueWatchingStore.writeOwedTopShelfFeed()
         guard heldDepth == 0, !owed.isEmpty else { return }
         let names = owed
         owed.removeAll()
