@@ -9,6 +9,9 @@ import XCTest
 final class HomeDeferredRowPublicationTests: XCTestCase {
     /// An add-on with six catalogs. Each answers with one title, except "none".
     private final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
+        static let sixCatalogs = ["one", "two", "three", "four", "five", "none"].map { #"{"type":"movie","id":"\#($0)"}"# }
+        nonisolated(unsafe) static var catalogs = sixCatalogs
+
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
@@ -17,8 +20,7 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
             let name = url.deletingPathExtension().lastPathComponent
             let body: String
             if name == "manifest" {
-                let catalogs = ["one", "two", "three", "four", "five", "none"].map { #"{"type":"movie","id":"\#($0)"}"# }
-                body = #"{"id":"com.rows","name":"Rows","types":["movie"],"catalogs":[\#(catalogs.joined(separator: ","))]}"#
+                body = #"{"id":"com.rows","name":"Rows","types":["movie"],"catalogs":[\#(Self.catalogs.joined(separator: ","))]}"#
             } else if name == "none" {
                 body = #"{"metas":[]}"#
             } else {
@@ -61,6 +63,7 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
         await StremioManifestDataCache.shared.clear()
         CinemetaCatalogRepository.setNetworkSessionForTesting(nil)
         session.invalidateAndCancel()
+        FixtureURLProtocol.catalogs = FixtureURLProtocol.sixCatalogs
         let settings = ProfileSettings.current
         // Discovery records the add-on's rows for the profile.
         TVHomeCatalogOrder.clearOrder()
@@ -134,5 +137,28 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
             !rows.contains { $0.id == empty }
         }
         XCTAssertEqual(changes, 1)
+    }
+
+    /// One malformed catalog entry, or an option that is not text, failed the whole manifest:
+    /// Home had no row of the add-on, and the stored manifest was discarded.
+    func testHomeHasTheOtherRowsOfAnAddonWithAMalformedCatalog() async throws {
+        FixtureURLProtocol.catalogs = [
+            #"{"type":"movie","id":"one"}"#,
+            #"{"type":"movie","id":"two","extra":[{"name":"genre","options":[2025,2026]}]}"#,
+            #"{"type":"movie"}"#,
+            #"{"id":"no-type"}"#,
+            "null",
+            #"{"type":"movie","id":"three"}"#,
+        ]
+
+        var rows: [TVHomeSection] = []
+        for try await update in CinemetaCatalogRepository().homeCatalogsForViewport() {
+            if case .addonRows(let sections) = update { rows = sections }
+        }
+
+        XCTAssertEqual(rows.map(\.id), ["one", "two", "three"].map(row))
+        let url = try XCTUnwrap(URL(string: manifestURL))
+        let stored = await StremioManifestDataCache.shared.cachedDataEntry(for: url)
+        XCTAssertNotNil(stored)
     }
 }

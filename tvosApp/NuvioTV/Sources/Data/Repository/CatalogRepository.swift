@@ -4333,6 +4333,21 @@ private struct AddonManifest: Decodable, SubtitleManifestCapable, @unchecked Sen
     let catalogs: [AddonManifestCatalog]?
     let ratingSources: [AddonRatingSource]?
 
+    enum CodingKeys: String, CodingKey {
+        case id, name, types, idPrefixes, resources, catalogs, ratingSources
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+        types = try container.decodeIfPresent([String].self, forKey: .types)
+        idPrefixes = try container.decodeIfPresent([String].self, forKey: .idPrefixes)
+        resources = try container.decodeIfPresent([AddonManifestResource].self, forKey: .resources)
+        catalogs = try container.decodeValidElementsIfPresent(of: AddonManifestCatalog.self, forKey: .catalogs)
+        ratingSources = try container.decodeIfPresent([AddonRatingSource].self, forKey: .ratingSources)
+    }
+
     var displayName: String? {
         name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     }
@@ -4560,6 +4575,35 @@ struct AddonManifestCatalogExtra: Decodable {
     let name: String
     let isRequired: Bool?
     let options: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case name, isRequired, options
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        isRequired = try container.decodeIfPresent(Bool.self, forKey: .isRequired)
+        options = try container.decodeValidElementsIfPresent(of: String.self, forKey: .options)
+    }
+}
+
+private extension KeyedDecodingContainer {
+    /// `decodeIfPresent` for a list, without the elements that fail to decode:
+    /// one malformed catalog or option must not cost the add-on its whole manifest.
+    func decodeValidElementsIfPresent<Element: Decodable>(of type: Element.Type, forKey key: Key) throws -> [Element]? {
+        guard contains(key), try !decodeNil(forKey: key) else { return nil }
+        var list = try nestedUnkeyedContainer(forKey: key)
+        var elements: [Element] = []
+        while !list.isAtEnd {
+            if let element = try? list.decode(Element.self) {
+                elements.append(element)
+            } else {
+                _ = try? list.decode(DiscardedJSONValue.self)
+            }
+        }
+        return elements
+    }
 }
 
 struct CinemetaMetaResponse: Decodable {
