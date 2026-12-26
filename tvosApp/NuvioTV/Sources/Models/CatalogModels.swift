@@ -15022,7 +15022,6 @@ struct DetailsUiState {
     var malReviews: [TraktCommentReview] = []
     /// IMDb parental guide advisories (violence, profanity, nudity, etc.), loaded when enabled in Details Page settings.
     var parentalGuide: [PlayerContentWarning] = []
-    var isLoadingEnrichment: Bool = false
 }
 
 /// Nil for missing or whitespace-only values, so blank artwork/status fields

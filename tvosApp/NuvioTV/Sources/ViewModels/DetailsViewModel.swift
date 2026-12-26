@@ -597,7 +597,6 @@ class DetailsViewModel: ObservableObject {
         parentalGuideTask?.cancel()
         parentalGuideTask = nil
         parentalGuideRequest = nil
-        uiState.isLoadingEnrichment = false
         prefetchedStreamId = nil
         prefetchedEpisode = nil
         prefetchStartTime = nil
@@ -804,7 +803,6 @@ class DetailsViewModel: ObservableObject {
         parentalGuideTask?.cancel()
         parentalGuideTask = nil
         parentalGuideRequest = nil
-        uiState.isLoadingEnrichment = false
         prefetchedStreamId = nil
         prefetchedEpisode = nil
         prefetchStartTime = nil
@@ -996,12 +994,6 @@ class DetailsViewModel: ObservableObject {
             // AniList's and MAL's reviews of an anime, whichever source the title is from.
             self.loadAnimeReviews(for: meta, generation: generation)
             self.loadParentalGuide(for: meta, generation: generation)
-            self.uiState.isLoadingEnrichment = true
-            defer {
-                if self.detailsRequestGeneration == generation {
-                    self.uiState.isLoadingEnrichment = false
-                }
-            }
 
             // Settings → Integrations → AniList: characters and recommendations from AniList;
             // TMDB, Trakt and Simkl know no AniList ids.
