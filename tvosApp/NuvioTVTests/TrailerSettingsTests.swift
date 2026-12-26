@@ -1,4 +1,5 @@
 import AVFoundation
+import SwiftUI
 import XCTest
 @testable import NuvioTV
 
@@ -1191,6 +1192,92 @@ final class TrailerPlayerHolderTests: XCTestCase {
         }
         XCTAssertNil(holder.player)
         XCTAssertNil(holder.currentItem)
+    }
+
+    func testFullscreenTrailerIsUnavailableWhenLookupFindsNothing() async {
+        let holder = TvDetailsTrailerPlayerHolder()
+
+        let source = await holder.findTrailer { nil }
+
+        XCTAssertNil(source)
+        XCTAssertTrue(holder.isTrailerUnavailable)
+    }
+
+    func testFullscreenTrailerIsUnavailableWhenLookupNeverReturns() async {
+        let holder = TvDetailsTrailerPlayerHolder()
+        let (never, end) = AsyncStream.makeStream(of: Void.self)
+        let finished = expectation(description: "lookup given up")
+
+        Task {
+            // Unstructured, so cancelling the lookup doesn't end the wait.
+            let source = await holder.findTrailer(timeout: 0.2) {
+                await Task.detached { for await _ in never {} }.value
+                return nil
+            }
+            XCTAssertNil(source)
+            finished.fulfill()
+        }
+
+        await fulfillment(of: [finished], timeout: 5)
+        XCTAssertTrue(holder.isTrailerUnavailable)
+        end.finish()
+    }
+
+    func testFullscreenTrailerThatResolvesAfterAFailedLookupIsAvailable() async {
+        let holder = TvDetailsTrailerPlayerHolder()
+        _ = await holder.findTrailer { nil }
+
+        let source = await holder.findTrailer { @MainActor in
+            XCTAssertFalse(holder.isTrailerUnavailable, "A new lookup shows the loading message again")
+            return TrailerPlaybackSource(videoUrl: "https://example.com/trailer.mp4")
+        }
+
+        XCTAssertEqual(source?.videoUrl, "https://example.com/trailer.mp4")
+        XCTAssertFalse(holder.isTrailerUnavailable)
+    }
+
+    func testFullscreenLookupCancelledByAnotherIsNotReportedUnavailable() async {
+        let holder = TvDetailsTrailerPlayerHolder()
+        let task = Task { @MainActor in
+            await holder.findTrailer {
+                try? await Task.sleep(for: .seconds(60))
+                return nil
+            }
+        }
+        await Task.yield()
+        task.cancel()
+
+        let source = await task.value
+        XCTAssertNil(source)
+        XCTAssertFalse(holder.isTrailerUnavailable)
+    }
+
+    func testFullscreenOverlayReplacesLoadingWithUnavailableMessage() {
+        XCTAssertTrue(overlayShowsSpinner(isUnavailable: false))
+        XCTAssertFalse(overlayShowsSpinner(isUnavailable: true))
+        XCTAssertNotEqual(
+            AVPlayerFullscreenOverlay.loadingMessage(isUnavailable: true),
+            AVPlayerFullscreenOverlay.loadingMessage(isUnavailable: false)
+        )
+    }
+
+    /// Whether the fullscreen overlay shows its loading spinner while nothing plays.
+    private func overlayShowsSpinner(isUnavailable: Bool) -> Bool {
+        let host = UIHostingController(rootView: AVPlayerFullscreenOverlay(
+            player: AVPlayer(), title: "Title", year: nil, isLive: false, isReady: false,
+            isUnavailable: isUnavailable, onTrailerReady: {}, onDismiss: {}
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+
+        func hasSpinner(_ view: UIView) -> Bool {
+            view is UIActivityIndicatorView || view.subviews.contains(where: hasSpinner)
+        }
+        return hasSpinner(host.view)
     }
 }
 #endif

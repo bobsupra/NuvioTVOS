@@ -5548,10 +5548,13 @@ struct TvDetailsContent: View {
             let playbackSource: TrailerPlaybackSource?
             if let source = handoff?.playbackSource {
                 playbackSource = source
-            } else if let source = await YouTubeTrailerResolver.shared.resolve(for: targetMeta) {
-                playbackSource = source
             } else {
-                playbackSource = await YouTubeTrailerResolver.shared.resolvePreview(for: targetMeta)
+                playbackSource = await trailerPlayerHolder.findTrailer {
+                    if let source = await YouTubeTrailerResolver.shared.resolve(for: targetMeta) {
+                        return source
+                    }
+                    return await YouTubeTrailerResolver.shared.resolvePreview(for: targetMeta)
+                }
             }
 
             guard !Task.isCancelled else { return }
@@ -6653,6 +6656,7 @@ struct TvDetailsContent: View {
                             year: meta.year,
                             isLive: false,
                             isReady: isTrailerRenderReady,
+                            isUnavailable: trailerPlayerHolder.isTrailerUnavailable && !isTrailerPlaying,
                             captions: trailerCaptions,
                             onTrailerReady: {
                                 isTrailerRenderReady = true
@@ -6761,6 +6765,11 @@ struct TvDetailsContent: View {
             }
             .onChange(of: trailerMetadataIdentity(for: meta)) { _, _ in
                 trailerPlayerHolder.latestMeta = meta
+                if isFullscreenTrailerPresented, !isTrailerPlaying {
+                    // The background lookup would replace this one and never say it found nothing.
+                    startFullscreenTrailer(for: meta)
+                    return
+                }
                 guard isBackgroundTrailerAllowed() else { return }
                 // If delay is still counting down, the pending task will read `latestMeta`.
                 if !trailerPlayerHolder.delayCompleted && trailerTask != nil {
@@ -7723,11 +7732,38 @@ private struct TvDetailsSeasonSnapshot: Equatable {
 }
 
 /// Holds Details' background trailer player and metadata across view updates.
-private final class TvDetailsTrailerPlayerHolder: TrailerPlayerHolder, @unchecked Sendable {
+final class TvDetailsTrailerPlayerHolder: TrailerPlayerHolder, @unchecked Sendable {
     var latestMeta: NuvioMeta?
     var delayCompleted = false
     var activeSource: TrailerPlaybackSource?
     var diagnosticObserver: TrailerAVPlayerDiagnosticObserver?
+    /// The last fullscreen lookup found no trailer, or took too long.
+    @Published private(set) var isTrailerUnavailable = false
+
+    /// Runs the fullscreen trailer's `lookup`, given up after `timeout`: one that never
+    /// returns would leave the loading message up.
+    @MainActor
+    func findTrailer(
+        timeout: TimeInterval = 15,
+        lookup: @escaping () async -> TrailerPlaybackSource?
+    ) async -> TrailerPlaybackSource? {
+        isTrailerUnavailable = false
+        let (answers, answer) = AsyncStream.makeStream(of: TrailerPlaybackSource?.self)
+        let search = Task { answer.yield(await lookup()) }
+        let limit = Task {
+            try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            answer.yield(nil)
+        }
+        defer {
+            search.cancel()
+            limit.cancel()
+        }
+        let source = await answers.first { _ in true } ?? nil
+        // Cancelled: another lookup took over, or the screen closed.
+        guard !Task.isCancelled else { return nil }
+        isTrailerUnavailable = source == nil
+        return source
+    }
 }
 
 /// When focus last moved anywhere, for Details' lower sections (built while it rests).
@@ -10590,6 +10626,8 @@ struct AVPlayerFullscreenOverlay: View {
     let year: Int?
     let isLive: Bool
     let isReady: Bool
+    /// No trailer was found: says so in place of the loading message.
+    let isUnavailable: Bool
     let liveProgrammes: [IPTVProgramme]
     let liveStartedAt: Date?
     /// The trailer's YouTube caption tracks, offered beside the stream's own subtitles.
@@ -10603,6 +10641,7 @@ struct AVPlayerFullscreenOverlay: View {
         year: Int?,
         isLive: Bool,
         isReady: Bool,
+        isUnavailable: Bool = false,
         liveProgrammes: [IPTVProgramme] = [],
         liveStartedAt: Date? = nil,
         captions: [NuvioSubtitle] = [],
@@ -10614,6 +10653,7 @@ struct AVPlayerFullscreenOverlay: View {
         self.year = year
         self.isLive = isLive
         self.isReady = isReady
+        self.isUnavailable = isUnavailable
         self.liveProgrammes = liveProgrammes
         self.liveStartedAt = liveStartedAt
         self.captions = captions
@@ -10648,6 +10688,12 @@ struct AVPlayerFullscreenOverlay: View {
     @State private var mediaSelectionLoadTask: Task<Void, Never>? = nil
     @State private var liveTelemetryTask: Task<Void, Never>? = nil
     @State private var timeObserverToken: Any? = nil
+
+    static func loadingMessage(isUnavailable: Bool) -> String {
+        isUnavailable
+            ? L10n.string("trailer_unavailable", fallback: "No trailer available")
+            : L10n.string("trailer_loading", fallback: "Loading trailer...")
+    }
 
     private var isSceneEnabled: Bool {
         (ProfileSettings.current.object(forKey: SettingsKey.sceneFeatureEnabled) as? Bool)
@@ -10759,10 +10805,12 @@ struct AVPlayerFullscreenOverlay: View {
             // 3. Loading Indicator if preparing
             if !isReady && !isSurfaceReady {
                 VStack(spacing: 18) {
-                    ProgressView()
-                        .scaleEffect(1.4)
-                        .tint(.white)
-                    Text(L10n.string("trailer_loading", fallback: "Loading trailer..."))
+                    if !isUnavailable {
+                        ProgressView()
+                            .scaleEffect(1.4)
+                            .tint(.white)
+                    }
+                    Text(Self.loadingMessage(isUnavailable: isUnavailable))
                         .font(.system(size: 22, weight: .medium))
                         .foregroundColor(.white.opacity(0.85))
                 }
