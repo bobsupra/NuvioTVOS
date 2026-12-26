@@ -4726,6 +4726,7 @@ enum ContinueWatchingStore {
     /// series synopsis when Cinemeta later supplies the episode overview/still.
     static func refreshMissingEpisodeDetails() async {
         let refreshStarted = TVHomeDebugTrace.now()
+        let profileId = activeProfileId
         let current = items()
         guard current.contains(where: needsEpisodeGuideRefresh) else { return }
 
@@ -4804,7 +4805,13 @@ enum ContinueWatchingStore {
         for (index, item) in refreshedByIndex {
             refreshedItems[index] = item
         }
-        persist(refreshedItems)
+        // The profile can change during the requests, and `persist` writes to the
+        // active one. Profiles switch on the main actor, so none can slip in here.
+        let stored = await MainActor.run { [refreshedItems] in
+            guard activeProfileId == profileId else { return false }
+            return persist(refreshedItems)
+        }
+        guard stored else { return }
         TVHomeDebugTrace.log(
             "cw.episodeRefresh.end refreshed=\(refreshedByIndex.count) "
                 + "ms=\(TVHomeDebugTrace.elapsedMilliseconds(since: refreshStarted))"
