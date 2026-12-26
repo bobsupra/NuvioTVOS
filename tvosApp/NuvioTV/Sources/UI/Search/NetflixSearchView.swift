@@ -130,6 +130,8 @@ struct NetflixSearchView: View {
     @State private var searchPresented = true
     @State private var linearKeyboardExpandedHeight: CGFloat = 220
     @State private var resultFocusGeneration = 0
+    /// The results without unreleased titles, worked out once per results list.
+    @State private var resultsMemo: ReleasedTitlesMemo
     @Environment(\.isEnabled) private var isEnabled
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
@@ -146,7 +148,8 @@ struct NetflixSearchView: View {
         detailsDidDisappearGeneration: UInt = 0,
         isActive: Bool = true,
         onContentClick: @escaping (String, String) -> Void,
-        onLongPress: ((NuvioMeta) -> Void)? = nil
+        onLongPress: ((NuvioMeta) -> Void)? = nil,
+        resultsMemo: ReleasedTitlesMemo = ReleasedTitlesMemo()
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         self.showDiscover = showDiscover
@@ -156,6 +159,7 @@ struct NetflixSearchView: View {
         self.isActive = isActive
         self.onContentClick = onContentClick
         self.onLongPress = onLongPress
+        _resultsMemo = State(initialValue: resultsMemo)
     }
 
     var body: some View {
@@ -933,15 +937,18 @@ struct NetflixSearchView: View {
     // MARK: - Results: text list + poster grid
 
     private var visibleResults: [NuvioMeta] {
-        guard hideUnreleased else { return viewModel.results }
-        return viewModel.results.filter { !ContentReleasePolicy.isUnreleased($0) }
+        resultsMemo.update(viewModel.results, revision: viewModel.resultsRevision, hideUnreleased: hideUnreleased)
+        return resultsMemo.titles
     }
 
     private var isShowingBlockingLoading: Bool {
         viewModel.isLoading && visibleResults.isEmpty
     }
 
-    private var visibleResultIDs: [String] { visibleResults.map(\.id) }
+    private var visibleResultIDs: [String] {
+        resultsMemo.update(viewModel.results, revision: viewModel.resultsRevision, hideUnreleased: hideUnreleased)
+        return resultsMemo.ids
+    }
 
     private var resultsCountLabel: String {
         let count = visibleResults.count
