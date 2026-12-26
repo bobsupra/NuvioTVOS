@@ -3036,6 +3036,29 @@ final class IPTVLivePreviewHandoffStore: ObservableObject {
     }
 }
 
+/// The engine publishes several clock values for one tick, all before the main queue runs the
+/// hop of the first: that hop copies them all, and the values behind it ask for no hop of their own.
+enum AetherClockCopy {
+    @MainActor
+    static func observe<Changes: Publisher>(
+        _ changes: Changes,
+        copy: @escaping () -> Void
+    ) -> AnyCancellable where Changes.Failure == Never {
+        var isCopyPending = false
+        return changes
+            .filter { _ in
+                guard !isCopyPending else { return false }
+                isCopyPending = true
+                return true
+            }
+            .receive(on: DispatchQueue.main)
+            .sink { _ in
+                isCopyPending = false
+                copy()
+            }
+    }
+}
+
 @MainActor
 final class AetherPlaybackController: UIViewController, PlaybackEngineControlling, ScrubThumbnailProviding {
     /// Forces AVKit to stay linked so `UIWindow.avDisplayManager` is always available at runtime.
@@ -5261,13 +5284,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
-        engine.clock.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                guard let self, !self.isAwaitingEngineLoad else { return }
-                self.refreshClock()
-            }
-            .store(in: &cancellables)
+        AetherClockCopy.observe(engine.clock.objectWillChange) { [weak self] in
+            guard let self, !self.isAwaitingEngineLoad else { return }
+            self.refreshClock()
+        }
+        .store(in: &cancellables)
 
         engine.clock.$sourceTime
             .receive(on: DispatchQueue.main)
