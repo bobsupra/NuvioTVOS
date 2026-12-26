@@ -28378,6 +28378,7 @@ private struct PluginScraperSettingsSheet: View {
     /// Counts the times the form was asked for again (`relayout()`); only the newest answer is used.
     @State private var layoutGeneration = 0
     @State private var layoutProblem: String?
+    @State private var showingStatistics = false
 
     var body: some View {
         SettingsFeatureSettingsSheet(
@@ -28413,7 +28414,17 @@ private struct PluginScraperSettingsSheet: View {
                     )
                 } else {
                     ForEach(fields) { field in
-                        fieldRow(field)
+                        if field.statistics == nil {
+                            fieldRow(field)
+                        } else if field.id == fields.first(where: { $0.statistics != nil })?.id {
+                            // One row for them all, where the first is.
+                            SettingsActionRow(
+                                title: L10n.string("plugin_statistics_title", fallback: "Statistics"),
+                                subtitle: statisticsSummary,
+                                value: L10n.string("plugin_statistics_open", fallback: "Open"),
+                                accentColor: accentColor
+                            ) { showingStatistics = true }
+                        }
                     }
 
                     SettingsActionRow(
@@ -28444,6 +28455,17 @@ private struct PluginScraperSettingsSheet: View {
             .settingsEntryAnchor()
         }
         .task { await load() }
+        .fullScreenCover(isPresented: $showingStatistics) {
+            PluginStatisticsView(name: scraper.name, sources: fields.compactMap(\.statistics))
+        }
+    }
+
+    private var statisticsSummary: String {
+        let today = PluginStatistics.lastDays(fields.compactMap(\.statistics)).last?.count ?? PluginStatistics.Count()
+        guard today.requests > 0 else {
+            return L10n.string("plugin_statistics_none_today", fallback: "No searches today")
+        }
+        return PluginStatisticsText.line(today, prefix: "Today: ")
     }
 
     @ViewBuilder
@@ -35804,6 +35826,123 @@ private struct UsenetDiskReadAheadRows: View {
     }
 }
 
+/// Installs the Usenet Direct plugin from a filled-in address, which can be changed; once it is there, opens its settings.
+private struct UsenetDirectRow: View {
+    let accentColor: Color
+
+    @ObservedObject private var store = PluginStore.shared
+    @State private var isAsking = false
+    @State private var isChangingAddress = false
+    @State private var address = UsenetDirectPlugin.manifestURL
+    @State private var isInstalling = false
+    @State private var problem: String?
+    @State private var settingsScraper: PluginScraperRecord?
+
+    private var installed: PluginScraperRecord? { UsenetDirectPlugin.installed(in: store.state.scrapers) }
+    private var isOn: Bool {
+        installed.map { UsenetDirectPlugin.isOn($0, pluginsEnabled: store.state.pluginsEnabled) } ?? false
+    }
+
+    private var subtitle: String {
+        if let problem { return "✕ " + problem }
+        if installed == nil {
+            return L10n.string("usenet_direct_subtitle", fallback: "Plugin that searches your indexers (NZBGeek, altHUB, DrunkenSlug and others) for Usenet streams")
+        }
+        return isOn
+            ? L10n.string("usenet_direct_installed_subtitle", fallback: "Installed. Your indexers' API keys, their priorities and the order of streams")
+            : L10n.string("usenet_direct_off_subtitle", fallback: "Installed, but turned off, so it isn't asked for streams")
+    }
+
+    private var value: String {
+        if isInstalling { return L10n.string("tvos_settings_plugin_adding", fallback: "Adding…") }
+        if installed == nil { return L10n.string("usenet_direct_install", fallback: "Install") }
+        return isOn
+            ? L10n.string("tvos_settings_open", fallback: "Open")
+            : L10n.string("usenet_direct_turn_on", fallback: "Turn On")
+    }
+
+    var body: some View {
+        SettingsActionRow(
+            title: L10n.string("usenet_direct_title", fallback: "Usenet Direct"),
+            subtitle: subtitle,
+            value: value,
+            accentColor: accentColor
+        ) {
+            guard !isInstalling else { return }
+            if installed == nil {
+                useUsualAddressIfEmpty()
+                isAsking = true
+            } else if isOn {
+                settingsScraper = installed
+            } else {
+                install()
+            }
+        }
+        .settingsLeaf(.usenet, section: "SERVERS")
+        .onAppear { store.ensureLoaded() }
+        .alert(
+            L10n.string("usenet_direct_install_title", fallback: "Install Usenet Direct?"),
+            isPresented: $isAsking
+        ) {
+            // First, so that it has the focus: with the usual address, one press is all it takes.
+            Button(L10n.string("usenet_direct_install", fallback: "Install")) { install() }
+            Button(L10n.string("usenet_direct_change_address", fallback: "Change Address")) {
+                Task { @MainActor in
+                    // Once this window has closed.
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    isChangingAddress = true
+                }
+            }
+            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
+        } message: {
+            Text(L10n.string(
+                "usenet_direct_install_message",
+                fallback: "Nuvio adds this plugin repository and turns plugins on. After that you enter the API keys of your indexers."
+            ) + "\n\n" + address)
+        }
+        .background {
+            Color.clear.alert(
+                L10n.string("tvos_settings_plugin_repository_url", fallback: "Repository URL"),
+                isPresented: $isChangingAddress
+            ) {
+                TextField("https://.../manifest.json", text: $address)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button(L10n.string("usenet_direct_install", fallback: "Install")) { install() }
+                Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) { address = UsenetDirectPlugin.manifestURL }
+            } message: {
+                Text(L10n.string("usenet_direct_change_address_message", fallback: "Clear it to get the usual address back."))
+            }
+        }
+        .sheet(item: $settingsScraper) { scraper in
+            PluginScraperSettingsSheet(scraper: scraper, accentColor: accentColor)
+                .modifier(ClearPresentationBackgroundIfAvailable())
+        }
+    }
+
+    /// An address that failed stays, to be corrected.
+    private func useUsualAddressIfEmpty() {
+        if address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { address = UsenetDirectPlugin.manifestURL }
+    }
+
+    private func install() {
+        useUsualAddressIfEmpty()
+        isInstalling = true
+        problem = nil
+        Task { @MainActor in
+            defer { isInstalling = false }
+            do {
+                settingsScraper = try await UsenetDirectPlugin.install(from: address)
+            } catch is CancellationError {
+                // Another profile was opened meanwhile.
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+}
+
 private struct UsenetSettingsSection: View {
     let accentColor: Color
 
@@ -35878,6 +36017,8 @@ private struct UsenetSettingsSection: View {
                 )
                 .settingsLeaf(.usenet, section: "SERVERS")
             }
+
+            UsenetDirectRow(accentColor: accentColor)
 
             SettingsActionRow(
                 title: L10n.string("usenet_more_settings", fallback: "More Settings"),
