@@ -84,6 +84,18 @@ final class SignOutIntegrationLoginTests: XCTestCase {
         XCTAssertNil(MALKeychain.login(for: profileID))
         XCTAssertNil(MALKeychain.login(for: "default"))
     }
+
+    /// The For You rows of Home are a file, so removing the settings suite does not take them.
+    func testEraseAllRemovesForYouRows() {
+        let store = ProfileSettings.store(for: profileID)
+        let rows = AIHomeCatalogCache(rows: [], builtAt: Date(), historyCount: 0, provider: "Gemini")
+        AIHomeCatalogs.saveCache(rows, in: store)
+        XCTAssertNotNil(AIHomeCatalogs.loadCache(in: store))
+
+        ProfileSettings.eraseAll(profileIds: [profileID])
+
+        XCTAssertNil(AIHomeCatalogs.loadCache(in: store))
+    }
 }
 
 /// Clearing a provider credential leaves a marker in `UserDefaults.standard`, and a marked key
