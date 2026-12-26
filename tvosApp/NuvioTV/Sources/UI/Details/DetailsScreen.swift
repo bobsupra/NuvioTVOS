@@ -5166,7 +5166,8 @@ enum StreamPickerListBuilder {
         preserveAddonStreams: Bool = false,
         subtitleLanguages: [String] = [],
         preferAV1Sources: Bool? = nil,
-        capability: AppleTVCapability = .current
+        capability: AppleTVCapability = .current,
+        unavailabilityReason: (NuvioStream) -> String? = { $0.unavailabilityReason }
     ) -> [NuvioStream] {
         if preserveAddonStreams && option == .default {
             return streams
@@ -5182,7 +5183,8 @@ enum StreamPickerListBuilder {
                 preserveAddonStreams: preserveAddonStreams,
                 subtitleLanguages: subtitleLanguages,
                 preferAV1Sources: preferAV1Sources,
-                capability: capability
+                capability: capability,
+                unavailabilityReason: unavailabilityReason
             )
             var result = sortedPlayable
             for item in actionItemIndices {
@@ -5197,7 +5199,8 @@ enum StreamPickerListBuilder {
             preserveAddonStreams: preserveAddonStreams,
             subtitleLanguages: subtitleLanguages,
             preferAV1Sources: preferAV1Sources,
-            capability: capability
+            capability: capability,
+            unavailabilityReason: unavailabilityReason
         )
     }
 
@@ -5207,7 +5210,8 @@ enum StreamPickerListBuilder {
         preserveAddonStreams: Bool = false,
         subtitleLanguages: [String] = [],
         preferAV1Sources: Bool? = nil,
-        capability: AppleTVCapability = .current
+        capability: AppleTVCapability = .current,
+        unavailabilityReason: (NuvioStream) -> String?
     ) -> [NuvioStream] {
         // Parse sort facts once per stream, not on every O(n log n) comparison.
         // Keep mode-specific work out of modes that do not use it.
@@ -5230,6 +5234,7 @@ enum StreamPickerListBuilder {
                 element: stream,
                 resolution: resolutionValue,
                 isBad: isBad,
+                isAvailable: option != .recommended || unavailabilityReason(stream) == nil,
                 isAV1: effectivePreferAV1 && tags.isAV1,
                 quality: option == .quality || option == .recommended ? streamQuality(for: stream) : DebridStreamQuality.unknown,
                 size: option == .quality || option == .size || option == .recommended ? sizeBytes(for: stream) : 0,
@@ -5246,9 +5251,7 @@ enum StreamPickerListBuilder {
         switch option {
         case .recommended:
             return entries.sorted {
-                let available0 = $0.element.unavailabilityReason == nil
-                let available1 = $1.element.unavailabilityReason == nil
-                if available0 != available1 { return available0 && !available1 }
+                if $0.isAvailable != $1.isAvailable { return $0.isAvailable && !$1.isAvailable }
                 if $0.isBad != $1.isBad { return !$0.isBad && $1.isBad }
                 if $0.resolution != $1.resolution { return $0.resolution > $1.resolution }
                 if effectivePreferAV1, $0.isAV1 != $1.isAV1 { return $0.isAV1 && !$1.isAV1 }
