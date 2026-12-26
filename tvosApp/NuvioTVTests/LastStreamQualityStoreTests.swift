@@ -85,6 +85,66 @@ final class LastStreamQualityStoreTests: XCTestCase {
         XCTAssertEqual(BingeGroupStore.load(seriesId: seriesID, profileId: profileID)?.bingeGroup, "Torrentio|1080p|NTb")
     }
 
+    // MARK: - Reads of the store while a title's sources arrive
+
+    func testFiveAnswersReadTheStoreFileOnce() throws {
+        // As an earlier launch left it: nothing of this profile is in memory.
+        let saved = try JSONEncoder().encode([seriesID: StreamQualityTags(resolution: 1080)])
+        LargePayloadStore.write(saved, key: "lastStreamQuality.\(profileID)", directory: "lastStreamQuality")
+
+        let reads = storageReads {
+            for _ in 0..<5 {
+                XCTAssertEqual(LastStreamQualityStore.load(metaId: seriesID, profileId: profileID)?.resolution, 1080)
+            }
+        }
+
+        XCTAssertEqual(reads, 1, "reads of the store's file")
+    }
+
+    func testFiveAnswersWalkTheSettingsOnceWhenNoFileIsStored() {
+        // With no file, a read from storage walks the profile's whole settings for legacy values.
+        let reads = storageReads {
+            for _ in 0..<5 {
+                XCTAssertNil(LastStreamQualityStore.load(metaId: seriesID, profileId: profileID))
+            }
+        }
+
+        XCTAssertEqual(reads, 1, "walks of the profile's settings")
+    }
+
+    func testASavedQualityIsReadAtOnceAndReachesTheFile() throws {
+        XCTAssertNil(LastStreamQualityStore.load(metaId: seriesID, profileId: profileID))
+
+        LastStreamQualityStore.save(metaId: seriesID, tags: StreamQualityTags(resolution: 2160), profileId: profileID)
+
+        XCTAssertEqual(LastStreamQualityStore.load(metaId: seriesID, profileId: profileID)?.resolution, 2160)
+        let file = try XCTUnwrap(LargePayloadStore.read(key: "lastStreamQuality.\(profileID)", directory: "lastStreamQuality"))
+        XCTAssertEqual(try JSONDecoder().decode([String: StreamQualityTags].self, from: file)[seriesID]?.resolution, 2160)
+    }
+
+    func testWhatWasReadForOneProfileIsNotServedToAnother() {
+        let otherProfileID = "last-quality-other-\(UUID().uuidString)"
+        defer { LargePayloadStore.remove(key: "lastStreamQuality.\(otherProfileID)", directory: "lastStreamQuality") }
+        LastStreamQualityStore.save(metaId: seriesID, tags: StreamQualityTags(resolution: 1080), profileId: profileID)
+        XCTAssertEqual(LastStreamQualityStore.load(metaId: seriesID, profileId: profileID)?.resolution, 1080)
+
+        XCTAssertNil(LastStreamQualityStore.load(metaId: seriesID, profileId: otherProfileID))
+        LastStreamQualityStore.save(metaId: seriesID, tags: StreamQualityTags(resolution: 2160), profileId: otherProfileID)
+
+        XCTAssertEqual(LastStreamQualityStore.load(metaId: seriesID, profileId: profileID)?.resolution, 1080)
+        XCTAssertEqual(LastStreamQualityStore.load(metaId: seriesID, profileId: otherProfileID)?.resolution, 2160)
+    }
+
+    /// Counts the reads of this profile's records from storage.
+    private func storageReads(during body: () throws -> Void) rethrows -> Int {
+        var reads = 0
+        let key = "lastStreamQuality.\(profileID)"
+        LastStreamQualityStore.onStorageReadForTesting = { if $0 == key { reads += 1 } }
+        defer { LastStreamQualityStore.onStorageReadForTesting = nil }
+        try body()
+        return reads
+    }
+
     private let seriesID = "tt0000003"
 
     private func source(_ quality: String) -> NuvioStream {
