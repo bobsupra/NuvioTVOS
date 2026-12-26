@@ -207,7 +207,8 @@ final class IntroDBSkipService: @unchecked Sendable {
 
     private let session: URLSession
     private let stateLock = NSLock()
-    private var cache: [String: [SkipInterval]] = [:]
+    /// One per episode, kept once answered. A failed one is removed, to be asked again.
+    private var lookups: [String: Task<[SkipInterval]?, Never>] = [:]
     struct SeasonSample {
         let episode: Int
         let intervals: [SkipInterval]
@@ -242,10 +243,6 @@ final class IntroDBSkipService: @unchecked Sendable {
                 queryItems.append(URLQueryItem(name: "is_movie", value: "true"))
             }
         }
-        if let cached = cachedIntervals(for: cacheKey) {
-            if let season, let episode, let duration, duration > 0 { seedSeasonTemplate(imdbId: imdbId, season: season, episode: episode, intervals: cached, duration: duration) }
-            return mergedWithSeasonInference(cached, imdbId: imdbId, season: season, episode: episode, duration: duration)
-        }
 
         guard var components = URLComponents(string: normalizedBase + "/segments") else {
             return []
@@ -253,11 +250,40 @@ final class IntroDBSkipService: @unchecked Sendable {
         components.queryItems = queryItems
         guard let url = components.url else { return [] }
 
+        guard let intervals = await lookup(url, key: cacheKey, isMovie: isMovie).value, !Task.isCancelled else {
+            // A failed request is transient; do not turn it into an
+            // authoritative empty result. A same-season template is a safe
+            // fallback only when the target duration is known.
+            return inferredSeasonIntervals(imdbId: imdbId, season: season, episode: episode, duration: duration)
+        }
+        if let season, let episode, let duration, duration > 0 { seedSeasonTemplate(imdbId: imdbId, season: season, episode: episode, intervals: intervals, duration: duration) }
+        return mergedWithSeasonInference(intervals, imdbId: imdbId, season: season, episode: episode, duration: duration)
+    }
+
+    /// The player asks twice per episode and cancels its first caller, so the
+    /// request is shared and belongs to neither.
+    private func lookup(_ url: URL, key: String, isMovie: Bool) -> Task<[SkipInterval]?, Never> {
+        stateLock.withLock {
+            if let lookup = lookups[key] { return lookup }
+            let lookup = Task {
+                let intervals = await fetchIntervals(from: url, isMovie: isMovie)
+                if intervals == nil { stateLock.withLock { lookups[key] = nil } }
+                return intervals
+            }
+            lookups[key] = lookup
+            return lookup
+        }
+    }
+
+    /// Nil when the request failed.
+    private func fetchIntervals(from url: URL, isMovie: Bool) async -> [SkipInterval]? {
         do {
-            let (data, response) = try await session.data(from: url)
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 8
+            let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode) else {
-                return inferredSeasonIntervals(imdbId: imdbId, season: season, episode: episode, duration: duration)
+                return nil
             }
             let decoded = try JSONDecoder().decode(IntroDBSegmentsResponse.self, from: data)
             let intervals: [SkipInterval]
@@ -293,14 +319,9 @@ final class IntroDBSkipService: @unchecked Sendable {
                 .compactMap { $0 }
                 .sorted { $0.startTime < $1.startTime }
             }
-            storeCachedIntervals(intervals, for: cacheKey)
-            if let season, let episode, let duration, duration > 0 { seedSeasonTemplate(imdbId: imdbId, season: season, episode: episode, intervals: intervals, duration: duration) }
-            return mergedWithSeasonInference(intervals, imdbId: imdbId, season: season, episode: episode, duration: duration)
+            return intervals
         } catch {
-            // A failed request is transient; do not turn it into an
-            // authoritative empty result. A same-season template is a safe
-            // fallback only when the target duration is known.
-            return inferredSeasonIntervals(imdbId: imdbId, season: season, episode: episode, duration: duration)
+            return nil
         }
     }
 
@@ -328,18 +349,6 @@ final class IntroDBSkipService: @unchecked Sendable {
             intervals: intervals,
             duration: duration
         )
-        stateLock.unlock()
-    }
-
-    private func cachedIntervals(for key: String) -> [SkipInterval]? {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return cache[key]
-    }
-
-    private func storeCachedIntervals(_ intervals: [SkipInterval], for key: String) {
-        stateLock.lock()
-        cache[key] = intervals
         stateLock.unlock()
     }
 
