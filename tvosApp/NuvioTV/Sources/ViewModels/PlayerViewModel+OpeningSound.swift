@@ -630,9 +630,7 @@ extension PlayerViewModel {
     func skippableEnd(of interval: SkipInterval) -> Double {
         guard interval.isIntro, interval.provider == OpeningSound.unsureProvider, let run = openingSoundRuns[.opening],
               let heard = run.listener.map({ $0.heardEnd.withLock { $0 } }) ?? run.heardEnd else { return interval.endTime }
-        return OpeningSound.skippableEnd(
-            interval.endTime, heardTo: heard + run.shift, current: time.current, isSoftware: aetherController?.isSoftwareBackend == true
-        )
+        return min(interval.endTime, heard + run.shift)
     }
 
     /// The opening somebody else told, in seconds of the sound.

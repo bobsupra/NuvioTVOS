@@ -33,8 +33,9 @@ extension AetherEngine {
     ///
     /// `leadSeconds` is how far ahead of the playhead the audio is handed over, 10 s when nil. More
     /// reaches as far as what the session has loaded for playback, never further, and costs no extra
-    /// download: the segments on the native path, the packet read-ahead on the software path. A live or
-    /// remote HLS session, and a local file on the software path, hand their audio over as they always do.
+    /// download: the segments on the native path, the packet read-ahead on the software path. A local file
+    /// on the software path is read from the disk once more. A live or remote HLS session hands its audio
+    /// over as it always does.
     @MainActor
     public func installAudioTap(
         channels: AudioTapChannels = .downmix, leadSeconds: Double? = nil
@@ -70,7 +71,9 @@ extension AetherEngine {
             stream = controller.makeStream { onStop in
                 guard let softwareHost else { return }
                 if leadSeconds != nil, !isLive, let yield = controller.makeYield(),
-                   let reader = softwareHost.makeStoredTapReader(channels: channels, leadSeconds: lead, emit: yield) {
+                   let reader = softwareHost.makeStoredTapReader(
+                       channels: channels, leadSeconds: lead,
+                       localFile: { loadedURL?.isFileURL == true ? makeAudioSampler() : nil }, emit: yield) {
                     reader.start()
                     onStop { reader.stop() }
                     return

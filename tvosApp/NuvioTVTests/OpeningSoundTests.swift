@@ -277,6 +277,11 @@ final class OpeningSoundTests: XCTestCase {
     func testTheNearestSeasonsAreTriedFirst() {
         XCTAssertEqual(OpeningSound.otherSeasons(than: 3, in: [0, 1, 1, 2, 3, 3, 4, 5, 6]), [2, 4, 1, 5, 6])
         XCTAssertEqual(OpeningSound.otherSeasons(than: 1, in: [1, 1]), [])
+        // A download lists its own season and the first episode after it.
+        XCTAssertEqual(OpeningSound.otherSeasons(than: 3, in: [3, 3, 4]), [2, 4, 1])
+        XCTAssertEqual(OpeningSound.otherSeasons(than: 2, in: []), [1])
+        XCTAssertEqual(OpeningSound.otherSeasons(than: 0, in: [0]), [])
+        XCTAssertEqual(OpeningSound.otherSeasons(than: 2024, in: [2024]), Array((2014...2023).reversed()))
 
         let opening = HeardOpening(start: 100, end: 190)
         var unsure = episode(9, opening: opening), pair = episode(8, opening: opening)
@@ -1065,17 +1070,6 @@ final class OpeningSoundTests: XCTestCase {
         viewModel.showFoundBySound(SkipInterval(startTime: 60, endTime: 121, type: "intro", provider: OpeningSound.unsureProvider))
         XCTAssertEqual(viewModel.time.current, 120, accuracy: 0.5)
         XCTAssertNil(viewModel.activeSkipInterval)
-    }
-
-    func testSoundFourSecondsAheadIsTooLittleToSkipBy() {
-        func end(heardTo heard: Double, isSoftware: Bool) -> Double {
-            OpeningSound.skippableEnd(150, heardTo: heard, current: 62, isSoftware: isSoftware)
-        }
-        XCTAssertEqual(end(heardTo: 95, isSoftware: false), 95)
-        XCTAssertEqual(end(heardTo: .infinity, isSoftware: false), 150)
-        XCTAssertEqual(end(heardTo: 64, isSoftware: false), 64, "more of it is being loaded")
-        XCTAssertEqual(end(heardTo: 64, isSoftware: true), 150)
-        XCTAssertEqual(end(heardTo: 95, isSoftware: true), 95, "a link is loaded far ahead")
     }
 
     /// The first episode had the end from another season; the second one tells that there is more.

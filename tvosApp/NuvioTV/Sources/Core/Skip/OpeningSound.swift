@@ -50,13 +50,6 @@ enum OpeningSound {
     /// An opening that may be shorter here is skipped as it is heard. In between, more of it is loaded.
     static let betweenSkips: TimeInterval = 2
 
-    /// Where a skip of another season's opening may go while it is still being heard. A downloaded
-    /// file decoded in software gives the sound only about four seconds ahead. That is too little to
-    /// skip by, so there the end from the other season has to do.
-    static func skippableEnd(_ end: Double, heardTo heard: Double, current: Double, isSoftware: Bool) -> Double {
-        isSoftware && heard - current < shortestSkip ? end : min(end, heard)
-    }
-
     /// On unless turned off.
     static func isEnabled(in settings: UserDefaults) -> Bool {
         settings.object(forKey: SettingsKey.openingBySound) as? Bool ?? true
@@ -195,8 +188,11 @@ enum OpeningSound {
     }
 
     /// Where else the season's opening may be known from, the nearest season first. Specials have none.
+    /// A download knows only its own season's episodes and the one after them (`DownloadItem.episodes`),
+    /// so the seasons before are tried without being listed. Ten of them: some shows number theirs by year.
     static func otherSeasons(than season: Int, in seasons: [Int]) -> [Int] {
-        Set(seasons).filter { $0 > 0 && $0 != season }.sorted { (abs($0 - season), $0) < (abs($1 - season), $1) }
+        let before = max(1, season - 10)..<max(1, season)
+        return Set(seasons).union(before).filter { $0 > 0 && $0 != season }.sorted { (abs($0 - season), $0) < (abs($1 - season), $1) }
     }
 
     /// What the next episodes should learn: chapters and Plex are cut on this very file, while

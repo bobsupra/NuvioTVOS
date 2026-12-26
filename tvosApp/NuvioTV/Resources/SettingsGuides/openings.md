@@ -103,6 +103,7 @@ As far as your Apple TV has downloaded the video. So how early the button is rea
 | An ordinary link | Up to about 100 seconds with the larger choices of [Buffer Profile](setting:tvos_settings_buffer_profile), about 16 seconds with the smallest |
 | A link with [Hybrid Disk Cache](setting:tvos_settings_hybrid_disk_cache) on | As far as the disk cache has got, up to 10 minutes |
 | Usenet | As far as its read-ahead has got: with [Read Ahead on Disk](setting:usenet_disk_read_ahead_title) on, often the whole episode after a while |
+| A video in Downloads | At least as far as an ordinary link. It is read from the disk |
 
 It doesn't matter whether the Apple TV has a hardware decoder for the video. Nothing more is downloaded for it: Nuvio listens to what is loaded anyway. The button is there as soon as the song is recognized. Nuvio then hears the opening to its end, in case it is longer or shorter in this episode, and stops.
 

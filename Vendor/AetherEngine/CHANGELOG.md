@@ -16,10 +16,10 @@ the public-API contract.
   hands the audio over up to `leadSeconds` ahead of the playhead, as far as the session has loaded for
   playback, instead of 10 s (native path) or the 4 s the software path decodes ahead. On the software
   path the tap then decodes the audio packets in the packet read-ahead itself (`StoredAudioTapReader`),
-  on its own thread, so nothing is downloaded twice. VOD only, and not a local file on the software
-  path, which has no read-ahead. Past the first 10 s the lead grows at eight times playback speed, so
-  reading and decoding don't pile up at the start. Nuvio recognizes openings with it; without the
-  argument nothing changes.
+  on its own thread, so nothing is downloaded twice. A local file has no read-ahead there, so its sound
+  is read from the disk once more (`AudioSampler.packets`). VOD only. Past the first 10 s the lead
+  grows at eight times playback speed, so reading and decoding don't pile up at the start. Nuvio
+  recognizes openings with it; without the argument nothing changes.
 - **Short stretches of a title's sound from anywhere in it (Nuvio host patch).**
   `makeAudioSampler(reader:)` returns an `AudioSampler` that decodes a few seconds of the playing audio
   track at any position, in the tap's format, without moving playback. It reads through a reader the
