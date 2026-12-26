@@ -5949,6 +5949,18 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
+    /// `shutdown` only runs once the exit animation has ended: picture and sound stop here, at the press.
+    /// Polling stops too, so the pause doesn't bring the controls back over the screen being left.
+    func pauseForExit() {
+        // A room's player is stopped by its owner, and a raw pause would bypass the room's controls.
+        guard watchPartyPlayerBridge == nil,
+              !isPictureInPictureActive,
+              !PictureInPictureManager.shared.isPictureInPictureStarting else { return }
+        pollTimer?.invalidate()
+        pollTimer = nil
+        engine.pausePlayback()
+    }
+
     func shutdown() {
         shutdown(preservingPictureInPicture: true)
     }
