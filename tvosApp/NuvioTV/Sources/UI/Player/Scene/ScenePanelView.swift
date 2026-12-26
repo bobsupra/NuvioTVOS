@@ -20,14 +20,15 @@ struct ScenePanelView: View {
         FocusState<String?>.Binding,
         ScenePanelWatchPartyFocusContext
     ) -> AnyView)?
-    let watchPartyFocusTarget: String
+    /// Read when the panel updates: a room or the playhead can change without the player publishing.
+    let watchPartyFocusTarget: () -> String
     /// The Chapters tab's row, given the card focus and how to leave it (like Watch Party).
     let chaptersContent: ((
         FocusState<String?>.Binding,
         ScenePanelWatchPartyFocusContext
     ) -> AnyView)?
     /// The card the Chapters tab enters on: the playing chapter's.
-    let chaptersFocusTarget: String
+    let chaptersFocusTarget: () -> String
     /// The AutoSubSync tab: its buttons and diagnostics.
     let autoSyncContent: ((
         FocusState<String?>.Binding,
@@ -60,12 +61,12 @@ struct ScenePanelView: View {
             FocusState<String?>.Binding,
             ScenePanelWatchPartyFocusContext
         ) -> AnyView)? = nil,
-        watchPartyFocusTarget: String = "party.start",
+        watchPartyFocusTarget: @escaping () -> String = { "party.start" },
         chaptersContent: ((
             FocusState<String?>.Binding,
             ScenePanelWatchPartyFocusContext
         ) -> AnyView)? = nil,
-        chaptersFocusTarget: String = "chapter-0",
+        chaptersFocusTarget: @escaping () -> String = { "chapter-0" },
         autoSyncContent: ((
             FocusState<String?>.Binding,
             ScenePanelWatchPartyFocusContext
@@ -235,7 +236,7 @@ struct ScenePanelView: View {
         .onChange(of: viewModel.nextEpisode?.id) { _, _ in
             reconcileActiveContentFocus()
         }
-        .onChange(of: watchPartyFocusTarget) { _, _ in
+        .onChange(of: watchPartyFocusTarget()) { _, _ in
             reconcileActiveContentFocus()
         }
     }
@@ -348,8 +349,8 @@ struct ScenePanelView: View {
                             || activeFocusSection != .content
                             || pendingCardFocusTarget != nil,
                         entryFocusTarget: pendingCardFocusTarget
-                            ?? contentFocusAnchor(for: .chapters) ?? chaptersFocusTarget,
-                        entryFallbackTarget: chaptersFocusTarget,
+                            ?? contentFocusAnchor(for: .chapters) ?? chaptersFocusTarget(),
+                        entryFallbackTarget: chaptersFocusTarget(),
                         onFocusChanged: rememberChapterFocus,
                         onMoveUpFromContent: focusSelectedTabFromContent,
                         focusTab: requestTabFocus,
@@ -388,8 +389,8 @@ struct ScenePanelView: View {
                     $focusedCardID,
                     ScenePanelWatchPartyFocusContext(
                         entryLocked: viewModel.isDetailVisible || activeFocusSection != .content,
-                        entryFocusTarget: contentFocusAnchor(for: .watchParty) ?? watchPartyFocusTarget,
-                        entryFallbackTarget: watchPartyFocusTarget,
+                        entryFocusTarget: contentFocusAnchor(for: .watchParty) ?? watchPartyFocusTarget(),
+                        entryFallbackTarget: watchPartyFocusTarget(),
                         onFocusChanged: rememberWatchPartyFocus,
                         onMoveUpFromContent: focusSelectedTabFromContent,
                         focusTab: requestTabFocus,
@@ -959,7 +960,7 @@ struct ScenePanelView: View {
         let anchors: [String]
         switch tab {
         case .chapters:
-            anchors = [contentFocusAnchors[.chapters] ?? chaptersFocusTarget]
+            anchors = [contentFocusAnchors[.chapters] ?? chaptersFocusTarget()]
         case .autoSync:
             anchors = [contentFocusAnchors[.autoSync] ?? autoSyncFocusTarget]
         case .scene:
@@ -971,7 +972,7 @@ struct ScenePanelView: View {
         case .upNext:
             anchors = viewModel.nextEpisode == nil ? [] : ["upNext"]
         case .watchParty:
-            anchors = [contentFocusAnchors[.watchParty] ?? watchPartyFocusTarget]
+            anchors = [contentFocusAnchors[.watchParty] ?? watchPartyFocusTarget()]
         }
         if let remembered = contentFocusAnchors[tab], anchors.contains(remembered) {
             return remembered

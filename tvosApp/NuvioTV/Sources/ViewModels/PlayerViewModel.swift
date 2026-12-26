@@ -10682,7 +10682,9 @@ class PlayerViewModel: ObservableObject {
     
     private(set) lazy var sceneViewModel: SceneViewModel = {
         let vm = SceneViewModel(coordinator: sceneCoordinator)
-        vm.objectWillChange
+        // The player reads only the open item and the tab; the panel observes the rest itself.
+        vm.$selectedDetailItem.removeDuplicates().dropFirst().map { _ in }
+            .merge(with: vm.$selectedTab.removeDuplicates().dropFirst().map { _ in })
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in
                 self?.objectWillChange.send()
