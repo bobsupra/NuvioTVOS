@@ -9063,7 +9063,7 @@ struct TVReauthBannerView: View {
                     Text(L10n.string("tvos_account_sign_in", fallback: "Sign In"))
                 }
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundColor(isButtonFocused ? .black : .white)
+                .foregroundColor(.black)
                 .padding(.horizontal, 22)
                 .frame(height: 48)
                 .loginGlassCapsule(highlighted: isButtonFocused, prominent: true)

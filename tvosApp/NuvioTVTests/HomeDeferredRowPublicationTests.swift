@@ -184,6 +184,22 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
         }
     }
 
+    /// Sign In sits on a white capsule without focus too: white text on it could not be read.
+    @MainActor
+    func testTheSignInLabelIsDarkOnItsWhiteCapsuleWithoutFocus() throws {
+        let banner = TVReauthBannerView(onSignIn: {}).fixedSize().background(Color.black)
+        let image = try XCTUnwrap(ImageRenderer(content: banner).cgImage)
+        // The end of the label: inside the padding of the banner (24) and of the capsule (22).
+        let label = CGRect(x: image.width - 24 - 22 - 60, y: image.height / 2 - 12, width: 60, height: 24)
+        var pixels = [UInt8](repeating: 0, count: 60 * 24)
+        let context = try XCTUnwrap(CGContext(
+            data: &pixels, width: 60, height: 24, bitsPerComponent: 8, bytesPerRow: 60,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(try XCTUnwrap(image.cropping(to: label)), in: CGRect(x: 0, y: 0, width: 60, height: 24))
+        XCTAssertGreaterThan(try XCTUnwrap(pixels.max()), 220, "the capsule")
+        XCTAssertLessThan(try XCTUnwrap(pixels.min()), 60, "the label")
+    }
+
     @MainActor
     func testARowLoadedOnDemandReachesHomeInOneChange() async {
         let store = await loadedHome()
