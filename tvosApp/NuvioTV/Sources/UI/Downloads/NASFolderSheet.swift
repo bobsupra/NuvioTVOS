@@ -56,7 +56,7 @@ struct NASFolderSheet: View {
                         SMBDialogButton(title: L10n.string("action_cancel", fallback: "Cancel"), isPrimary: false, action: cancel)
                         if DownloadManager.shared.nas != nil {
                             SMBDialogButton(title: L10n.string("nas_remove", fallback: "Remove"), isPrimary: false) {
-                                DownloadManager.shared.setNAS(nil)
+                                check.remove { DownloadManager.shared.setNAS(nil) }
                                 dismiss()
                             }
                         }
@@ -101,6 +101,12 @@ final class NASFolderCheck {
     private var isCancelled = false
 
     func cancel() { isCancelled = true }
+
+    /// Forgets the NAS. A check still running would save it back.
+    func remove(_ forget: () -> Void) {
+        cancel()
+        forget()
+    }
 
     /// Why the folder was not saved. nil when it was, or when nobody waits for it anymore.
     func run(_ problem: () async -> String?, save: () -> Void) async -> String? {
