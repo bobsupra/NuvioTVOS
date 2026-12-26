@@ -3618,7 +3618,8 @@ final class NuvioAPIClient {
                 "p_client_version": clientVersion,
                 "p_platform": platform,
                 "p_device_name": deviceName.isEmpty ? "Apple TV" : deviceName
-            ]
+            ],
+            timeout: 20
         )
     }
 
@@ -4852,13 +4853,14 @@ final class NuvioAPIClient {
     private func rpcVoid(
         _ name: String,
         session authSession: AuthSession,
-        params: [String: Any]
+        params: [String: Any],
+        timeout: TimeInterval? = nil
     ) async throws {
         var resolvedParams = params
         if name.hasPrefix("sync_push_") || name.hasPrefix("sync_delete_") {
             resolvedParams["p_origin_client_id"] = SyncClientIdentity.current()
         }
-        _ = try await rpcData(name, session: authSession, params: resolvedParams)
+        _ = try await rpcData(name, session: authSession, params: resolvedParams, timeout: timeout)
     }
 
     private func rpcJSONObject(

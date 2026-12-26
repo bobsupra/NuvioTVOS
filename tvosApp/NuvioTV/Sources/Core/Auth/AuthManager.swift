@@ -201,7 +201,7 @@ final class AuthManager: ObservableObject {
         let service = makeService()
 
         do {
-            _ = try await service.getUser(accessToken: candidate.accessToken)
+            _ = try await service.getUser(accessToken: candidate.accessToken, timeout: 20)
             guard isCurrent(operation) else { return nil }
             return candidate
         } catch let error as AuthError where Self.isCredentialRejection(error) {
