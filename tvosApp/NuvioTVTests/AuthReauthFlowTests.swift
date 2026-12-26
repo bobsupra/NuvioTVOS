@@ -528,6 +528,79 @@ final class ProfileManagerLimitTests: XCTestCase {
     }
 }
 
+final class ProfilePinFailureMessageTests: XCTestCase {
+    private var tempDir: URL!
+    private var originalProfiles: Any?
+    private var profileContextSnapshot: ProfileTestContextSnapshot!
+    private let profile = Profile(id: UUID().uuidString, name: "Locked", isPinProtected: true)
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        originalProfiles = UserDefaults.standard.object(forKey: "nuvio.profiles")
+        profileContextSnapshot = ProfileTestContextSnapshot()
+        ProfileManagerTestDefaults.seedIsolatedProfileScope(profile.id)
+        tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("profile-pin-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try JSONEncoder().encode([StoredProfile(from: profile)])
+            .write(to: tempDir.appendingPathComponent("nuvio-profiles.json"))
+    }
+
+    override func tearDownWithError() throws {
+        L10n.reload(languageTag: nil)
+        profileContextSnapshot.restore()
+        ProfileManagerTestDefaults.cleanIsolatedProfileScopes([profile.id])
+        try? FileManager.default.removeItem(at: tempDir)
+        ProfileManagerTestDefaults.restoreProfiles(originalProfiles)
+        try super.tearDownWithError()
+    }
+
+    func testAccountAnswerKeepsTheLockoutAndItsWait() throws {
+        XCTAssertEqual(try check(#"{"unlocked":false,"retry_after_seconds":42}"#), .locked(retryAfterSeconds: 42))
+        XCTAssertEqual(try check(#"{"unlocked":false,"retry_after_seconds":0}"#), .incorrect)
+        XCTAssertEqual(try check(#"{"unlocked":true,"retry_after_seconds":0}"#), .unlocked)
+    }
+
+    @MainActor
+    func testPickerNamesTheCauseOfAPinFailureInTheAppLanguage() async throws {
+        let messages = [
+            "en": ("Profile is locked. Try again in 42s.", "Incorrect PIN.",
+                   "Verify your network connection and try again."),
+            "fr": ("Profil verrouillé. Réessayez dans 42s.", "PIN incorrect.",
+                   "Vérifiez votre connexion réseau et réessayez.")
+        ]
+        for (language, expected) in messages {
+            L10n.reload(languageTag: language)
+            let locked = try await pinError { .locked(retryAfterSeconds: 42) }
+            XCTAssertEqual(locked, expected.0)
+            let incorrect = try await pinError { .incorrect }
+            XCTAssertEqual(incorrect, expected.1)
+            let unreachable = try await pinError { throw URLError(.notConnectedToInternet) }
+            XCTAssertEqual(unreachable, expected.2)
+            let withoutVerifier = try await pinError(verifier: nil)
+            XCTAssertEqual(withoutVerifier, expected.2)
+        }
+    }
+
+    private func check(_ json: String) throws -> ProfilePinCheck {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(RemoteProfilePinVerification.self, from: Data(json.utf8)).check
+    }
+
+    /// The message the picker shows once `verifier` has answered.
+    @MainActor
+    private func pinError(verifier: (() async throws -> ProfilePinCheck)?) async throws -> String? {
+        let viewModel = ProfileViewModel(profileManager: try ProfileManager(baseDir: tempDir.path))
+        if let verifier {
+            viewModel.configureRemotePinVerifier { _, _ in try await verifier() }
+        }
+        viewModel.requestSwitch(to: profile)
+        viewModel.verifyAndSwitch(pin: "1234")
+        for _ in 0..<1_000 where viewModel.isLoading { await Task.yield() }
+        return viewModel.pinError
+    }
+}
+
 final class ProfileBackgroundTests: XCTestCase {
     private var tempDir: URL!
     private var originalProfiles: Any?

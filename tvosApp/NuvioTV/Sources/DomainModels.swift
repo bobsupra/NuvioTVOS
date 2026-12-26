@@ -601,6 +601,13 @@ typealias ProfileType = ProfileTypeStub
 
 // MARK: - ProfileViewModel
 
+/// The account's answer to a profile PIN. A check that gets no answer throws instead.
+public enum ProfilePinCheck: Equatable {
+    case unlocked
+    case incorrect
+    case locked(retryAfterSeconds: Int)
+}
+
 @MainActor
 public class ProfileViewModel: ObservableObject {
     /// Account-bound transient work must stop before settings/watch stores change scope.
@@ -639,7 +646,7 @@ public class ProfileViewModel: ObservableObject {
 
     private let profileManager: ProfileManager?
     private var profilesObserver: Any?
-    private var remotePinVerifier: ((String, String) async throws -> Bool)?
+    private var remotePinVerifier: ((String, String) async throws -> ProfilePinCheck)?
 
     public init(profileManager: ProfileManager? = nil) {
         if let manager = profileManager {
@@ -775,7 +782,7 @@ public class ProfileViewModel: ObservableObject {
     }
 
     public func configureRemotePinVerifier(
-        _ verifier: @escaping (String, String) async throws -> Bool
+        _ verifier: @escaping (String, String) async throws -> ProfilePinCheck
     ) {
         remotePinVerifier = verifier
     }
@@ -1034,7 +1041,7 @@ public class ProfileViewModel: ObservableObject {
         }
 
         guard let remotePinVerifier else {
-            pinError = "PIN verification is unavailable. Check your connection and try again."
+            pinError = Self.pinVerifyFailedMessage
             return
         }
 
@@ -1043,25 +1050,40 @@ public class ProfileViewModel: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let unlocked = try await remotePinVerifier(id, pin)
+                let check = try await remotePinVerifier(id, pin)
                 self.isLoading = false
-                guard unlocked else {
-                    self.pinError = "Incorrect PIN"
-                    return
+                switch check {
+                case .unlocked:
+                    self.completeSwitch(id: id)
+                case .incorrect:
+                    self.pinError = Self.incorrectPinMessage
+                case .locked(let seconds):
+                    self.pinError = L10n.format(
+                        "profile_pin_locked",
+                        fallback: "Profile is locked. Try again in %1$ds.",
+                        seconds
+                    )
                 }
-                self.completeSwitch(id: id)
             } catch {
                 self.isLoading = false
-                self.pinError = "Couldn't verify the PIN. Check your connection and try again."
+                self.pinError = Self.pinVerifyFailedMessage
                 print("Failed to verify remote profile PIN: \(error.localizedDescription)")
             }
         }
     }
 
+    private static var incorrectPinMessage: String {
+        L10n.string("account_error_incorrect_pin", fallback: "Incorrect PIN.")
+    }
+
+    private static var pinVerifyFailedMessage: String {
+        L10n.string("error_network_offline_action", fallback: "Verify your network connection and try again.")
+    }
+
     private func switchProfile(id: String, pin: String?) {
         if profileManager?.hasPin(id: id) == true {
             guard let pin, !pin.isEmpty, verifyProfilePin(id: id, pin: pin) else {
-                pinError = "Incorrect PIN"
+                pinError = Self.incorrectPinMessage
                 return
             }
         }
