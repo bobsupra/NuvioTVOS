@@ -1608,6 +1608,7 @@ enum StreamBadgeSettingsStore {
         let defaults = ProfileSettings.store(for: profileScope)
         guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let data = raw.data(using: .utf8) else {
+            guard readRulesData(for: profileScope) != nil else { return }
             LargePayloadStore.remove(key: storageKey(for: profileScope), directory: storageDirectoryName)
             defaults.removeObject(forKey: SettingsKey.streamBadgeRules)
             postChanged()
@@ -1615,7 +1616,7 @@ enum StreamBadgeSettingsStore {
         }
         if let decoded = try? JSONDecoder().decode(StreamBadgeRules.self, from: data) {
             saveRules(decoded, for: profileScope)
-        } else {
+        } else if data != readRulesData(for: profileScope) {
             LargePayloadStore.write(data, key: storageKey(for: profileScope), directory: storageDirectoryName)
             defaults.removeObject(forKey: SettingsKey.streamBadgeRules)
             postChanged()
@@ -1631,6 +1632,13 @@ enum StreamBadgeSettingsStore {
 
     static func saveRules(_ rules: StreamBadgeRules, for profileScope: String = ProfileSettings.activeProfileScope) {
         let rules = rules.normalized()
+        // The badge images come down now, not the first time a stream list shows them. Asked for
+        // even when the rules are already stored: the system may have cleared some since.
+        StreamBadgeImageStore.shared.prefetch(rules)
+        // Compared decoded: the same rules are not always encoded to the same text.
+        let storedData = readRulesData(for: profileScope)
+        let stored = storedData.flatMap { try? JSONDecoder().decode(StreamBadgeRules.self, from: $0) }
+        guard rules.imports.isEmpty ? storedData != nil : stored?.imports != rules.imports else { return }
         let defaults = ProfileSettings.store(for: profileScope)
         if rules.imports.isEmpty {
             LargePayloadStore.remove(key: storageKey(for: profileScope), directory: storageDirectoryName)
@@ -1640,8 +1648,15 @@ enum StreamBadgeSettingsStore {
             defaults.removeObject(forKey: SettingsKey.streamBadgeRules)
         }
         postChanged()
-        // The badge images come down now, not the first time a stream list shows them.
-        StreamBadgeImageStore.shared.prefetch(rules)
+    }
+
+    /// The settings kept beside the rules that `snapshot` reads, to tell whether a pull changed one.
+    static func displaySettings(for profileScope: String) -> [NSObject?] {
+        let defaults = ProfileSettings.store(for: profileScope)
+        return [
+            SettingsKey.showFileSizeBadges, SettingsKey.showAddonLogo,
+            SettingsKey.streamBadgePlacement, SettingsKey.streamNuvioBadges
+        ].map { defaults.object(forKey: $0) as? NSObject }
     }
 
     static func setPlacement(_ placement: StreamBadgePlacement) {

@@ -1,7 +1,7 @@
 import XCTest
 @testable import NuvioTV
 
-private enum ProfileManagerTestDefaults {
+enum ProfileManagerTestDefaults {
     private static let profilesKey = "nuvio.profiles"
     private static let primaryProfileKey = "nuvio.tv.profile.settings.isPrimary"
 
@@ -42,7 +42,7 @@ private enum ProfileManagerTestDefaults {
     }
 }
 
-private struct ProfileTestContextSnapshot {
+struct ProfileTestContextSnapshot {
     private static let primaryProfileKey = "nuvio.tv.profile.settings.isPrimary"
     private static let lastActiveProfileKey = "nuvio.lastActiveProfileId"
     private static let managerActiveProfileKey = "nuvio.active_profile_id"

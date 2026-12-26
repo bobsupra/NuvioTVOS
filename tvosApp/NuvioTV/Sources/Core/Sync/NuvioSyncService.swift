@@ -107,6 +107,28 @@ enum ProfileSettingsSnapshot {
     }
 }
 
+/// Starts the account pull an idle refresh asks for, or holds it until the player closes.
+@MainActor
+final class IdleAccountRefresh {
+    private let player: FullScreenPlayback
+    private var playerClosed: AnyCancellable?
+
+    init(player: FullScreenPlayback = .shared) {
+        self.player = player
+    }
+
+    func request(isDue: @escaping (_ isPlayerOpen: Bool) -> Bool, pull: @escaping () -> Void) {
+        if isDue(player.isOpen) {
+            pull()
+        } else if isDue(false) {
+            // Asked again then: the account may have been pulled or changed meanwhile.
+            playerClosed = player.$isOpen.first { !$0 }.sink { _ in
+                if isDue(false) { pull() }
+            }
+        }
+    }
+}
+
 /// A flag one thread sets and another clears, for coalescing work that is queued across threads.
 final class PendingSettingsChangeCheck: @unchecked Sendable {
     private let lock = NSLock()
@@ -194,10 +216,33 @@ final class NuvioSyncManager: ObservableObject {
         static let all: SyncPushScope = [.settings, .library, .watched, .progress]
     }
 
+    /// What each account+profile was asked to push and has not sent. It outlives
+    /// `pendingPushScopes`, which a push empties before it succeeds and a profile switch drops.
+    struct UnsentPushes {
+        private var scopes: [String: SyncPushScope] = [:]
+
+        mutating func add(_ scope: SyncPushScope, for key: String) {
+            scopes[key, default: []].formUnion(scope)
+        }
+
+        /// A part `queued` again during its upload stays unsent.
+        mutating func markSent(_ scope: SyncPushScope, for key: String, queued: SyncPushScope) {
+            scopes[key]?.subtract(scope.subtracting(queued))
+        }
+
+        /// What a complete pull leaves to push: everything the first time, then only what is unsent.
+        func scopesToPush(afterPullFor key: String, isFirst: Bool) -> SyncPushScope {
+            isFirst ? .all : scopes[key] ?? []
+        }
+    }
+
     static let defaultPushDelay: TimeInterval = 1.5
     static let progressHeartbeatInterval: TimeInterval = 30.0
 
     var pendingPushScopes: SyncPushScope = []
+    private var unsentPushes = UnsentPushes()
+    /// How many times a profile switch dropped `pendingPushScopes`.
+    private var droppedQueueCount = 0
     var isPushExecuting = false
     private var observers: [NSObjectProtocol] = []
     private var pullTask: Task<Void, Never>?
@@ -225,6 +270,7 @@ final class NuvioSyncManager: ObservableObject {
     private var activePullKey: String?
     /// A refresh that arrived while a pull was running, replayed on completion.
     private var pendingResyncRequested = false
+    private let idleRefresh = IdleAccountRefresh()
     /// Explicit force requests must replay without the passive refresh floor.
     private var pendingForcedResyncKey: String?
     private var automaticAccountPullRetryCount = 0
@@ -253,6 +299,19 @@ final class NuvioSyncManager: ObservableObject {
     private let settingsChangeCheck = PendingSettingsChangeCheck()
     private var lastObservedNuvioWatchedGeneration = WatchedStore.nuvioSyncChangeGeneration
 
+    /// Off by default under XCTest (see `attach`). A test of the pull turns on the pull and
+    /// the upload of local snapshots; the other uploads stay off there.
+    private let isEnabled: Bool
+    private let bootstrapRetryDelays: [UInt64]
+
+    init(
+        isEnabled: Bool = NSClassFromString("XCTestCase") == nil,
+        bootstrapRetryDelays: [UInt64] = [0, 1, 2, 3, 4, 5]
+    ) {
+        self.isEnabled = isEnabled
+        self.bootstrapRetryDelays = bootstrapRetryDelays
+    }
+
     private func snapshotSettingsKeys(for profileId: String?) -> [String: Any] {
         ProfileSettingsSnapshot.capture(for: profileId)
     }
@@ -273,7 +332,7 @@ final class NuvioSyncManager: ObservableObject {
         // Never attach the live app's sync manager to a signed-in account during
         // XCTest runs, where unit tests mutate UserDefaults / ProfileSettings on
         // the active profile in the same test-host process.
-        guard NSClassFromString("XCTestCase") == nil else { return }
+        guard isEnabled else { return }
         // `onAppear` may run again after SwiftUI rebuilds the root. Refresh the
         // dependencies even though notification observers only attach once.
         self.authManager = authManager
@@ -614,6 +673,9 @@ final class NuvioSyncManager: ObservableObject {
     /// has not completed is refreshed only once that pull has failed without a
     /// visible error (the error has its own Retry). Never replace an in-flight pull.
     ///
+    /// Under the player, a refresh that comes due waits until it closes: playback must
+    /// not compete with a sync nobody sees.
+    ///
     /// Rate-limited per account+profile, matching the Android client's
     /// `FORCE_RESYNC_MIN_INTERVAL_MS`. Returning to Home is a hint that the row
     /// may be stale, not an instruction to re-download the account: every
@@ -622,27 +684,34 @@ final class NuvioSyncManager: ObservableObject {
     /// window the row keeps rendering from the local ledger, which a local edit
     /// updates immediately anyway.
     func refreshAccountIfIdle() {
-        guard let key = currentSyncKey() else { return }
-        guard Self.shouldRefreshIdleAccount(
-            completedInitialPull: completedInitialPullKeys.contains(key),
-            // The profile picker's own recovery holds the gate without a `pullTask`.
-            isPulling: pullTask != nil || isPullingAccountProfiles,
-            hasVisibleError: profileSyncError != nil,
-            lastPulledAt: lastCompletedPullAt[key],
-            now: Date()
-        ) else { return }
-        schedulePull(force: true)
+        idleRefresh.request(isDue: { [weak self] isPlayerOpen in
+            guard let self, let key = self.currentSyncKey() else { return false }
+            return Self.shouldRefreshIdleAccount(
+                completedInitialPull: self.completedInitialPullKeys.contains(key),
+                // The profile picker's own recovery holds the gate without a `pullTask`.
+                isPulling: self.pullTask != nil || self.isPullingAccountProfiles,
+                hasVisibleError: self.profileSyncError != nil,
+                isPlayerOpen: isPlayerOpen,
+                lastPulledAt: self.lastCompletedPullAt[key],
+                now: Date()
+            )
+        }, pull: { [weak self] in
+            self?.schedulePull(force: true)
+        })
     }
 
     nonisolated static func shouldRefreshIdleAccount(
         completedInitialPull: Bool,
         isPulling: Bool,
         hasVisibleError: Bool,
+        isPlayerOpen: Bool,
         lastPulledAt: Date?,
         now: Date
     ) -> Bool {
         guard !isPulling else { return false }
         if !completedInitialPull, hasVisibleError { return false }
+        // A failed first pull is retried even then: a film must not leave the account unsynced.
+        if completedInitialPull, isPlayerOpen { return false }
         guard let lastPulledAt else { return completedInitialPull }
         return now.timeIntervalSince(lastPulledAt) >= minimumRefreshInterval
     }
@@ -754,6 +823,7 @@ final class NuvioSyncManager: ObservableObject {
         // by reading the newly-active profile's global stores.
         pushTask?.cancel()
         pendingPushScopes = []
+        droppedQueueCount += 1
         isPushExecuting = false
         homeCatalogPushTask?.cancel()
 
@@ -1062,7 +1132,7 @@ final class NuvioSyncManager: ObservableObject {
     }
 
     private func schedulePull(force: Bool = false) {
-        guard NSClassFromString("XCTestCase") == nil else { return }
+        guard isEnabled else { return }
         guard AuthConfig.isConfigured else {
             Self.accountSyncDiagnostic = "backend not configured"
             return
@@ -1329,6 +1399,7 @@ final class NuvioSyncManager: ObservableObject {
         guard let key = currentSyncKey(), completedInitialPullKeys.contains(key) else { return }
 
         pendingPushScopes.insert(scope)
+        unsentPushes.add(scope, for: key)
         guard !isApplyingRemote else { return }
         guard !isPushExecuting else {
             // An upload is already in flight. Do not cancel active URLSession tasks.
@@ -1424,6 +1495,31 @@ final class NuvioSyncManager: ObservableObject {
         await pushLocalSnapshots(scopes: scopesToPush)
     }
 
+    /// What the stores themselves keep until the account has taken it: removed marks until a pull
+    /// confirms them, marks put off after a failure, progress saved without an announcement, and
+    /// titles resumed here that the account still lists as removed from Continue Watching.
+    private static func scopesKeptByStores(profileId: String, accountID: String) -> SyncPushScope {
+        var scopes: SyncPushScope = []
+        if !WatchedStore.tombstones(profileId: profileId).isEmpty
+            || WatchedStore.pendingLibraryMutations(provider: .nuvioSync, profileId: profileId)
+                .contains(where: { $0.accountID == accountID }) {
+            scopes.insert(.watched)
+        }
+        if WatchProgressLedger.records(profileId: profileId).contains(where: \.isPendingPush) {
+            scopes.insert(.progress)
+        }
+        if ContinueWatchingDismissStore.hasResumedTitles(profileId: profileId) {
+            scopes.insert(.settings)
+        }
+        return scopes
+    }
+
+    private func markSent(_ scope: SyncPushScope, for key: String, droppedQueueCount: Int) {
+        // The queue was dropped during the upload, maybe with a newer change of the same part.
+        guard droppedQueueCount == self.droppedQueueCount else { return }
+        unsentPushes.markSent(scope, for: key, queued: pendingPushScopes)
+    }
+
     /// Task cancellation is cooperative, so a pull that is mid-flight when the
     /// user signs out would otherwise finish and pour account data back into
     /// the freshly wiped local stores. Call between every network step and the
@@ -1483,7 +1579,7 @@ final class NuvioSyncManager: ObservableObject {
     private func bootstrapAccount(
         authManager: AuthManager
     ) async throws -> (session: AuthSession, profiles: [RemoteProfile]) {
-        let delays: [UInt64] = [0, 1, 2, 3, 4, 5]
+        let delays = bootstrapRetryDelays
         var lastError: Error = AuthError(message: "The account session is not ready yet.")
         var attemptedDeviceRegistration = false
 
@@ -1913,7 +2009,13 @@ final class NuvioSyncManager: ObservableObject {
                 print("Nuvio watch progress sync failed: \(error.localizedDescription)")
             }
             isApplyingRemote = false
-            self.lastKnownSettingsSnapshot = self.snapshotSettingsKeys(for: activeProfile.id)
+            let settingsSnapshot = self.snapshotSettingsKeys(for: activeProfile.id)
+            // A setting edited while the pull was applied is not observed: any difference counts.
+            if let key = currentSyncKey(),
+               !ProfileSettingsSnapshot.areEqual(settingsSnapshot, self.lastKnownSettingsSnapshot) {
+                unsentPushes.add(.settings, for: key)
+            }
+            self.lastKnownSettingsSnapshot = settingsSnapshot
 
             // Keep a successful progress snapshot's derived row rebuild even
             // when a later retry fails; a subsequent success coalesces it.
@@ -1970,14 +2072,17 @@ final class NuvioSyncManager: ObservableObject {
             if let key = currentSyncKey() {
                 lastCompletedPullAt[key] = Date()
                 if !pullWasIncomplete {
-                    completedInitialPullKeys.insert(key)
+                    unsentPushes.add(Self.scopesKeptByStores(profileId: activeProfile.id, accountID: key), for: key)
+                    let isFirst = completedInitialPullKeys.insert(key).inserted
+                    let scopes = unsentPushes.scopesToPush(afterPullFor: key, isFirst: isFirst)
+                    pendingPushScopes.formUnion(scopes)
+                    unsentPushes.add(scopes, for: key)
                 }
             }
 
             // Enable pushes only after a complete pull; pushing a snapshot built
             // from a partial pull could overwrite remote state we never saw.
             guard !pullWasIncomplete else { return }
-            pendingPushScopes.formUnion(.all)
             // Collection visibility can be edited while isApplyingRemote blocks
             // scheduling, or before the first Home snapshot/initial pull exists.
             let configuredCollectionIds = Set(CollectionsStore.collections().map(\.id))
@@ -2239,9 +2344,10 @@ final class NuvioSyncManager: ObservableObject {
     }
 
     private func pushLocalSnapshots(scopes: SyncPushScope = .all) async {
-        guard NSClassFromString("XCTestCase") == nil else { return }
+        guard isEnabled else { return }
         guard let authManager, let profileViewModel else { return }
         guard let key = currentSyncKey(), completedInitialPullKeys.contains(key) else { return }
+        let droppedQueueCount = self.droppedQueueCount
         guard let session = await authManager.validSessionForSync() else { return }
         guard let activeProfile = profileViewModel.activeProfile ?? profileViewModel.profiles.first else { return }
 
@@ -2266,6 +2372,7 @@ final class NuvioSyncManager: ObservableObject {
                     localProfileId: activeProfile.id
                 )
                 self.lastKnownSettingsSnapshot = self.snapshotSettingsKeys(for: activeProfile.id)
+                markSent(.settings, for: key, droppedQueueCount: droppedQueueCount)
             }
 
             guard Self.watchStateSyncEnabled(for: activeProfile.id) else { return }
@@ -2295,6 +2402,7 @@ final class NuvioSyncManager: ObservableObject {
                     remoteProfileId: remoteProfileId,
                     localProfileId: activeProfile.id
                 )
+                markSent(.library, for: key, droppedQueueCount: droppedQueueCount)
             }
 
             let ownsWatchState = Self.ownsWatchState(for: activeProfile.id)
@@ -2307,6 +2415,7 @@ final class NuvioSyncManager: ObservableObject {
                         remoteProfileId: remoteProfileId,
                         profileId: activeProfile.id
                     )
+                    markSent(.watched, for: key, droppedQueueCount: droppedQueueCount)
                 }
                 if scopes.contains(.progress) {
                     try ensureStillSyncing(profileId: activeProfile.id)
@@ -2315,6 +2424,7 @@ final class NuvioSyncManager: ObservableObject {
                         remoteProfileId: remoteProfileId,
                         profileId: activeProfile.id
                     )
+                    markSent(.progress, for: key, droppedQueueCount: droppedQueueCount)
                 }
             }
 
@@ -4073,6 +4183,7 @@ final class NuvioAPIClient {
             return false
         }
 
+        let badgeDisplay = StreamBadgeSettingsStore.displaySettings(for: localProfileId)
         if let tvosFeature {
             importSettings(tvosFeature, localProfileId: localProfileId)
         }
@@ -4081,6 +4192,10 @@ final class NuvioAPIClient {
         importDebridSettings(debridFeature, localProfileId: localProfileId)
         importTmdbSettings(tmdbFeature, localProfileId: localProfileId)
         importStreamBadgeSettings(streamBadgeFeature, localProfileId: localProfileId)
+        // An open source list reads these again only when told; the same rules tell it nothing.
+        if StreamBadgeSettingsStore.displaySettings(for: localProfileId) != badgeDisplay {
+            StreamBadgeSettingsStore.postChanged()
+        }
         importPosterCardStyleSettings(posterCardStyleFeature, localProfileId: localProfileId)
         importPlayerSettings(playerFeature, localProfileId: localProfileId)
         importContinueWatchingSettings(

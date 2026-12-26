@@ -5734,6 +5734,13 @@ enum ContinueWatchingDismissStore {
         return filtered
     }
 
+    /// Whether a title resumed here waits to leave the account's list. A pull forgets those not on it.
+    static func hasResumedTitles(profileId: String?) -> Bool {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return !resumedContentIDsLocked(for: resumedContentIDsStorageKey(for: profileId)).isEmpty
+    }
+
     static func isDismissed(_ item: ContinueWatchingItem) -> Bool {
         isDismissed(item, keys: keys())
     }

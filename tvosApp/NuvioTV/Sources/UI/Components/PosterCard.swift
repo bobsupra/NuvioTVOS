@@ -3215,7 +3215,7 @@ actor PosterArtworkCache {
         tracker.metrics()
     }
 
-    private struct MemoryEntryRecord {
+    struct MemoryEntryRecord {
         let maxPixelSize: Int
         var metadata: PosterHTTPCacheMetadata?
         var lastRevalidatedAt: Date?
@@ -3225,7 +3225,10 @@ actor PosterArtworkCache {
     nonisolated(unsafe) private let cache = NSCache<NSString, UIImage>()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
     private var memoryKeysByURL: [URL: Set<NSString>] = [:]
-    private var memoryRecordsByURL: [URL: MemoryEntryRecord] = [:]
+    /// Weak: an image counts as in memory while the cache or a mounted card keeps it. A card
+    /// does not ask again for a poster the cache dropped under it.
+    private var memoryImagesByURL: [URL: NSHashTable<UIImage>] = [:]
+    private(set) var memoryRecordsByURL: [URL: MemoryEntryRecord] = [:]
     private var activeRevalidations: Set<URL> = []
 
     private nonisolated static func memoryKey(for url: URL, maxPixelSize: Int) -> NSString {
@@ -3289,6 +3292,7 @@ actor PosterArtworkCache {
         cache.removeAllObjects()
         Self.tracker.reset()
         memoryKeysByURL.removeAll()
+        memoryImagesByURL.removeAll()
         memoryRecordsByURL.removeAll()
         activeRevalidations.removeAll()
     }
@@ -3305,6 +3309,9 @@ actor PosterArtworkCache {
         cache.setObject(image, forKey: key, cost: cost)
         Self.tracker.recordInsertion(cost: cost)
         memoryKeysByURL[url, default: []].insert(key)
+        let images = memoryImagesByURL[url] ?? NSHashTable(options: [.weakMemory, .objectPointerPersonality])
+        images.add(image)
+        memoryImagesByURL[url] = images
     }
 
     private func evictMemoryImages(for url: URL) {
@@ -3448,9 +3455,16 @@ actor PosterArtworkCache {
         }
     }
 
-    func revalidateStaleEntries(forceCooldownReset: Bool) async {
-        let now = Date()
-        let candidates: [(url: URL, record: MemoryEntryRecord)] = memoryRecordsByURL.compactMap { url, record in
+    /// The stale posters to re-check with their host. A return to the app leaves out those no
+    /// longer in memory: `image(for:maxPixelSize:)` re-checks them when their card is shown
+    /// again. A Home refresh asks for every one.
+    static func revalidationCandidates(
+        records: [URL: MemoryEntryRecord],
+        now: Date,
+        forceCooldownReset: Bool,
+        isInMemory: (URL) -> Bool
+    ) -> [(url: URL, record: MemoryEntryRecord)] {
+        records.compactMap { url, record in
             guard PosterArtworkCachePolicy.shouldTrackRevalidation(url: url, metadata: record.metadata) else {
                 return nil
             }
@@ -3467,8 +3481,18 @@ actor PosterArtworkCache {
             ) else {
                 return nil
             }
+            guard forceCooldownReset || isInMemory(url) else { return nil }
             return (url, record)
         }
+    }
+
+    func revalidateStaleEntries(forceCooldownReset: Bool, now: Date = Date()) async {
+        let candidates = Self.revalidationCandidates(
+            records: memoryRecordsByURL,
+            now: now,
+            forceCooldownReset: forceCooldownReset,
+            isInMemory: { memoryImagesByURL[$0]?.allObjects.isEmpty == false }
+        )
         guard !candidates.isEmpty else { return }
 
         await withTaskGroup(of: Void.self) { group in
