@@ -4979,6 +4979,13 @@ enum StreamPickerListBuilder {
             && (debridEnabled || cachedOnlyPreference)
     }
 
+    /// Whether the empty panel offers the add-on settings: only when no add-on
+    /// beyond the built-in ones is on, where nothing else on the panel leads anywhere.
+    /// Add-ons that found nothing keep the panel as it is.
+    static func offersAddonSettings(emptyReason: StreamsEmptyStateReason?) -> Bool {
+        emptyReason == .noAddonsConfigured
+    }
+
     /// Filter + sort result shown in the picker list.
     static func displayedStreams(
         streams: [NuvioStream],
@@ -15119,8 +15126,14 @@ private struct TvStreamPickerOverlay: View {
     private let sortKey = "filter::sort"
     private let refreshKey = "filter::refresh"
     private let showAllCacheKey = "empty::showAllCache"
+    private let addonSettingsKey = "empty::addonSettings"
+    @State private var showingAddonSettings = false
 
     private func filterKey(_ addonId: String) -> String { "filter::\(addonId)" }
+
+    private var offersAddonSettings: Bool {
+        StreamPickerListBuilder.offersAddonSettings(emptyReason: emptyReason)
+    }
 
     private var effectiveCachedOnly: Bool {
         SmartPlaybackSelector.effectiveCachedOnly(cachedOnly, contentType: meta.type)
@@ -15411,6 +15424,11 @@ private struct TvStreamPickerOverlay: View {
             )
             let missingKey = DebridResolver(store: ProfileSettings.current).missingKeyMessage
             Text([missingKey, consent].compactMap { $0 }.joined(separator: "\n\n"))
+        }
+        // Back from the add-on settings closes the picker too: the next Play looks for sources again.
+        .fullScreenCover(isPresented: $showingAddonSettings, onDismiss: onDismiss) {
+            AddonsSettingsCover()
+                .defaultAppStorage(ProfileSettings.current)
         }
     }
 
@@ -16273,6 +16291,21 @@ private struct TvStreamPickerOverlay: View {
                             )
                             .padding(.top, 8)
                         }
+
+                        if offersAddonSettings {
+                            TvStreamFilterButton(
+                                title: L10n.format(
+                                    "tvos_settings_manage_feature",
+                                    fallback: "Manage %@",
+                                    L10n.string("tvos_settings_add_ons", fallback: "Add-ons")
+                                ),
+                                isSelected: false,
+                                focusBinding: $focusedItem,
+                                focusValue: addonSettingsKey,
+                                action: { showingAddonSettings = true }
+                            )
+                            .padding(.top, 8)
+                        }
                     }
                 }
                 .padding(.horizontal, 40)
@@ -16666,10 +16699,12 @@ private struct TvStreamPickerOverlay: View {
 
     private func seedInitialFocus() {
         DispatchQueue.main.async {
-            guard pickerIsVisible else { return }
+            guard pickerIsVisible, !showingAddonSettings else { return }
             refreshDisplayedStreamsIfNeeded()
             guard focusedItem == nil || focusedItem == filterAllKey else { return }
-            if didSeedStreamFocus {
+            if offersAddonSettings {
+                grabFocus(addonSettingsKey, attempt: 0)
+            } else if didSeedStreamFocus {
                 // The focused row can lose focus when more sources arrive and
                 // the list is rebuilt around it. Seeding the first row then
                 // would put another source under the viewer's Select.
@@ -16706,7 +16741,7 @@ private struct TvStreamPickerOverlay: View {
             didSeedStreamFocus = true
             return
         }
-        guard let id = initialStreamFocusID() else { return }
+        guard let id = initialStreamFocusID() ?? (offersAddonSettings ? addonSettingsKey : nil) else { return }
         didSeedStreamFocus = true
         grabFocus(id, attempt: 0)
     }
