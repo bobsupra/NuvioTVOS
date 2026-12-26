@@ -260,7 +260,7 @@ final class NuvioSyncManager: ObservableObject {
     var completedAddonPullKeys: Set<String> = []
     /// When each account+profile last finished a pull, so a screen re-entry can
     /// tell "the user came back" from "the data is old".
-    private var lastCompletedPullAt: [String: Date] = [:]
+    var lastCompletedPullAt: [String: Date] = [:]
     /// Mirrors the Android client's force-resync floor. Short enough that a
     /// change made on a phone shows up on the next screen change, long enough
     /// that walking between tabs costs nothing.
