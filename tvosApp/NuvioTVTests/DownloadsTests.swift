@@ -237,6 +237,29 @@ final class NASFolderTests: XCTestCase {
         for status in [nil, 401, 403, 404, 405, 409, 500, 507] { XCTAssertNotNil(NASFolder.refusal(status: status)) }
     }
 
+    @MainActor
+    func testACancelledCheckSavesNothing() async {
+        let check = NASFolderCheck()
+        var saves = 0
+        let problem = await check.run {
+            check.cancel()
+            return nil
+        } save: { saves += 1 }
+        XCTAssertNil(problem)
+        XCTAssertEqual(saves, 0, "Cancel was pressed before the NAS answered")
+    }
+
+    @MainActor
+    func testACheckThatWorksSavesTheFolder() async {
+        var saves = 0
+        let problem = await NASFolderCheck().run { nil } save: { saves += 1 }
+        XCTAssertNil(problem)
+        XCTAssertEqual(saves, 1)
+        let refused = await NASFolderCheck().run { "no" } save: { saves += 1 }
+        XCTAssertEqual(refused, "no")
+        XCTAssertEqual(saves, 1, "the NAS refused")
+    }
+
     func testAListSavedBeforeTheNASIsStillRead() throws {
         let old = #"[{"id":"1","key":"k","meta":{"id":"tt1","name":"Film","type":"movie"},"episodes":[],"subtitles":[],"added":0,"headers":{},"received":5,"total":10,"state":"done","file":"1.mkv"}]"#
         let item = try XCTUnwrap(JSONDecoder().decode([DownloadItem].self, from: Data(old.utf8)).first)

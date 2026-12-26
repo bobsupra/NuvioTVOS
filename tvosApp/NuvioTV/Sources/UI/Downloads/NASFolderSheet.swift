@@ -10,6 +10,7 @@ struct NASFolderSheet: View {
     @State private var password = NASFolder.password
     @State private var isTesting = false
     @State private var problem: String?
+    @State private var check = NASFolderCheck()
 
     var body: some View {
         ZStack {
@@ -52,7 +53,7 @@ struct NASFolderSheet: View {
                         Text(problem).font(.system(size: 24, weight: .semibold)).foregroundColor(.orange)
                     }
                     HStack(spacing: 24) {
-                        SMBDialogButton(title: L10n.string("action_cancel", fallback: "Cancel"), isPrimary: false) { dismiss() }
+                        SMBDialogButton(title: L10n.string("action_cancel", fallback: "Cancel"), isPrimary: false, action: cancel)
                         if DownloadManager.shared.nas != nil {
                             SMBDialogButton(title: L10n.string("nas_remove", fallback: "Remove"), isPrimary: false) {
                                 DownloadManager.shared.setNAS(nil)
@@ -70,17 +71,41 @@ struct NASFolderSheet: View {
                 .padding(40)
             }
         }
+        .onExitCommand(perform: cancel)
+    }
+
+    private func cancel() {
+        check.cancel()
+        dismiss()
     }
 
     private func checkAndSave() {
         isTesting = true
         problem = nil
         Task {
-            problem = await folder.problem(password: password)
+            problem = await check.run {
+                await folder.problem(password: password)
+            } save: {
+                DownloadManager.shared.setNAS(folder, password: password)
+                dismiss()
+            }
             isTesting = false
-            guard problem == nil else { return }
-            DownloadManager.shared.setNAS(folder, password: password)
-            dismiss()
         }
+    }
+}
+
+/// The check of one sheet. Cancelling it drops the answer, not the requests: the check still
+/// has to delete its small file from the NAS.
+@MainActor
+final class NASFolderCheck {
+    private var isCancelled = false
+
+    func cancel() { isCancelled = true }
+
+    /// Why the folder was not saved. nil when it was, or when nobody waits for it anymore.
+    func run(_ problem: () async -> String?, save: () -> Void) async -> String? {
+        if let problem = await problem() { return problem }
+        if !isCancelled { save() }
+        return nil
     }
 }
