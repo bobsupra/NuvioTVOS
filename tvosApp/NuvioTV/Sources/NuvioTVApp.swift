@@ -19973,7 +19973,11 @@ final class TVHomeStore: ObservableObject {
             switch request.purpose {
             case .viewport:
                 deferredReadyRowsByID[request.section.id] = preparedSection
-                mainLoadingPlaceholders.removeAll { $0.id == request.section.id }
+                // The list is published and empty once discovery has ended: removing nothing
+                // from it still announces a change, and Home runs before the row is published.
+                if mainLoadingPlaceholders.contains(where: { $0.id == request.section.id }) {
+                    mainLoadingPlaceholders.removeAll { $0.id == request.section.id }
+                }
                 let isImmediate = sections.allSatisfy(\.isLoadingPlaceholder) || deferredViewportWantedIDs.contains(request.section.id)
                 scheduleDeferredPublication(immediate: isImmediate)
             case .automaticRefresh(let generation):
@@ -20140,7 +20144,10 @@ final class TVHomeStore: ObservableObject {
         deferredAddonRowOrder.removeAll { $0 == sectionID }
         deferredQueue.removeAll { $0 == sectionID }
         queuedDeferredIDs.remove(sectionID)
-        mainLoadingPlaceholders.removeAll { $0.id == sectionID }
+        // As for a row that arrives: no change announced for a removal that removes nothing.
+        if mainLoadingPlaceholders.contains(where: { $0.id == sectionID }) {
+            mainLoadingPlaceholders.removeAll { $0.id == sectionID }
+        }
         scheduleDeferredPublication(immediate: deferredViewportWantedIDs.contains(sectionID))
     }
 
