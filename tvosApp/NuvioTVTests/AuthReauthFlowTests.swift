@@ -475,6 +475,42 @@ final class ProfileManagerLimitTests: XCTestCase {
         try super.tearDownWithError()
     }
 
+    @MainActor
+    func testLaunchOpensInTheStartingProfilesLanguage() throws {
+        let key = AppLocaleManager.storageKey
+        let sharedLanguage = UserDefaults.standard.object(forKey: key)
+        let language = AppLocaleManager.shared.language
+        defer {
+            AppLocaleManager.shared.setLanguage(language, persist: false)
+            UserDefaults.standard.set(sharedLanguage, forKey: key)
+        }
+        let french = Profile(id: UUID().uuidString, name: "French")
+        let german = Profile(id: UUID().uuidString, name: "German")
+        fixtureProfileIDs = [french.id, german.id]
+        fixtureProfileIDs.forEach(ProfileManagerTestDefaults.seedIsolatedProfileScope)
+        let manager = try ProfileManager(baseDir: tempDir.path)
+        try manager.replaceProfiles([french, german])
+        try manager.switchProfile(id: french.id)
+
+        // The German profile's language is the last one changed, then the app starts again:
+        // no profile is active yet, and the language is the shared one.
+        ProfileSettings.setActiveProfile(french.id, isPrimary: false)
+        AppLocaleManager.shared.setLanguage(.french)
+        ProfileSettings.setActiveProfile(german.id, isPrimary: false)
+        AppLocaleManager.shared.setLanguage(.german)
+        ProfileSettings.clearActiveProfile()
+
+        let viewModel = ProfileViewModel(profileManager: manager)
+        XCTAssertEqual(viewModel.activeProfile?.id, french.id)
+        XCTAssertEqual(AppLocaleManager.shared.language, .french)
+        XCTAssertEqual(L10n.string("nav_calendar", fallback: "Calendar"), "Calendrier")
+
+        // A switch reloads the language as ContentView does when the active profile changes.
+        viewModel.requestSwitch(to: german)
+        AppLocaleManager.shared.reloadFromProfileStore()
+        XCTAssertEqual(AppLocaleManager.shared.language, .german)
+    }
+
     func testProfileLimitEnforcedInProfileManager() throws {
         let manager = try ProfileManager(baseDir: tempDir.path)
 

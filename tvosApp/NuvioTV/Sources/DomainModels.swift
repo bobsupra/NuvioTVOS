@@ -665,6 +665,9 @@ public class ProfileViewModel: ObservableObject {
         lastActiveProfileId = UserDefaults.standard.string(forKey: "nuvio.lastActiveProfileId")
         loadProfiles()
         loadActiveProfile()
+        // The language was first read before any profile was active, from the shared
+        // settings, which hold the last one any profile chose.
+        AppLocaleManager.shared.reloadFromProfileStore()
 
         // Reload when sync (or any other path) writes new profiles so the
         // Who's-Watching screen updates live after login / first sync.
