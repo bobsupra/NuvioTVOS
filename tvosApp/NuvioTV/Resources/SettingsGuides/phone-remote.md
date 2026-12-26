@@ -1,0 +1,135 @@
+# Phone Remote
+Control Nuvio from a phone: arrows, a pointer, the timeline, episodes, sources, subtitles, downloads, typing and your voice. It's a web page the Apple TV itself serves, so there's nothing to install on the phone and no account.
+Where: Settings › Layout & Discovery › Phone Remote.
+
+## Connect a Phone
+
+![Settings › Layout & Discovery › Phone Remote](images/layout-discovery-phone-remote.jpg)
+
+1. Turn on [Phone Remote](setting:phone_remote). It's off until you do.
+2. Select [Open on Phone](setting:phone_remote_qr). A QR code appears.
+3. Connect the phone to the same home network as the Apple TV. Mobile data or a guest network won't do.
+4. Point the phone's camera at the code and open the link. The TV says **Phone connected**, and a green dot on the phone means the same.
+
+Next time open the same page on the phone, or its icon on the Home Screen. Scanning is needed again only when the Apple TV gets another address from the router.
+
+**The code for connecting holds the key to this Apple TV.** Show it only to people who may control it, and don't share a picture of it.
+
+The remote controls Nuvio, not the whole Apple TV, and only while Nuvio is open.
+
+**In short, for everything at once:** scan the code, tap the microphone or **Gyroscope** in the remote, choose **Continue over the internet**, and only then save the page on the Home Screen.
+
+## Try It First
+[The demo](https://david325345.github.io/nuvio-openings/remote-demo/) is the same remote with a made-up TV, in any browser. Turn on **Show Demo** under [Open on Phone](setting:phone_remote_qr) for its QR code, or open it on a computer, where the remote stands beside the TV in the size of your phone.
+
+What you choose there isn't lost: see A Settings Code below.
+
+## What It Can Do
+
+![The four looks: Classic, Buttons, Touch and Player](images/phone-remote-looks.jpg)
+
+- **Arrows and OK**: tap an arrow or swipe across the circle, tap the middle to select. Hold an arrow to keep moving, hold OK for the menu of a title.
+- **Pointer**: an arrow on the TV moves with your finger, a tap selects what's under it.
+- **Gyroscope**: hold the circle and turn the phone. With **Pointer** it moves the arrow on the TV, with **Arrows** it steps from one item to the next.
+- **Playback**: play, pause, 10 seconds back and forward, next episode, **Skip Intro**. Drag the line to go anywhere in the video; the opening and the ending are marked on it.
+- **Episodes, Sources, Subs**: choose another episode, stream or subtitles without covering the picture. When the TV shows the list of streams, Sources shows it too.
+- **Downloads**: how far they are, and pause, resume, cancel or delete them.
+- **Details**: tap the title to see the description, quality, sound and subtitles, and when it ends. **More like this** offers similar titles; select one and the phone asks before opening it on the TV.
+- **Type or speak**: the words show in the field beside the microphone and go to Nuvio like a voice command, see Voice Control.
+
+## The Microphone and the Gyroscope
+Browsers allow both only on a page loaded over **https**, which an Apple TV can't offer. So for these two the same page is on GitHub, too:
+1. Tap the microphone or **Gyroscope** in the remote.
+2. Tap **Continue over the internet**. The remote looks the same and keeps your settings.
+3. Allow the microphone or motion when the phone asks.
+
+| What works | Page from the Apple TV | Page from the internet |
+|---|---|---|
+| Arrows, pointer, playback, lists, downloads | Yes | Yes |
+| Typing, and the microphone on the phone's keyboard | Yes | Yes |
+| Microphone button in the remote | No | Yes |
+| Gyroscope | No | Yes |
+| Opens without the internet | Yes | No |
+| Opens while the Apple TV sleeps, to show how far the downloads were | No | Yes |
+
+If you don't want either of them, skip this. Everything else works without the internet.
+
+## An Icon on the Home Screen
+Saved on the Home Screen the remote opens like an app, without the browser's address bar. **The icon opens the page you saved it from**, so for the microphone or the gyroscope tap **Continue over the internet** first.
+
+### Icon on an iPhone or iPad
+1. In **Safari** open the remote, tap the **Page Menu** button in the address bar and then **Share**. With tabs set to Bottom or Top, tap **Share** right away.
+2. Scroll down and tap **Add to Home Screen**. If it isn't there, tap **Edit Actions** at the end and add it.
+3. Leave **Open as Web App** on and tap **Add**.
+
+In Edge, Chrome and others open the browser's share menu and choose **Add to Home Screen**. If it isn't there, open the remote in Safari.
+
+### Icon on Android
+In **Chrome** tap **More** (the three dots), then **Install and create shortcut**. In some versions it's called **Add to Home screen**.
+
+Copying the address by hand? Take all of it, with everything after the **#**: that part tells the page where your Apple TV is.
+
+## What to Allow
+The phone asks only when you first use something. If you refused, change it here.
+
+### Allow on an iPhone or iPad
+- **Microphone**: tap **Allow**. An icon on the Home Screen asks again each time you open it, that's the iPhone and not Nuvio. In Safari itself it can be allowed for good: with the remote open tap **Page Menu** › **Website Settings** › Microphone › **Allow**.
+- **Dictation**: the iPhone writes down what you say, so turn on Settings › General › Keyboard › **Enable Dictation**.
+- **Gyroscope**: tap **Allow** when it asks about motion. If you refused, close the page or the icon completely, open it again and tap **Gyroscope** once more.
+- **Local network**: allow the browser to find devices on your network, otherwise it can't reach the TV. Later in Settings › Privacy & Security › **Local Network**.
+- **Vibration**: Settings › Sounds & Haptics › **System Haptics**.
+
+### Allow on Android
+- **Microphone and motion**: tap **Allow**. Later in Chrome: **More** › **Site controls** › **Permissions**; **Reset permissions** makes it ask again.
+- **Local network**: allow it if Chrome asks. For all sites: Chrome's Settings › Site settings › **Local network access**.
+
+## Speak to Nuvio from the Phone
+1. Tap the microphone and wait for **Listening**.
+2. Say a command or a title: "play The Godfather", "skip intro", "what's on tomorrow".
+3. Stop speaking. The words show on the phone and go to Nuvio by themselves.
+
+**No microphone button, or no internet?** Tap the text field, use the microphone on the phone's own keyboard and then **Send**.
+
+Commands are understood in **English**, and the most common ones in **Czech**: "pusť Kmotra", "další díl", "přeskoč úvod", "co je zítra". Titles work in any language the phone can write down, also those the Apple TV has no dictation for.
+Everything you can say is in the Voice Commands guide.
+
+## The Remote's Settings
+
+![The details of what's playing, and Customize](images/phone-remote-customize.jpg)
+
+The button with sliders at the top of the remote opens **Customize**. Each phone keeps its own. **Set up this phone** at its beginning opens this guide on the phone.
+
+| What | Choices |
+|---|---|
+| Look | Classic, Buttons, Touch, Player |
+| On the remote | Now playing, Episodes, Sources, Subtitles, Next episode, Skip Intro, Skip 10 seconds, Pointer, Gyroscope, Typing and microphone, Downloads: each on or off |
+| Tap the title for details | In place, Full screen, Panel, Off; More like this on or off |
+| Opening and ending | On the line, Named, Below, Off |
+| Phone | Haptic feedback, Lock rotation, Keep the screen on, Dim the screen and after how long, Gyroscope speed |
+| Settings code | All of the above in eight characters |
+
+### A Settings Code
+All your choices fit into a short code such as **2000-EMVE**. It takes them from the demo to your phone, or from one phone to another:
+1. Set up the remote in the demo or on the first phone.
+2. Copy the code: in the demo it's below the TV, on a phone in Customize › **Settings code**.
+3. In the remote on the other phone open Customize › **Settings code** and paste or type it into **Enter a code**.
+
+The code holds only the look and the switches, nothing about you or your Apple TV.
+
+## What Goes Where
+- **Your presses** go from the phone straight to the Apple TV over your home network, encrypted. There's no server in between.
+- **The page from the internet** comes from GitHub, which sees your IP address as any website does. The address and the key of your Apple TV are after the **#**, a part browsers never send.
+- **What you say** is written down by the phone or its browser, which may use Apple, Google or Microsoft for it. Only the text goes to the Apple TV.
+- **Pictures and titles** come from the Apple TV. Addresses of your streams and add-ons never go to the phone.
+
+## Problems
+- **It stays at Connecting**: is Nuvio open, and is [Phone Remote](setting:phone_remote) on? Is the phone on the same network, not on mobile data, a guest network, a VPN or behind another router? Is **Local Network** allowed?
+- **It worked before and doesn't now**: the Apple TV may have another address, or somebody selected Forget All Phones. Scan the code in [Open on Phone](setting:phone_remote_qr) again and save the icon again. A fixed address in the router prevents it.
+- **It asks about the internet each time**: the icon was saved from the Apple TV's own page. Continue over the internet, then save it again.
+- **Nothing was heard**: wait for **Listening** before you speak, and check that Dictation is on. If it happens again, close the remote and open it.
+- **This browser doesn't allow speech recognition**: use the microphone on the phone's keyboard, or open the remote in Safari or Chrome.
+- **The gyroscope's arrow doesn't move**: allow motion, then hold a finger on the circle while you turn the phone. Customize › **Gyroscope speed** makes it quicker or slower.
+- **The top or the bottom is cut off**: turn the phone and back, or save the remote on the Home Screen. Customize › **Lock rotation** stops it from turning.
+- **The screen goes dark**: that's Customize › **Dim the screen**. One tap wakes it, and that tap presses nothing.
+- **No Skip Intro, no marks, no similar titles**: the remote shows what Nuvio knows. More like this uses the same source as the title's page on the TV, for example TMDB. Set it up in Settings › Integrations.
+- **A phone shouldn't control the TV any more**: select [Forget All Phones](setting:phone_remote_forget). The QR code changes, and only phones that scan the new one can connect. One phone alone can't be removed.

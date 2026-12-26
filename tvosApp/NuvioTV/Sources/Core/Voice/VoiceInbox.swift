@@ -69,12 +69,14 @@ final class VoiceInbox: ObservableObject {
 
     private init() {}
 
-    func receive(_ words: String) {
+    /// - Parameter language: what they are in, such as `cs-CZ`; nil is English.
+    func receive(_ words: String, language: String? = nil) {
         Self.log.notice("heard \"\(words, privacy: .private)\"")
         var link = URLComponents()
         link.scheme = "nuvio"
         link.host = "voice"
         link.queryItems = [URLQueryItem(name: "say", value: words)]
+        if let language { link.queryItems?.append(URLQueryItem(name: "lang", value: language)) }
         self.link = link.url
     }
 

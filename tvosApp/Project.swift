@@ -152,6 +152,7 @@ let appTarget: Target = .target(
         "NuvioTV/Resources/SettingsSearchIndex.json",
         // Settings' guides, found by the Settings search: Markdown kept current from GitHub.
         .folderReference(path: "NuvioTV/Resources/SettingsGuides"),
+        .folderReference(path: "NuvioTV/Resources/PhoneRemote"),
         "NuvioTV/Resources/AppIcon.png",
         "NuvioTV/Resources/AudioLicenses/*.txt",
         "NuvioTV/Fonts/inter_variable.ttf",

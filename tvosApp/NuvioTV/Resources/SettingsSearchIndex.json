@@ -1913,6 +1913,66 @@
   },
   {
    "category": "Layout & Discovery",
+   "group": "phone_remote",
+   "groupText": "Phone Remote",
+   "keywords": [
+    "remote control",
+    "iphone",
+    "android",
+    "telefon",
+    "ovladač"
+   ],
+   "kind": "toggle",
+   "leaf": "cd",
+   "pages": [],
+   "section": "PHONE REMOTE",
+   "subtitle": "phone_remote_on_subtitle",
+   "subtitleText": "Waits for your phone while Nuvio is open",
+   "title": "phone_remote",
+   "titleText": "Phone Remote"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "phone_remote",
+   "groupText": "Phone Remote",
+   "keywords": [
+    "qr",
+    "iphone",
+    "android",
+    "connect",
+    "telefon"
+   ],
+   "kind": "action",
+   "leaf": "cd",
+   "pages": [],
+   "section": "PHONE REMOTE",
+   "subtitle": "phone_remote_qr_subtitle",
+   "subtitleText": "Shows a QR code for the phone's camera",
+   "title": "phone_remote_qr",
+   "titleText": "Open on Phone"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "phone_remote",
+   "groupText": "Phone Remote",
+   "keywords": [
+    "reset",
+    "disconnect",
+    "remove phone",
+    "new code",
+    "telefon"
+   ],
+   "kind": "action",
+   "leaf": "cd",
+   "pages": [],
+   "section": "PHONE REMOTE",
+   "subtitle": "phone_remote_forget_subtitle",
+   "subtitleText": "Makes a new QR code. Phones that used the old one have to scan it again",
+   "title": "phone_remote_forget",
+   "titleText": "Forget All Phones"
+  },
+  {
+   "category": "Layout & Discovery",
    "group": "tvos_layout_discovery",
    "groupText": "Discovery",
    "keywords": [
@@ -10112,6 +10172,24 @@
    "subtitleText": "Press the remote's microphone button briefly, then hold it and speak English. Needs Siri and Dictation on this Apple TV",
    "title": "tvos_voice",
    "titleText": "Voice Search"
+  },
+  {
+   "category": "Layout & Discovery",
+   "keywords": [
+    "remote control",
+    "iphone",
+    "android",
+    "telefon",
+    "ovladač"
+   ],
+   "kind": "group",
+   "leaf": "cd",
+   "pages": [],
+   "section": "PHONE REMOTE",
+   "subtitle": "phone_remote_subtitle",
+   "subtitleText": "A web page on your phone with arrows, a pointer and dictation. It is joined to this Apple TV over your home network",
+   "title": "phone_remote",
+   "titleText": "Phone Remote"
   },
   {
    "category": "Layout & Discovery",

@@ -21,6 +21,8 @@ Speaking to Nuvio works on every screen of Nuvio, during a video too.
 - **English**: set Siri's language to English there. Nuvio understands only English for now, whatever language Nuvio itself is in.
 - A remote with a microphone button, or the Apple TV Remote in the iPhone's Control Center.
 
+**No microphone button, or another language?** Turn on [Phone Remote](setting:phone_remote) and speak into your phone. It works without Siri, and the most common commands are understood in Czech too. See the Phone Remote guide.
+
 ## A Title Alone
 Say only the name: "Naruto". Search shows the results, and when it's clear which title you mean, its page opens over them. Press Back to return to the results.
 - "Shrek **movie**" looks only among movies, "Fargo **series**" only among series.

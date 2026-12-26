@@ -373,7 +373,7 @@ enum SettingsLeaf: String, Hashable, Identifiable {
         case .acc: return ["ACCOUNT", "PROFILES", "EXPERIENCE & SETUP"]
         case .adv: return ["STARTUP", "NAVIGATION", "DIAGNOSTICS", "CACHE", "RESET"]
         case .app: return ["THEME", "DISPLAY", "NUVIO ANDROID TV STYLING"]
-        case .cd: return ["SEARCH", "VOICE SEARCH", "SOURCES", "DISCOVERY"]
+        case .cd: return ["SEARCH", "VOICE SEARCH", "PHONE REMOTE", "SOURCES", "DISCOVERY"]
         case .cs: return ["CONNECTED SERVICES", "ACCOUNTS", "LINK PREPARATION", "RESULT MANAGEMENT"]
         case .cw: return ["VISIBILITY", "POSTER CARD STYLE", "NEXT UP BEHAVIOR", "ON LAUNCH", "SORT ORDER"]
         case .detail: return ["APPEARANCE", "SECTIONS"]
@@ -10120,6 +10120,9 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.discoverLocation) private var discoverLocation = "Search"
     @AppStorage(SettingsKey.searchStyle) private var searchStyle = "Netflix"
     @State private var showingVoiceShortcuts = false
+    @State private var showingPhoneRemote = false
+    @State private var forgettingPhones = false
+    @AppStorage(PhoneRemote.isOnKey, store: .standard) private var phoneRemote = false
     @AppStorage(VoiceSettings.modeKey) private var voiceMode = VoiceSettings.commands
     @AppStorage(VoiceSettings.sameNameKey) private var voiceSameName = VoiceSettings.bestKnown
     @AppStorage(SettingsKey.preferAddonArtworkInSearch) private var preferAddonArtworkInSearch = true
@@ -10721,6 +10724,57 @@ private struct LayoutDiscoverySettingsView: View {
             .settingsPlaces([SettingsPlace(.cd, "VOICE SEARCH")])
             .fullScreenCover(isPresented: $showingVoiceShortcuts) {
                 VoiceShortcutsView(accentColor: accentColor)
+            }
+
+            SettingsGroup(
+                title: L10n.string("phone_remote", fallback: "Phone Remote"),
+                subtitle: L10n.string(
+                    "phone_remote_subtitle",
+                    fallback: "A web page on your phone with arrows, a pointer and dictation. It is joined to this Apple TV over your home network"
+                )
+            ) {
+                SettingsToggleRow(
+                    title: L10n.string("phone_remote", fallback: "Phone Remote"),
+                    subtitle: L10n.string("phone_remote_on_subtitle", fallback: "Waits for your phone while Nuvio is open"),
+                    isOn: $phoneRemote,
+                    accentColor: accentColor
+                )
+                .settingsLeaf(.cd, section: "PHONE REMOTE")
+
+                if phoneRemote {
+                    SettingsActionRow(
+                        title: L10n.string("phone_remote_qr", fallback: "Open on Phone"),
+                        subtitle: L10n.string("phone_remote_qr_subtitle", fallback: "Shows a QR code for the phone's camera"),
+                        value: "",
+                        accentColor: accentColor
+                    ) {
+                        showingPhoneRemote = true
+                    }
+                    .settingsLeaf(.cd, section: "PHONE REMOTE")
+
+                    SettingsActionRow(
+                        title: L10n.string("phone_remote_forget", fallback: "Forget All Phones"),
+                        subtitle: L10n.string("phone_remote_forget_subtitle", fallback: "Makes a new QR code. Phones that used the old one have to scan it again"),
+                        value: "",
+                        accentColor: accentColor
+                    ) {
+                        forgettingPhones = true
+                    }
+                    .settingsLeaf(.cd, section: "PHONE REMOTE")
+                }
+            }
+            .settingsPlaces([SettingsPlace(.cd, "PHONE REMOTE")])
+            .onChange(of: phoneRemote) { _, isOn in PhoneRemote.shared.setOn(isOn) }
+            .fullScreenCover(isPresented: $showingPhoneRemote) {
+                PhoneRemoteSheet(accentColor: accentColor)
+            }
+            .confirmationDialog(
+                L10n.string("phone_remote_forget", fallback: "Forget All Phones"),
+                isPresented: $forgettingPhones,
+                titleVisibility: .visible
+            ) {
+                Button(L10n.string("phone_remote_forget", fallback: "Forget All Phones"), role: .destructive) { PhoneRemote.shared.forget() }
+                Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
             }
 
             SettingsGroup(

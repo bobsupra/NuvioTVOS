@@ -14617,6 +14617,8 @@ private struct TvStreamPickerOverlay: View {
     /// True when background results that would insert or reorder rows above the focused
     /// stream are held back until focus leaves the list (or the user filters/sorts/refreshes).
     @State private var hasPendingListUpdate = false
+    /// The list with them, for the phone, where nothing slides from under a focus.
+    @State private var heldStreams: [NuvioStream] = []
     /// Count of newly arrived rows waiting above the focused stream (0 if only reordered).
     @State private var pendingAboveCount = 0
     /// Monotonic uptime deadline until which a direct Select on a stream card is ignored
@@ -14852,6 +14854,10 @@ private struct TvStreamPickerOverlay: View {
             .onExitCommand(perform: onDismiss)
         }
         .background(Color.black.ignoresSafeArea())
+        .modifier(PhoneSources(
+            title: [meta.name, episode.map { "S\($0.season) E\($0.episode)" }].compactMap { $0 }.joined(separator: " · "),
+            streams: hasPendingListUpdate ? heldStreams : activePickerStreams, isLoading: isLoading, pick: { [cardActions] in cardActions.pick($0) }
+        ))
         .onReceive(NotificationCenter.default.publisher(for: AddonRatingsService.ratingOrderChangedNotification).receive(on: RunLoop.main)) { _ in
             ratingOrderRevision &+= 1
         }
@@ -15038,8 +15044,8 @@ private struct TvStreamPickerOverlay: View {
         refreshDisplayedStreamsIfNeeded(allowHold: false)
     }
 
-    private func select(_ stream: NuvioStream, player: ExternalPlayer?) {
-        if player == nil, isSelectionGuarded() {
+    private func select(_ stream: NuvioStream, player: ExternalPlayer?, onPhone: Bool = false) {
+        if player == nil, !onPhone, isSelectionGuarded() {
             return
         }
         guard let reason = stream.unavailabilityReason else {
@@ -15079,6 +15085,7 @@ private struct TvStreamPickerOverlay: View {
                    anchorID: anchorID
                ) {
                 hasPendingListUpdate = true
+                heldStreams = candidatePromotedStreams
                 pendingAboveCount = newAboveCount
                 return
             }
@@ -15164,6 +15171,7 @@ private struct TvStreamPickerOverlay: View {
            incompleteReplacement == nil,
            case .changedAboveAnchor(let newAboveCount) = anchorChange {
             hasPendingListUpdate = true
+            heldStreams = candidatePromotedStreams
             pendingAboveCount = newAboveCount
             return
         }
@@ -15696,6 +15704,7 @@ private struct TvStreamPickerOverlay: View {
 
     private var streamPanel: some View {
         cardActions.select = { stream, player in select(stream, player: player) }
+        cardActions.pick = { select($0, player: nil, onPhone: true) }
         cardActions.download = { stream, toNAS in DownloadManager.shared.start(stream, meta: meta, episode: episode, toNAS: toNAS) }
         let actions = cardActions
         // Resolve once per panel body — focus changes hit the cache path only.
@@ -16807,6 +16816,8 @@ private struct TvStreamCardPreviewShape: Shape {
 @MainActor
 private final class TvStreamCardActions {
     var select: (NuvioStream, ExternalPlayer?) -> Void = { _, _ in }
+    /// Picked on the phone by its name, so a list that has just moved doesn't matter.
+    var pick: (NuvioStream) -> Void = { _ in }
     var download: (NuvioStream, _ toNAS: Bool) -> Void = { _, _ in }
 }
 

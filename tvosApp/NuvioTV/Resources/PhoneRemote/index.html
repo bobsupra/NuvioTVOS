@@ -1,0 +1,864 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0d0d0d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Nuvio Remote">
+<meta name="referrer" content="no-referrer">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" type="image/png" sizes="512x512" href="icon.png">
+<title>Nuvio Remote</title>
+<style>
+:root{color-scheme:dark;--edge:1px solid rgba(255,255,255,.12);--soft:rgba(255,255,255,.64);--card:linear-gradient(160deg,#262628,#18181a);--key:linear-gradient(160deg,#2c2c2e,#19191a);--b:clamp(44px,4vmin + 4.2vh,66px);--g:clamp(6px,1.5vh,16px);--c:clamp(44px,13vmin,70px);--d:clamp(50px,8.8vh,88px)}
+@supports (height:1svh){:root{--b:clamp(44px,4vmin + 4.2svh,66px);--g:clamp(6px,1.5svh,16px);--d:clamp(50px,8.8svh,88px)}}
+:root{--st:env(safe-area-inset-top,0px);--sr:env(safe-area-inset-right,0px);--sb:env(safe-area-inset-bottom,0px);--sl:env(safe-area-inset-left,0px)}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#0d0d0d;color:#fff;overflow:hidden}body{position:fixed;left:0;top:0;width:100%}
+body{font:16px/1.4 Inter,-apple-system,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+button,input{font:inherit;color:inherit}
+button{position:relative;padding:0;border:0;background:none;cursor:pointer;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+h1,h2,p{margin:0}
+[hidden]{display:none!important}
+svg{display:block;flex:none}
+#app{height:min(100vh,var(--high,100vh));height:min(100svh,var(--high,100svh));max-width:620px;margin:0 auto;padding:max(10px,var(--st)) max(16px,var(--sr)) max(12px,var(--sb)) max(16px,var(--sl));display:flex;flex-direction:column;gap:var(--g)}
+#app>*{flex:none}
+#app>.grow,.col>.grow{flex:1 1 0;min-height:0}
+/* A phone on its side: what is touched most on the left, the rest beside it. */
+.wide{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr)}#app.wide{max-width:980px;display:grid;column-gap:26px}
+.col{min-width:0;min-height:0;display:flex;flex-direction:column;gap:var(--g)}
+.col>*{flex:none}
+.col.even{justify-content:space-between}
+
+header{display:flex;align-items:center;gap:10px;min-height:44px}
+h1{flex:1;font-size:22px;line-height:28px;letter-spacing:-.02em}
+h2{font-size:17px;line-height:22px}
+.dot{width:9px;height:9px;border-radius:5px;background:#4fd1a1;flex:none}
+.lost{flex:none;padding:0 10px;border-radius:13px;background:rgba(255,255,255,.14);font-size:13px;line-height:26px;font-weight:600;white-space:nowrap}
+.bare{width:44px;height:44px;display:grid;place-items:center;border-radius:22px;color:var(--soft);flex:none}
+header .bare:first-child{margin-left:-10px}header .bare:last-child{margin-right:min(0px,var(--sr) - 10px)}
+.tabs{flex:1;min-width:0;display:flex;gap:clamp(10px,4.4vw,18px)}
+.tabs button{height:44px;font-size:clamp(16px,4.9vw,19px);font-weight:700;letter-spacing:-.01em;color:rgba(255,255,255,.58)}
+.tabs [aria-pressed=true]{color:#fff}
+.four{gap:clamp(9px,3.3vw,17px)}.four button{font-size:clamp(13px,4.1vw,17px)}
+.main.jump{flex:none;height:38px;padding:0 14px;font-size:14px;max-width:46vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.who{flex:1;min-width:0}
+.who b,.who span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.who b{font-size:16px;line-height:21px}
+.who span,.soft{font-size:13px;line-height:18px;color:var(--soft)}
+.getting{width:100%;min-height:36px;text-align:left}.getting[hidden]{display:none}
+.getting>span{display:flex;align-items:center;gap:9px;font-size:14px;line-height:20px}.getting b{flex:1;min-width:0;font-weight:500;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nap{align-items:center;justify-content:safe center;text-align:center;gap:14px}.nap strong{font-size:21px;line-height:27px}.nap .soft{font-size:15px;line-height:21px;max-width:34ch}.nap .gets{align-self:stretch;margin-top:10px;text-align:left}
+.big{position:relative;width:min(62vw,40vh);aspect-ratio:1}.big .wheel{width:100%;height:100%}.big g{display:none}.big circle{stroke-width:1.3}.big b{position:absolute;inset:0;display:grid;place-items:center;font-size:min(15vw,10vh);font-weight:700}
+.wheel{flex:none;width:30px;height:30px}.wheel circle{fill:none;stroke:rgba(255,255,255,.22);stroke-width:2.4}.wheel .in{stroke:#fff;stroke-dasharray:var(--p,0) 100;transform:rotate(-90deg);transform-origin:center;transition:stroke-dasharray .6s}
+.num{font-variant-numeric:tabular-nums}
+
+.now{border:var(--edge);border-radius:20px;background:var(--card);padding:10px 12px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.now>div:first-child{display:flex;align-items:center;gap:12px}
+.now .pic{width:50px;height:50px;border-radius:11px;overflow:hidden;flex:none}
+.now .pp{display:none}.now .round+.round{margin-left:-4px}
+.now .who b{font-size:17px;line-height:22px}
+.pic img,.pic i,.art img,.art i{width:100%;height:100%;display:block;object-fit:cover}.pic i,.art i{background:linear-gradient(160deg,#4a4a4e,#1c1c1f)}
+.bar{height:3px;border-radius:3px;background:rgba(255,255,255,.2);overflow:hidden}
+.bar i{display:block;height:100%;width:var(--p,0%);background:#fff}
+
+.pills{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;padding:3px;border-radius:99px;background:rgba(255,255,255,.08)}
+.pills button{height:calc(var(--b) - 2px);min-height:42px;border-radius:99px;font-size:clamp(13px,3.8vw,15px);font-weight:600}
+.pills [aria-pressed=true]{background:#fff;color:#000}
+.modes{display:flex;gap:8px}
+.modes .pills{flex:1.9}
+.lone{flex:1;min-width:0;border:1px solid rgba(255,255,255,.22);border-radius:99px;font-size:clamp(13px,3.8vw,15px);font-weight:600;min-height:var(--b)}
+.lone[aria-checked=true]{background:#fff;color:#000}
+
+.round{width:var(--c);height:var(--c);border-radius:99px;border:var(--edge);background:var(--key);display:grid;place-items:center;flex:none}
+.round:active,.keys button:active,.block:active{background:#4a4a4c}
+.round.on,.main{background:#fff;color:#000;border-color:#fff}
+.main{height:var(--b);border-radius:99px;padding:0 1.15em;font-size:15px;font-weight:700}
+.main:active,.round.on:active{background:#cfcfcf}
+.pp .b,.playing .pp .a{display:none}
+.playing .pp .b{display:block}
+
+/* The middle: a circle as large as its room, with buttons in the corners it leaves free. */
+.mid{display:flex;flex-direction:column;gap:var(--g)}
+.room{position:relative;flex:1;min-height:0;container-type:size;display:grid;place-items:center}
+.pad{position:relative;width:min(100cqw,100cqh,560px);aspect-ratio:1;border-radius:50%;border:var(--edge);background:var(--key);touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;font-size:calc(min(100cqw,100cqh,560px)*.075);font-weight:700}
+.side>*{--s:max(44px,min(var(--c),(100cqh - 12px)/3))}.side .round{width:var(--s);height:var(--s)}
+.side .pad{width:min(100cqw - 2*var(--s) - 16px,100cqh,560px);font-size:calc(min(100cqw - 2*var(--s) - 16px,100cqh,560px)*.075)}
+.pad>button{position:absolute;border-radius:99px;display:grid;place-items:center}
+.pad>button svg{width:auto;height:min(38%,38px)}
+.pad [data-k=up],.pad [data-k=dn]{width:44%;height:28%}.pad [data-k=le],.pad [data-k=ri]{width:28%;height:44%}.pad [data-k=le] svg,.pad [data-k=ri] svg{height:min(24%,38px)}
+.pad>button:active{background:rgba(255,255,255,.14)}
+.pad [data-k=up]{left:28%;top:1%}.pad [data-k=dn]{left:28%;bottom:1%}.pad [data-k=le]{left:1%;top:28%}.pad [data-k=ri]{right:1%;top:28%}
+.pad .ok{border-radius:50%;left:31%;top:31%;width:38%;height:38%;background:#fff;color:#000}
+.pad .ok:active{background:#cfcfcf}
+.ring{background:#1b1b1d}
+.ring .ok{left:21%;top:21%;width:58%;height:58%;border:1px solid rgba(255,255,255,.1);background:linear-gradient(160deg,#3a3a3d,#242426)}
+.ring .ok:active{background:#4a4a4c}
+.ring [data-k=up],.ring [data-k=dn]{height:21%}.ring [data-k=le],.ring [data-k=ri]{width:21%}
+.ring [data-k=up]{top:0}.ring [data-k=dn]{bottom:0}.ring [data-k=le]{left:0}.ring [data-k=ri]{right:0}
+.ring>button i{width:7px;height:7px;border-radius:4px;background:rgba(255,255,255,.72)}
+.dash{position:absolute;inset:16%;border:2px dashed rgba(255,255,255,.22);border-radius:50%;pointer-events:none}
+.ball{position:absolute;left:31%;top:31%;width:38%;height:38%;border-radius:50%;background:rgba(255,255,255,.14);display:grid;place-items:center;font-size:.88em;pointer-events:none}
+.held .ball{background:#fff;color:#000}
+.at{position:absolute}
+.at.tl{left:0;top:0}.at.tr{right:0;top:0}.at.bl{left:0;bottom:0}.at.br{right:0;bottom:0}.at.ml{left:0;top:calc(50% - var(--s)/2)}.at.mr{right:0;top:calc(50% - var(--s)/2)}
+.hint{text-align:center;font-size:13px;line-height:18px;color:var(--soft)}
+.hint:empty{display:none}
+
+.keys{display:flex;gap:10px}
+.keys button{flex:1;height:calc(var(--b)*1.15);border:var(--edge);border-radius:99px;background:var(--key);display:grid;place-items:center}
+form{display:flex;gap:8px}
+form .round{width:var(--b);height:var(--b)}
+form input{flex:1;min-width:0;height:var(--b);padding:0 1.1em;border:var(--edge);border-radius:99px;background:rgba(255,255,255,.06);font-size:16px}
+form input::placeholder,#code::placeholder{color:rgba(255,255,255,.62)}form input:placeholder-shown{text-overflow:ellipsis}
+#said{flex:1;min-width:0;height:var(--b);padding:0 1.1em;border:1px solid rgba(255,255,255,.5);border-radius:99px;background:rgba(255,255,255,.1);display:flex;flex-direction:column;justify-content:center;font-size:15px;line-height:18px;overflow-wrap:anywhere}
+#said span{max-height:36px;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end}
+.round.ear{background:#4fd1a1;border-color:#4fd1a1;color:#000}
+
+/* B: the buttons stand as on the remote in the box. */
+.stand{display:grid;grid-template-columns:repeat(2,var(--d));grid-auto-rows:var(--d);gap:clamp(8px,1.6vh,16px) clamp(30px,16vw,72px);justify-content:center}
+.stand .block{border:var(--edge);border-radius:99px;background:var(--key);display:grid;place-items:center;min-width:0}
+.tall{grid-row:span 2;border:var(--edge);border-radius:99px;background:var(--key);display:grid;overflow:hidden}
+.tall button{display:grid;place-items:center}
+.tall button:active{background:#4a4a4c}
+.long{grid-row:span 2}
+.across{grid-column:1/-1}
+.foot{margin:0 calc(-1*max(16px,var(--sr))) calc(-1*max(12px,var(--sb))) calc(-1*max(16px,var(--sl)));padding:7px 16px max(8px,var(--sb));border-top:var(--edge);border-radius:24px 24px 0 0;background:#1a1a1c;display:grid;justify-items:center;gap:2px}
+.foot::before,.sheet::before{content:"";width:38px;height:5px;border-radius:3px;background:rgba(255,255,255,.34);justify-self:center;align-self:center}
+.foot div{display:flex;gap:clamp(8px,4vw,30px)}
+.foot button{height:44px;padding:0 8px;display:flex;align-items:center;gap:8px;font-weight:600}
+.wide .foot{margin:0;border:var(--edge);border-radius:24px;padding:2px}.wide .foot::before{display:none}
+.wide .stand{grid-template-columns:repeat(4,minmax(0,var(--d)));gap:10px 14px}.wide .tall{grid-row:auto;grid-column:1/-1;grid-auto-flow:column}.wide .tall button:first-child{order:1}.wide .long{grid-row:auto;grid-column:span 2}.wide .across{grid-column:span 2}.wide .stand{grid-auto-flow:dense}
+@media (max-width:519px) and (max-height:690px){.stand{grid-template-columns:repeat(4,minmax(0,var(--d)));gap:10px 14px}.tall{grid-row:auto;grid-column:1/-1;grid-auto-flow:column}.tall button:first-child{order:1}.long{grid-row:auto;grid-column:span 2}.across{grid-column:span 2}.stand{grid-auto-flow:dense;--d:clamp(46px,10vh,58px)}}
+
+/* C: one surface. */
+.surface{position:relative;width:100%;height:100%;border:var(--edge);border-radius:32px;background:var(--key);touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;overflow:hidden}
+.glow{position:absolute;left:-32px;top:-32px;width:64px;height:64px;border-radius:50%;background:rgba(255,255,255,.24);box-shadow:0 0 0 20px rgba(255,255,255,.07);opacity:0;transition:opacity .25s;pointer-events:none}
+.held .glow{opacity:1;transition:none}
+.over{position:absolute;left:14px;right:14px;pointer-events:none}
+.over>*{pointer-events:auto}
+.over .hint{pointer-events:none;margin-top:12px}
+.over.top{top:14px}.over.low{bottom:16px;display:grid;gap:4px}
+.over .pills{background:rgba(0,0,0,.34)}
+.apart{display:flex;align-items:center;justify-content:space-between}
+.slots{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px;padding:4px;border:var(--edge);border-radius:28px;background:var(--card)}
+.slots button{height:clamp(50px,7vh,60px);border-radius:24px;min-width:0;display:grid;align-content:center;justify-items:center;gap:2px;font-size:clamp(10.5px,3vw,12px);font-weight:600}
+.slots .pp{background:#fff;color:#000}
+.slots :nth-child(7),.slots:has(:nth-child(7)) button{font-size:10.5px;letter-spacing:-.01em}
+.wide .slots{grid-auto-flow:row;grid-template-columns:repeat(3,minmax(0,1fr))}
+
+/* D: the player first. */
+.art{height:21vh;max-height:250px;border-radius:22px;overflow:hidden}
+.time{display:grid;gap:2px}
+.time div{display:flex;justify-content:space-between;font-size:13px;line-height:17px;color:var(--soft)}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:26px;margin:0;background:none;cursor:pointer;touch-action:none}
+input[type=range]::-webkit-slider-runnable-track{height:5px;border-radius:3px;background:var(--marks,linear-gradient(transparent,transparent)),linear-gradient(to right,#fff var(--p,0%),rgba(255,255,255,.22) var(--p,0%))}
+input[type=range]::-moz-range-track{height:5px;border-radius:3px;background:var(--marks,linear-gradient(transparent,transparent)),linear-gradient(to right,#fff var(--p,0%),rgba(255,255,255,.22) var(--p,0%))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;margin-top:-8.5px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px rgba(0,0,0,.35);transition:transform .15s}
+input[type=range]::-moz-range-thumb{width:22px;height:22px;border:0;border-radius:50%;background:#fff}
+[data-seek]{pointer-events:none}.time,.now,.who,.slides,.slides body{touch-action:none}.time,.now,.who{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}.slide{position:relative;height:24px;margin:-5px 0 -7px}.slide::before{content:'';position:absolute;inset:-6px 0}.slide input{display:block;height:24px}@media (max-width:700px){.wide .foot button{font-size:13px;gap:5px;padding:0 2px}}.slides [data-seek]::-webkit-slider-thumb{transform:scale(1.35);box-shadow:0 0 0 6px rgba(255,255,255,.28)}
+.deck{display:flex;align-items:center;justify-content:space-evenly}
+.deck .pp{width:calc(var(--c)*1.25);height:calc(var(--c)*1.25);background:#fff;color:#000;border-color:#fff}
+
+/* The opening and the ending on the line, and what the title opens into. */
+.rail{position:relative;display:block;isolation:isolate}.rail i{position:absolute;z-index:-1;top:calc(50% + 6px);height:3px;border-radius:2px}.rail input{display:block}
+.rail small{position:absolute;bottom:22px;transform:translateX(-50%);font-size:11px;line-height:12px;font-weight:700;pointer-events:none;white-space:nowrap}.named{padding-top:10px}.slide:has(.named){height:34px}
+.sample{pointer-events:none;padding:0 2px}
+.can,.now:has(.can),.lookD:not(.openB) .art{cursor:pointer}.can:focus-visible{border-radius:8px}
+.can span{position:relative;width:fit-content;max-width:100%;padding-right:18px}.can span::after{content:"";position:absolute;right:4px;top:calc(50% - 5px);width:5px;height:5px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}.can[aria-expanded=true] span::after{transform:rotate(225deg);top:calc(50% - 1px)}.facts .tags span span{padding:0;background:none}
+.facts{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:8px;overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;min-height:0}
+.about{font-size:14px;line-height:20px;text-align:left;color:rgba(255,255,255,.84);overflow-wrap:anywhere;touch-action:pan-y}.about span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}.about.all span{display:block}
+.rows{display:grid;gap:7px;font-size:14px;line-height:20px}.rows div{display:flex;justify-content:space-between;gap:16px}.rows div>span{color:var(--soft);flex:none}.rows b{font-weight:500;text-align:right;min-width:0;overflow-wrap:anywhere}
+.like{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding-top:4px}.strip{display:flex;gap:10px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;touch-action:pan-x pan-y}.strip::-webkit-scrollbar{display:none}.strip button{flex:none;width:78px;display:grid;gap:5px;align-content:start;text-align:left;border-radius:10px;touch-action:pan-x pan-y}.like i,.offer i{display:block;aspect-ratio:2/3;border-radius:10px;overflow:hidden;background:rgba(255,255,255,.1)}.like img,.offer img{width:100%;height:100%;object-fit:cover;display:block}.strip span{font-size:12px;line-height:15px;height:30px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:rgba(255,255,255,.84);overflow-wrap:anywhere}.offer{display:grid;grid-template-columns:96px minmax(0,1fr);gap:14px;align-items:start}.offer>div{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}.offer b{font-size:18px;line-height:23px}.offer p{font-size:14px;line-height:20px;max-height:min(140px,24vh);overflow-y:auto;color:rgba(255,255,255,.84);touch-action:pan-y}
+.link{display:flex;align-items:center;gap:12px;color:inherit;text-decoration:none}.link>div{flex:1;min-width:0;display:grid;gap:2px}
+.panel{margin:0 calc(-1*max(16px,var(--sr))) calc(-1*max(12px,var(--sb))) calc(-1*max(16px,var(--sl)));padding:8px 16px max(16px,var(--sb));border-top:var(--edge);border-radius:24px 24px 0 0;background:#1a1a1c}.panel header{min-height:40px}
+.openA .art,.openC .art,.openC .stand,.openC .foot,.openC .keys,.openC .slots,.openC form,.openC .modes,.openC .deck,.openC .pills,.openC .hint:not(.must),.openC .apart,.openA .over .hint{display:none}
+.openB .who b{font-size:20px;line-height:26px}.openB h1{font-size:17px;line-height:22px}
+
+/* Episodes, sources and the settings. */
+.list{overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:8px;-webkit-overflow-scrolling:touch}
+.list>*{flex:none}
+.chips{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none}
+.chips button{flex:none;height:44px;padding:0 17px;border-radius:22px;background:rgba(255,255,255,.1);font-size:15px;font-weight:600}
+.chips [aria-pressed=true]{background:#fff;color:#000}
+.item{width:100%;min-height:60px;padding:8px 16px;border:1px solid transparent;border-radius:16px;background:rgba(255,255,255,.06);display:flex;align-items:center;gap:12px;text-align:left}
+.item:active{background:rgba(255,255,255,.2)}
+.item.cur{border-color:rgba(255,255,255,.4);background:rgba(255,255,255,.16)}
+.item>b{width:26px;font-size:17px;color:var(--soft)}
+.item.cur>b{color:#fff}
+.item>div{flex:1;min-width:0;display:grid;gap:2px}
+.item strong{font-size:16px;line-height:21px;font-weight:600}
+.item>svg{color:var(--soft)}
+.item.cur>svg,.item.cur .soft{color:#fff}
+.row{display:flex;align-items:center;gap:10px}
+.row .bar{flex:1;max-width:120px}
+.tags{display:flex;flex-wrap:wrap;gap:5px;margin:2px 0}
+.tags span{padding:0 7px;border-radius:6px;background:rgba(255,255,255,.16);font-size:12px;line-height:20px;font-weight:700}
+.next{height:58px;padding:0 20px;border-radius:29px;background:#fff;color:#000;display:flex;align-items:center;gap:12px;text-align:left}
+.next b,.next small{display:block;line-height:19px}
+.next small{font-size:13px;color:#4a4a4a}
+.looks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.looks button{padding:8px 0 10px;border:2px solid rgba(255,255,255,.12);border-radius:18px;display:grid;justify-items:center;gap:4px;font-size:12px;font-weight:600}
+.looks [aria-pressed=true]{border-color:#fff;background:rgba(255,255,255,.12)}
+.group{border:var(--edge);border-radius:20px;background:var(--card);padding:3px 0}
+.switch{width:100%;height:50px;padding:0 16px;display:flex;align-items:center;gap:10px;text-align:left;font-weight:600}
+.switch+.switch{border-top:1px solid rgba(255,255,255,.09)}
+.switch span{flex:1}
+.switch i{width:48px;height:28px;padding:3px;border-radius:14px;background:rgba(255,255,255,.24)}
+.switch i::after{content:"";display:block;width:22px;height:22px;border-radius:11px;background:#fff;transition:transform .15s}
+.switch[aria-checked=true] i{background:#fff}
+.switch[aria-checked=true] i::after{background:#000;transform:translateX(20px)}
+.speed{height:50px;padding:0 8px 0 16px;border-top:1px solid rgba(255,255,255,.09);display:flex;align-items:center;gap:6px;font-weight:600}
+.speed span{flex:1}.speed button{width:48px;height:44px;border-radius:12px;background:rgba(255,255,255,.1);font-size:22px}.speed button:disabled{opacity:.35}.speed output{min-width:54px;text-align:center}
+.help{padding:0 4px;font-size:14px;line-height:20px;color:var(--soft)}
+.code{display:flex;align-items:center;gap:12px;padding-left:16px;border:var(--edge);border-radius:99px;background:var(--card)}.code b{flex:1;font-size:19px;letter-spacing:.06em;-webkit-user-select:text;user-select:text}.code .lone{flex:none;padding:0 22px;border-width:0 0 0 1px}
+#code{width:100%;height:var(--b);flex:none;padding:0 1.1em;border:var(--edge);border-radius:99px;background:rgba(255,255,255,.06);font-size:16px}
+.switch small{display:block;font-size:13px;line-height:17px;font-weight:400;color:var(--soft)}.switch:has(small){height:60px}
+.files .file{min-height:66px;padding:10px 10px 10px 16px;display:flex;align-items:center;gap:8px}.files .file+.file{border-top:1px solid rgba(255,255,255,.09)}.file>div:first-child{flex:1;min-width:0;display:grid;gap:2px}.file b{font-size:15px;line-height:20px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.file span{font-size:13px;line-height:18px;color:var(--soft)}.file .bar{margin-top:5px}.file .round{flex:none;width:44px;height:44px}.file .lone,.file .main{flex:none;width:auto;height:44px;min-height:44px;padding:0 14px;font-size:14px}
+.gets{padding:12px 16px;display:grid;gap:12px}.gets div>div:first-child{display:flex;gap:12px;font-size:14px;line-height:20px}.gets b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gets span{color:var(--soft)}.gets .bar{margin-top:5px;--p:0%}
+#dark{position:fixed;inset:0;z-index:5;background:#000;opacity:0;pointer-events:none;transition:opacity .6s}
+.dark #dark{opacity:.96;pointer-events:auto;transition:opacity 1.5s}
+dialog{width:min(420px,calc(100vw - 32px));max-height:88vh;overflow-y:auto;padding:22px 20px;border:var(--edge);border-radius:26px;background:#1c1c1e;color:#fff}
+dialog[open]{display:grid;gap:12px}dialog::backdrop{background:rgba(0,0,0,.66)}dialog>b{font-size:19px;line-height:25px}dialog p{font-size:15px;line-height:21px;color:rgba(255,255,255,.76)}dialog #nx{color:#ffb4a8}dialog #nx:empty{display:none}
+dialog .main,dialog .lone{height:50px;font-size:16px}
+
+.veil{position:fixed;inset:0;background:rgba(0,0,0,.55);border-radius:0}
+.sheet{grid-template-columns:minmax(0,1fr);position:fixed;left:0;right:0;bottom:0;margin:0 auto;max-width:620px;padding:8px 16px max(16px,var(--sb));border-top:var(--edge);border-radius:26px 26px 0 0;background:#1c1c1e;display:grid;gap:12px}
+#toast{position:fixed;left:50%;bottom:calc(var(--b) + 34px);transform:translateX(-50%);width:max-content;max-width:min(88vw,440px);padding:9px 18px;border-radius:21px;background:#f2f2f4;color:#000;font-size:14px;line-height:20px;font-weight:600;text-align:center;box-shadow:0 6px 24px rgba(0,0,0,.5);pointer-events:none}
+#toast.over{bottom:auto;transform:translateY(-50%);max-width:none;box-sizing:border-box;padding:4px 10px;border-radius:12px;font-size:13px;line-height:17px;max-height:42px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;text-align:left;box-shadow:none}#toast:empty{display:none!important}
+.tick{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;z-index:1}
+.dash .tick{inset:-20%;width:140%;height:140%;pointer-events:auto}
+.pad:not(.gyro) .dash .tick,.quiet .tick{display:none}
+/* Held with the gyroscope on: nothing else may be touched by the hand that holds the phone. */
+#app button,#app header,#app form,.now{transition:opacity .2s}
+.busy #app{pointer-events:none}.busy [data-pad]{pointer-events:auto}
+.busy #app button,.busy #app header,.busy #app form,.busy .now,.busy .time,.busy .art{opacity:.3}
+.busy,.busy body{touch-action:none;overscroll-behavior:none}
+
+@media (min-width:600px) and (min-height:700px){body{font-size:18px}.who b{font-size:19px;line-height:25px}.who span,.soft,.hint,.getting>span{font-size:15px;line-height:20px}.pills button,.lone{font-size:17px}.now .pic{width:64px;height:64px}}
+/* Low screens: only what is needed, and the row of buttons goes into the circle's corners. */
+@media (max-height:690px){.art{display:none}}
+@media (max-height:700px){.lookA .hint:not(.must),.lookB .hint:not(.must),.lookD .hint:not(.must){display:none}}
+@media (min-height:601px){
+.lookA:not(.wide) .mid{position:relative;gap:clamp(10px,2vh,22px);padding-bottom:clamp(8px,2.8vh,28px)}
+.lookA:not(.wide) .pad{width:min(76cqw,100cqh,440px);font-size:calc(min(76cqw,100cqh,440px)*.082)}
+.lookA:not(.wide) .keys{gap:12px}.lookA:not(.wide) .keys button{height:clamp(60px,9.6vh,88px)}.lookA:not(.wide) .keys button>svg{width:34px;height:34px}
+.lookA:not(.wide) .keys .extra{position:absolute;top:0;left:0;width:clamp(50px,15vw,66px);height:clamp(50px,15vw,66px)}.lookA:not(.wide) .keys .pp~.extra{left:auto;right:0}
+.lookA:not(.wide) .keys .pp svg{width:44px;height:44px}.lookA:not(.wide) .pad [data-k=up] svg,.lookA:not(.wide) .pad [data-k=dn] svg{height:50%}.lookA:not(.wide) .pad [data-k=le] svg,.lookA:not(.wide) .pad [data-k=ri] svg{height:32%}
+.openA:not(.wide) .keys{display:none}
+}
+@media (max-width:519px) and (min-aspect-ratio:5/9) and (max-height:600px){
+.lookA .mid{position:relative;gap:0}
+.lookA .keys{position:absolute;inset:0;display:block;pointer-events:none}
+.lookA .keys .extra{display:none}
+.lookA .keys button{position:absolute;bottom:0;width:clamp(44px,14vw,60px);height:clamp(44px,14vw,60px);pointer-events:auto}
+.busy .lookA .keys button{pointer-events:none}
+.lookA .keys [data-k=back]{left:0}.lookA .keys [data-k=play]{right:0}.lookA .keys [data-k=home]{right:0;top:0;bottom:auto}
+.six .now .pp{display:grid}.six .keys .pp{display:none}.lookA.six .keys .extra{display:grid;top:0;bottom:auto}.six .keys [data-k=back]~.extra{left:0}.six .keys .pp~.extra{left:auto;right:0}.lookA.six .keys [data-k=home]{top:auto;bottom:0}
+}
+@media (max-width:519px) and (max-height:600px){.now{padding:6px 12px;gap:5px}.now .pic{width:38px;height:38px}.foot::before{display:none}.foot{padding-top:2px;padding-bottom:4px}}
+@media (max-height:470px){:root{--c:46px;--d:52px}.now .pic{width:38px;height:38px}.now{padding:6px 12px;gap:5px}.wide .hint:not(.must){display:none}}
+@media (max-width:380px){.slots:has(:nth-child(7)){padding:4px 2px;gap:0}.slots:has(:nth-child(7)) button{font-size:9.5px;letter-spacing:-.03em}}
+@media (max-width:340px){.slots:has(:nth-child(7)) button{font-size:8.3px}.foot:has(:nth-child(3)) button{font-size:14px;gap:5px;padding-left:0;padding-right:0}.foot:has(:nth-child(3)) svg{width:17px}}
+@media (max-width:359px){.slots{padding:4px 1px;gap:0}.slots button{letter-spacing:-.03em}}
+.over .pills{grid-auto-columns:auto}.wide .over .pills button{font-size:13px;padding:0 4px}
+@media (max-width:700px){#app.wide{column-gap:18px}.wide:not(.lookD){grid-template-columns:minmax(0,.84fr) minmax(0,1fr)}.wide .tabs{gap:9px}.wide .tabs button{font-size:15px}}
+@media (max-height:560px){.lookD.away .time{display:none}}
+/* A tablet on its side: the same two halves, kept together in the middle. */
+@media (min-height:560px){#app.wide{max-width:1120px;column-gap:44px}.wide .col:first-child{justify-content:center}.wide:not(.lookC) .room.grow{flex:none;aspect-ratio:1}.wide .col.even{justify-content:center;gap:22px}.wide .slots button{height:72px;font-size:14px}.wide .over .pills button{font-size:15px}.wide .hint{font-size:15px}}
+/* A sideways phone with the browser's own bar: hardly any height is left. */
+@media (max-height:330px){:root{--g:5px}#app{padding-top:max(6px,var(--st));padding-bottom:max(6px,var(--sb))}.lookA.wide .now{display:none}.wide .stand{grid-template-columns:repeat(6,minmax(0,var(--d)));gap:8px}.wide .stand .tall{grid-column:span 2}.wide .foot{padding:0}.deck .pp{width:50px;height:50px}.wide .slots button{height:46px}}
+@media (max-height:260px){.lookA.wide .main~form{display:none}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<div id="toast" role="status"></div>
+<div id="dark"></div>
+<dialog id="notice" aria-labelledby="nt"><b id="nt"></b><p id="nr"></p><p>So the page now loads once from GitHub, which sees your IP address as any website does.</p><p id="nl"></p><p>This can't be turned on without the internet, everything else works without it.</p><p id="nx" role="alert"></p><button class="main" id="yes">Continue over the internet</button><button class="lone" id="no">Leave off</button></dialog>
+<script>
+'use strict';
+const $ = (s, o = document) => o.querySelector(s), $$ = (s, o = document) => [...o.querySelectorAll(s)], app = $('#app');
+// No page may lock the rotation in iOS. With it off here, the page lies across the turned display just as it stood before:
+// the style is read with width and height changed over, and places on the display are counted from the page's own corner.
+let upright = false, spun = 0, W = innerWidth, H = innerHeight, typed = 0;
+const box = (x) => { const r = x.getBoundingClientRect(); if (!spun) return r; const left = spun === 90 ? H - r.bottom : r.top, top = spun === 90 ? r.left : W - r.right; return { x: left, y: top, left, top, width: r.height, height: r.width, right: left + r.height, bottom: top + r.width }; };
+const spot = (e) => spun === 90 ? [H - e.clientY, e.clientX] : spun ? [e.clientY, W - e.clientX] : [e.clientX, e.clientY], wide_ = () => spun ? H : W, high_ = () => spun ? W : H;
+const phone = Math.min(screen.width, screen.height) < 600, style = $('style'), straight = style.textContent, small = CSS.supports('height', '1svh') ? 'svh' : 'vh';
+const across = straight.replace(/(\d)(svh|vh|vw)\b/g, (a, d, u) => d + (u === 'vw' ? small : 'vw')).replace(/@media[^{]+/g, (q) => q.replace(/(min|max)-(width|height)/g, (a, b, c) => b + (c === 'width' ? '-height' : '-width')).replace(/min-aspect-ratio:(\d+)\/(\d+)/g, 'max-aspect-ratio:$2/$1'))
+  + ':root{--st:max(env(safe-area-inset-left,0px),env(safe-area-inset-right,0px));--sb:0px;--sl:env(safe-area-inset-bottom,0px);--sr:env(safe-area-inset-bottom,0px)}body{transform-origin:0 0}dialog{rotate:var(--turn)}';
+function stand_() {
+  const to_ = lying(), b_ = document.body.style;
+  if (to_ && W < H) [W, H] = [H, W]; // still the size from before the turn
+  document.documentElement.style.setProperty('--high', (to_ ? W : H) + 'px');
+  if (to_ !== spun) { spun = to_; style.textContent = spun ? across : straight; render(); }
+  document.documentElement.style.setProperty('--turn', spun === 90 ? '-90deg' : '90deg');
+  b_.width = spun ? H + 'px' : ''; b_.height = spun ? W + 'px' : ''; b_.transform = !spun ? '' : spun === 90 ? `translateY(${H}px) rotate(-90deg)` : `translateX(${W}px) rotate(90deg)`; if (spun) seat();
+}
+// Measured again and again, so that whatever iOS told wrong is right a moment later. Not while the keyboard covers half of it.
+const lying = () => { const a = angle(); return upright && phone && (a === 90 || a === 270) ? a : 0; };
+function settle() {
+  if (typing()) typed = Date.now(); if (from || scrub || Date.now() - typed < 700) return;
+  const v = visualViewport, plain_ = v && Math.abs(v.scale - 1) < .02;
+  if (plain_ && (scrollX || scrollY || v.offsetTop > 1 || v.offsetLeft > 1)) scrollTo(0, 0);
+  const w = plain_ ? Math.min(innerWidth, Math.round(v.width)) : innerWidth, h = plain_ ? Math.min(innerHeight, Math.round(v.height)) : innerHeight, new_ = w !== W || h !== H;
+  if (new_) [W, H] = [w, h]; if (new_ || lying() !== spun) { stand_(); if (opened) news(); }
+}
+const soon = () => { settle(); for (const t of [120, 400, 900]) setTimeout(settle, t); };
+const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+// Everything the page needs to find the Apple TV is after the # in its address, and so is this phone's own mark: a page
+// saved on the Home Screen doesn't see what the same page kept in Safari, but its address it has.
+const to = Object.fromEntries(new URLSearchParams(location.hash.slice(1))), kept = (n, v) => { try { if (v === undefined) return localStorage[n]; localStorage[n] = v; } catch {} };
+const me = [to.i, kept('me')].find((v) => /^[a-z0-9]{6,16}$/.test(v)) || Array.from(crypto.getRandomValues(new Uint8Array(8)), (v) => (v % 36).toString(36)).join('');
+kept('me', me); if (to.a && to.i !== me) { const p = new URLSearchParams(location.hash.slice(1)); p.set('i', me); history.replaceState(null, '', '#' + p); }
+const WEB = 'https://david325345.github.io/nuvio-openings/remote/', home = ['a', 'p', 'u', 'k', 'f'].map((n) => n + '=' + to[n]).join('&') + '&i=' + me;
+let pc, talk, seen = null, heard = 0, tries = 0;
+
+// ---- straight to the Apple TV: everything needed is after the # in the address, which a browser never sends to the web
+const ready = () => pc && !['closed', 'failed', 'disconnected'].includes(pc.connectionState) && talk && talk.readyState === 'open';
+// Until the Apple TV answers, the password goes along: only in here is it safe to say it.
+let met = false; const say = (m) => { if (ready()) talk.send(JSON.stringify(met ? m : { ...m, pw: to.k })); };
+// What to say while it isn't connected.
+const state = () => ready() ? '' : !to.a ? 'No Apple TV' : seen ? 'Last seen ' + seen.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'Connecting';
+let lostAt = Date.now(), dozing = false; const asleep = () => !!stated && lostAt > 0 && Date.now() - lostAt > 4000 && has('get') && gets.some((g) => !['done', 'failed'].includes(g.state)); setInterval(() => { if (asleep() !== dozing) news(); }, 1000);
+let stated = 'Connecting'; const show = () => { const n = state(); if (!n) lostAt = 0; else if (!lostAt) lostAt = Date.now(); if (n !== stated) { stated = n; news(); } };
+async function connect() {
+  if (!to.a || ready()) return;
+  if (pc) pc.close();
+  const p = pc = new RTCPeerConnection(), t = p.createDataChannel('talk', { negotiated: true, id: 0, ordered: false });
+  t.onopen = () => { tries = 0; met = false; newest = {}; wanted.clear(); heard = Date.now(); show(); if (tab('again') === '1') { if (has('text') && look !== 'A') writing = true; listen(); } say({ k: 'me', v: me }); if (page !== 'remote') ask(page); else if (opened) ask('info'); if (to.go === 'ear') { to.go = ''; if (has('text')) { if (look !== 'A') writing = true; render(); note(Ear ? 'Tap the microphone and speak.' : 'This browser doesn’t allow speech recognition. Use the microphone on the keyboard.', 8000); } } };
+  t.onclose = () => { if (pc === p) { show(); later(); } };
+  t.onmessage = (e) => { met = true; seen = new Date(); heard = Date.now(); told(JSON.parse(e.data)); };
+  p.onconnectionstatechange = () => { if (pc === p && ['failed', 'disconnected'].includes(p.connectionState)) { if (p.connectionState === 'failed') p.close(); show(); later(); } };
+  talk = t;
+  await p.setLocalDescription();
+  const mid = /a=mid:(\S+)/.exec(p.localDescription.sdp)[1];
+  await p.setRemoteDescription({ type: 'answer', sdp: ['v=0', 'o=- 1 1 IN IP4 0.0.0.0', 's=-', 't=0 0', 'a=ice-lite', 'a=group:BUNDLE ' + mid, `m=application ${to.p} UDP/DTLS/SCTP webrtc-datachannel`, 'c=IN IP4 ' + to.a, 'a=mid:' + mid, 'a=ice-ufrag:' + to.u, 'a=ice-pwd:' + to.k, 'a=fingerprint:sha-256 ' + to.f.match(/../g).join(':'), 'a=setup:passive', 'a=sctp-port:5000', 'a=max-message-size:16384', `a=candidate:1 1 UDP 2130706431 ${to.a} ${to.p} typ host`, 'a=end-of-candidates', ''].join('\r\n') });
+  setTimeout(() => { if (pc === p && !ready()) later(); }, 6000);
+}
+let wait;
+const later = () => { clearTimeout(wait); wait = setTimeout(connect, Math.min(3000, 700 * ++tries)); };
+// The Apple TV has to answer: one that slept or started again would otherwise look connected for a while.
+let asked = 0;
+setInterval(() => {
+  if (document.hidden || !ready()) return; const now = Date.now(), silent = asked > heard;
+  if (silent && now - asked > 5000) { asked = 0; pc.close(); show(); tries = 0; connect(); return; }
+  if (!silent) asked = now; say({ k: 'hi', v: opened ? 'info' : page, like: alike });
+}, 2000);
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (ready()) { asked = Date.now() - 2500; heard = Math.min(heard, asked - 1); say({ k: 'hi' }); } else { tries = 0; connect(); } });
+window.addEventListener('hashchange', () => location.reload());
+
+// ---- what is on the remote
+const LOOKS = [['A', 'Classic'], ['B', 'Buttons'], ['C', 'Touch'], ['D', 'Player']];
+const PARTS = [['now', 'Now playing'], ['episodes', 'Episodes'], ['sources', 'Sources'], ['subs', 'Subtitles'], ['next', 'Next episode button'], ['jump', 'Skip Intro button'], ['skip', 'Skip 10 seconds'], ['pointer', 'Pointer'], ['gyro', 'Gyroscope'], ['text', 'Typing and microphone'], ['get', 'Downloads']];
+const CARDS = [['A', 'In place'], ['B', 'Full screen'], ['C', 'Panel'], ['', 'Off']], LINES = [['in', 'On the line'], ['named', 'Named'], ['under', 'Below'], ['', 'Off']];
+let alike = true, shape = 'A', tint = 'in', opened = false, more = false, info = null, chosen = null, posters = {}, wanted = new Set(), marks = [];
+let look = 'A', off = new Set(), page = 'remote', writing = false;
+let now = {}, art = '', eps = null, srcs = null, subs = null, lang = '', gets = [], season = null, quality = 'All', at0 = 0, since = 0;
+let mode = to.m === 'point' ? 'point' : 'keys', gyro = isSecureContext && to.go === 'gyro', haptics = true, awake = true, dim = true, dimAt = 20, pace = 4;
+const DIMS = [5, 10, 20, 30, 60, 120, 300, 600], long = (t) => t < 60 ? t + ' s' : t / 60 + ' min';
+const Voice = !isSecureContext || self.SpeechRecognition || self.webkitSpeechRecognition, Ear = isSecureContext && Voice, has = (p) => !off.has(p), WIDE = matchMedia('(orientation:landscape) and (max-height:1100px) and (min-width:520px)');
+
+const svg = (d, s = 24, w = 2) => `<svg aria-hidden="true" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const D = {
+  back: '<path d="M15 4.5L7.5 12l7.5 7.5"/>', home: '<rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8.5 20.5h7"/>',
+  play: '<path d="M7 5v14c0 .9 1 1.4 1.700.9l10.3-7c.6-.4.6-1.4 0-1.8l-10.3-7C8 3.6 7 4.1 7 5z" fill="currentColor" stroke="none"/>',
+  pause: '<rect x="6.5" y="4.5" width="3.8" height="15" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.7" y="4.5" width="3.8" height="15" rx="1.2" fill="currentColor" stroke="none"/>',
+  next: '<path d="M5.5 5.6v12.8c0 .8.9 1.3 1.600.8l9-6.4c.6-.4.6-1.2 0-1.6l-9-6.4c-.7-.5-1.6 0-1.600.8z" fill="currentColor" stroke="none"/><rect x="17.5" y="4.8" width="2.6" height="14.4" rx="1" fill="currentColor" stroke="none"/>',
+  mic: '<rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 11.5a7 7 0 0 0 14 0M12 18.5v3"/>', type: '<rect x="2.5" y="6" width="19" height="12.5" rx="2.5"/><path d="M6.5 10h.01M10.2 10h.01M13.8 10h.01M17.5 10h.01M8 14.5h8"/>',
+  list: '<path d="M9 6h11.5M9 12h11.5M9 18h11.5M4 6h.01M4 12h.01M4 18h.01"/>', set: '<path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="16" cy="8" r="2.6"/><circle cx="8" cy="16" r="2.6"/>',
+  src: '<path d="M12 3.8l8.5 4.4-8.5 4.4-8.5-4.4z"/><path d="M3.5 12.4l8.5 4.4 8.5-4.4M3.5 16.4l8.5 4.4 8.5-4.4"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  up: '<path d="M6 15l6-6 6 6"/>', dn: '<path d="M6 9l6 6 6-6"/>', le: '<path d="M15 6l-6 6 6 6"/>', ri: '<path d="M9 6l6 6-6 6"/>',
+  subs: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M6.5 14.8h4.5M14 14.8h3.5M6.5 11h2.5M12 11h5.5"/>', get: '<path d="M12 7v8M8.7 12l3.3 3.3 3.3-3.3"/>',
+  stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>', again: '<path d="M19.5 12a7.5 7.5 0 1 1-2.3-5.4M19.6 3.6v4h-4"/>', bin: '<path d="M4.5 6.8h15M9.5 6.5V4.8c0-.5.4-.9.9-.9h3.2c.5 0 .9.4.9.9v1.7M6.5 6.8l.9 12c.1.8.7 1.4 1.5 1.4h6.2c.8 0 1.4-.6 1.5-1.4l.9-12"/>',
+  point: '<path d="M5.5 3.5l13.5 7-6 1.8-2.6 5.7z"/>', tilt: '<rect x="8" y="4" width="8" height="16" rx="2" transform="rotate(18 12 12)"/><path d="M3.5 9.5c-.7 1.7-.7 3.3 0 5M20.5 9.5c.7 1.700.7 3.3 0 5"/>',
+};
+const ten = (f, s = 30) => `<svg aria-hidden="true" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${f ? 'M12 4.5a8 8 0 1 0 7.6 5.5' : 'M12 4.5a8 8 0 1 1-7.6 5.5'}"/><path d="${f ? 'M12 1.8l3 2.7-3 2.7' : 'M12 1.8l-3 2.7 3 2.7'}"/><text x="12" y="15.2" text-anchor="middle" font-size="7.5" font-weight="700" fill="currentColor" stroke="none">10</text></svg>`;
+const PP = (s) => `<span class="a">${svg(D.play, s)}</span><span class="b">${svg(D.pause, s)}</span>`;
+
+// ---- pieces
+const b = (label, icon, act, cls = 'round') => `<button type="button" class="${cls}" aria-label="${label}" ${act}>${icon}</button>`;
+const k = (v) => `data-k="${v}"`, go = (v) => `data-do="${esc(v)}"`;
+const dot = () => stated ? `<span class="lost" role="status">${stated}</span>` : '<i class="dot" role="img" aria-label="Connected"></i>', gear = () => b('Settings', svg(D.set), go('page:set'), 'bare');
+const canEps = () => !stated && now.eps && has('episodes'), canSrc = () => !stated && now.srcs && has('sources'), canSub = () => !stated && now.subs && has('subs'), skips = () => now.len && has('skip');
+const names = () => [['remote', 'Remote'], ...(canEps() ? [['episodes', 'Episodes']] : []), ...(canSrc() ? [['sources', 'Sources']] : []), ...(canSub() ? [['subs', 'Subs']] : [])];
+const picks = (cls, list, on, act) => `<div class="${cls}" role="group">${list.map(([v, n]) => `<button type="button" aria-pressed="${v === on}" ${go(act + ':' + v)}>${esc(n)}</button>`).join('')}</div>`;
+const tabHead = () => `<header>${names().length > 1 ? picks(names().length > 3 ? 'tabs four' : 'tabs', names(), page, 'page') : '<h1>Remote</h1>'}${dot()}${gear()}</header>`;
+const jump = () => now.jump && has('jump') ? `<button type="button" class="main jump" ${go('jump')}>${esc(now.jump)}</button>` : '';
+const tap = () => now.title && shape ? ` can" role="button" tabindex="0" aria-expanded="${opened}"` : '"';
+const who = () => `<div class="who${tap()}><b>${esc(now.title || now.pick || 'Apple TV')}</b><span data-line></span></div>`;
+const slim = (more = '') => `<header>${has('now') ? dot() + who() : '<h1>Remote</h1>' + dot()}${jump()}${gear()}${more}</header>${grown()}`;
+const getting = () => has('get') ? '<button type="button" class="getting" hidden data-do="page:get"><span data-get></span></button>' : '';
+const pic = () => art ? `<img src="${esc(art)}" alt="">` : '<i></i>';
+const nextBtn = (s = 22, cls) => now.next && has('next') ? b('Next episode', svg(D.next, s), go('next'), cls) : '';
+const skip = (f, s, cls) => skips() ? b(f ? 'Forward 10 seconds' : 'Back 10 seconds', ten(f, s), go(f ? 'skip:10' : 'skip:-10'), cls) : '';
+const playBtn = (s, cls = 'round') => `<button type="button" class="${cls} pp" aria-label="Play or pause" ${k('play')}>${PP(s)}</button>`;
+// The knob's middle runs from 11 px to 11 px before the end, so that is where the marks have to lie.
+const X = (part) => `calc(11px + (100% - 22px)*${part.toFixed(4)})`;
+function rail(l = tint ? marks : [], len = now.len, more_ = 'aria-label="Position" data-seek') {
+  const on = l.map((m) => ({ ...m, from: X(m.a / len), to: X(m.z / len) })), paint = tint === 'under' ? '' : on.map((m) => `linear-gradient(to right,transparent ${m.from},${m.c} ${m.from},${m.c} ${m.to},transparent ${m.to})`).join(',');
+  const beside = tint === 'named' ? on.map((m) => `<small style="left:${X((m.a + m.z) / 2 / len)};color:${m.c}">${esc(m.t)}</small>`) : tint === 'under' ? on.map((m) => `<i style="left:${m.from};width:calc((100% - 22px)*${((m.z - m.a) / len).toFixed(4)});background:${m.c}"></i>`) : [];
+  return `<span class="rail${tint === 'named' && on.length ? ' named' : ''}"${paint ? ` style="--marks:${paint}"` : ''}><input type="range" min="0" step="1" ${more_}>${beside.join('')}</span>`;
+}
+const time = () => !now.len ? '' : `<div class="time">${rail()}<div class="num"><span data-at></span><span data-rest></span></div></div>`;
+const allow = () => gyro && asks && !sensor && !answer ? `<button type="button" class="main" ${go('allow')}>Allow motion</button>` : '';
+let tip = '', tipping = 0, sent_ = false;
+const form = () => `<form>${Voice ? b(ear ? 'Done' : 'Speak', svg(D.mic, 22), go('ear'), 'round on' + (ear ? ' ear' : '')) : ''}${ear || sent_ ? `<div id="said" role="status"><span>${esc(tip || 'Listening…')}</span></div>` : `<input id="text" autocomplete="off" enterkeyhint="send" aria-label="Command or title for the Apple TV" placeholder="${esc(tip || 'Command or title')}">`}<button class="main"${sent_ ? ' disabled' : ''}>Send</button></form>`;
+function field(t, ms) {
+  clearTimeout(tipping); tip = t; const s = $('#said span'), f = $('#text'); if (s) s.textContent = t || 'Listening…'; else if (f) f.placeholder = t || 'Command or title'; else if (t) note(t, ms || 0);
+  if (ms) tipping = setTimeout(() => { field(''); if (sent_) { sent_ = false; if (!ear) writing = false; render(); } }, ms);
+}
+const must = () => gyro && !sensor && (answer || !asks);
+const hint = () => `<p class="hint${must() ? ' must' : ''}">${hintText()}</p>`;
+function hintText() {
+  const by = touch ? 'your finger' : 'the mouse', it = look === 'C' ? 'surface' : 'circle';
+  if (!gyro) return mode === 'point' ? `Drag with ${by}, the pointer on the TV follows. A short tap clicks.` : look === 'C' ? 'Swipe to move, tap for OK, hold for the menu' : touch ? 'Tap an arrow or swipe across the circle.' : 'Click an arrow, swipe, or use the arrow keys and Enter.';
+  if (sensor) return mode === 'point' ? `Hold the ${it} and point the phone at the TV. A short tap clicks.` : `Hold the ${it} and tilt the phone where you want to go. A short tap is OK.`;
+  return answer || (asks ? 'Tap Allow motion first. Until then only your finger moves it.' : touch ? 'The phone hasn’t sent any motion yet.' : `A computer has no gyroscope. Hold the ${it} and drag with ${by}, it does the same.`);
+}
+const holding = () => gyro || mode === 'point';
+function pad() {
+  if (look === 'C') return `<div class="surface${gyro ? ' gyro' : ''}" data-pad role="group" aria-label="Touch surface"><span class="glow"></span></div>`;
+  if (holding()) return `<div class="pad${gyro ? ' gyro' : ''}" data-pad role="group" aria-label="${mode === 'point' ? 'Moves the pointer' : 'Tilts'}"><span class="dash"></span><span class="ball">${gyro ? 'Hold' : 'Drag'}</span></div>`;
+  const ring = look === 'B', a = (l, v) => b(l, ring ? '<i></i>' : svg(D[v], 30), k(v), '');
+  return `<div class="pad${ring ? ' ring' : ''}" data-pad role="group" aria-label="Arrows">${a('Up', 'up')}${a('Down', 'dn')}${a('Left', 'le')}${a('Right', 'ri')}<button type="button" class="ok" aria-label="OK" ${k('ok')}>${ring ? '' : 'OK'}</button></div>`;
+}
+const at = (pos, x) => x ? x.replace('class="', `class="at ${pos} `) : '';
+const flag = (l, icon, on, act) => `<button type="button" class="round${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="${l}" ${go(act)}>${icon}</button>`;
+const pointFlag = () => has('pointer') ? flag('Pointer', svg(D.point, 22), mode === 'point', 'mode:' + (mode === 'point' ? 'keys' : 'point')) : '', gyroFlag = () => has('gyro') ? flag('Gyroscope', svg(D.tilt, 24), gyro, 'gyro') : '';
+
+// ---- the lists
+const soft = (t) => `<p class="soft" role="status">${t}</p>`, date = (d) => new Date(d + 'T12:00').toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' });
+function episodes() {
+  const all = eps && eps.seasons || [], chips = all.length > 1 ? picks('chips', all.map((s) => [s, s ? 'Season ' + s : 'Specials']), season, 'season') : '', n = now.next, on = (e) => eps.s === now.s && e.e === now.e;
+  if (!eps || eps.s !== season) return chips + `<div class="grow">${soft(eps && !eps.list.length ? 'The episodes aren’t known here.' : 'Loading…')}</div>`;
+  return `${chips}<div class="list grow" data-list>${eps.list.map((e) => `<button type="button" class="item${on(e) ? ' cur' : ''}" ${go(`ep:${eps.s}:${e.e}`)}><b class="num">${esc(e.e)}</b><div><strong>${esc(e.t || 'Episode ' + e.e)}</strong>${on(e) ? '<span class="row soft">Now playing<span class="bar"><i></i></span></span>' : e.day || e.seen ? `<span class="soft">${e.day ? 'Airs ' + date(e.day) : 'Watched'}</span>` : ''}</div>${e.seen && !on(e) ? svg(D.check, 20) : ''}</button>`).join('')}</div>${n && has('next') ? `<button type="button" class="next" ${go('next')}>${svg(D.next, 22)}<span><b>Play the next episode</b><small>${n.s === now.s ? '' : 'S' + +n.s + ' '}E${+n.e}${n.t ? ' · ' + esc(n.t) : ''}</small></span></button>` : ''}`;
+}
+function sources() {
+  const l = srcs && srcs.list || [], all = ['All', ...new Set(l.map((s) => s.tags[0]))]; if (!all.includes(quality)) quality = 'All';
+  if (!l.length) return `<div class="grow">${soft(!srcs || srcs.more ? 'Searching sources…' : 'None of your add-ons returned a source.')}</div>`;
+  return `${all.length > 2 ? picks('chips', all.map((q) => [q, q]), quality, 'quality') : ''}<p class="soft num" data-keep></p><div class="list grow" data-list>${l.filter((s) => quality === 'All' || s.tags[0] === quality).map((s) => `<button type="button" class="item${s.on ? ' cur' : ''}" ${go('src:' + s.id)}><div><strong>${esc(s.name)}</strong><span class="tags">${s.tags.map((t) => `<span>${esc(t)}</span>`).join('')}</span><span class="soft">${s.on ? 'Now playing · ' : ''}${esc(s.info)}</span></div>${s.on ? svg(D.check, 22) : ''}</button>`).join('')}${srcs.more ? soft('Searching for more…') : ''}</div>`;
+}
+function texts() {
+  const l = subs && subs.list || [], langs = [...new Set(l.map((s) => s.lang))], cur = l.find((s) => s.on);
+  if (!subs) return `<div class="grow">${soft('Loading…')}</div>`;
+  if (!langs.includes(lang)) lang = (cur || l[0] || { lang: '' }).lang;
+  const line = (id, name, info, on) => `<button type="button" class="item${on ? ' cur' : ''}" ${go('sub:' + id)}><div><strong>${esc(name)}</strong>${info ? `<span class="soft">${esc(info)}</span>` : ''}</div>${on ? svg(D.check, 22) : ''}</button>`;
+  return `${langs.length > 1 ? picks('chips', langs.map((x, i) => [i, esc(x)]), langs.indexOf(lang), 'lang') : ''}<div class="list grow" data-list>${line('', 'Off', '', !cur)}${l.filter((s) => s.lang === lang).map((s) => line(s.id, s.name, s.info, s.on)).join('')}</div>`;
+}
+// ---- what the title opens into
+const ends = () => now.len ? '<span class="num">Ends at <span data-ends></span></span>' : '', chips = (l) => l.filter(Boolean).length ? `<div class="tags">${l.filter(Boolean).map((t) => `<span>${t}</span>`).join('')}</div>` : '';
+const about = (all) => info && info.about ? all ? `<p class="about all">${esc(info.about)}</p>` : `<button type="button" class="about${more ? ' all' : ''}" aria-expanded="${more}" ${go('more')}><span>${esc(info.about)}</span></button>` : info ? '' : soft('Loading…');
+const facts = () => info && (info.facts || []).length ? `<p class="soft">${esc(info.facts.join(' · '))}</p>` : '';
+const rows = () => `<div class="rows">${[['Quality', esc((info && info.tags || []).join(' · '))], ['Source', esc(info && info.src)], ['Audio', esc(info && info.audio)], ['Subtitles', info ? esc(info.sub || 'Off') : ''], ['Ends at', now.len ? '<span class="num" data-ends></span>' : '']].filter((x) => x[1]).map(([n, v]) => `<div><span>${n}</span><b>${v}</b></div>`).join('')}</div>`;
+const poster = (x) => posters[x.id] ? `<img alt="" src="${posters[x.id]}">` : '';
+const like = () => alike && info && (info.like || []).length ? `<div class="like"><p class="soft">More like this</p><div class="strip">${info.like.map((x) => `<button type="button" ${go('pick:' + x.id)}><i data-poster="${esc(x.id)}">${poster(x)}</i><span>${esc(x.name)}</span></button>`).join('')}</div></div>` : '';
+const offer = (x) => `<div class="offer"><i data-poster="${esc(x.id)}">${poster(x)}</i><div><b>${esc(x.name)}</b><span class="soft">${esc([x.year, x.rate ? '★ ' + x.rate : ''].filter(Boolean).join(' · '))}</span>${x.about ? `<p>${esc(x.about)}</p>` : ''}</div></div><p class="soft">Opens its page on the Apple TV and stops the video. Continue Watching keeps your place.</p><button type="button" class="main" ${go('show:' + x.id)}>Open on the Apple TV</button><button type="button" class="lone" ${go('unpick')}>Cancel</button>`;
+const headline = () => `<div class="who"><b>${esc(now.name || now.title)}</b><span>${esc(now.name ? [now.title, now.line].filter(Boolean).join(' · ') : now.line)}</span></div>`;
+const grown = () => opened === 'A' ? `<section class="facts" aria-label="Details">${facts()}${about()}${info ? chips([...(info.tags || []).map(esc), esc(info.audio), info.sub && esc(info.sub) + ' subs', ends()]) : ''}${like()}</section>` : '';
+const panel = () => `<section class="facts panel" aria-label="Details"><header>${headline()}${b('Close', svg(D.dn), go('fold'), 'bare')}</header>${facts()}${about()}${rows()}${like()}</section>`;
+const full = (w) => {
+  const top = `<header>${b('Close', svg(D.dn), go('fold'), 'bare')}<h1>Now playing</h1>${dot()}${jump()}</header>`, art_ = `<div class="art">${pic()}</div>`, play = `${time()}<div class="deck">${skip(0, 29)}${playBtn(30)}${skip(1, 29)}${nextBtn(23)}</div>`;
+  const text = `<div class="list grow" data-list style="gap:14px">${facts()}${about(true)}${rows()}${like()}</div>`;
+  return w ? cols(art_ + headline() + play, top + text) : top + art_ + headline() + play + text;
+};
+const lists = () => page === 'episodes' ? episodes() : page === 'subs' ? texts() : sources();
+
+// ---- the four looks
+const cols = (left, right, even = true) => `<div class="col">${left}</div><div class="col${even ? ' even' : ''}">${right}</div>`;
+const VIEW = {
+  A(w) {
+    if (page !== 'remote') return w ? cols(lists().replace(/<button type="button" class="next".*$/, ''), tabHead() + card() + keys()) : tabHead() + lists();
+    const p = has('pointer'), g = has('gyro'), modes = p || g ? `<div class="modes">${p ? picks('pills', [['keys', 'Arrows'], ['point', 'Pointer']], mode, 'mode') : ''}${g ? `<button type="button" class="lone" role="switch" aria-checked="${gyro}" ${go('gyro')}>Gyroscope</button>` : ''}</div>` : '';
+    const room = `<div class="room">${pad()}</div>`, write = has('text') ? form() : '';
+    return w ? cols(room.replace('room', 'room grow') + hint(), tabHead() + (allow() ? '' : card()) + modes + allow() + keys() + write) : tabHead() + card() + modes + allow() + (must() ? hint() : '') + `<div class="mid grow">${room}${must() ? '' : hint()}${keys()}</div>` + write;
+  },
+  B(w) {
+    const head = slim(has('text') ? b(Voice ? 'Speak or type' : 'Type', svg(Voice ? D.mic : D.type, 21), go('write:ear'), 'round small') : '') + (has('now') ? slide() : '') + getting(), t = names().slice(1);
+    if (page !== 'remote') return sheetPage(w);
+    const n = nextBtn(27, 'block'), s = skips(), play = (c) => playBtn(29, 'block' + c);
+    const three = b('Back', svg(D.back, 28), k('back'), 'block') + b('Home', svg(D.home, 28), k('home'), 'block');
+    const tall = `<div class="tall">${b('Forward 10 seconds', ten(1, 32), go('skip:10'), '')}${b('Back 10 seconds', ten(0, 32), go('skip:-10'), '')}</div>`;
+    const stand = `<div class="stand">${three}${n && s ? play('') + tall + n : s ? play(' long') + tall : n ? play('') + n : play(' across')}</div>`;
+    const foot = t.length ? `<div class="foot"><div>${t.map(([v, l]) => `<button type="button" ${go('page:' + v)}>${svg({ episodes: D.list, sources: D.src, subs: D.subs }[v], 20)}${l}</button>`).join('')}</div></div>` : '';
+    const room = `<div class="room grow">${pad()}${at('tl', pointFlag())}${at('tr', gyroFlag())}</div>`;
+    return w ? cols(room, head + allow() + hint() + stand + foot) : head + allow() + room + (holding() ? hint() : '') + stand + foot;
+  },
+  C(w) {
+    if (page !== 'remote') return sheetPage(w);
+    const m = [['keys', 'Swipe'], ...(has('pointer') ? [['point', 'Pointer']] : []), ...(has('gyro') ? [['gyro', 'Gyroscope']] : [])];
+    const top = `<div class="over top">${m.length > 1 ? picks('pills', m, gyro ? 'gyro' : mode, 'way') : ''}${allow() ? `<div style="margin-top:10px;display:grid">${allow()}</div>` : ''}${hint()}</div>`;
+    const low = now.title ? `<div class="over low">${skips() || nextBtn() ? `<div class="apart">${skip(0, 28) || '<span></span>'}${nextBtn(23)}${skip(1, 28)}</div>` : ''}${time()}</div>` : '';
+    const slot = (l, icon, act, c = '') => `<button type="button" class="${c}" ${act}>${icon}${l}</button>`;
+    const slots = `<div class="slots">${slot('Back', svg(D.back, 23), k('back'))}${slot('Play', PP(23), k('play'), 'pp')}${slot('Home', svg(D.home, 23), k('home'))}${canEps() ? slot('Episodes', svg(D.list, 23), go('page:episodes')) : ''}${canSrc() ? slot('Sources', svg(D.src, 23), go('page:sources')) : ''}${canSub() ? slot('Subs', svg(D.subs, 23), go('page:subs')) : ''}${has('text') ? slot('Type', svg(D.type, 23), go('write')) : ''}</div>`;
+    const room = `<div class="room grow">${pad()}${top}${low}</div>`;
+    return w ? cols(room, slim() + getting() + slots) : slim() + getting() + room + slots;
+  },
+  D(w) {
+    const t = names(), tabs = t.length > 1 ? picks('pills', t, page, 'page') : '';
+    const deck = now.title ? `<div class="deck">${skip(0, 29)}${playBtn(30)}${skip(1, 29)}${nextBtn(23)}</div>` : '';
+    const top = (now.title && has('now') ? `<header>${`<div class="who${tap()}><b style="font-size:20px;line-height:26px">${esc(now.title)}</b><span>${esc([now.line, now.name].filter(Boolean).join(' · '))}</span></div>`}${dot()}${jump()}${gear()}</header>${grown()}` : slim()) + getting() + (now.title ? time() + deck : '') + (now.title || now.pick ? tabs : '');
+    const small = page === 'remote' ? `<div class="room side grow">${pad()}${has('text') ? at('tl', b('Type', svg(D.type), go('write'))) + (Voice ? at('tr', b('Speak', svg(D.mic), go('write:ear'))) : '') : ''}${at('ml', pointFlag())}${at('mr', gyroFlag())}${at('bl', b('Back', svg(D.back), k('back')))}${at('br', b('Home', svg(D.home), k('home')))}</div>` : lists().replace(/<button type="button" class="next".*$/, '');
+    return w ? cols(allow() + small, top + (page === 'remote' ? hint() : '')) : (now.title && has('now') ? `<div class="art">${pic()}</div>` : '') + top + (page === 'remote' ? allow() : '') + small + (page === 'remote' && holding() ? hint() : '');
+  },
+};
+const slide = () => now.len ? `<div class="slide">${rail()}</div>` : '';
+const card = () => has('now') ? `<section class="now" aria-label="Now playing"><div>${now.title ? `<div class="pic">${pic()}</div>` : ''}${who()}${look === 'A' && skips() ? playBtn(20) : ''}${jump() || nextBtn(20)}</div>${grown()}${getting()}${slide()}</section>` : jump() + getting();
+const keys = () => `<div class="keys">${b('Back', svg(D.back, 25), k('back'), '')}${skip(0, 27, 'extra')}${playBtn(24, '')}${skip(1, 27, 'extra')}${b('Home', svg(D.home, 25), k('home'), '')}</div>`;
+const sheetPage = (w) => { const head = `<header>${picks('tabs', names().slice(1), page, 'page')}${b('Close', svg(D.close), go('page:remote'), 'bare')}</header>`; return w ? cols(lists().replace(/<button type="button" class="next".*$/, ''), head + (now.title || now.pick ? `<div class="who"><b>${esc(now.title || now.pick)}</b><span data-line></span></div>` : '') + keys()) : head + lists(); };
+const mini = (n) => { const c = '#8d8d92', r = (x, y, w, h, q) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${q}" fill="${c}"/>`, o = (x, y, q, f = c) => `<circle cx="${x}" cy="${y}" r="${q}" fill="${f}"/>`; return `<svg aria-hidden="true" width="60" height="102" viewBox="0 0 60 102">${{ A: r(8, 8, 44, 10, 3) + r(8, 22, 44, 6, 3) + o(30, 51, 18) + o(30, 51, 6, '#fff') + r(8, 75, 12.5, 7, 3.5) + r(23.7, 75, 12.5, 7, 3.5) + r(39.5, 75, 12.5, 7, 3.5) + r(8, 86, 44, 6, 3), B: r(8, 8, 28, 4, 2) + o(30, 34, 17) + o(30, 34, 9, '#fff') + o(20, 62, 6) + o(40, 62, 6) + o(20, 77, 6) + r(34, 70, 12, 22, 6) + r(22, 96, 16, 2, 1), C: r(8, 8, 28, 4, 2) + r(8, 17, 44, 62, 8) + o(36, 44, 7, '#fff') + r(8, 84, 44, 10, 5), D: r(8, 8, 44, 24, 4) + r(8, 36, 44, 2, 1) + o(14, 46, 4) + o(30, 46, 5.5, '#fff') + o(46, 46, 4) + r(8, 55, 44, 6, 3) + o(30, 79, 14) + o(30, 79, 5, '#fff') }[n]}</svg>`; };
+const sw = (n, on, act, more) => `<button type="button" class="switch" role="switch" aria-checked="${on}" ${go(act)}><span>${n}${more ? `<small>${more}</small>` : ''}</span><i></i></button>`;
+const nap = () => {
+  const [g, ...more] = gets.filter((o) => !['done', 'failed'].includes(o.state));
+  return `<header><h1>Downloads</h1>${dot()}${gear()}</header><div class="list grow nap" data-list><div class="big">${wheel(g.part)}<b class="num">${g.part == null ? '' : Math.floor(g.part * 100) + '%'}</b></div><strong>${esc(g.name)}</strong>${soft('As of ' + asOf() + (STATES[g.state] ? ', ' + STATES[g.state] : '') + '. The Apple TV doesn’t answer, it may be asleep.')}${more.length ? `<div class="group gets">${loadRows(more)}</div>` : ''}</div>`;
+};
+const loads = () => `<header><h1>Downloads</h1><button type="button" class="main" ${go('page:remote')}>Done</button></header><div class="list grow" data-list>${files && !stated ? files.length ? '<div class="group files" data-files></div>' : soft('Nothing has been downloaded yet.') : gets.length ? '<div class="group gets" data-gets></div>' + (asOf() ? soft('As of ' + asOf() + '. The Apple TV doesn’t answer now, it may be asleep.') : '') : soft('Nothing is downloading.')}</div>`;
+const customize = () => `<header><h1>Customize</h1><button type="button" class="main" ${go('page:remote')}>Done</button></header><div class="list grow" data-list style="gap:12px"><a class="item link" href="https://bobsupra.github.io/NuvioTVOS/#/g/phone-remote" target="_blank" rel="noopener noreferrer"><div><strong>Set up this phone</strong><span class="soft">Home Screen, microphone, gyroscope, and what to do when something doesn’t work</span></div>${svg(D.ri, 20)}</a><h2>Look</h2><div class="looks">${LOOKS.map(([v, n]) => `<button type="button" aria-pressed="${v === look}" ${go('look:' + v)}>${mini(v)}${n}</button>`).join('')}</div><h2>On the remote</h2><div class="group">${PARTS.map(([v, n]) => sw(n, has(v), 'part:' + v, { jump: 'While there is something to skip', get: 'While something is downloading' }[v])).join('')}</div>${has('now') ? `<h2>Tap the title for details</h2>${picks('pills', CARDS, shape, 'shape')}${shape ? `<div class="group">${sw('More like this', alike, 'alike', 'Similar titles under the details, one tap opens them on the TV')}</div>` : ''}` : ''}<h2>Opening and ending</h2>${picks('pills', LINES, tint, 'tint')}<div class="sample" aria-hidden="true">${rail(tint ? [{ a: 6, z: 14, t: 'OP', c: '#F2C94C' }, { a: 87, z: 95, t: 'ED', c: '#56CCF2' }] : [], 100, 'value="50" max="100" tabindex="-1" style="--p:50%"')}</div>${soft('In the colors of Nuvio, when it knows the times.')}<h2>Phone</h2><div class="group">${sw('Haptic feedback', haptics, 'haptics')}${phone ? sw('Lock rotation', upright, 'upright', 'The remote stays upright when you turn the phone') : ''}${sw('Keep the screen on', awake, 'awake', 'While the Apple TV is connected')}${sw('Dim the screen', dim, 'dim', 'When you don’t touch it, a tap wakes it')}${dim ? `<div class="speed"><span>Dim after</span><button type="button" aria-label="Sooner" ${go('dimmer:-1')} ${dimAt === DIMS[0] ? 'disabled' : ''}>−</button><output>${long(dimAt)}</output><button type="button" aria-label="Later" ${go('dimmer:1')} ${dimAt === DIMS[DIMS.length - 1] ? 'disabled' : ''}>+</button></div>` : ''}${has('gyro') ? `<div class="speed"><span>Gyroscope speed</span><button type="button" aria-label="Slower" ${go('pace:-1')} ${pace <= 1 ? 'disabled' : ''}>−</button><output>${pace}</output><button type="button" aria-label="Faster" ${go('pace:1')} ${pace >= 7 ? 'disabled' : ''}>+</button></div>` : ''}</div><h2>Settings code</h2><p class="help">All of the choices above in eight characters. Enter the code in the remote on another phone and it takes them over.</p><div class="code"><b class="num">${code()}</b><button type="button" class="lone" ${go('copy')}>Copy</button></div><input id="code" type="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="Settings code from another remote" placeholder="Enter a code">${has('get') ? `<h2>Downloads</h2><button type="button" class="lone" ${go('page:get')}>Show all downloads</button><p class="help">When the Apple TV sleeps, the remote shows how far the downloads were. ${location.protocol === 'https:' ? 'This page came from the internet, so it opens even then.' : 'To open the remote then, it needs the page from the internet: a sleeping Apple TV can’t send its own.'}</p>${location.protocol === 'https:' ? '' : `<button type="button" class="lone" ${go('web:get')}>Use the page from the internet</button>`}` : ''}<h2>Dictation</h2><p class="help">Tap the text field, then the microphone on the phone’s keyboard, and say a command or a title, such as “play The Godfather” or “skip intro”. The phone writes it down, only the text goes to the Apple TV.</p><p class="help">${!to.a ? 'Open this page with the QR code on the Apple TV, it holds the address and the key.' : location.protocol === 'https:' ? 'This page came from the internet, for the gyroscope and the microphone. Commands go straight to the Apple TV. If the browser asks about the local network, allow it.' : 'This page came from the Apple TV and needs no internet. The Apple TV remembers how you set it up here.'}</p></div>`;
+
+let dirty = false, drawn = '';
+const typing = () => ['text', 'code'].includes((document.activeElement || {}).id), news = () => { if (typing()) { dirty = true; live(); } else render(); };
+app.addEventListener('focusout', () => setTimeout(() => { if (dirty && !from && !typing()) render(); }, 350));
+// The details take no more than what leaves a circle one can still hit. Where not even that is possible, they get the whole screen.
+function squeeze() {
+  const f = $('.facts'), room = $('.room');
+  for (let i = 0; i < 3; i++) {
+    const lack = Math.max(0, (look === 'C' ? 190 : 150) - room.offsetHeight) + Math.max(0, app.scrollHeight - app.clientHeight); if (lack < 1) return true;
+    if (f.offsetHeight - lack < 84) break; f.style.maxHeight = f.offsetHeight - lack + 'px';
+  }
+}
+const unfold = () => { opened = opened ? false : shape; more = false; if (opened) ask('info'); render(); };
+let slidAt = 0;
+app.addEventListener('click', (e) => { if (e.target.closest('button,input,.slide,.time,.facts') || !e.target.closest('.who.can,.now,.art') || !now.title || !shape || Date.now() - slidAt < 400 || opened === 'B') return; buzz(30); unfold(); });
+app.addEventListener('keydown', (e) => { if (e.target.matches('.who.can') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.stopPropagation(); unfold(); } });
+function render(cramped) {
+  if (from || dragging || scrub) { dirty = true; return; } dirty = false; dozing = asleep(); // never under a finger
+  if (!now.title || page !== 'remote' || writing || dozing) opened = false; if (page === 'episodes' && !canEps() || page === 'sources' && !canSrc() || page === 'subs' && !canSub()) page = 'remote';
+  if (!has('pointer') && !gyro) mode = 'keys'; if (!has('gyro')) gyro = false;
+  const w = WIDE.matches && !spun && page !== 'set' && page !== 'get' && !(dozing && page === 'remote'), f = document.activeElement, mark = f && f !== document.body ? (f.id ? '#' + f.id : f.dataset.do ? `[data-do="${f.dataset.do}"]` : f.dataset.k ? `[data-k="${f.dataset.k}"]` : '') : '', words = $('#text') ? $('#text').value : '';
+  const scroll = $('[data-list]') && drawn === look + page + season + quality + lang ? $('[data-list]').scrollTop : -1; drawn = look + page + season + quality + lang;
+  if (opened) opened = w || cramped === true ? 'B' : shape; else chosen = null; const at_ = opened && $('.strip') && [$('.facts') ? $('.facts').scrollTop : 0, $('.strip').scrollLeft];
+  app.className = 'look' + look + (w ? ' wide' : '') + (page === 'remote' ? '' : ' away') + (look === 'A' && skips() && has('now') ? ' six' : '') + (opened ? ' open' + opened : '');
+  app.innerHTML = (page === 'set' ? customize() : page === 'get' ? loads() : dozing && page === 'remote' ? nap() : opened === 'B' ? full(w) : VIEW[look](w) + (opened === 'C' ? panel() : '')) + (writing ? `<button type="button" class="veil" aria-label="Close" ${go('write')}></button><div class="sheet">${form()}</div>` : chosen ? `<button type="button" class="veil" aria-label="Close" ${go('unpick')}></button><div class="sheet" role="dialog" aria-label="${esc(chosen.name)}">${offer(chosen)}</div>` : ''); if (at_) { const f_ = $('.facts'), l_ = $('.strip'); if (f_) f_.scrollTop = at_[0]; if (l_) l_.scrollLeft = at_[1]; }
+  if ($('#text')) $('#text').value = words;
+  const list = $('[data-list]'); if (list) { if (scroll >= 0) list.scrollTop = scroll; else { const c = $('.cur', list); if (c) list.scrollTop = c.offsetTop - list.offsetTop - 80; } }
+  if (mark && $(mark)) $(mark).focus({ preventScroll: true });
+  if (ticks && haptics) for (const x of $$('[data-k],[data-do],.dash,.surface.gyro')) if (!x.closest('[data-list],.chips,.strip')) { const i = document.createElement('input'); i.type = 'checkbox'; i.setAttribute('switch', ''); i.className = 'tick'; i.tabIndex = -1; i.setAttribute('aria-hidden', 'true'); x.append(i); }
+  const p = $('[data-pad]'); if (p) hold(p);
+  live(); if (opened && opened !== 'B' && !squeeze()) return render(true); seat();
+}
+const clock = (s) => { const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
+// The Apple TV says every two seconds where the video is, in between the page counts by itself.
+const place = () => Math.max(0, Math.min(now.len || 1e9, at0 + (now.plays ? (Date.now() - since) / 1000 * (now.rate || 1) : 0))), stand = (v) => { at0 = v; since = Date.now(); };
+const STATES = { paused: 'paused', planned: 'planned', failed: 'failed', sending: 'to the NAS', done: 'Done' }, how = (g) => g.state === 'done' ? 'Done' : [g.part != null ? Math.floor(g.part * 100) + '%' : '', STATES[g.state]].filter(Boolean).join(' · ');
+const loadRows = (l) => l.map((g) => `<div><div><b>${esc(g.name)}</b><span class="num">${esc([how(g), g.speed].filter(Boolean).join(' · '))}</span></div><div class="bar" style="--p:${(g.part || 0) * 100}%"><i></i></div></div>`).join('');
+let files = null, sure = ''; // every download there is, and the one about to be deleted
+const WAY = { pause: ['Pause', 'pause'], resume: ['Resume', 'play'], again: ['Try again', 'again'], keep: ['Stop, keep what is here', 'stop'] };
+const told_ = (g) => [g.state === 'done' ? '' : g.state === 'removed' ? 'Deleted by the Apple TV' : how(g).replace('failed', 'Couldn’t be downloaded'), g.size, g.speed].filter(Boolean).join(' · ');
+function fileRows() {
+  for (const x of $$('[data-files]')) {
+    // Drawn anew only when there is something else to press, never under a finger just because of the percents.
+    const is = JSON.stringify([sure, ...files.map((g) => [g.id, g.can, g.state, g.name])]);
+    if (x.is !== is) { x.is = is; x.innerHTML = files.map((g) => sure === g.id
+      ? `<div class="file"><div><b>${esc(g.name)}</b><span>${['done', 'sending'].includes(g.state) ? 'Delete the file from the Apple TV?' : g.state === 'planned' ? 'Don’t record it?' : ['failed', 'removed'].includes(g.state) ? 'Remove it from the list?' : 'Stop and delete what is here?'}</span></div><button type="button" class="lone" ${go('sure:')}>Keep</button><button type="button" class="main" ${go('drop:' + g.id)}>Delete</button></div>`
+      : `<div class="file"><div><b>${esc(g.name)}</b><span class="num"></span>${['done', 'failed', 'removed'].includes(g.state) ? '' : '<div class="bar"><i></i></div>'}</div>${WAY[g.can] ? b(WAY[g.can][0], svg(D[WAY[g.can][1]], 21), go('load:' + g.can + ':' + g.id)) : ''}${b('Delete', svg(D.bin, 21), go('sure:' + g.id))}</div>`).join(''); }
+    files.forEach((g, i) => { const o = x.children[i], n = $('.num', o), p = $('.bar', o); if (n) n.textContent = told_(g); if (p) p.style.setProperty('--p', (g.part || 0) * 100 + '%'); });
+  }
+}
+let dragging = false, goal = 0, scrub = null;
+const wheel = (p, done) => `<svg class="wheel" aria-hidden="true" viewBox="0 0 30 30"><circle cx="15" cy="15" r="13"/><circle class="in" cx="15" cy="15" r="13" pathLength="100" style="--p:${(p || 0) * 100}"/><g transform="translate(3 3)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${done ? '<path d="M8 12.3l2.8 2.8L16 9.5"/>' : D.get}</g></svg>`;
+function live() {
+  document.body.classList.toggle('playing', !!now.plays); document.body.classList.toggle('quiet', !haptics);
+  const at = place(), left = now.len ? now.len - at : 0, p = now.len ? at / now.len * 100 + '%' : '0%';
+  for (const x of $$('.item .bar i')) x.style.setProperty('--p', p);
+  for (const x of $$('[data-line]')) x.textContent = !now.title ? now.pick ? 'Choose a source' : 'Nothing playing' : dragging ? [clock(goal) + ' of ' + clock(now.len)] : [now.line, !now.plays ? 'Paused' : now.len ? Math.ceil(left / 60) + ' min left' : 'Playing'].filter(Boolean).join(' · ');
+  for (const x of $$('[data-keep]')) x.textContent = now.pick ? 'The list on your TV. Tap a source to play it.' : `The new source continues where you are, at ${clock(at)}.`;
+  const run = gets.filter((o) => !['done', 'failed'].includes(o.state)), g = run[0] || gets[0], more = (run[0] ? run : gets).length - 1;
+  for (const x of $$('[data-get]')) { x.parentElement.hidden = !g; if (g) x.innerHTML = `${wheel(g.state === 'done' ? 1 : g.part, g.state === 'done')}<b>${esc(g.name)}${more > 0 ? ' and ' + more + ' more' : ''}</b><span class="num">${esc(how(g) + (asOf() ? ' at ' + asOf() : ''))}</span>`; }
+  for (const x of $$('[data-gets]')) x.innerHTML = loadRows(gets);
+  if (files) fileRows();
+  const end = new Date(Date.now() + left / (now.rate || 1) * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); for (const x of $$('[data-ends]')) if (x.textContent !== end) x.textContent = end;
+  if (dragging || !now.len) return; for (const r of $$('[data-seek]')) { r.max = now.len; r.value = at; } times(at);
+}
+function times(v) {
+  for (const r of $$('[data-seek]')) { r.style.setProperty('--p', v / now.len * 100 + '%'); r.setAttribute('aria-valuetext', clock(v)); }
+  for (const x of $$('[data-at]')) x.textContent = clock(v); for (const x of $$('[data-rest]')) x.textContent = '−' + clock(now.len - v);
+}
+// The finger moves the place by as much as it moves itself, from anywhere on the title or the progress: nothing jumps by a mere tap.
+const slideTo = (v) => { goal = Math.max(0, Math.min(now.len, v)); for (const r of $$('[data-seek]')) r.value = goal; times(goal); live(); };
+const slid = (go_) => { const was = dragging; dragging = false; scrub = null; if (was) slidAt = Date.now(); document.body.classList.remove('slides'); if (was && go_) { say({ k: 'seek', v: Math.round(goal) }); stand(goal); } live(); if (dirty) setTimeout(news, 60); };
+app.addEventListener('pointerdown', (e) => {
+  if (scrub || !now.len || from || e.button || !e.target.closest('.now,.time,.who,.slide') || e.target.closest('button,.facts')) return;
+  const bar = e.target.closest('.time,.slide') && box($('[data-seek]')); scrub = { id: e.pointerId, x: spot(e)[0], y: spot(e)[1], at: place(), wide: box($('[data-seek]') || app).width - 22 }; document.body.classList.add('slides');
+  if (bar && e.pointerType === 'mouse') { dragging = true; scrub.at = (spot(e)[0] - bar.x - 11) / scrub.wide * now.len; slideTo(scrub.at); }
+});
+addEventListener('pointermove', (e) => {
+  if (!scrub || e.pointerId !== scrub.id) return; const x = spot(e)[0] - scrub.x, y = spot(e)[1] - scrub.y;
+  if (!dragging) { if (Math.abs(x) < 7 || Math.abs(x) < Math.abs(y)) return; dragging = true; }
+  slideTo(scrub.at + x / scrub.wide * now.len);
+});
+addEventListener('pointerup', (e) => { if (scrub && e.pointerId === scrub.id) slid(true); }); addEventListener('pointercancel', (e) => { if (scrub && e.pointerId === scrub.id) slid(false); });
+
+// ---- what the television tells
+let newest = {}; // what got lost is sent again, and may come after something newer
+function told(m) {
+  if (m.n && !m.poster) { const k = Object.keys(m).find((x) => x !== 'n'); if (m.n < newest[k]) return; newest[k] = m.n; }
+  if (m.look) dress(m.look);
+  let new_ = false; const id = () => JSON.stringify([now.title, now.line, now.name, now.len > 0, now.eps, now.srcs, now.subs, now.jump, now.next, now.pick]), whose = () => JSON.stringify([now.title, now.line, now.name]);
+  if (m.get) { for (const g of m.get) { const was = gets.find((o) => o.name === g.name); if (was && was.state !== g.state && (g.state === 'done' || g.state === 'failed')) note((g.state === 'done' ? 'Downloaded: ' : 'Couldn’t be downloaded: ') + g.name, 6000); } new_ = (page === 'set' || page === 'get') && !m.get.length !== !gets.length; gets = m.get; getsAt = Date.now(); kept('gets', JSON.stringify([getsAt, gets])); }
+  if (m.no) note(m.no, 5000);
+  if (m.files) { const was = files && files.length; files = m.files; if (page === 'get' && !was !== !files.length) new_ = true; }
+  if (m.art !== undefined && m.art !== art) { art = m.art; new_ = true; }
+  if (m.now) { const was = id(), was_ = whose(), ep = now.s + ':' + now.e, here = place(), had = now.pick; now = m.now; if (had !== now.pick) { srcs = null; if (page === 'sources') ask(page); } stand(here); if (was !== id()) new_ = true; if (was_ !== whose()) { info = null; chosen = null; if (opened) ask('info'); } if (ep !== now.s + ':' + now.e) { season = now.s ?? null; stand(0); if (['episodes', 'sources', 'subs'].includes(page)) { subs = null; ask(page); } } }
+  if (m.at !== undefined) stand(m.at);
+  if (m.info) { info = m.info; if (opened) new_ = true; const need = (alike && info.like || []).map((x) => x.id).filter((x) => !posters[x] && !wanted.has(x)); if (need.length) { need.forEach((x) => wanted.add(x)); say({ k: 'posters', v: need }); } }
+  if (m.poster && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(m.poster.src)) { posters[m.poster.id] = m.poster.src; for (const x of $$('[data-poster]')) if (x.dataset.poster === m.poster.id) x.innerHTML = poster(m.poster); }
+  if (m.marks) { marks = m.marks.filter((x) => x.z > x.a && /^#[0-9a-f]{6}$/i.test(x.c)); new_ = true; }
+  if (m.eps) { eps = m.eps; if (eps.list.length) season = eps.s; else season = null; new_ = true; } if (m.srcs) { srcs = m.srcs; new_ = true; } if (m.subs) { subs = m.subs; new_ = true; }
+  if (new_) news(); else live();
+}
+setInterval(() => { if (now.plays && !document.hidden) live(); }, 1000);
+// The lists are long, so they come only when they are open.
+const ask = (v, s) => { if (v === 'episodes') say({ k: 'list', v, s: s ?? undefined }); else if (v === 'sources' || v === 'subs' || v === 'get' || v === 'info') say({ k: 'list', v, like: alike }); };
+
+// ---- how this phone wants its remote: the Apple TV keeps it, the browser too, so that it is right at once
+const outfit = () => ({ look, off: [...off], card: shape, like: alike, line: tint, haptics, awake, upright, dim, dimAt, pace });
+function wear(o) {
+  if (LOOKS.some((l) => l[0] === o.look)) look = o.look;
+  if (typeof o.like === 'boolean') alike = o.like;
+  if (Array.isArray(o.off)) off = new Set(o.off.filter((v) => PARTS.some((p) => p[0] === v)));
+  if (typeof o.haptics === 'boolean') haptics = o.haptics; if (typeof o.awake === 'boolean') awake = o.awake; if (typeof o.upright === 'boolean') upright = o.upright; if (typeof o.dim === 'boolean') dim = o.dim; if (DIMS.includes(o.dimAt)) dimAt = o.dimAt;
+  if (CARDS.some((c) => c[0] === o.card)) shape = o.card; if (LINES.some((l) => l[0] === o.line)) tint = o.line;
+  if (o.pace >= 1 && o.pace <= 7) pace = Math.round(o.pace);
+}
+let getsAt = 0; try { const [t, l] = JSON.parse(kept('gets')); if (Date.now() - t < 864e5) [getsAt, gets] = [t, l]; } catch {}
+const asOf = () => stated && getsAt ? new Date(getsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+const plain = JSON.stringify(outfit()); try { wear(JSON.parse(kept('outfit') || '{}')); } catch {}
+function dress(o) { const was = JSON.stringify(outfit()); if (!o.look) { if (was !== plain) share(); return; } wear(o); const is = JSON.stringify(outfit()); kept('outfit', is); if (is !== was) { news(); stand_(); } }
+const share = () => { const v = outfit(); kept('outfit', JSON.stringify(v)); say({ k: 'look', me, v }); };
+// Every choice in eight characters, short enough to be typed from another screen. Another thing to choose needs another
+// version, so that an older page doesn't read it wrongly. The last part finds typing mistakes.
+const ABC = '0123456789ABCDEFGHJKMNPQRSTVWXYZ', SIZES = [16, 4, 2048, 4, 4, 2, 2, 2, 2, 2, 8, 8], nth = (l, v) => l.findIndex((x) => x[0] === v);
+function code() {
+  const v = [1, nth(LOOKS, look), PARTS.reduce((a, [p], i) => a + (off.has(p) ? 2 ** i : 0), 0), nth(CARDS, shape), nth(LINES, tint), +alike, +haptics, +awake, +upright, +dim, DIMS.indexOf(dimAt), pace - 1].reduce((a, x, i) => a * SIZES[i] + x, 0);
+  let c = v * 256 + v % 251, t = ''; for (let i = 0; i < 8; i++) { t = (i === 4 ? '-' : '') + t; t = ABC[c % 32] + t; c = Math.floor(c / 32); } return t;
+}
+function decoded(t) {
+  const l = [...t.toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, '')].map((x) => ABC.indexOf(x)); if (l.length !== 8 || l.includes(-1)) return null;
+  const c = l.reduce((a, x) => a * 32 + x, 0); let v = Math.floor(c / 256); if (c % 256 !== v % 251) return null;
+  const n = SIZES.map(() => 0); for (let i = n.length; i--;) { n[i] = v % SIZES[i]; v = Math.floor(v / SIZES[i]); } if (n[0] !== 1) return null;
+  return { look: LOOKS[n[1]][0], off: PARTS.filter((x, i) => n[2] >> i & 1).map((x) => x[0]), card: CARDS[n[3]][0], line: LINES[n[4]][0], like: !!n[5], haptics: !!n[6], awake: !!n[7], upright: !!n[8], dim: !!n[9], dimAt: DIMS[n[10]], pace: n[11] + 1 };
+}
+let clean = 0, brief = false;
+// A notice takes the title's place. What is too long for it goes where it covers the fewest buttons, the lower the better.
+function seat() {
+  const n = $('#toast'), w = $('#app .who'), q = w && box(w), art = w && w.previousElementSibling; n.className = ''; n.style.cssText = ''; if (!n.textContent) return;
+  if (q && q.width < 130 && art && art.matches('.pic')) { const more = q.x - box(art).x; q.x -= more; q.width += more; } // a small phone: the picture's place too
+  const over = () => { n.className = 'over'; n.style.left = q.x + 'px'; n.style.width = q.width + 'px'; n.style.top = q.y + q.height / 2 + 'px'; };
+  if (q && q.width > 70) { over(); if (n.scrollHeight <= n.clientHeight + 1) return; n.className = ''; n.style.cssText = ''; }
+  const { width, height } = box(n), pad = getComputedStyle(app), left = (wide_() - width) / 2, top = parseFloat(pad.paddingTop) || 8;
+  const taken = $$('button,input:not(.tick)', app).filter((x) => !x.matches('.veil')).map((x) => [box(x), x.closest('[data-list]') ? .2 : x.dataset.do === 'ear' ? 9 : 1]);
+  let best = Infinity, at = top;
+  for (let y = top; y + height < high_() - 8; y += 4) {
+    const c = taken.reduce((a, [o, much]) => a + Math.max(0, Math.min(o.right, left + width) - Math.max(o.left, left)) * Math.max(0, Math.min(o.bottom + 4, y + height) - Math.max(o.top - 4, y)) * much, 0);
+    if (c <= best) { best = c; at = y; }
+  }
+  if (best && (brief || ear) && q && q.width > 70) return over();
+  n.style.top = at + 'px'; n.style.bottom = 'auto';
+}
+addEventListener('resize', seat);
+app.addEventListener('pointerdown', () => { if (!brief && !ear) note(''); }); // a long one stays until the next touch
+ const note = (t, ms = 3500) => { clearTimeout(clean); $('#toast').textContent = t; brief = ms > 0; seat(); if (ms) clean = setTimeout(() => { $('#toast').textContent = ''; }, ms); };
+
+// ---- buttons
+const ticks = !navigator.vibrate && 'switch' in HTMLInputElement.prototype, flip = document.createElement('label'); flip.style.cssText = 'position:fixed;left:-99px;opacity:0'; flip.setAttribute('aria-hidden', 'true'); flip.innerHTML = '<input type="checkbox" switch tabindex="-1">'; document.body.append(flip);
+const buzz = (ms = 30, x) => { if (!haptics) return; if (navigator.vibrate) navigator.vibrate(ms); else if (!ticks || swiped || x && !$('.tick', x)) flip.click(); };
+const key = (v, long) => { say({ k: 'key', v, long: !!long }); if (v === 'play' && now.title) { stand(place()); now.plays = !now.plays; live(); } buzz(long ? 60 : 30); };
+const DO = {
+  page(v) { sure = ''; if (page === 'get' && gets.some((g) => ['done', 'failed'].includes(g.state)) && ready()) { say({ k: 'got' }); gets = gets.filter((g) => !['done', 'failed'].includes(g.state)); } page = page === v ? 'remote' : v; if (page === 'episodes') season = now.s ?? season; writing = false; ask(page); render(); },
+  look(v) { look = v; share(); render(); }, part(v) { if (!off.delete(v)) off.add(v); share(); render(); },
+  mode(v) { mode = v; render(); }, way(v) { if (v === 'gyro' && !isSecureContext) return web(); gyro = v === 'gyro'; mode = v === 'keys' ? 'keys' : 'point'; render(); }, gyro() { if (!gyro && !isSecureContext) return web(); gyro = !gyro; render(); },
+  skip(v) { say({ k: 'skip', v: +v }); stand(Math.max(0, place() + +v)); live(); }, next() { page = 'remote'; say({ k: 'next' }); render(); },
+  ep(s, e) { const x = eps.list.find((o) => o.e === +e); if (+s !== now.s || +e !== now.e) { say({ k: 'ep', s: +s, e: +e }); note(`Opening E${e}${x.t ? ' · ' + x.t : ''}`); } page = 'remote'; render(); },
+  src(id) { const x = srcs.list.find((o) => o.id === id); if (!x.on) { say({ k: 'src', v: id }); note(`${now.pick ? 'Opening' : 'Switching to'} ${x.name}`); } page = 'remote'; render(); },
+  web(v) { web(v); },
+  load(v, id) { say({ k: 'load', v, id }); const g = files.find((o) => o.id === id); if (g) { g.can = ''; delete g.speed; if (v === 'pause') g.state = 'paused'; } live(); },
+  sure(id) { sure = id; live(); }, drop(id) { say({ k: 'load', v: 'delete', id }); sure = ''; files = files.filter((o) => o.id !== id); if (files.length) live(); else render(); },
+  jump() { say({ k: 'jump' }); delete now.jump; render(); },
+  sub(id) { let name = ''; for (const s of subs.list) { s.on = s.id === id; if (s.on) name = s.name; } say({ k: 'sub', v: id }); note(id ? 'Subtitles: ' + name : 'Subtitles off'); render(); },
+  lang(i) { lang = [...new Set(subs.list.map((s) => s.lang))][i]; render(); },
+  season(v) { season = +v; ask('episodes', season); render(); }, quality(v) { quality = v; render(); },
+  write(how) { tip = ''; sent_ = false; if (how === 'ear' && !Ear && look === 'D') return DO.ear(); writing = !writing; if (!writing && ear) stopEar(); render(); if (writing) { if (how === 'ear' && Ear) DO.ear(); else $('#text').focus(); } },
+  ear() { if (!Ear) return web('ear'); if (ear) stopEar(); else listen(); }, haptics() { haptics = !haptics; share(); render(); }, awake() { awake = !awake; share(); render(); stay(); }, upright() { upright = !upright; share(); render(); stand_(); }, alike() { alike = !alike; info = null; share(); render(); }, shape(v) { shape = v; opened = false; share(); render(); }, tint(v) { tint = v; share(); render(); },
+  pick(v) { chosen = (info && info.like || []).find((x) => x.id === v) || null; render(); }, unpick() { chosen = null; render(); }, show(v) { const x = chosen; say({ k: 'open', v }); chosen = null; opened = false; render(); if (x) note('Opening ' + x.name + '…'); },
+  async copy() { const t = code(); try { await navigator.clipboard.writeText(t); } catch { const x = Object.assign(document.createElement('textarea'), { value: t, readOnly: true }); x.style.cssText = 'position:fixed;left:-99px'; document.body.append(x); x.select(); const done = document.execCommand('copy'); x.remove(); if (!done) return note('Hold your finger on the code to copy it.'); } note('Copied: ' + t); },
+  fold() { opened = false; render(); }, more() { more = !more; render(); }, dim() { dim = !dim; share(); render(); }, dimmer(v) { dimAt = DIMS[Math.min(DIMS.length - 1, Math.max(0, DIMS.indexOf(dimAt) + +v))]; share(); render(); }, pace(v) { pace = Math.min(7, Math.max(1, pace + +v)); share(); render(); },
+  async allow() { try { answer = await DeviceOrientationEvent.requestPermission() === 'granted' ? 'Allowed, waiting for the first motion.' : 'Motion is denied. Close the page, open it again and allow it.'; } catch (e) { answer = 'The gyroscope couldn’t be turned on: ' + e.message; } render(); },
+};
+app.addEventListener('click', (e) => { const x = e.target.closest('[data-do]'); if (!x || x.disabled) return; const [n, ...a] = x.dataset.do.split(':'); buzz(30, x); DO[n](...a); });
+app.addEventListener('click', (e) => { const x = e.target.closest('[data-k]'); if (x && !swiped) key(x.dataset.k); });
+app.addEventListener('submit', (e) => { e.preventDefault(); if (ear) return ear.finish(); if (sent_) return; const v = $('#text').value.trim(); if (!v) return; if (!ready()) return note('The Apple TV has to connect first.'); $('#text').value = ''; $('#text').blur(); send(v); });
+app.addEventListener('change', (e) => { if (e.target.matches('[data-seek]')) { say({ k: 'seek', v: +e.target.value }); stand(+e.target.value); live(); } }); // from the keyboard or a screen reader
+app.addEventListener('input', (e) => {
+  const x = e.target; if (x.id !== 'code' || x.value.replace(/[^0-9a-z]/gi, '').length < 8) return; const o = decoded(x.value); if (!o) return note('That isn’t a settings code. Check the letters.');
+  x.value = ''; x.blur(); wear(o); info = null; share(); render(); stand_(); note('The settings are taken over.');
+});
+const czech = (navigator.languages || []).some((l) => /^cs/i.test(l)); // some commands are known in Czech too, whatever language the page is in
+const send = (v) => { say({ k: 'text', v, lang: czech || /[ěščřžůťďň]/i.test(v) ? 'cs' : (navigator.language || 'en').slice(0, 2) }); page = 'remote'; if (writing) sent_ = true; tip = 'Sent: “' + v + '”'; render(); field(tip, writing ? 1100 : 3500); };
+
+// ---- the browser's own recognizer, one tap and what was said goes out by itself. Only over https, and the browser
+// may send the sound to Apple or Google, so it says that before the first time.
+// In iOS 27 only the first try hears anything, the next ones get silence (bugs.webkit.org 326069): the browser thinks its
+// microphone still runs. So every try has a frame of its own, and when one stays silent the next way is tried at once:
+// the microphone opened with another setting, which makes the browser start it again, then the whole page anew. What
+// helped is used first the next time, and then a silence means that nobody spoke.
+const WAYS = ['frame', 'mic', 'both', 'page'], tab = (k, v) => { try { if (v === undefined) return sessionStorage[k]; sessionStorage[k] = v; } catch {} };
+let ear = null, warned = false, misses = 0, frame = null, mic = null, direct = false, best = Math.max(0, WAYS.indexOf(kept('way')));
+const stopEar = () => { if (ear) ear.finish(); }, shut = () => { if (frame) frame.remove(); if (mic) for (const t of mic.getTracks()) t.stop(); frame = mic = null; };
+function recognizer(inside) {
+  if (direct || !inside) return new Ear();
+  frame = document.createElement('iframe'); frame.allow = 'microphone'; frame.title = 'Speech'; frame.tabIndex = -1; frame.setAttribute('aria-hidden', 'true'); frame.style.cssText = 'position:fixed;left:-9px;width:1px;height:1px;border:0;opacity:0'; document.body.append(frame);
+  const f = frame.contentWindow, E = f && (f.SpeechRecognition || f.webkitSpeechRecognition); return E ? new E() : new Ear();
+}
+const report = (v) => say({ k: 'ear', v }); // for the log of the Apple TV, never what was said
+function listen() {
+  if (!ready()) return note('The Apple TV has to connect first.');
+  if (!warned && !kept('ear')) { warned = true; return note('The browser writes your words down and may send the sound to Apple, Google or Microsoft. Only the text goes to the Apple TV. If that is fine, tap the microphone again.', 0); }
+  kept('ear', 1); const worked = !!tab('worked'), me = ear = { finish() { clearTimeout(me.quiet); if (me.r) me.r.stop(); setTimeout(() => { if (ear === me) end(''); }, me.r ? 2000 : 0); } };
+  const anew = ['1', '2'].includes(tab('again')); let words = '', step = anew ? 3 : worked ? Math.max(best, asks ? 1 : 0) : 0; tab('again', '0');
+  me.quiet = setTimeout(me.finish, asks && worked && kept('way') !== WAYS[step] ? 20000 : 12000); tip = ''; sent_ = false; clearTimeout(tipping); note(''); if (look !== 'A') writing = true; render(); if (!$('#said')) note('Listening. Say a command or a title.', 0); attempt();
+  async function attempt() {
+    shut(); if (me.r) { me.r.onend = me.r.onerror = me.r.onresult = null; me.r.abort(); me.r = null; }
+    if (WAYS[step] === 'page' && worked && !anew) { tab('again', '1'); return setTimeout(() => location.reload(), 200); }
+    if (['mic', 'both'].includes(WAYS[step]) && worked) {
+      try {
+        const m = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } }); if (ear !== me) { for (const t of m.getTracks()) t.stop(); return; }
+        mic = m; const t = m.getAudioTracks()[0]; await t.applyConstraints({ echoCancellation: false }); await t.applyConstraints({ echoCancellation: true });
+      } catch (e) { report('mic refused'); } if (ear !== me) return shut();
+    }
+    let wrong = '', still = 0; const r = me.r = recognizer(!asks || WAYS[step] === 'both'); r.lang = czech ? 'cs-CZ' : navigator.language || 'en-US'; r.interimResults = true; r.maxAlternatives = 1;
+    // Only where it is known to go silent. Somebody who thinks for a while just goes on being listened to.
+    r.onaudiostart = () => { if (asks && worked && kept('way') !== WAYS[step]) still = setTimeout(() => { if (ear === me && me.r === r) silent(); }, 4500); };
+    r.onsoundstart = r.onspeechstart = () => clearTimeout(still);
+    r.onresult = (e) => {
+      if (!words) { report(worked ? WAYS[step] + ' heard' : 'first heard'); if (worked) { best = step; kept('way', WAYS[step]); } tab('worked', 1); }
+      clearTimeout(still); words = [...e.results].map((x) => x[0].transcript).join(' ').replace(/\s+/g, ' ').trim(); if (words) field(words); clearTimeout(me.quiet); me.quiet = setTimeout(me.finish, 1500); // not every browser notices the end by itself
+    };
+    r.onerror = (e) => { wrong = e.error; };
+    r.onend = () => { clearTimeout(still); if (ear !== me || me.r !== r) return; if (!direct && frame && !words && /not-allowed/.test(wrong)) { direct = true; return attempt(); } end(wrong); };
+    try { r.start(); } catch (e) { if (!direct) { direct = true; return attempt(); } ear = null; clearTimeout(me.quiet); shut(); render(); note('Speech recognition couldn’t start: ' + e.message); }
+  }
+  function silent() {
+    report(WAYS[step] + ' silent'); if (++step < WAYS.length) return attempt();
+    end('');
+  }
+  function end(wrong) {
+    clearTimeout(me.quiet); if (ear !== me) return; ear = null; if (me.r) me.r.onend = null; shut(); misses = words ? 0 : misses + 1; if (misses > 1) kept('way', ''); /* twice nothing: the other ways are tried again */ if (words && ready()) { buzz(); return send(words); } render();
+    if (anew && /not-allowed/.test(wrong)) { tab('again', '2'); return note('Tap the microphone and speak.', 0); }
+    note({ 'not-allowed': 'The browser isn’t allowed to use the microphone or speech recognition. Allow them for the browser in the phone’s settings.', 'service-not-allowed': 'This browser doesn’t allow speech recognition. Use the microphone on the keyboard.', 'language-not-supported': 'This browser doesn’t know your language. Use the microphone on the keyboard.', network: 'Speech recognition couldn’t reach the internet.', 'audio-capture': 'No microphone is available.' }[wrong] || (words ? 'The Apple TV disconnected, nothing was sent.' : ''), 9000); if (!wrong && !words || wrong === 'no-speech' || wrong === 'aborted') field('Nothing was heard', 9000);
+  }
+}
+
+// ---- the gyroscope needs the internet once: the same page again, over https. Everything else comes from the Apple TV.
+let why = 'gyro';
+function web(v = 'gyro') {
+  why = v; const sleep = v === 'get', talk_ = v === 'ear';
+  $('#nx').textContent = ''; $('#nr').textContent = sleep ? 'While the Apple TV sleeps it can’t send this page to the phone. The same page from the internet opens anyway and shows how far the downloads were.' : 'This is a limit of the phone’s browser, not of Nuvio or the Apple TV: only a page loaded over https may use the ' + (talk_ ? 'microphone. Without it, tap the text field and use the microphone on the phone’s keyboard.' : 'gyroscope.'); $('#nt').textContent = sleep ? 'Use the page from the internet?' : talk_ ? 'Turn on the microphone?' : 'Turn on the gyroscope?';
+  $('#nl').textContent = talk_ ? 'The browser writes down what you say, only the text goes straight to the Apple TV over your home network. None of it is sent to GitHub.' : 'Motion and commands still go straight to the Apple TV over your home network. They are never sent to GitHub.'; $('#notice').showModal();
+}
+$('#no').onclick = () => $('#notice').close();
+$('#yes').onclick = async () => {
+  $('#yes').disabled = true; $('#nx').textContent = '';
+  try { await fetch(WEB, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(6000) }); location.href = WEB + '#' + home + '&go=' + why + '&m=' + mode; } catch { $('#nx').textContent = 'There is no internet right now, so this can’t be turned on. The remote keeps working.'; }
+  $('#yes').disabled = false;
+};
+
+// ---- swipes, holds, the pointer and the gyroscope (as in the remote on the Apple TV)
+const FULL = 25, STEP = 11, asks = typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function', touch = matchMedia('(pointer: coarse)').matches;
+let finger = null, from = null, swiped = false, turn = null, zero = null, sensor = false, last = 0, sent = 0, moved = false, begun = 0, way2 = [0, 0], answer = '', when = 0, held = 0;
+const way = (x, y) => Math.abs(x) > Math.abs(y) ? (x > 0 ? 'ri' : 'le') : (y > 0 ? 'dn' : 'up');
+const ball = (x, y) => { const o = $('.ball'); if (o) o.style.transform = `translate(${x * 74}%,${y * 74}%)`; };
+app.addEventListener('pointerdown', (e) => {
+  const x = e.target.closest('[data-k]'); if (!x) return; clearTimeout(held); swiped = false;
+  const v = x.dataset.k, again = () => { swiped = true; from = null; key(v); held = setTimeout(again, 150); };
+  if (['up', 'dn', 'le', 'ri'].includes(v)) held = setTimeout(again, 420); else if (v === 'ok') held = setTimeout(() => { swiped = true; from = null; key(v, true); }, 550);
+});
+for (const n of ['pointerup', 'pointercancel']) addEventListener(n, () => { clearTimeout(held); if (swiped) setTimeout(() => { swiped = false; }, 60); });
+function lean(x, y, far) {
+  const d = Math.hypot(x, y); if (d > 1) { x /= d; y /= d; } ball(x, y); const t = Date.now();
+  if (far >= STEP / FULL) { moved = true; if (t - last > Math.max(170, 620 - 450 * Math.min(1, far))) { last = t; key(way(x, y)); } } else if (far < 0.25) last = 0;
+}
+function glide(x, y) { way2[0] += x; way2[1] += y; if (Date.now() - sent < 30) return; sent = Date.now(); const [r, d] = way2.map(Math.round); if (r || d) say({ k: 'move', x: r, y: d }); way2 = [way2[0] - r, way2[1] - d]; }
+const turned = () => spun ? 0 : angle(), angle = () => ((typeof window.orientation === 'number' ? window.orientation : screen.orientation ? screen.orientation.angle : 0) + 360) % 360;
+function aim(t, flat) {
+  if (flat % 180 === 0) return [t.a, flat ? -t.b : t.b];
+  const r = Math.PI / 180, [sa, ca, sb, cb, sg, cg] = [t.a, t.b, t.g].flatMap((v) => [Math.sin(v * r), Math.cos(v * r)]), s = flat === 270 ? -1 : 1;
+  return [Math.atan2(-s * (ca * cg - sa * sb * sg), s * (sa * cg + ca * sb * sg)) / r, Math.asin(Math.max(-1, Math.min(1, -s * cb * sg))) / r];
+}
+addEventListener('deviceorientation', (e) => {
+  if (e.beta == null) return; if (!sensor) { sensor = true; if (gyro) news(); } const was = turn; turn = { a: e.alpha || 0, b: e.beta, g: e.gamma };
+  if (!from || !gyro) return;
+  if (mode === 'point') {
+    if (!was) return; const flat = turned(), [a0, b0] = aim(was, flat), [a1, b1] = aim(turn, flat), b_ = b0 - b1; let a = a0 - a1; if (Math.abs(a) > 180) a -= Math.sign(a) * 360; if (Math.abs(a) > 20 || Math.abs(b_) > 20) return;
+    const m = Math.hypot(a, b_), took = Math.min(0.1, Math.max(0.005, (e.timeStamp - when) / 1000)); when = e.timeStamp;
+    const gain = 60 * 1.3 ** (pace - 4) * Math.min(1.6, 0.5 + m / took / 50); begun += m; if (begun > 1.5) moved = true; glide(a * gain, b_ * gain); ball(Math.max(-1, Math.min(1, a)), Math.max(-1, Math.min(1, b_))); return;
+  }
+  if (!zero) zero = turn; let y = turn.b - zero.b, g = turn.g - zero.g; if (Math.abs(g) > 90) g -= Math.sign(g) * 180;
+  const flat = turned(); if (flat === 90) [y, g] = [-g, y]; else if (flat === 270) [y, g] = [g, -y];
+  lean(g / FULL, y / FULL, Math.hypot(y, g) / FULL);
+});
+for (const n of ['touchmove', 'gesturestart']) addEventListener(n, (e) => { if (from && gyro && !(e.touches && e.touches.length < 2)) e.preventDefault(); }, { passive: false });
+function hold(p) {
+  const whole = look === 'C', glow = $('.glow', p), shine = (e) => { if (!glow) return; const c = box(p); glow.style.transform = `translate(${spot(e)[0] - c.x}px,${spot(e)[1] - c.y}px)`; };
+  p.addEventListener('pointerdown', (e) => {
+    if (from && gyro && e.pointerId !== finger) return; finger = e.pointerId; document.documentElement.classList.toggle('busy', gyro); from = spot(e); if (!whole && !holding()) { moved = false; return; }
+    swiped = moved = false; last = begun = 0; way2 = [0, 0]; zero = turn; try { p.setPointerCapture(e.pointerId); } catch {} p.classList.add('held'); shine(e); if ($('.ball')) $('.ball').textContent = '';
+    if (whole && !holding()) { clearTimeout(held); held = setTimeout(() => { if (from && !moved) { moved = true; key('ok', true); } }, 550); }
+  });
+  p.addEventListener('pointermove', (e) => {
+    if (!from || e.pointerId !== finger) return; shine(e); const x = spot(e)[0] - from[0], y = spot(e)[1] - from[1], m = Math.hypot(x, y);
+    if (!holding()) { if (m > 14) clearTimeout(held); if (m > 58) { swiped = moved = true; from = spot(e); key(way(x, y)); } return; }
+    if (gyro && sensor) return; const r = Math.min(p.clientWidth, 340) * 0.3;
+    if (mode === 'point') { from = spot(e); begun += m; if (begun > 8) moved = true; const gain = 2.2 + Math.min(3, m * 0.25); glide(x * gain, y * gain); const c = box(p); ball(Math.max(-1, Math.min(1, (spot(e)[0] - c.x) / c.width * 2 - 1)), Math.max(-1, Math.min(1, (spot(e)[1] - c.y) / c.height * 2 - 1))); }
+    else lean(x / r, y / r, m / r);
+  });
+  const up = (e) => {
+    if (e.pointerId !== finger) return; document.documentElement.classList.remove('busy'); if (!from) { finger = null; if (dirty) news(); return; } const x = spot(e)[0] - from[0], y = spot(e)[1] - from[1]; from = null; p.classList.remove('held');
+    if (!holding()) { if (e.type === 'pointerup') { if (!moved && Math.hypot(x, y) > 30) { swiped = true; key(way(x, y)); setTimeout(() => { swiped = false; }, 60); } else if (whole && !moved) key('ok'); } }
+    else { if (mode === 'point' && (way2[0] || way2[1])) { sent = 0; glide(0, 0); } ball(0, 0); if ($('.ball')) $('.ball').textContent = gyro ? 'Hold' : 'Drag'; if (e.type === 'pointerup' && !moved) { key(mode === 'point' ? 'click' : 'ok'); if (ticks && !gyro && haptics) flip.click(); } }
+    if (dirty) news();
+  };
+  p.addEventListener('pointerup', up); p.addEventListener('pointercancel', up); p.addEventListener('lostpointercapture', up); p.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+addEventListener('pointerup', () => { if (from) setTimeout(() => { if (from) { from = null; if (dirty) news(); } }, 0); }); // let go outside the circle
+addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && (writing || page !== 'remote')) { if (writing) DO.write(); else DO.page('remote'); return; }
+  if (e.target.matches('input:not(.tick)') || e.metaKey || e.ctrlKey || e.altKey || page !== 'remote' || writing) return;
+  const v = { ArrowUp: 'up', ArrowDown: 'dn', ArrowLeft: 'le', ArrowRight: 'ri', Enter: 'ok', Backspace: 'back', Escape: 'back' }[e.key];
+  if (!v || (v === 'ok' && e.target.matches('button'))) return; e.preventDefault(); key(v);
+});
+// ---- the phone's own screen: kept on while the television is there, and darkened when nobody touches it.
+// Its brightness is not a page's to change. The proper way needs https; from the television a silent video does the same.
+let lock = null, video = null, touched = Date.now();
+async function stay() {
+  const on = awake && ready() && !document.hidden;
+  if (navigator.wakeLock) {
+    if (on && !lock) { lock = 1; try { lock = await navigator.wakeLock.request('screen'); lock.addEventListener('release', () => { lock = null; }); } catch { lock = null; } } else if (!on && lock && lock.release) { const l = lock; lock = null; l.release(); }
+  } else {
+    if (on && !video) { video = document.createElement('video'); video.setAttribute('playsinline', ''); video.loop = true; video.src = 'data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAZBbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAfQAAAfQAAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAop0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAfQAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAH0AAAAAAAABAAAAAAICbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAABAABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABrW1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAW1zdGJsAAAAuXN0c2QAAAAAAAAAAQAAAKlhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABFUxhdmM2My4yNC4xMDAgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAAL2F2Y0MBQsAK/+EAFmdCwArZHsBEAAADAAQAAAMAEDxImSABAAZoy4BlLIAAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAAFiAAAAAAAAAAYc3R0cwAAAAAAAAABAAAACAAAIAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAABxzdHNjAAAAAAAAAAEAAAABAAAAAQAAAAEAAAA0c3RzegAAAAAAAAAAAAAACAAAAoMAAAAKAAAACgAAAAkAAAAJAAAACQAAAAkAAAAJAAAAMHN0Y28AAAAAAAAACAAABoYAAAkZAAAJMwAACU0AAAlmAAAJfwAACZgAAAmxAAAC4XRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAIAAAAAAAB9AAAAAAAAAAAAAAAAAQEAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAfQAAAAQAAAEAAAAAAlltZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAB9AAACEAFXEAAAAAAAtaGRscgAAAAAAAAAAc291bgAAAAAAAAAAAAAAAFNvdW5kSGFuZGxlcgAAAAIEbWluZgAAABBzbWhkAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAHIc3RibAAAAH5zdHNkAAAAAAAAAAEAAABubXA0YQAAAAAAAAABAAAAAAAAAAAAAQAQAAAAAB9AAAAAAAA2ZXNkcwAAAAADgICAJQACAASAgIAXQBUAAAAAAB9AAAABGgWAgIAFFYhW5QAGgICAAQIAAAAUYnRydAAAAAAAAB9AAAABGgAAABhzdHRzAAAAAAAAAAEAAAAhAAAEAAAAAChzdHNjAAAAAAAAAAIAAAABAAAAAQAAAAEAAAACAAAABAAAAAEAAACYc3RzegAAAAAAAAAAAAAAIQAAABUAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAADRzdGNvAAAAAAAAAAkAAAZxAAAJCQAACSMAAAk9AAAJVgAACW8AAAmIAAAJoQAACboAAAAac2dwZAEAAAByb2xsAAAAAgAAAAH//wAAABxzYmdwAAAAAHJvbGwAAAABAAAAIQAAAAEAAABidWR0YQAAAFptZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAAC1pbHN0AAAAJal0b28AAAAdZGF0YQAAAAEAAAAATGF2ZjYzLjE2LjEwMAAAAAhmcmVlAAADYW1kYXTeAgBMYXZjNjMuMjQuMTAwAAAAQA4AAAJwBgX//2zcRem95tlIt5Ys2CDZI+7veDI2NCAtIGNvcmUgMTY1IHIzMjIyIGIzNTYwNWEgLSBILjI2NC9NUEVHLTQgQVZDIGNvZGVjIC0gQ29weWxlZnQgMjAwMy0yMDI1IC0gaHR0cDovL3d3dy52aWRlb2xhbi5vcmcveDI2NC5odG1sIC0gb3B0aW9uczogY2FiYWM9MCByZWY9MyBkZWJsb2NrPTE6MDowIGFuYWx5c2U9MHgxOjB4MTExIG1lPWhleCBzdWJtZT03IHBzeT0xIHBzeV9yZD0xLjAwOjAuMDAgbWl4ZWRfcmVmPTEgbWVfcmFuZ2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0xIDh4OGRjdD0wIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS0yIHRocmVhZHM9MSBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTAgd2VpZ2h0cD0wIGtleWludD0yNTAga2V5aW50X21pbj0yIHNjZW5lY3V0PTQwIGludHJhX3JlZnJlc2g9MCByY19sb29rYWhlYWQ9NDAgcmM9Y3JmIG1idHJlZT0xIGNyZj01MS4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4wMACAAAAAC2WIhAV8mKAAISOAAAAgBwAAIAcAACAHAAAgBwAAAAZBmjgK+oAAACAHAAAgBwAAIAcAACAHAAAABkGaVAK+oAAAIAcAACAHAAAgBwAAIAcAAAAFQZpgFfUAACAHAAAgBwAAIAcAACAHAAAABUGagBT1AAAgBwAAIAcAACAHAAAgBwAAAAVBmqAU9QAAIAcAACAHAAAgBwAAIAcAAAAFQZrAFPUAACAHAAAgBwAAIAcAACAHAAAABUGa4BL1AAAgBwAAIAcAACAHAAAgBw=='; }
+    if (video) { if (on && video.paused) video.play().catch(() => {}); else if (!on) video.pause(); }
+  }
+}
+addEventListener('pointerdown', () => { touched = Date.now(); }, true);
+addEventListener('pointerup', () => { touched = Date.now(); stay(); }, true); // a video may only start from a touch
+$('#dark').addEventListener('click', () => { touched = Date.now(); document.body.classList.remove('dark'); });
+setInterval(() => { if (from || ear) touched = Date.now(); document.body.classList.toggle('dark', dim && ready() && Date.now() - touched > dimAt * 1000); stay(); }, 1000);
+
+WIDE.addEventListener('change', render); for (const x of ['resize', 'orientationchange', 'pageshow', 'scroll']) addEventListener(x, soon); if (self.visualViewport) for (const x of ['resize', 'scroll']) visualViewport.addEventListener(x, soon); addEventListener('focusout', () => { if (typing()) typed = Date.now(); setTimeout(settle, 750); }); setInterval(() => { if (!document.hidden) settle(); }, 1000);
+stated = state(); render(); stand_(); connect();
+</script>
+</body>
+</html>

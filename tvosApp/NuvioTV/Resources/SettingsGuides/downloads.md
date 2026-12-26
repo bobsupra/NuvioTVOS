@@ -155,6 +155,9 @@ A red dot marks the programs that are being recorded or will be. In Downloads th
 ## By voice
 In English, from anywhere in Nuvio: "open downloads", "pause downloads", "resume downloads", "cancel downloads", "download Shrek". See the guide Voice Commands.
 
+## On the Phone
+With [Phone Remote](setting:phone_remote) on, the phone shows how far the downloads are and can pause, resume, cancel or delete them. See the guide Phone Remote.
+
 ## Problems
 - **No Download in the menu, or a gray "No Download"**: that source can't be downloaded; see the table above. Pick another one.
 - **"The server refused the link"** or **"The link did not return a video file"**: the link is no longer valid. Open the title and download it again.

@@ -28,6 +28,8 @@ struct VoiceTitleRequest: Equatable {
     /// The words with less taken off, the most complete first: a title may begin or end with a
     /// command word ("Play Dirty", "Search Party", "The Last Samurai").
     var alternatives: [String] = []
+    /// Other forms of the title, for a language that bends names: "Kmotra" is "Kmotr".
+    var forms: [String] = []
 }
 
 // MARK: - Reading

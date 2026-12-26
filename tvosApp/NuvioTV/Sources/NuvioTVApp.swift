@@ -37,6 +37,8 @@ struct NuvioTVApp: App {
         SleepDownloads.register()
         // Takes over the downloads tvOS went on with, also when it starts Nuvio only for that.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil { _ = DownloadManager.shared }
+        // A phone as the remote waits for its page from the start, also when tvOS starts Nuvio for a download.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil { PhoneRemote.shared.startIfOn() }
         // A deleted profile's IPTV sources that Keychain refused to delete earlier.
         Task.detached(priority: .utility) { IPTVSourceStore.retryPendingRemovals() }
         let payloadMigrationKey = "nuvio.tv.migrations.largePayloadPreferences.v1"
@@ -2137,7 +2139,24 @@ struct ContentView: View {
         // Spoken words: nuvio://voice?say=…
         if host == "voice" {
             let words = components?.queryItems?.first(where: { $0.name == "say" })?.value ?? ""
-            handleVoice(words)
+            handleVoice(words, language: components?.queryItems?.first(where: { $0.name == "lang" })?.value)
+            return
+        }
+
+        // The phone remote's Home button: nothing was said, so nothing is shown.
+        if host == "home" {
+            VoiceInbox.shared.titleTask?.cancel()
+            leaveScreensForVoice()
+            selectedTab = .home
+            return
+        }
+
+        // A title picked on the phone remote: its page opens in place of the video.
+        if host == "title" {
+            guard let id = components?.queryItems?.first(where: { $0.name == "id" })?.value, !id.isEmpty else { return }
+            VoiceInbox.shared.titleTask?.cancel()
+            leaveScreensForVoice()
+            openDetailsRoot(id: id, type: components?.queryItems?.first(where: { $0.name == "type" })?.value ?? "movie")
             return
         }
 
@@ -2181,8 +2200,10 @@ struct ContentView: View {
     // MARK: Voice
 
     /// Does what the words spoken to the remote's microphone ask for (see `VoiceCommand`).
-    private func handleVoice(_ words: String) {
+    /// - Parameter language: of words from a phone; the remote's are English.
+    private func handleVoice(_ words: String, language: String? = nil) {
         let inbox = VoiceInbox.shared
+        let isCzech = VoiceCzech.isCzech(language), heard = isCzech ? VoiceCzech.english(words) : words
         guard VoiceWords(words).count > 0 else { return }
         if let shortcut = VoiceShortcut.matching(words, in: VoiceShortcut.all()) {
             run(shortcut, words: words)
@@ -2191,7 +2212,7 @@ struct ContentView: View {
         var shownTitle: (id: String, type: String)?
         if case let .details(id, type) = activeScreen { shownTitle = (id, type) }
         let command = VoiceCommand(
-            heard: words, onlySearch: VoiceSettings.mode == VoiceSettings.searchOnly,
+            heard: heard, onlySearch: VoiceSettings.mode == VoiceSettings.searchOnly,
             inPlayer: activeScreen.isPlayer, onPage: activeScreen != .main || VoiceInbox.isCovered, onTitle: shownTitle != nil, onCalendar: activeScreen == .main && selectedTab == .calendar
         )
         if command == .nothing, !activeScreen.isPlayer {
@@ -2207,7 +2228,7 @@ struct ContentView: View {
             }
             guard action != .stop else { leave(); return }
             // "Never mind" leaves the video on.
-            let isCancelled = VoiceCommand(heard: words) == .nothing
+            let isCancelled = VoiceCommand(heard: heard) == .nothing
             let request = VoiceInbox.PlayerRequest(action, leave: isCancelled ? {} : leave)
             NotificationCenter.default.post(name: VoiceInbox.playerNotification, object: request)
             return
@@ -2221,6 +2242,16 @@ struct ContentView: View {
         if case let .player(_, meta, _, _, _, _) = activeScreen { shownTitle = (meta.id, meta.type) }
         leaveScreensForVoice()
 
+        /// The rest of a Czech request is English only to be understood, so it is no title.
+        func named(_ request: VoiceTitleRequest) -> VoiceTitleRequest {
+            guard isCzech, !request.title.isEmpty else { return request }
+            var request = request
+            request.alternatives = []
+            if VoiceCzech.isPhrase(words) { return VoiceTitleRequest(title: words) }
+            request.forms = VoiceCzech.names(for: request.title)
+            return request
+        }
+
         switch command {
         case .playEpisode(let episode):
             guard let shownTitle else { return }
@@ -2233,19 +2264,23 @@ struct ContentView: View {
                 if focus == nil { inbox.show("“\(words)”: no such episode") }
                 openDetailsRoot(id: shownTitle.id, type: shownTitle.type, startPlayback: focus != nil, picksSource: true, focusEpisode: focus)
             }
-        case .search(let request):
+        case .search(let said):
+            let request = named(said)
             searchForVoice(request, words: words, then: .results)
             inbox.show("“\(words)” → Search: \(request.title)")
-        case .name(let request):
+        case .name(let said):
+            let request = named(said)
             // "Popular Movies" said alone is the catalog, when Home has one.
             let whole = request.alternatives.first ?? request.title
             if VoiceCatalog.words(whole).count > 1, openCatalogForVoice(whole, words: words, loosely: false) { return }
             searchForVoice(request, words: words, then: .resultsAndOpen)
             inbox.show("“\(words)” → Search: \(request.title)")
-        case .play(let request):
+        case .play(let said):
+            let request = named(said)
             searchForVoice(request, words: words, then: .play)
             inbox.show("“\(words)” → looking for \(request.title)…")
-        case .download(let request):
+        case .download(let said):
+            let request = said.map(named)
             guard let title = request ?? shownTitle.map({ VoiceTitleRequest(title: $0.id) }) else { return }
             guard request == nil, let shownTitle else {
                 searchForVoice(title, words: words, then: .download)
@@ -2258,7 +2293,8 @@ struct ContentView: View {
                 guard !Task.isCancelled, activeScreen == .main else { return }
                 openForDownload(id: shownTitle.id, type: shownTitle.type, words: words)
             }
-        case .title(let request):
+        case .title(let said):
+            let request = named(said)
             // "Popular Series" too, whose "series" is no kind of title.
             for name in [request.title] + request.alternatives where openCatalogForVoice(name, words: words, loosely: false) { return }
             searchForVoice(request, words: words, then: .open)
@@ -2515,10 +2551,11 @@ struct ContentView: View {
     private func searchForVoice(_ request: VoiceTitleRequest, words: String, then wantedAction: VoiceTitleAction) {
         // "Shrek movies" are several.
         let action = request.isMany ? .results : wantedAction
+        let forms = request.forms
         setVoiceSearchText(request.title, kind: request.searchKind)
         let showsResults = action == .results || action == .resultsAndOpen
         if showsResults { selectedTab = .search }
-        guard action != .results || !request.alternatives.isEmpty else { return }
+        guard action != .results || !request.alternatives.isEmpty || !forms.isEmpty else { return }
         let tab = selectedTab
         VoiceInbox.shared.titleTask = Task { @MainActor in
             var request = request
@@ -2531,6 +2568,14 @@ struct ContentView: View {
                 request = request.whole(whole)
                 setVoiceSearchText(whole, kind: nil)
                 VoiceInbox.shared.show("“\(words)” → Search: \(whole)")
+            } else if !forms.isEmpty {
+                var asked = VoiceTitleRequest(title: request.title)
+                asked.alternatives = [request.title] + forms
+                if let named = await VoiceInbox.firstTitle(of: asked, within: 3), named != request.title {
+                    guard isStillWanted(request.title) else { return }
+                    request.title = named
+                    setVoiceSearchText(named, kind: request.searchKind)
+                }
             }
             guard action != .results else { return }
 

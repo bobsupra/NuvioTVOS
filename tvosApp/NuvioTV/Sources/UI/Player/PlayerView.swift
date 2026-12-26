@@ -208,6 +208,7 @@ struct PlayerView: View {
         layersWithRemoteCommands
             .onAppear {
                 refreshNextEpisodeSpoilerEligibility()
+                PhoneRemote.shared.video.player = viewModel
                 // CloudStream extensions make room for the video (CS3Bridge).
                 CS3Runtime.shared.releaseMemoryForPlayback()
             }

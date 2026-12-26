@@ -691,9 +691,9 @@ class PlayerViewModel: ObservableObject {
     var activeHTTPHeaders: [String: String] = [:]
     private var activePlaybackOrigin: PlaybackOrigin = .main
     private(set) var activeBingeGroup: String?
-    private var activeAddonName: String?
+    private(set) var activeAddonName: String?
     private var activeProviderName: String?
-    private var activeFilename: String?
+    private(set) var activeFilename: String?
     /// The playing file's name, for Settings → Streams → Show in player.
     /// Nil for a trailer and when the source gave no file name.
     var playerBadgeFilename: String? {

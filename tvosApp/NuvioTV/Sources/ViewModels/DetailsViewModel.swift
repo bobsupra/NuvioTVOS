@@ -1454,6 +1454,17 @@ class DetailsViewModel: ObservableObject {
         uiState.moreLikeThis = items
     }
 
+    /// The row as this page would show it, for the phone remote, which offers it beside a playing video.
+    static func moreLikeThis(for meta: NuvioMeta) async -> [RelatedTitle] {
+        if AniListService.isAniListTitle(meta.id) { return await AniListService.extras(metaID: meta.id).recommendations }
+        return await fetchAndHydrateMoreLikeThis(
+            for: meta,
+            preferredSource: TraktSettingsStore.moreLikeThisSource,
+            isTraktAuth: TraktAuthStore.isAuthenticated,
+            isSimklConfigured: SimklDetailsService.isConfigured
+        )
+    }
+
     private static func fetchAndHydrateMoreLikeThis(
         for meta: NuvioMeta,
         preferredSource: TraktMoreLikeThisSource,

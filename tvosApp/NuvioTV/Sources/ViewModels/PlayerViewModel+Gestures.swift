@@ -146,15 +146,13 @@ extension PlayerViewModel {
         showPlayerToast(seconds > 0 ? "+\(Int(seconds)) s" : "−\(Int(-seconds)) s")
     }
 
-    /// The opening or ending the playhead is in (the Skip card's, or one from IntroDB / the chapters).
+    /// The opening or ending at `position` (the Skip card's, or one from IntroDB / the chapters).
+    func segmentToSkip(at position: Double) -> SkipInterval? {
+        activeSkipInterval ?? skipSegments.first { $0.startTime <= position && position < skippableEnd(of: $0) - 1 }
+    }
+
     private func skipSegmentByGesture() {
-        if activeSkipInterval != nil {
-            skipActiveInterval()
-            showPlayerToast("Skipped")
-            return
-        }
-        let position = time.current
-        if let segment = skipSegments.first(where: { $0.startTime <= position && position < skippableEnd(of: $0) - 1 }) {
+        if let segment = segmentToSkip(at: time.current) {
             skipInterval(segment)
             showPlayerToast("Skipped")
         } else {
