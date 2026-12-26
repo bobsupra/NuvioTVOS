@@ -409,6 +409,9 @@ struct PluginSettingField: Identifiable, Equatable {
     /// again, with the form's values (saved or not), for a form that depends on it (how many
     /// custom indexers to show, say). Other apps ignore the key.
     var refreshOnChange = false
+    /// An `info` with `stats`: numbers for the Statistics window. Its text says the same in words,
+    /// for other apps and the web page.
+    var statistics: PluginStatistics?
 
     static func parseLayout(_ value: Any) -> [PluginSettingField] {
         guard let items = value as? [Any] else { return [] }
@@ -465,7 +468,8 @@ struct PluginSettingField: Identifiable, Equatable {
                 kind: kind,
                 defaultText: defaultIsBool ? nil : defaultValue.flatMap(PluginJSON.text),
                 defaultBool: defaultIsBool ? (defaultValue as? Bool) : nil,
-                refreshOnChange: refreshes
+                refreshOnChange: refreshes,
+                statistics: kind == .info ? PluginStatistics(item["stats"]) : nil
             )
         }
     }

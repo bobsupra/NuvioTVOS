@@ -9308,6 +9308,15 @@
   },
   {
    "category": "Integrations",
+   "kind": "action",
+   "leaf": "usenet",
+   "pages": [],
+   "section": "SERVERS",
+   "title": "usenet_direct_title",
+   "titleText": "Usenet Direct"
+  },
+  {
+   "category": "Integrations",
    "group": "usenet_group_title",
    "groupText": "Usenet",
    "keywords": [
@@ -11551,6 +11560,7 @@
   "plex_home_users",
   "plex_sync_failed_libraries_title",
   "plex_sync_oversized_title",
+  "plugin_statistics_title",
   "settings_debrid_rule_excluded_release_groups",
   "settings_debrid_rule_required_release_groups",
   "smb_found_so_far",

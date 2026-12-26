@@ -13,12 +13,20 @@ Usenet Direct finds releases; it doesn't download them. The provider (Eweka, New
 
 ## Install
 
+1. Settings › Integrations › Usenet: select [Usenet Direct](setting:usenet_direct_title). A window shows the address of the plugin's repository, already filled in. **Change Address** is there in case the plugin has moved; otherwise leave it.
+2. Select **Install**. Nuvio adds the repository and turns [Use Plugins](setting:tvos_settings_plugins_enabled) on.
+3. The plugin's settings open. Enter the API key of at least one indexer, select **Verify**, then **Save**.
+4. Typing keys with the Siri Remote is slow: [Set Up from a Computer](setting:tvos_settings_plugins_web_setup) (Settings › Integrations › Plugins) shows an address and a QR code. Open it in a browser on a computer or phone on the same network to enter the keys, run a test search and read the log. It works only while that screen is open on the Apple TV.
+
+Later the same row opens the plugin's settings. It says **Turn On** when plugins, or Usenet Direct, are turned off. To update or remove the plugin, go to Settings › Integrations › Plugins, where it is listed with the others.
+
+### By its address
+
 ![Settings › Integrations › Plugins › Use Plugins](images/integrations-plugins-plugins-use-plugins.jpg)
 
 1. Settings › Integrations › Plugins: turn on [Use Plugins](setting:tvos_settings_plugins_enabled).
 2. [Repository URL](setting:tvos_settings_plugin_repository_url): enter `https://raw.githubusercontent.com/david325345/nuvio-plugins/main/manifest.json` and add it. The repository list syncs with your Nuvio account, so adding it on nuvio.tv works too.
 3. Usenet Direct appears under Providers. Open it, then its **Settings**.
-4. Typing keys with the Siri Remote is slow: [Set Up from a Computer](setting:tvos_settings_plugins_web_setup) (in Plugins) shows an address and a QR code. Open it in a browser on a computer or phone on the same network to enter the keys, run a test search and read the log. It works only while that screen is open on the Apple TV.
 
 ## Settings
 - **NZBGeek / altHUB / Usenet-Crawler / DogNZB / NinjaCentral / DrunkenSlug API key**: the key of each indexer you have. Every indexer with a key is searched.
@@ -35,7 +43,22 @@ Usenet Direct finds releases; it doesn't download them. The provider (Eweka, New
 - **Preferred language first** (Czech/Slovak; or German, French, Spanish, Italian, Polish, Hungarian, Dutch, Portuguese, Russian, Japanese, No preference): releases with this audio go first, then releases with its subtitles. If you turned off Czech/Slovak first in an older version, this starts on No preference.
 - **Hide CAM/TS** (on): leaves out cinema recordings.
 - **CZ/SK subtitles from Titulky.com** (off): see below.
+- **Indexer statistics** (on): see Statistics below.
 - **Verify**: checks each key with the indexer (and the Titulky.com service when it is on) and shows ✓ or ✕ with the reason, plus each indexer's priority.
+
+## Statistics
+**Statistics** at the top of the plugin's settings opens a window that shows how each indexer with a key answered, today or in the last 30 days: how many requests Usenet Direct sent it, how many came back with results (green), empty (gray) or failed (red), how many releases they brought and how long an answer took on average. It also shows the last problem with its time, a pause the indexer is in, and how much of the daily limit is used, when the indexer reports it (NZBGeek doesn't).
+
+The window has three looks, and Nuvio remembers the one you pick:
+- **Overview**: totals of all indexers and a chart of the last 30 days. Move to the chart and press left or right to go through the days.
+- **Cards**: one card per indexer.
+- **Rows**: one row per indexer, so they are easy to compare.
+
+Good to know:
+- Only searches sent to the indexer count, one for each page of results. Results kept from an earlier search don't, so opening the same movie again adds nothing.
+- An empty answer isn't an error: the indexer just doesn't have the title.
+- The plugin only searches, so it can't tell which streams played. Nuvio downloads the video from your provider.
+- The plugin counts and keeps the numbers for 30 days, then deletes the oldest day. They stay on this Apple TV and are never sent anywhere. Turning **Indexer statistics** off hides them, and the next search deletes them.
 
 ## Priorities: saving free API limits
 Free indexer tiers allow few searches a day. Give the indexer you want used first priority 1 and the others 2 or 3: they are asked only when priority 1 finds too little. Example: altHUB 1, DrunkenSlug (custom) 2, Try the next priority when fewer results than 3. The plugin's log then shows `P1: altHUB 0 → P2: DrunkenSlug 7`, and `P2: — (DrunkenSlug)` when priority 2 wasn't needed.
