@@ -733,7 +733,7 @@ final class NuvioSyncManager: ObservableObject {
         schedulePull(force: true)
     }
 
-    private func verifyRemoteProfilePin(profileId: String, pin: String) async throws -> Bool {
+    private func verifyRemoteProfilePin(profileId: String, pin: String) async throws -> ProfilePinCheck {
         guard let authManager,
               let profileViewModel,
               let profile = profileViewModel.profiles.first(where: { $0.id == profileId }),
@@ -750,12 +750,12 @@ final class NuvioSyncManager: ObservableObject {
             remoteProfileId: remoteProfileId,
             pin: pin
         )
-        return result.unlocked
+        return result.check
     }
 
     func verifyProfilePin(profileId: String, pin: String) async -> Bool {
         do {
-            return try await verifyRemoteProfilePin(profileId: profileId, pin: pin)
+            return try await verifyRemoteProfilePin(profileId: profileId, pin: pin) == .unlocked
         } catch {
             print("Remote profile PIN verification failed: \(error.localizedDescription)")
             return false
@@ -5602,9 +5602,14 @@ private struct RemoteProfileLockState: Decodable {
     let pinEnabled: Bool
 }
 
-private struct RemoteProfilePinVerification: Decodable {
+struct RemoteProfilePinVerification: Decodable {
     let unlocked: Bool
     let retryAfterSeconds: Int
+
+    var check: ProfilePinCheck {
+        if unlocked { return .unlocked }
+        return retryAfterSeconds > 0 ? .locked(retryAfterSeconds: retryAfterSeconds) : .incorrect
+    }
 }
 
 /// The account's Home catalog layout blob (`sync_pull_home_catalog_settings`).
