@@ -150,6 +150,35 @@ final class PendingSettingsChangeCheck: @unchecked Sendable {
     }
 }
 
+/// What a push asks of `UIApplication` to keep running once the app has left the front.
+protocol BackgroundTaskHost: AnyObject {
+    func beginBackgroundTask(
+        withName taskName: String?,
+        expirationHandler handler: (@MainActor @Sendable () -> Void)?
+    ) -> UIBackgroundTaskIdentifier
+    func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier)
+}
+
+extension UIApplication: BackgroundTaskHost {}
+
+/// One background task, ended once: by the push it covers or by the system, whichever comes first.
+@MainActor
+private final class PushBackgroundTask {
+    private let host: BackgroundTaskHost
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+
+    init(host: BackgroundTaskHost) {
+        self.host = host
+        identifier = host.beginBackgroundTask(withName: "NuvioSync.push") { self.end() }
+    }
+
+    func end() {
+        guard identifier != .invalid else { return }
+        host.endBackgroundTask(identifier)
+        identifier = .invalid
+    }
+}
+
 @MainActor
 final class NuvioSyncManager: ObservableObject {
     /// Posted by the Settings add-on list after an order/enabled-state change.
@@ -244,6 +273,7 @@ final class NuvioSyncManager: ObservableObject {
     /// How many times a profile switch dropped `pendingPushScopes`.
     private var droppedQueueCount = 0
     var isPushExecuting = false
+    lazy var backgroundTasks: BackgroundTaskHost = UIApplication.shared
     private var observers: [NSObjectProtocol] = []
     private var pullTask: Task<Void, Never>?
     private var pushTask: Task<Void, Never>?
@@ -1445,8 +1475,11 @@ final class NuvioSyncManager: ObservableObject {
     /// Flushes any debounced push tasks immediately (settings, home catalogs, watch state).
     func flushPendingPushes() {
         guard !isApplyingRemote else { return }
+        // Once the app has left the front, tvOS may suspend it while the push is still under way.
+        let backgroundTask = PushBackgroundTask(host: backgroundTasks)
         Task { @MainActor in
             await self.flushPendingPushesNow()
+            backgroundTask.end()
         }
     }
 
