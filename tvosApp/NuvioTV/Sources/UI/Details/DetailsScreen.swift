@@ -774,9 +774,9 @@ struct DetailsScreen: View {
         streamPickerAvailabilityMessage = nil
         if let episode = pendingEpisode {
             let streamId = canonicalEpisodeStreamId(for: episode, meta: meta)
-            viewModel.prepareStreams(forId: streamId, type: "series", forceRefresh: true, episode: episode)
+            viewModel.prepareStreams(forId: streamId, type: "series", forceRefresh: true, ignoresStoredAnswers: true, episode: episode)
         } else {
-            viewModel.prepareStreams(forId: meta.streamId, type: meta.type, forceRefresh: true)
+            viewModel.prepareStreams(forId: meta.streamId, type: meta.type, forceRefresh: true, ignoresStoredAnswers: true)
         }
     }
 

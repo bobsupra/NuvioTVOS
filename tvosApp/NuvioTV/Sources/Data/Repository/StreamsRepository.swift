@@ -415,12 +415,15 @@ final class StreamsRepository: ObservableObject {
         activeRequestTimedOut = false
     }
 
+    /// `ignoresStoredAnswers` (the source picker's Refresh) asks the add-ons again even
+    /// while they let their last answer be reused; `forceRefresh` alone only restarts the search.
     func load(
         type: String,
         videoId: String,
         season: Int? = nil,
         episode: Int? = nil,
         forceRefresh: Bool = false,
+        ignoresStoredAnswers: Bool = false,
         titleHint: String? = nil,
         yearHint: Int? = nil,
         tmdbIDHint: Int? = nil
@@ -465,6 +468,7 @@ final class StreamsRepository: ObservableObject {
                 type: type,
                 videoId: videoId,
                 addonManifestURLs: addonManifestURLs,
+                ignoresStoredAnswers: ignoresStoredAnswers,
                 titleHint: titleHint,
                 yearHint: yearHint,
                 tmdbIDHint: tmdbIDHint
@@ -757,6 +761,7 @@ final class StreamsRepository: ObservableObject {
 
     private func runDiscovery(requestKey: String, type: String, videoId: String,
                               addonManifestURLs: [URL],
+                              ignoresStoredAnswers: Bool,
                               titleHint: String? = nil,
                               yearHint: Int? = nil,
                               tmdbIDHint: Int? = nil) async {
@@ -871,7 +876,8 @@ final class StreamsRepository: ObservableObject {
                     displayName: displayName,
                     manifestURL: url,
                     logo: manifest.logo,
-                    requestIds: requestIds
+                    requestIds: requestIds,
+                    ignoresStoredAnswers: ignoresStoredAnswers
                 )
             )
         }
@@ -936,7 +942,7 @@ final class StreamsRepository: ObservableObject {
             }
             if startingAIO {
                 group.addTask { [weak self] in
-                    await Self.fetchStartingAIOGroup(type: type, videoId: videoId) { [weak self] partial in
+                    await Self.fetchStartingAIOGroup(type: type, videoId: videoId, ignoresStoredAnswers: ignoresStoredAnswers) { [weak self] partial in
                         await self?.applyPartial(partial, requestKey: requestKey)
                     }
                 }
@@ -1067,6 +1073,7 @@ final class StreamsRepository: ObservableObject {
         /// AniList title an add-on doesn't take, its Kitsu or IMDb id. Two (the
         /// AIOStreams addon for an AniList title): asked by both at once, merged.
         var requestIds: [String] = []
+        let ignoresStoredAnswers: Bool
     }
 
     /// Other ids of a title for add-ons that don't take its own but offer `resource`: an AniList
@@ -1168,6 +1175,7 @@ final class StreamsRepository: ObservableObject {
     private static func fetchStartingAIOGroup(
         type: String,
         videoId: String,
+        ignoresStoredAnswers: Bool,
         onPartial: PartialGroupHandler? = nil
     ) async -> GroupUpdate {
         let waiting = AddonStreamGroup(addonId: startingAIOGroupID, displayName: "AIOStreams", streams: [], isLoading: false, error: nil)
@@ -1190,7 +1198,8 @@ final class StreamsRepository: ObservableObject {
             displayName: CinemetaCatalogRepository.streamAddonDisplayName(for: url, manifestName: manifest.displayName),
             manifestURL: url,
             logo: manifest.logo,
-            requestIds: requestIds
+            requestIds: requestIds,
+            ignoresStoredAnswers: ignoresStoredAnswers
         )
         // The first of two answers goes in the waiting group's place.
         let waitingID = startingAIOGroupID
@@ -1285,7 +1294,9 @@ final class StreamsRepository: ObservableObject {
         var attempt = 0
         while true {
             do {
-                return try await fetchStreams(from: streamURL, addonName: target.displayName, logo: target.logo)
+                return try await fetchStreams(
+                    from: streamURL, addonName: target.displayName, logo: target.logo,
+                    ignoresStoredAnswers: target.ignoresStoredAnswers)
             } catch {
                 guard attempt == 0, StreamRequestRetryPolicy.shouldRetry(error) else { throw error }
                 attempt += 1
@@ -1428,9 +1439,11 @@ final class StreamsRepository: ObservableObject {
         from url: URL,
         addonName: String,
         logo: String?,
+        ignoresStoredAnswers: Bool = false,
         session: URLSession = .shared
     ) async throws -> [NuvioStream] {
         var request = URLRequest(url: url)
+        if ignoresStoredAnswers { request.cachePolicy = .reloadIgnoringLocalCacheData }
         request.timeoutInterval = requestTimeout(forStreamURL: url)
         request.setValue("Mozilla/5.0 (AppleTV; tvOS 18.0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)

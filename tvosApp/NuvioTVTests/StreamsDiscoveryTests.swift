@@ -2966,6 +2966,67 @@ final class StreamsDiscoveryTests: XCTestCase {
             ]
         )
     }
+
+    /// The add-ons let their answers be reused for an hour. Only Refresh asks them again.
+    @MainActor
+    func testRefreshAsksEveryAddonAgainWhileItsStoredAnswerIsFresh() async throws {
+        let previousProfileID = ProfileSettings.activeProfileID
+        let previousProfileIsPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+        let testProfileID = "refresh-sources-\(UUID().uuidString)"
+        ProfileSettings.setActiveProfile(testProfileID, isPrimary: false)
+        defer {
+            StreamsRepository.shared.resetForProfileChange()
+            if let previousProfileID {
+                ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousProfileIsPrimary)
+            } else {
+                ProfileSettings.clearActiveProfile()
+            }
+            UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(testProfileID)")
+        }
+
+        let servers = try ["first", "second"].map { name in
+            try LocalDelayedStreamAddonServer(
+                manifestJSON: #"{"id":"test.\#(name)","version":"1.0.0","name":"\#(name)","resources":["stream"],"types":["movie"],"idPrefixes":["tt"]}"#,
+                streamsJSON: #"{"streams":[{"url":"https://addon.example.test/\#(name).mkv","name":"\#(name)"}]}"#,
+                streamDelaySeconds: 0,
+                cacheControl: "max-age=3600, public"
+            )
+        }
+        defer { servers.forEach { $0.stop() } }
+        var manifestURLs: [URL] = []
+        for server in servers { manifestURLs.append(try await server.start()) }
+        CinemetaCatalogRepository.setConfiguredStreamAddonPreferences(
+            manifestURLs.map { StreamAddonPreference(url: $0.absoluteString, enabled: true) },
+            in: ProfileSettings.current
+        )
+
+        let viewModel = DetailsViewModel(repository: MockCatalogRepository())
+        defer { viewModel.cancelAllTasks() }
+        func waitUntil(_ condition: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(10)
+            while !condition(), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+            XCTAssertTrue(condition())
+        }
+
+        viewModel.prepareStreams(forId: "tt1234567", type: "movie")
+        try await waitUntil { !viewModel.uiState.isLoadingStreams }
+        XCTAssertEqual(servers.map(\.streamRequestCount), [1, 1])
+        try await waitUntil {
+            manifestURLs.allSatisfy {
+                let url = $0.deletingLastPathComponent().appendingPathComponent("stream/movie/tt1234567.json")
+                return URLCache.shared.cachedResponse(for: URLRequest(url: url)) != nil
+            }
+        }
+
+        viewModel.prepareStreams(forId: "tt1234567", type: "movie", forceRefresh: true)
+        try await waitUntil { !viewModel.uiState.isLoadingStreams }
+        XCTAssertEqual(servers.map(\.streamRequestCount), [1, 1], "a search restarted without Refresh keeps the default cache policy")
+
+        viewModel.prepareStreams(forId: "tt1234567", type: "movie", forceRefresh: true, ignoresStoredAnswers: true)
+        try await waitUntil { !viewModel.uiState.isLoadingStreams }
+        XCTAssertEqual(servers.map(\.streamRequestCount), [2, 2], "Refresh asks each add-on again")
+        XCTAssertEqual(viewModel.uiState.streams.map(\.name), ["first", "second"])
+    }
 }
 
 private final class MemoryJellyfinCredentialStorage: JellyfinCredentialStorage {
@@ -3180,15 +3241,20 @@ private final class LocalDelayedStreamAddonServer: @unchecked Sendable {
     private let manifestData: Data
     private let streamsData: Data
     private let streamDelaySeconds: TimeInterval
+    private let cacheControl: String?
+    private var streamRequests = 0
     private let queue = DispatchQueue(label: "LocalDelayedStreamAddonServer")
     private let stateLock = NSLock()
     private var didResumeStart = false
     private let listener: NWListener
 
-    init(manifestJSON: String, streamsJSON: String, streamDelaySeconds: TimeInterval) throws {
+    var streamRequestCount: Int { queue.sync { streamRequests } }
+
+    init(manifestJSON: String, streamsJSON: String, streamDelaySeconds: TimeInterval, cacheControl: String? = nil) throws {
         self.manifestData = Data(manifestJSON.utf8)
         self.streamsData = Data(streamsJSON.utf8)
         self.streamDelaySeconds = streamDelaySeconds
+        self.cacheControl = cacheControl
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         self.listener = try NWListener(using: parameters)
@@ -3241,8 +3307,10 @@ private final class LocalDelayedStreamAddonServer: @unchecked Sendable {
             let isManifest = requestLine.contains("/manifest.json")
             let body = isManifest ? self.manifestData : self.streamsData
             let delay = isManifest ? 0 : self.streamDelaySeconds
+            if !isManifest { self.streamRequests += 1 }
+            let cacheHeader = self.cacheControl.map { "Cache-Control: \($0)\r\n" } ?? ""
             let send = {
-                let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n\(cacheHeader)Connection: close\r\n\r\n"
                 var payload = Data(header.utf8)
                 payload.append(body)
                 connection.send(content: payload, completion: .contentProcessed { _ in
