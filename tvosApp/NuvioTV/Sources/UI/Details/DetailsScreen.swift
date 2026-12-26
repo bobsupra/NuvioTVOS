@@ -2067,7 +2067,8 @@ actor YouTubeTrailerResolver {
         trailerioProvider: ((String, Bool) async -> TrailerPlaybackSource?)? = nil,
         imdbTrailerProvider: ((String) async -> TrailerPlaybackSource?)? = nil,
         youtubeSourceProvider: ((String, String?, String?, Bool) async -> TrailerPlaybackSource?)? = nil,
-        aniListIMDbIDProvider: ((NuvioMeta) async -> String?)? = nil
+        aniListIMDbIDProvider: ((NuvioMeta) async -> String?)? = nil,
+        session: URLSession? = nil
     ) {
         self.sourceModeProvider = sourceModeProvider
         self.preferredLanguageProvider = preferredLanguageProvider
@@ -2078,6 +2079,7 @@ actor YouTubeTrailerResolver {
         self.imdbTrailerProvider = imdbTrailerProvider
         self.youtubeSourceProvider = youtubeSourceProvider
         self.aniListIMDbIDProvider = aniListIMDbIDProvider
+        self.session = session ?? Self.defaultSession
     }
 
     private struct TrailerioResponse: Decodable {
@@ -2418,6 +2420,7 @@ actor YouTubeTrailerResolver {
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let decoded = try? JSONDecoder().decode(ImdbGraphQLResponse.self, from: data) else {
+            guard !Task.isCancelled else { return nil }
             imdbTrailerFailureDates[cacheKey] = Date()
             return nil
         }
@@ -2929,7 +2932,8 @@ actor YouTubeTrailerResolver {
     private enum AttemptContext {
         @TaskLocal static var startedAt: Date?
     }
-    private let session: URLSession = {
+    private let session: URLSession
+    private static let defaultSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 30
