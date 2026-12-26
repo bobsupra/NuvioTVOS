@@ -905,6 +905,7 @@ enum SettingsKey {
     static let continueWatchingSort = "nuvio.tv.settings.layout.continueWatchingSort"
     static let continueWatchingSelectAction = "nuvio.tv.settings.layout.continueWatchingSelectAction"
     static let upNextFromFurthestEpisode = "nuvio.tv.settings.layout.upNextFromFurthestEpisode"
+    static let showLibraryPremieres = "nuvio.tv.settings.layout.showLibraryPremieres"
     static let showUnairedNextUp = "nuvio.tv.settings.layout.showUnairedNextUp"
     static let continueWatchingEpisodeRatings = "nuvio.tv.settings.layout.continueWatchingEpisodeRatings"
     static let cardCornerRadius = "nuvio.tv.settings.layout.cardCornerRadius"
@@ -1376,7 +1377,7 @@ enum SettingsKey {
         homeLayout, sidebarClockFormat, gridRows, gridItemsPerRow, catalogAutoRefreshInterval, homeCatalogShowType, followAddonCatalogOrder, heroEnabled, heroCatalogs, fullscreenHeroBackdrop, homeHeroRatingSource, homeHeroRatingsEnabled, posterLabels, continueWatchingLabels, catalogAddonNames, landscapePosters, customPosterURLPattern, customPosterEnabledScreens, discoverLocation,
         searchStyle, preferAddonArtworkInSearch, recentSearchesEnabled,
         homeAddonCatalogsVisible,
-        continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, continueWatchingSelectAction, upNextFromFurthestEpisode, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
+        continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, continueWatchingSelectAction, upNextFromFurthestEpisode, showLibraryPremieres, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
         showCalendarTab, showDownloadsTab, showSurpriseMeTab, surpriseMeUseTMDB, surpriseMeUseTrackers, surpriseMeContent, surpriseMeAIProvider, surpriseMeAIModel, settingsAssistantProvider, settingsAssistantModel, aiCatalogMovies, aiCatalogSeries, aiCatalogAnimeMovies, aiCatalogAnimeSeries, showWatchPartyTab, useTopNavigation, useNuvioRail, homeCalendarToday, calendarFilter, calendarHideSpoilers, calendarCheckAvailability, calendarTvmazeTimes, calendarAniList, calendarAniListPlanning,
         cardCornerRadius, cardSize, liquidGlassCards,
         hideUnreleased, showFullDates, detailsActionsBelowInfo, detailsFocusedButtonTitle, detailsShowPoster, detailsShowParentalGuide,
@@ -10130,6 +10131,7 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.continueWatchingSelectAction) private var continueWatchingSelectAction =
         ContinueWatchingSelectAction.defaultAction.rawValue
     @AppStorage(SettingsKey.upNextFromFurthestEpisode) private var upNextFromFurthestEpisode = true
+    @AppStorage(SettingsKey.showLibraryPremieres) private var showLibraryPremieres = true
     @AppStorage(SettingsKey.showUnairedNextUp) private var showUnairedNextUp = true
     @AppStorage(SettingsKey.continueWatchingEpisodeRatings) private var continueWatchingEpisodeRatings = AddonRatingsService.defaultEpisodeRatingsOption
     @AppStorage(SettingsKey.continueWatchingBlurNextUp) private var continueWatchingBlurNextUp = false
@@ -10550,6 +10552,15 @@ private struct LayoutDiscoverySettingsView: View {
                         fallback: "Show the next episode after the furthest one watched. Turn off for rewatches to follow the most recently watched episode."
                     ),
                     isOn: $upNextFromFurthestEpisode,
+                    accentColor: accentColor
+                )
+                .disabled(!continueWatchingVisible)
+                .settingsLeaf(.cw, section: "NEXT UP BEHAVIOR")
+
+                SettingsToggleRow(
+                    title: L10n.string("layout_show_premieres_in_cw", fallback: "Show Premieres in Continue Watching"),
+                    subtitle: L10n.string("layout_show_premieres_in_cw_sub", fallback: "Show the first episode of new series from your Library for a week after release and up to a week before when Show Unaired Next Up is enabled."),
+                    isOn: $showLibraryPremieres,
                     accentColor: accentColor
                 )
                 .disabled(!continueWatchingVisible)

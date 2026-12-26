@@ -149,6 +149,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_settings_nuvio_badges": ["hdr", "4k", "quality"],
     "tvos_settings_details_parental_guide": ["age rating", "content warning", "advisory", "kids"],
     "tvos_settings_episode_spoilers": ["blur", "unwatched"],
+    "layout_show_premieres_in_cw": ["series premiere", "pilot", "first episode", "s1e1", "new series", "library", "next up", "cw"],
     "layout_dissolve_removed_cards": ["particles", "animation", "remove animation", "perish"],
     "home_addon_catalogs_visible": ["hide addons", "hide add-ons", "local only", "libraries only", "only my libraries", "addon catalogs"],
     # Integrations

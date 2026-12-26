@@ -35,6 +35,7 @@ Selecting a Continue Watching card resumes it; an episode that has not aired yet
 - [Sort Order](setting:layout_cw_sort_mode) (default Default; choices Default, Streaming Style, Separate Upcoming Row): Separate Upcoming Row moves episodes not out yet into a row of their own.
 - [On Select](setting:layout_cw_click_action) (default Details for Upcoming Only; choices Open Stream, Open Details, Details for Upcoming Only): what pressing a card opens. Open Stream resumes every card, an episode not out yet too; Open Details always opens the details page; Details for Upcoming Only opens it just for episodes not out yet and resumes the rest.
 - [Up Next From Furthest Episode](setting:tvos_layout_up_next_furthest) (on): the next episode after the furthest one watched. Turn it off for rewatches, to follow the most recently watched episode.
+- [Show Premieres in Continue Watching](setting:layout_show_premieres_in_cw) (on) shows the first episode (S1E1) of an unwatched series saved in your Library for seven days after release. With Show Unaired Next Up on, premieres also appear up to seven days early. Dismissing a premiere keeps the series in your Library.
 - [Show Unaired Next Up](setting:tvos_layout_show_unaired) (on): keeps upcoming episodes in the row with their air date.
 - **Episode Ratings**: an episode's own rating instead of the series' on in-progress and upcoming titles.
 - [Blur Next Up Artwork](setting:settings_continue_watching_blur_next_up_title) (off): blurs thumbnails of episodes not started yet.

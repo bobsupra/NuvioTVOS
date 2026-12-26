@@ -3361,6 +3361,10 @@ struct ContentView: View {
     /// card stay gone until the title is watched again.
     private func removeFromContinueWatching(_ item: ContinueWatchingItem) {
         print("[ContinueWatching][Home] removeFromContinueWatching called: metaId=\(item.meta.id), S\(item.season.map(String.init) ?? "nil")E\(item.episode.map(String.init) ?? "nil")")
+        if item.isLibraryPremiere {
+            ContinueWatchingDismissStore.dismiss(item)
+            return
+        }
         var keysToDelete = Set<String>()
         keysToDelete.insert(item.meta.id)
         let itemProgressKey = WatchProgressLedger.progressKey(
@@ -9422,6 +9426,7 @@ private struct TVHomeSettingsSnapshot: Equatable {
     let revealNextEpisodeSpoilers: Bool
     let continueWatchingSort: String
     let upNextFromFurthestEpisode: Bool
+    let showLibraryPremieres: Bool
     let showUnairedNextUp: Bool
     let smoothFocus: Bool
     let homeLayout: String
@@ -9471,6 +9476,7 @@ private struct TVHomeSettingsSnapshot: Equatable {
             revealNextEpisodeSpoilers: bool(SettingsKey.revealNextEpisodeSpoilers, false),
             continueWatchingSort: string(SettingsKey.continueWatchingSort, "Default"),
             upNextFromFurthestEpisode: bool(SettingsKey.upNextFromFurthestEpisode, true),
+            showLibraryPremieres: bool(SettingsKey.showLibraryPremieres, true),
             showUnairedNextUp: bool(SettingsKey.showUnairedNextUp, true),
             smoothFocus: bool(SettingsKey.smoothFocus, true),
             homeLayout: string(SettingsKey.homeLayout, "Modern"),
@@ -9533,6 +9539,7 @@ private struct TVHomeSettingsObserver: View {
     @AppStorage(SettingsKey.revealNextEpisodeSpoilers) private var revealNextEpisodeSpoilers = false
     @AppStorage(SettingsKey.continueWatchingSort) private var continueWatchingSort = "Default"
     @AppStorage(SettingsKey.upNextFromFurthestEpisode) private var upNextFromFurthestEpisode = true
+    @AppStorage(SettingsKey.showLibraryPremieres) private var showLibraryPremieres = true
     @AppStorage(SettingsKey.showUnairedNextUp) private var showUnairedNextUp = true
     @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
     @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
@@ -9577,6 +9584,7 @@ private struct TVHomeSettingsObserver: View {
             revealNextEpisodeSpoilers: revealNextEpisodeSpoilers,
             continueWatchingSort: continueWatchingSort,
             upNextFromFurthestEpisode: upNextFromFurthestEpisode,
+            showLibraryPremieres: showLibraryPremieres,
             showUnairedNextUp: showUnairedNextUp,
             smoothFocus: smoothFocus,
             homeLayout: homeLayout,
@@ -9765,6 +9773,7 @@ struct TVHomeView: View {
     /// Add-on/catalog settings the last completed load actually read.
     @State private var lastLoadedInputSignature: String?
     @State private var handledManualRefreshGeneration: UInt = 0
+    @State private var libraryPremieres: [ContinueWatchingItem] = []
     @State private var rawContinueWatchingItems: [ContinueWatchingItem] = []
     /// False until the selected remote progress source has answered once. Until
     /// then, with nothing to show, the row holds its place with loading cards.
@@ -10447,6 +10456,18 @@ struct TVHomeView: View {
             setContinueWatching(rawContinueWatchingItems)
             writeDisplayedContinueWatchingToTopShelf()
         }
+        .modifier(LibraryPremiereFeed(
+            profile: settingsProfileID,
+            enabled: collectionHome == nil && continueWatchingVisible && homeSettings.showLibraryPremieres
+        ) { cards in
+            guard cards != libraryPremieres else { return }
+            libraryPremieres = cards
+            if usesRemoteProgress {
+                setContinueWatching(rawContinueWatchingItems)
+            } else {
+                refreshContinueWatching(forceImmediate: true)
+            }
+        })
         .modifier(CalendarTodayHomeFeed(
             enabled: homeCalendarToday && collectionHome == nil,
             homeReady: store.hasLoaded,
@@ -16129,6 +16150,7 @@ struct TVHomeView: View {
 
     nonisolated private static func prepareContinueWatchingPayload(
         sourceItems: [ContinueWatchingItem],
+        premieres: [ContinueWatchingItem],
         plexMergeInput: PlexContinueWatchingMerge.MergeInput,
         hideUnreleased: Bool,
         showUnairedNextUp: Bool,
@@ -16142,7 +16164,7 @@ struct TVHomeView: View {
         completedLedgerEpisodeKeysByContentID: [String: Set<String>]
     ) -> PreparedContinueWatchingPayload {
         let preparedPlex = PlexContinueWatchingMerge.prepareMerge(
-            into: sourceItems,
+            into: sourceItems.filter { !$0.isLibraryPremiere },
             input: plexMergeInput
         ) { item in
             isContinueWatchingItemVisible(
@@ -16151,7 +16173,12 @@ struct TVHomeView: View {
                 showUnairedNextUp: showUnairedNextUp
             )
         }
-        let rawItems = preparedPlex.merged
+        let visiblePremieres = premieres.filter {
+            isContinueWatchingItemVisible($0, hideUnreleased: hideUnreleased, showUnairedNextUp: showUnairedNextUp)
+        }
+        let rawItems = LibraryPremieres.merging(
+            visiblePremieres, into: preparedPlex.merged, showUnaired: showUnairedNextUp
+        )
         let origins = computeContinueWatchingOrigins(
             for: rawItems,
             profileID: originProfileID,
@@ -16336,6 +16363,7 @@ struct TVHomeView: View {
             && ProfileSettings.activeProfileID == contentIdentity.profileId
         let prepared = Self.prepareContinueWatchingPayload(
             sourceItems: sourceItems,
+            premieres: libraryPremieres,
             plexMergeInput: PlexContinueWatchingMerge.captureMergeInput(),
             hideUnreleased: hideUnreleased,
             showUnairedNextUp: showUnairedNextUp,
@@ -16455,6 +16483,7 @@ struct TVHomeView: View {
 
             let identity = contentIdentity
             let pagedCount = ContinueWatchingBuilder.pagedItems.count
+            let premieres = libraryPremieres
             let memoryOnlyPagedItems = ContinueWatchingBuilder.memoryOnlyPagedItems
             let plexMergeInput = PlexContinueWatchingMerge.captureMergeInput()
             let hideUnreleased = self.hideUnreleased
@@ -16504,6 +16533,7 @@ struct TVHomeView: View {
                 )
                 let prepared = Self.prepareContinueWatchingPayload(
                     sourceItems: visibleItems,
+                    premieres: premieres,
                     plexMergeInput: plexMergeInput,
                     hideUnreleased: hideUnreleased,
                     showUnairedNextUp: showUnairedNextUp,
