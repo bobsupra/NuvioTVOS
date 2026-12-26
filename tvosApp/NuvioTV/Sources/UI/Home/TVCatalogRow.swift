@@ -1540,6 +1540,7 @@ struct TVCatalogRow: View {
             continueEpisodeSpoilerRevealable: (id == TVHomeSection.continueWatchingId || id == TVHomeSection.upcomingId)
                 && progressItem?.isUpNextEntry == true
                 && revealableNextEpisodeMetaIDs.contains(item.id),
+            continueIsPremiere: progressItem?.isLibraryPremiere == true,
             continueUpNextBadgeText: upNextBadgeText,
             collectionOrigin: id == TVHomeSection.continueWatchingId && progressItem?.isUpNextEntry == false
                 ? collectionOriginsByItemId[item.id] : nil,
@@ -1833,6 +1834,7 @@ enum TVContinueWatchingCardLabels {
             String(item.duration),
             String(item.lastWatchedAt.timeIntervalSinceReferenceDate),
             item.isUpNext == true ? "u" : "",
+            item.premiereStatus?.rawValue ?? "",
             item.upNextSeedSeason.map(String.init) ?? "",
             String(AppLocaleManager.shared.revision),
         ].joined(separator: "\u{1f}")

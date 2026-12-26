@@ -3596,6 +3596,11 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
     /// entries, for JSON written before this existed, and wherever the seed is
     /// unknown — a rollover is then simply not claimed.
     let upNextSeedSeason: Int?
+    // Capture the phase so a release during an open Home session invalidates
+    // the row even when the metadata and episode numbers haven't changed.
+    enum PremiereStatus: String, Codable, Sendable { case upcoming, today, aired }
+    let premiereStatus: PremiereStatus?
+    var isLibraryPremiere: Bool { premiereStatus != nil }
 
     /// The episode this entry points at, resolved once at construction.
     ///
@@ -3620,11 +3625,19 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
     private var effectiveEpisodeReleaseDate: String? {
         EpisodeReleasePolicy.firstValidRelease(episodeVideo?.released, released)
     }
-    var hasAired: Bool { EpisodeReleasePolicy.hasAired(effectiveEpisodeReleaseDate, in: meta.videos) }
+    var hasAired: Bool {
+        if let premiereStatus { return premiereStatus == .aired }
+        return EpisodeReleasePolicy.hasAired(effectiveEpisodeReleaseDate, in: meta.videos)
+    }
     var isAiringToday: Bool { EpisodeReleasePolicy.isAiringToday(effectiveEpisodeReleaseDate) }
     var airDateText: String? { EpisodeReleasePolicy.airDateText(for: effectiveEpisodeReleaseDate) }
     var upNextBadgeText: String {
         guard isUpNextEntry else { return remainingText }
+        if isLibraryPremiere {
+            if hasAired { return L10n.string("cw_premiere", fallback: "PREMIERE") }
+            if isAiringToday { return L10n.string("cw_premiere_today", fallback: "PREMIERES TODAY") }
+            if let airDateText { return L10n.format("cw_premiere_date", fallback: "PREMIERES %@", airDateText.uppercased()) }
+        }
         if hasAired {
             if isNewSeasonDrop { return L10n.string("cw_badge_new_season", fallback: "NEW SEASON") }
             return isNewEpisodeDrop ? L10n.string("cw_badge_new_episode", fallback: "NEW EPISODE") : L10n.string("cw_badge_next_up", fallback: "NEXT UP")
@@ -3688,7 +3701,8 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
         episodeOverviewOverride: String? = nil,
         episodeThumbnailOverride: String? = nil,
         isUpNext: Bool? = nil,
-        upNextSeedSeason: Int? = nil
+        upNextSeedSeason: Int? = nil,
+        premiereStatus: PremiereStatus? = nil
     ) {
         self.meta = meta
         self.streamUrl = streamUrl
@@ -3703,6 +3717,7 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
         self.episodeThumbnailOverride = episodeThumbnailOverride
         self.isUpNext = isUpNext
         self.upNextSeedSeason = upNextSeedSeason
+        self.premiereStatus = premiereStatus
         self.resolved = Self.resolveEpisode(
             meta: meta,
             streamUrl: streamUrl,
@@ -3728,6 +3743,7 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
         episodeOverviewOverride = try container.decodeIfPresent(String.self, forKey: .episodeOverviewOverride)
         episodeThumbnailOverride = try container.decodeIfPresent(String.self, forKey: .episodeThumbnailOverride)
         isUpNext = try container.decodeIfPresent(Bool.self, forKey: .isUpNext)
+        premiereStatus = try container.decodeIfPresent(PremiereStatus.self, forKey: .premiereStatus)
         upNextSeedSeason = try container.decodeIfPresent(Int.self, forKey: .upNextSeedSeason)
         resolved = Self.resolveEpisode(
             meta: meta,
@@ -3752,6 +3768,7 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
         case episodeThumbnailOverride
         case isUpNext
         case upNextSeedSeason
+        case premiereStatus
     }
 
     /// Returns a copy with missing metadata/artwork filled from `resolvedMeta`,
@@ -3793,7 +3810,8 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
             episodeOverviewOverride: nextOverview,
             episodeThumbnailOverride: nextThumbnail,
             isUpNext: isUpNext,
-            upNextSeedSeason: upNextSeedSeason
+            upNextSeedSeason: upNextSeedSeason,
+            premiereStatus: premiereStatus
         )
     }
 
@@ -3948,6 +3966,7 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
             && episodeOverviewOverride == other.episodeOverviewOverride
             && episodeThumbnailOverride == other.episodeThumbnailOverride
             && upNextSeedSeason == other.upNextSeedSeason
+            && premiereStatus == other.premiereStatus
     }
 
     static func == (lhs: ContinueWatchingItem, rhs: ContinueWatchingItem) -> Bool {

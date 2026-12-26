@@ -221,6 +221,7 @@ struct PosterCard: View {
     /// Set only when this Up Next item is the one eligible successor in the
     /// watched series guide; Calendar cards never receive this evidence.
     var continueEpisodeSpoilerRevealable: Bool = false
+    var continueIsPremiere = false
     var continueUpNextBadgeText: String? = nil
     var collectionOrigin: CollectionOriginPresentation? = nil
     /// Continue Watching: AniList's mark on an AniList title (as in Search) when no collection
@@ -872,6 +873,7 @@ struct PosterCard: View {
     private var continueBadgeFill: Color {
         guard continueIsUpNext else { return Color.black.opacity(0.72) }
         let badge = (continueUpNextBadgeText ?? "Next Up").uppercased()
+        if continueIsPremiere { return Color(red: 0x7C / 255, green: 0x3A / 255, blue: 0xED / 255) }
         if badge == "NEW SEASON" {
             return Color(red: 0xB4 / 255, green: 0x53 / 255, blue: 0x09 / 255)
         } else if badge == "NEW EPISODE" {
@@ -1495,6 +1497,7 @@ extension PosterCard: Equatable {
             && lhs.continueIsUpNext == rhs.continueIsUpNext
             && lhs.continueEpisodeSpoilerRevealable == rhs.continueEpisodeSpoilerRevealable
             && lhs.revealNextEpisodeSpoilers == rhs.revealNextEpisodeSpoilers
+            && lhs.continueIsPremiere == rhs.continueIsPremiere
             && lhs.continueUpNextBadgeText == rhs.continueUpNextBadgeText
             && lhs.showsWatchedBadge == rhs.showsWatchedBadge
             && lhs.shouldRequestInitialFocus == rhs.shouldRequestInitialFocus
