@@ -248,6 +248,7 @@ final class PlaybackAudioTapBroker {
         consumerTask?.cancel()
         consumerTask = nil
         activeTapChannels = nil
+        activeLeadSeconds = nil
         engine?.removeAudioTap()
     }
     
@@ -263,6 +264,7 @@ final class PlaybackAudioTapBroker {
         guard generation == consumerGeneration else { return }
         consumerTask = nil
         activeTapChannels = nil
+        activeLeadSeconds = nil
         guard !subscribers.isEmpty else { return }
         print("[AudioTapBroker] Stream ended, re-ensuring active tap for remaining subscribers...")
         ensureEngineTapActive()
