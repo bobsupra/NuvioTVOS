@@ -50,6 +50,31 @@ final class MediaServerSettingsSyncTests: XCTestCase {
         XCTAssertEqual(heldIDs, Array(repeating: ["old", "new"], count: 3), "the stored lists")
     }
 
+    /// plex.tv can answer between the pull's write and the reload, as at launch.
+    func testPlexServersMergedRightAfterAPullKeepThePulledServers() throws {
+        try pullFromAccount(["old", "new"])
+        PlexServerStore.shared.merge([
+            PlexResource(name: "Renamed", clientIdentifier: "old", accessToken: nil, isOwned: true, connections: [])
+        ])
+        XCTAssertEqual(PlexServerStore.shared.servers.map(\.displayName), ["Renamed", "new"])
+    }
+
+    func testAServerRemovedRightAfterAPullKeepsThePulledServers() throws {
+        addTeardownBlock { @MainActor [profileID] in
+            // A removal writes the server's library index, even an empty one.
+            for index in ["smbLibraryIndex", "jellyfinLibraryIndex"] {
+                LargePayloadStore.remove(key: "\(index).\(profileID)", directory: index)
+            }
+            PlexLibraryIndex.waitForPendingWrites()
+            LargePayloadStore.remove(key: "plexLibraryIndex.v2|\(profileID)|servers", directory: "plexLibraryIndex")
+        }
+        try pullFromAccount(["old", "new"])
+        SMBServerStore.shared.remove("old")
+        JellyfinServerStore.shared.remove("old")
+        PlexServerStore.shared.remove("old")
+        XCTAssertEqual(heldIDs, Array(repeating: ["new"], count: 3))
+    }
+
     func testAPullThatChangesNoServerPublishesNothing() async throws {
         try pullFromAccount(["new"])
         await deliverReload()
