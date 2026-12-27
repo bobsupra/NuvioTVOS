@@ -170,8 +170,10 @@ struct PlayerProgressTrack: View {
         .onAppear {
             animatedBuffered = buffered
         }
-        .onChange(of: buffered) { _, newBuffered in
-            updateAnimatedBuffered(to: newBuffered)
+        // Read with the visibility: the timeline stops following the clock under hidden controls,
+        // so what was loaded meanwhile reaches the bar as they show, and snaps like a hidden move.
+        .onChange(of: BufferedPart(share: buffered, controlsVisible: controlsVisible)) { old, new in
+            updateAnimatedBuffered(to: new.share, controlsVisible: old.controlsVisible && new.controlsVisible)
         }
     }
 
@@ -211,7 +213,12 @@ struct PlayerProgressTrack: View {
         return .easeOut(duration: 0.45)
     }
 
-    private func updateAnimatedBuffered(to target: Double) {
+    private struct BufferedPart: Equatable {
+        var share: Double
+        var controlsVisible: Bool
+    }
+
+    private func updateAnimatedBuffered(to target: Double, controlsVisible: Bool) {
         var transaction = Transaction()
         transaction.animation = Self.bufferedAnimation(
             from: animatedBuffered, to: target, controlsVisible: controlsVisible

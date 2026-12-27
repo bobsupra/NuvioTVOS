@@ -2261,12 +2261,18 @@ final class ReleasedTitlesMemo {
     private var hidesUnreleased = false
     private(set) var titles: [NuvioMeta] = []
     private(set) var ids: [String] = []
+    private let isUnreleased: (NuvioMeta) -> Bool
+
+    /// The release test is replaceable so that a test can count it.
+    init(isUnreleased: @escaping (NuvioMeta) -> Bool = { ContentReleasePolicy.isUnreleased($0) }) {
+        self.isUnreleased = isUnreleased
+    }
 
     func update(_ source: [NuvioMeta], revision: Int, hideUnreleased: Bool) {
         guard revision != self.revision || hideUnreleased != hidesUnreleased else { return }
         self.revision = revision
         hidesUnreleased = hideUnreleased
-        titles = hideUnreleased ? source.filter { !ContentReleasePolicy.isUnreleased($0) } : source
+        titles = hideUnreleased ? source.filter { !isUnreleased($0) } : source
         ids = titles.map(\.id)
     }
 }
@@ -3428,6 +3434,22 @@ enum EpisodeSpoilerPolicy {
             }
             result.insert("\(season):\(episode)")
         }
+    }
+
+    /// The evidence of one title, for a page that shows only that title: its completed episodes
+    /// under each id it is known by, so a cached copy also says which title it was read for.
+    static func completedLedgerEpisodeKeysByContentID(
+        for meta: NuvioMeta?,
+        from records: [WatchProgressRecord] = WatchProgressLedger.records()
+    ) -> [String: Set<String>] {
+        guard let meta else { return [:] }
+        let episodeKeys = completedLedgerEpisodeKeys(for: meta, from: records)
+        return Dictionary(uniqueKeysWithValues: exactProgressContentIDs(for: meta).map { ($0, episodeKeys) })
+    }
+
+    /// False when the title gained an id, or another title took its place, since `evidence` was read.
+    static func completedLedgerEvidence(_ evidence: [String: Set<String>], isFor meta: NuvioMeta?) -> Bool {
+        Set(evidence.keys) == (meta.map { exactProgressContentIDs(for: $0) } ?? [])
     }
 
     /// Watch evidence for spoiler decisions uses stable IDs and completed
@@ -15006,7 +15028,6 @@ struct DetailsUiState {
     var malReviews: [TraktCommentReview] = []
     /// IMDb parental guide advisories (violence, profanity, nudity, etc.), loaded when enabled in Details Page settings.
     var parentalGuide: [PlayerContentWarning] = []
-    var isLoadingEnrichment: Bool = false
 }
 
 /// Nil for missing or whitespace-only values, so blank artwork/status fields

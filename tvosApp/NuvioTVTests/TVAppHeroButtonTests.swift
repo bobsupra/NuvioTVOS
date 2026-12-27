@@ -200,3 +200,78 @@ final class TVHeroTrailerPreviewTests: XCTestCase {
         XCTAssertEqual(model.countdownProgress, 0)
     }
 }
+
+/// The slideshow waits on its slide while Home is scrolled past the hero.
+@MainActor
+final class TVHeroSlideshowCountdownTests: XCTestCase {
+    private let sections = ["row-1", "row-2"].map {
+        TVHomeSection(id: $0, title: $0, items: [NuvioMeta(id: "\($0)-item", name: $0, type: "movie")])
+    }
+
+    /// Runs the countdown of a hero without focus as its task does, on a clock that only the
+    /// countdown's own waits move, and counts what the dots are told and the slide changes.
+    private func run(
+        seconds: Double, layout: String, holdsPage: Bool, focusedSectionID: String?,
+        model: TVHeroSliderProgressModel = TVHeroSliderProgressModel()
+    ) async -> (publications: Int, slideChanges: Int) {
+        var clock = 0.0, publications = 0, slideChanges = 0
+        var published = model.countdownProgress
+        let count = {
+            if model.countdownProgress != published { publications += 1 }
+            published = model.countdownProgress
+        }
+        let isEligible = TVHeroSlideshowCountdown.isEligible(
+            isInView: TVHeroSlideshowCountdown.isHeroInView(
+                layout: layout, holdsPage: holdsPage, focusedSectionID: focusedSectionID, in: sections
+            ),
+            isPlaybackAllowed: true, isSceneActive: true, itemCount: 5,
+            trailersEnabled: true, isAnyFocused: false, isTrailerUnavailable: false
+        )
+        while clock < seconds {
+            let startedAt = clock
+            await TVHeroSlideshowCountdown.run(
+                model: model, isEligible: { isEligible }, now: { clock },
+                sleep: { clock += $0; count() }, advance: { count(); slideChanges += 1 }
+            )
+            // Not eligible: the task ends at once, and nothing runs until Home's state changes.
+            if clock == startedAt { break }
+        }
+        count()
+        return (publications, slideChanges)
+    }
+
+    func testOutOfViewTheCountdownPublishesNothingAndTheSlideStays() async {
+        // Grid View: any focused card. TV App and Desktop: the second row and below.
+        for (layout, row) in [("Grid View", "row-1"), (TVAppHome.layout, "row-2"), ("Desktop", "row-2")] {
+            let counts = await run(seconds: 30, layout: layout, holdsPage: false, focusedSectionID: row)
+            XCTAssertEqual(counts.publications, 0, "\(layout): countdown publications in 30 s out of view")
+            XCTAssertEqual(counts.slideChanges, 0, "\(layout): slide changes in 30 s out of view")
+        }
+    }
+
+    func testInViewWithoutFocusTheSlideshowRunsAsBefore() async {
+        // The sidebar opened from the hero; TV App and Desktop also show it above the first row.
+        for (layout, holdsPage, row) in [
+            ("Grid View", true, nil), (TVAppHome.layout, true, nil), ("Desktop", true, nil),
+            (TVAppHome.layout, false, "row-1"), ("Desktop", false, "row-1")
+        ] as [(String, Bool, String?)] {
+            let counts = await run(seconds: 30, layout: layout, holdsPage: holdsPage, focusedSectionID: row)
+            // 40 steps a slide, and the return to zero after the first two.
+            XCTAssertEqual(counts.publications, 122, layout)
+            XCTAssertEqual(counts.slideChanges, 3, layout)
+        }
+    }
+
+    func testBackInViewTheCountdownStartsAgainFromZero() async {
+        let model = TVHeroSliderProgressModel()
+        // Scrolled past 6 s into a slide.
+        model.setCountdownProgress(0.6)
+        _ = await run(seconds: 30, layout: "Grid View", holdsPage: false, focusedSectionID: "row-1", model: model)
+        XCTAssertEqual(model.countdownProgress, 0)
+
+        let back = await run(seconds: 10, layout: "Grid View", holdsPage: true, focusedSectionID: nil, model: model)
+        // The slide's whole 10 s, in 40 steps.
+        XCTAssertEqual(back.publications, 40)
+        XCTAssertEqual(back.slideChanges, 1)
+    }
+}

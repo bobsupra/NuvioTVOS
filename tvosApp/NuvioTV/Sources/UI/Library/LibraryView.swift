@@ -75,7 +75,7 @@ struct LibraryWatchedDisplayOwner: Equatable {
 }
 
 @MainActor
-struct LibraryWatchedContext {
+struct LibraryWatchedContext: Equatable {
     let source: TraktLibrarySourceMode
     let profileId: String?
     let displayOwner: LibraryWatchedDisplayOwner
@@ -1216,14 +1216,14 @@ struct LibraryItemButton: View {
     let action: () -> Void
 
     @FocusState private var isFocused: Bool
-    @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
-    @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
-    @AppStorage(SettingsKey.focusHighlighter) private var focusHighlighter = false
-    @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
-    @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
-    @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
-    @AppStorage(SettingsKey.customPosterEnabledScreens) private var customPosterEnabledScreens = "all"
     @Environment(\.cardAppearance) private var cardAppearance
+    private var posterLabels: Bool { cardAppearance.posterLabels }
+    private var smoothFocus: Bool { cardAppearance.smoothFocus }
+    private var focusHighlighter: Bool { cardAppearance.focusHighlighter }
+    private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
+    private var liquidGlassCards: Bool { cardAppearance.liquidGlassCards }
+    private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
+    private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
     private var customPosterArtworkURL: String? {

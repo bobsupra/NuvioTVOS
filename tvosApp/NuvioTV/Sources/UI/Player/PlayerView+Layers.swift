@@ -712,7 +712,7 @@ extension PlayerView {
                     if watchPartyOwner?.presentation?.mount.isCurrent == true { return "party.catchUp" }
                     guard let room = watchPartyOwner?.service?.session, let party = room.party else { return "party.create" }
                     return party.hostMemberID == room.memberID ? "party.hostOnly" : "party.lobby"
-                }(),
+                },
                 chaptersContent: viewModel.chapters.isEmpty ? nil : { focus, focusContext in
                     AnyView(PlayerChaptersRow(
                         viewModel: viewModel,
@@ -738,7 +738,7 @@ extension PlayerView {
                     let chapters = viewModel.chapters
                     guard !chapters.isEmpty else { return "chapter-0" }
                     return PlayerChaptersRow.focusID(of: chapters[viewModel.currentChapterIndex ?? 0])
-                }(),
+                },
                 autoSyncContent: viewModel.availableExternalSubtitles.isEmpty ? nil : { focus, focusContext in
                     AnyView(PlayerAutoSyncPanel(
                         viewModel: viewModel,

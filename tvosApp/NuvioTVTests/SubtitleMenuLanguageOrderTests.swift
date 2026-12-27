@@ -61,4 +61,30 @@ final class SubtitleMenuLanguageOrderTests: XCTestCase {
             XCTAssertEqual(menu(languages, RankCounter()), expected)
         }
     }
+
+    /// The phone's page asks for this list every two seconds while it shows the subtitles.
+    func testThePhoneListRanksEachLanguageOnce() {
+        let languages = Array(SubtitleLanguagePreferences.supportedLanguages.prefix(12).reversed())
+        let counter = RankCounter()
+        let list = PhonePlayer.ordered(
+            options((0..<40).map { languages[$0 % 12] }), preferredLanguages: preferred, matchRank: counter.matchRank
+        )
+        XCTAssertEqual(list.count, 40)
+        XCTAssertEqual(counter.reads.count, 36)
+        XCTAssertEqual(Set(counter.reads).count, 36)
+    }
+
+    func testThePhoneListKeepsItsOrder() {
+        let generated = SubtitlePanelOption(
+            id: "generated", kind: .generatedEnglish, badge: "", title: "", detail: nil, language: "English", isSelected: false
+        )
+        let languages = ["Swedish", "English", "Portuguese", "Arabic", "French", "danish", "Swedish", "Brazilian Portuguese", "French"]
+        let list = PhonePlayer.ordered(
+            options(languages) + [generated], preferredLanguages: preferred, matchRank: RankCounter().matchRank
+        )
+        XCTAssertEqual(list.first, generated)
+        XCTAssertEqual(list.dropFirst().map(\.language), [
+            "French", "French", "Brazilian Portuguese", "Portuguese", "English", "Arabic", "danish", "Swedish", "Swedish"
+        ])
+    }
 }

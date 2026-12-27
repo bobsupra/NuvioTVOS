@@ -297,11 +297,29 @@ public class LibraryViewModel: ObservableObject {
         }
         invalidatePendingCachedLibraryLoad()
         displayedSource = source
-        displayedWatchedContext = watchedContext
-        self.items = items
-        self.statusMap = LibraryStore.statusMap(forProfileId: watchedContext.profileId)
+        showWatchedContext(watchedContext)
+        if self.items != items {
+            self.items = items
+        }
+        let statusMap = LibraryStore.statusMap(forProfileId: watchedContext.profileId)
+        if self.statusMap != statusMap {
+            self.statusMap = statusMap
+            itemsRevision &+= 1
+        }
         validateFilters()
         return true
+    }
+
+    /// An unchanged context is not published again: the whole page would be evaluated again.
+    private func showWatchedContext(_ context: LibraryWatchedContext) {
+        if displayedWatchedContext != context {
+            displayedWatchedContext = context
+        }
+    }
+
+    private func clearMdbListLists() {
+        if !mdbListLists.isEmpty { mdbListLists = [] }
+        if selectedMdbListListID != nil { selectedMdbListListID = nil }
     }
 
     deinit {
@@ -377,12 +395,11 @@ public class LibraryViewModel: ObservableObject {
             validateFilters()
         }
         displayedSource = source
-        displayedWatchedContext = watchedContext
+        showWatchedContext(watchedContext)
         isLoadingCachedLibrary = items.isEmpty
         updateLoadingState()
         if source != .mdblist {
-            mdbListLists = []
-            selectedMdbListListID = nil
+            clearMdbListLists()
         }
 
         if !forceReload,
@@ -450,8 +467,11 @@ public class LibraryViewModel: ObservableObject {
             return
         }
         displayedSource = currentContext.source
-        displayedWatchedContext = currentContext
-        items = snapshot.items
+        showWatchedContext(currentContext)
+        // An unchanged library is not published again: it would be filtered and sorted again too.
+        if items != snapshot.items {
+            items = snapshot.items
+        }
         isLoadingCachedLibrary = false
         updateLoadingState()
         validateFilters()
@@ -631,8 +651,7 @@ public class LibraryViewModel: ObservableObject {
                     self.selectedMdbListListID = nil
                 }
             } else {
-                self.mdbListLists = []
-                self.selectedMdbListListID = nil
+                self.clearMdbListLists()
             }
             self.validateFilters()
         }

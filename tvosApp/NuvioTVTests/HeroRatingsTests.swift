@@ -217,6 +217,50 @@ final class HeroRatingsTests: XCTestCase {
         )
     }
 
+    /// Home's hero and the Top Shelf's observer ask for the identity after every settings write.
+    func testWritesOfOtherSettingsDoNotComputeTheRatingsIdentityAgain() {
+        let defaults = isolatedDefaults()
+        let memo = AddonRatingsService.HeroRatingsIdentityMemo()
+        var computed = 0
+        let identity = {
+            memo.value(defaults: defaults, profileID: "test") {
+                computed += 1
+                return AddonRatingsService.heroRatingsConfigurationIdentity(defaults: defaults, apiKeyOverride: "")
+            }
+        }
+        let first = identity()
+        computed = 0
+
+        for index in 0..<20 {
+            defaults.set(index, forKey: "nuvio.tv.settings.unrelated.\(index)")
+            XCTAssertEqual(identity(), first)
+        }
+
+        XCTAssertLessThanOrEqual(computed, 1, "Twenty writes of settings outside the identity computed it again")
+    }
+
+    func testAWriteOfARatingsSettingChangesTheRememberedIdentity() {
+        let defaults = isolatedDefaults()
+        let memo = AddonRatingsService.HeroRatingsIdentityMemo()
+        var last = ""
+        func assertChanges(_ name: String, line: UInt = #line, _ write: () -> Void) {
+            write()
+            let identity = memo.value(defaults: defaults, profileID: "test") {
+                AddonRatingsService.heroRatingsConfigurationIdentity(defaults: defaults, apiKeyOverride: "")
+            }
+            XCTAssertNotEqual(identity, last, name, line: line)
+            last = identity
+        }
+
+        assertChanges("first") {}
+        assertChanges("provider off") { AddonRatingsService.setSourceEnabled("csfd", enabled: false, defaults: defaults) }
+        assertChanges("icon") { AddonRatingsService.setIconOverride(for: "csfd", urlString: "https://example.com/i.png", defaults: defaults) }
+        assertChanges("order") { AddonRatingsService.setRatingOrder(["csfd", "imdb"], defaults: defaults) }
+        // Settings writes these through `@AppStorage`, which posts nothing of ours.
+        assertChanges("MDBList provider") { defaults.set(false, forKey: SettingsKey.mdbListUseImdb) }
+        assertChanges("add-ons") { defaults.set("https://example.com/manifest.json", forKey: SettingsKey.streamAddonManifestURLs) }
+    }
+
     func testBadgesKeepBuiltInsAndAddonSources() {
         let badges = TvRatingBadge.badges(from: [
             NuvioExternalRating(source: "csfd", value: 86, name: "ČSFD", max: 100),

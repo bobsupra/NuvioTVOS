@@ -148,6 +148,79 @@ final class TopShelfLayoutTests: XCTestCase {
         )
     }
 
+    /// `UserDefaults.didChangeNotification` does not say which setting was written, so each write
+    /// of any setting made the observer walk and hash the profile's settings on the main thread.
+    @MainActor
+    func testWritesOfOtherSettingsDoNotComputeTheRatingsIdentityAgain() async {
+        let observed = ObservedRatingsConfiguration()
+        defer { observed.tearDown() }
+
+        for index in 0..<20 {
+            let asked = observed.asked
+            observed.defaults.set(index, forKey: "nuvio.tv.settings.unrelated.\(index)")
+            // Each write is checked before the next one, as when the viewer goes from row to row.
+            await observed.wait { observed.asked > asked }
+        }
+
+        XCTAssertLessThanOrEqual(
+            observed.computed, 1,
+            "Twenty writes of settings outside the ratings identity computed it again")
+        XCTAssertEqual(observed.refreshed, 0)
+    }
+
+    @MainActor
+    func testARatingsSettingWriteStillRefreshesTheTopShelfBadges() async {
+        let observed = ObservedRatingsConfiguration()
+        defer { observed.tearDown() }
+
+        AddonRatingsService.setSourceEnabled("csfd", enabled: false, defaults: observed.defaults)
+        await observed.wait { observed.refreshed == 1 }
+        // Settings writes this one through `@AppStorage`, which posts nothing of ours.
+        observed.defaults.set(false, forKey: SettingsKey.mdbListUseImdb)
+        await observed.wait { observed.refreshed == 2 }
+        AddonRatingsService.setIconOverride(for: "csfd", urlString: "https://example.com/icon.png", defaults: observed.defaults)
+        await observed.wait { observed.refreshed == 3 }
+    }
+
+    /// An observer and an identity memo of their own, on a store of their own.
+    @MainActor
+    private final class ObservedRatingsConfiguration {
+        let suiteName = "TopShelfRatingsObserver-\(UUID().uuidString)"
+        let defaults: UserDefaults
+        private(set) var asked = 0
+        private(set) var computed = 0
+        private(set) var refreshed = 0
+        private let memo = AddonRatingsService.HeroRatingsIdentityMemo()
+        private var observer: TopShelfRatingsConfigurationObserver?
+
+        init() {
+            defaults = UserDefaults(suiteName: suiteName)!
+            observer = TopShelfRatingsConfigurationObserver(
+                currentIdentity: { [unowned self] in MainActor.assumeIsolated { identity() } },
+                refresh: { [unowned self] in MainActor.assumeIsolated { refreshed += 1 } })
+            observer?.install()
+            (asked, computed, refreshed) = (0, 0, 0)
+        }
+
+        private func identity() -> String {
+            asked += 1
+            return memo.value(defaults: defaults, profileID: "test") {
+                computed += 1
+                return AddonRatingsService.heroRatingsConfigurationIdentity(defaults: defaults, apiKeyOverride: "")
+            }
+        }
+
+        func wait(line: UInt = #line, until condition: () -> Bool) async {
+            for _ in 0..<1_000 where !condition() { await Task.yield() }
+            XCTAssertTrue(condition(), "The observer did not answer the write", line: line)
+        }
+
+        func tearDown() {
+            observer = nil
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+    }
+
     // MARK: Carousel
 
     func testCarouselGivesEverySourceItsShareThenTopsUpInTurn() {

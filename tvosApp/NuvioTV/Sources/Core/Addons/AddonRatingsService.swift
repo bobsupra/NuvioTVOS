@@ -315,6 +315,7 @@ enum AddonRatingsService {
         } else {
             defaults.removeObject(forKey: key)
         }
+        NotificationCenter.default.post(name: ratingsConfigurationChangedNotification, object: nil)
     }
 
     static let defaultRatingOrder: [String] = [
@@ -1063,20 +1064,27 @@ enum AddonRatingsService {
     /// pass (its cache key and its cached ratings, each twice) and again on every settle, on the
     /// main thread, in the frame the hero crossfades. The answer only changes when a setting, a
     /// provider credential or the active profile does, and each of those posts a notification.
-    private final class HeroRatingsIdentityMemo: @unchecked Sendable {
+    ///
+    /// `UserDefaults.didChangeNotification` does not say which setting was written, so after one
+    /// the ratings settings are read and compared before the whole domain is walked again.
+    final class HeroRatingsIdentityMemo: @unchecked Sendable {
         static let shared = HeroRatingsIdentityMemo()
 
-        /// Upper bound on how long an answer is reused, for a change that posts nothing.
+        /// Upper bound on how long an answer is reused without a look at the settings, for a change
+        /// that posts nothing.
         private static let maximumAgeSeconds: TimeInterval = 5
 
         private let lock = NSLock()
         private var generation: UInt64 = 0
-        private var entry: (defaults: ObjectIdentifier, profileID: String, generation: UInt64, at: TimeInterval, value: String)?
+        private var writes: UInt64 = 0
+        private var entry: (
+            defaults: ObjectIdentifier, profileID: String, generation: UInt64, writes: UInt64,
+            settings: [String: Any], at: TimeInterval, value: String
+        )?
         private var observers: [NSObjectProtocol] = []
 
-        private init() {
+        init() {
             let names: [Notification.Name] = [
-                UserDefaults.didChangeNotification,
                 AddonRatingsService.ratingsConfigurationChangedNotification,
                 ProviderCredentialStore.changedNotification,
                 ProfileSettings.activeProfileChangedNotification
@@ -1088,7 +1096,14 @@ enum AddonRatingsService {
                     self?.invalidate()
                 }
             }
+            observers.append(NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification, object: nil, queue: nil
+            ) { [weak self] _ in
+                self?.noteWrite()
+            })
         }
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
         func invalidate() {
             lock.lock()
@@ -1097,52 +1112,81 @@ enum AddonRatingsService {
             lock.unlock()
         }
 
+        private func noteWrite() {
+            lock.lock()
+            writes &+= 1
+            lock.unlock()
+        }
+
         func value(defaults: UserDefaults, profileID: String, compute: () -> String) -> String {
             let store = ObjectIdentifier(defaults)
             let now = ProcessInfo.processInfo.systemUptime
             lock.lock()
             let startedAt = generation
-            if let entry, entry.defaults == store, entry.profileID == profileID,
-               entry.generation == startedAt, now - entry.at < Self.maximumAgeSeconds {
-                lock.unlock()
-                return entry.value
+            let startedWrites = writes
+            var written: (settings: [String: Any], value: String)?
+            if let entry, entry.defaults == store, entry.profileID == profileID, entry.generation == startedAt {
+                if entry.writes != startedWrites {
+                    written = (entry.settings, entry.value)
+                } else if now - entry.at < Self.maximumAgeSeconds {
+                    lock.unlock()
+                    return entry.value
+                }
             }
             lock.unlock()
 
-            // Computed outside the lock: reading a credential can migrate it, which posts a change.
-            let value = compute()
+            let settings = AddonRatingsService.heroRatingsSettings(in: defaults)
+            let value: String
+            if let written, ProfileSettingsSnapshot.areEqual(written.settings, settings) {
+                value = written.value
+            } else {
+                // Computed outside the lock: reading a credential can migrate it, which posts a change.
+                value = compute()
+            }
 
             lock.lock()
             if generation == startedAt {
-                entry = (store, profileID, startedAt, now, value)
+                entry = (store, profileID, startedAt, startedWrites, settings, now, value)
             }
             lock.unlock()
             return value
         }
     }
 
+    private static let ratingPrefixes = [
+        "nuvio.tv.settings.integrations.mdbList",
+        "nuvio.tv.settings.integrations.aniList",
+        "nuvio.tv.settings.integrations.mal",
+        "nuvio.tv.settings.integrations.kitsu",
+        "nuvio.tv.settings.integrations.tmdb"
+    ]
+
+    private static func isHeroRatingsSetting(_ key: String) -> Bool {
+        key.hasPrefix(enabledKeyPrefix)
+            || key.hasPrefix(iconOverrideKeyPrefix)
+            || key == ratingOrderKey
+            || key == SettingsKey.continueWatchingEpisodeRatings
+            || key == SettingsKey.streamAddonManifestURL
+            || key == SettingsKey.streamAddonManifestURLs
+            || key == SettingsKey.streamAddonManifestStates
+            || ratingPrefixes.contains(where: { key.hasPrefix($0) })
+    }
+
+    /// The ratings settings that can be written without `ratingsConfigurationChangedNotification`.
+    /// The order, and a provider's switch and icon (their keys end with its name), are not in
+    /// `SettingsKey.all`: only the setters above write them, and they post it.
+    private static let heroRatingsSettingKeys = SettingsKey.all.filter(isHeroRatingsSetting)
+
+    private static func heroRatingsSettings(in defaults: UserDefaults) -> [String: Any] {
+        heroRatingsSettingKeys.reduce(into: [:]) { $0[$1] = defaults.object(forKey: $1) }
+    }
+
     private static func computeHeroRatingsConfigurationIdentity(
         defaults: UserDefaults,
         apiKeyOverride: String? = nil
     ) -> String {
-        let ratingPrefixes = [
-            "nuvio.tv.settings.integrations.mdbList",
-            "nuvio.tv.settings.integrations.aniList",
-            "nuvio.tv.settings.integrations.mal",
-            "nuvio.tv.settings.integrations.kitsu",
-            "nuvio.tv.settings.integrations.tmdb"
-        ]
         let relevantSettings = defaults.dictionaryRepresentation()
-            .filter { key, _ in
-                key.hasPrefix(enabledKeyPrefix)
-                    || key.hasPrefix(iconOverrideKeyPrefix)
-                    || key == ratingOrderKey
-                    || key == SettingsKey.continueWatchingEpisodeRatings
-                    || key == SettingsKey.streamAddonManifestURL
-                    || key == SettingsKey.streamAddonManifestURLs
-                    || key == SettingsKey.streamAddonManifestStates
-                    || (key != SettingsKey.mdbListApiKey && ratingPrefixes.contains(where: { key.hasPrefix($0) }))
-            }
+            .filter { key, _ in key != SettingsKey.mdbListApiKey && isHeroRatingsSetting(key) }
             .sorted { $0.key < $1.key }
             .map { key, value in "\(key)=\(String(reflecting: value))" }
 

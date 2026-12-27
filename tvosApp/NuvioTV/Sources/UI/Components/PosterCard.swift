@@ -2269,6 +2269,8 @@ struct PosterGridCard: View {
     /// Optional directional-command hook used by grid search views to transfer
     /// focus to their keyboard controls at a grid boundary.
     var onMove: ((MoveCommandDirection) -> Void)? = nil
+    /// Told of each redraw of the card, so that a test can count them.
+    var onRedraw: ((String) -> Void)? = nil
     let action: () -> Void
 
     @FocusState private var focused: Bool
@@ -2307,6 +2309,7 @@ struct PosterGridCard: View {
     }
 
     var body: some View {
+        let _ = onRedraw?(meta.id)
         let cardContent = VStack(alignment: .leading, spacing: 12) {
             CachedPosterArtwork(
                 urlString: customPosterArtworkURL ?? meta.posterUrl,
