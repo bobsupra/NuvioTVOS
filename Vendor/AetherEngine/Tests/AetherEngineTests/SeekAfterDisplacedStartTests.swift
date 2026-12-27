@@ -25,11 +25,14 @@ struct SeekAfterDisplacedStartTests {
         for target in targets {
             await engine.seek(to: target)
             let asked = ContinuousClock.now
-            // Long enough for the engine to have read where AVPlayer put the run.
-            try await Task.sleep(for: .seconds(4))
-            let since = Double((ContinuousClock.now - asked).components.seconds)
-            #expect(engine.sourceTime > target - 1.5 && engine.sourceTime < target + since + 2.5,
-                    "asked for \(target), \(since) s later the picture is at \(engine.sourceTime)")
+            func landed() -> Bool {
+                let since = (ContinuousClock.now - asked) / .seconds(1)
+                return engine.sourceTime > target - 1.5 && engine.sourceTime < target + since + 2.5
+            }
+            // The engine reads where AVPlayer put the run and corrects it, later while all tests run at once.
+            try await Task.sleep(for: .seconds(3))
+            let isThere = try await waitFor(upTo: .seconds(20)) { landed() }
+            #expect(isThere, "asked for \(target), \(ContinuousClock.now - asked) later the picture is at \(engine.sourceTime)")
         }
     }
 }

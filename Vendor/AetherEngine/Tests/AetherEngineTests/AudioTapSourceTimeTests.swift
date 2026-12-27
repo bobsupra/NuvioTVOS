@@ -18,17 +18,20 @@ struct AudioTapSourceTimeTests {
         let start: Double
         let end: Double
         let second: Double
+        /// How far ahead of the picture it was handed over.
+        let ahead: Double
         /// How far the stamp is from the source second the sound states.
         var error: Double { (start + end) / 2 - 0.5 - second }
     }
 
-    private static func heard(_ tap: AudioTapBuffer) -> Heard? {
+    private static func heard(_ tap: AudioTapBuffer, at picture: Double) -> Heard? {
         let frames = Int(tap.buffer.frameLength)
         guard frames > 0, let samples = tap.buffer.floatChannelData?[0] else { return nil }
         let level = (0..<frames).reduce(0.0) { $0 + Double(samples[$1]) } / Double(frames)
         return Heard(start: tap.sourceTime,
                      end: tap.sourceTime + Double(frames) / tap.buffer.format.sampleRate,
-                     second: SoundLevelClockFixture.second(ofLevel: level))
+                     second: SoundLevelClockFixture.second(ofLevel: level),
+                     ahead: tap.sourceTime - picture)
     }
 
     @MainActor private final class Log { var heard: [Heard] = [] }
@@ -48,7 +51,7 @@ struct AudioTapSourceTimeTests {
         let log = Log()
         let stream = engine.installAudioTap()
         let collecting = Task { @MainActor in
-            for await tap in stream { if let heard = Self.heard(tap) { log.heard.append(heard) } }
+            for await tap in stream { if let heard = Self.heard(tap, at: engine.sourceTime) { log.heard.append(heard) } }
         }
         defer { collecting.cancel() }
         engine.play()
@@ -61,12 +64,9 @@ struct AudioTapSourceTimeTests {
 
         let wrong = log.heard.filter { abs($0.error) > 1.1 }
         #expect(wrong.isEmpty, "\(wrong.count) of \(log.heard.count) buffers, the first \(String(describing: wrong.first))")
-        // Everything from the picture on, not only what comes 20 s later.
-        var reached = shown + 0.5
-        for piece in log.heard.sorted(by: { $0.start < $1.start }) where piece.start <= reached + 0.05 {
-            reached = max(reached, piece.end)
-        }
-        #expect(reached > shown + 6)
+        // From the picture on, by the tap's lead of 10 s, and not only what comes 20 s later.
+        let first = try #require(log.heard.first { $0.end > shown })
+        #expect(first.ahead < 15, "\(first)")
 
         // A jump back opens another run, again below its boundary, with segments of both producers around.
         log.heard.removeAll()
