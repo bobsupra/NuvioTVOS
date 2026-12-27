@@ -302,6 +302,95 @@ final class RemoteLibraryStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testSecondLoadOfAnUnchangedLibraryPublishesNothing() async {
+        ProfileSettings.setActiveProfile(testProfileA, isPrimary: false)
+        LibraryStore.setActiveProfile(testProfileA)
+        TraktSettingsStore.librarySourceMode = .local
+        let saved = makeItem(id: "tt-unchanged", name: "Unchanged", type: "movie")
+        LibraryStore.replaceAll([saved])
+
+        let viewModel = LibraryViewModel()
+        await viewModel.loadLibraryAndWait()
+        XCTAssertEqual(viewModel.items.map(\.id), [saved.meta.id])
+        var publications = 0
+        let subscription = viewModel.objectWillChange.sink { _ in publications += 1 }
+        await viewModel.loadLibraryAndWait(forceReload: true)
+
+        XCTAssertEqual(viewModel.items.map(\.id), [saved.meta.id])
+        XCTAssertEqual(publications, 0)
+        withExtendedLifetime(subscription) {}
+    }
+
+    @MainActor
+    func testLoadForAnotherProfilePublishesItsWatchedContext() {
+        ProfileSettings.setActiveProfile(testProfileA, isPrimary: false)
+        LibraryStore.setActiveProfile(testProfileA)
+        let viewModel = LibraryViewModel()
+        XCTAssertEqual(viewModel.displayedWatchedContext?.profileId, testProfileA)
+
+        ProfileSettings.setActiveProfile(testProfileB, isPrimary: false)
+        LibraryStore.setActiveProfile(testProfileB)
+        // No await: the model's own reaction to the switch would clear the context first.
+        viewModel.loadLibrary()
+
+        XCTAssertEqual(viewModel.displayedWatchedContext?.profileId, testProfileB)
+    }
+
+    @MainActor
+    func testRemoteRefreshPublishesOnlyWhatChanged() throws {
+        ProfileSettings.setActiveProfile(testProfileA, isPrimary: false)
+        LibraryStore.setActiveProfile(testProfileA)
+        ProfileSettings.current.set(TraktLibrarySourceMode.trakt.rawValue,
+                                    forKey: SettingsKey.traktLibrarySourceMode)
+        ProfileSettings.current.set("client-1", forKey: SettingsKey.traktClientID)
+        TraktAuthStore.saveToken(
+            TraktTokenResponse(
+                accessToken: "token-1",
+                tokenType: "Bearer",
+                expiresIn: 3600,
+                refreshToken: "refresh-1",
+                createdAt: Int(Date().timeIntervalSince1970)
+            ),
+            clientID: "client-1",
+            store: ProfileSettings.current
+        )
+        let first = makeItem(id: "tt-first", name: "First", type: "movie")
+        let second = makeItem(id: "tt-second", name: "Second", type: "movie")
+        let added = makeItem(id: "tt-added", name: "Added", type: "movie")
+
+        let viewModel = LibraryViewModel()
+        let context = try XCTUnwrap(viewModel.displayedWatchedContext)
+        XCTAssertEqual(context.source, .trakt)
+        func refresh(_ items: [LibraryStoreItem]) -> Bool {
+            viewModel.applyFetchedLibraryItems(items.map(\.stremioMeta), source: .trakt, watchedContext: context)
+        }
+        XCTAssertTrue(refresh([first, second]))
+        viewModel.statusFilter = .planToWatch
+        XCTAssertEqual(viewModel.sortedAndGroupedItems["All"]?.map(\.id), ["tt-first", "tt-second"])
+
+        var publications = 0
+        var titlePublications = 0
+        let subscriptions = [
+            viewModel.objectWillChange.sink { _ in publications += 1 },
+            viewModel.$items.dropFirst().sink { _ in titlePublications += 1 }
+        ]
+        XCTAssertTrue(refresh([first, second]))
+        XCTAssertEqual(titlePublications, 0)
+        XCTAssertEqual(publications, 0)
+
+        // The list shown is kept in memory: a status alone must still have it computed again.
+        LibraryStore.setStatus(.watching, for: first.meta)
+        XCTAssertTrue(refresh([first, second]))
+        XCTAssertEqual(viewModel.sortedAndGroupedItems["All"]?.map(\.id), ["tt-second"])
+        XCTAssertEqual(titlePublications, 0)
+
+        XCTAssertTrue(refresh([first, second, added]))
+        XCTAssertEqual(viewModel.sortedAndGroupedItems["All"]?.map(\.id), ["tt-second", "tt-added"])
+        XCTAssertEqual(titlePublications, 1)
+        withExtendedLifetime(subscriptions) {}
+    }
+
+    @MainActor
     func testLibraryMetadataBatchRejectsStaleProfileContext() {
         ProfileSettings.setActiveProfile(testProfileA, isPrimary: false)
         CinemetaCatalogRepository.clearMetadataCache()

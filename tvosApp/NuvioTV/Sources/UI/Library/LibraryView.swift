@@ -75,7 +75,7 @@ struct LibraryWatchedDisplayOwner: Equatable {
 }
 
 @MainActor
-struct LibraryWatchedContext {
+struct LibraryWatchedContext: Equatable {
     let source: TraktLibrarySourceMode
     let profileId: String?
     let displayOwner: LibraryWatchedDisplayOwner
