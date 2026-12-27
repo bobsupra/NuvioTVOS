@@ -562,6 +562,68 @@ final class PlayerControlsSettingsTests: XCTestCase {
         XCTAssertEqual(viewModel.subtitleStyle.subMarginY, 18)
     }
 
+    @MainActor
+    func testSubtitleStyleDropShadowDefaultsPersistenceAndPresetPreservation() {
+        XCTAssertTrue(SubtitleStyleKey.all.contains(SubtitleStyleKey.shadowEnabled))
+        XCTAssertTrue(SubtitleStyleKey.all.contains(SubtitleStyleKey.shadowOpacity))
+        XCTAssertTrue(SubtitleStyleKey.all.contains(SubtitleStyleKey.shadowSize))
+
+        let defaultStyle = SubtitleStyle()
+        XCTAssertFalse(defaultStyle.hasShadow)
+        XCTAssertEqual(defaultStyle.resolvedShadowOpacity, 0.75, accuracy: 0.001)
+        XCTAssertEqual(defaultStyle.resolvedShadowSize, 2)
+        XCTAssertEqual(defaultStyle.subShadowColor, "#BF000000")
+
+        let clampedLow = SubtitleStyle(shadowOpacity: -10, shadowSize: 0)
+        XCTAssertEqual(clampedLow.resolvedShadowOpacity, 0.0, accuracy: 0.001)
+        XCTAssertEqual(clampedLow.resolvedShadowSize, SubtitleStyleDefaults.shadowSizeRange.lowerBound)
+
+        let clampedHigh = SubtitleStyle(shadowOpacity: 140, shadowSize: 20)
+        XCTAssertEqual(clampedHigh.resolvedShadowOpacity, 1.0, accuracy: 0.001)
+        XCTAssertEqual(clampedHigh.resolvedShadowSize, SubtitleStyleDefaults.shadowSizeRange.upperBound)
+
+        let defaults = ProfileSettings.current
+        let savedValues = Dictionary(uniqueKeysWithValues: SubtitleStyleKey.all.map { key in
+            (key, defaults.object(forKey: key))
+        })
+        defer {
+            for (key, value) in savedValues {
+                if let value {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+
+        var style = SubtitleStyle.current
+        style.shadowEnabled = true
+        style.shadowOpacity = 50
+        style.shadowSize = 5
+        style.applyToDefaults(defaults)
+
+        XCTAssertEqual(SubtitleStyle.current.hasShadow, true)
+        XCTAssertEqual(SubtitleStyle.current.shadowOpacity, 50)
+        XCTAssertEqual(SubtitleStyle.current.shadowSize, 5)
+        XCTAssertEqual(SubtitleStyle.current.subShadowColor, "#80000000")
+
+        let viewModel = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        ))
+        defer { viewModel.shutdown() }
+        viewModel.applySubtitleStyle()
+        XCTAssertTrue(viewModel.subtitleStyle.hasShadow)
+        XCTAssertEqual(viewModel.subtitleStyle.resolvedShadowOpacity, 0.5, accuracy: 0.001)
+        XCTAssertEqual(viewModel.subtitleStyle.resolvedShadowSize, 5)
+
+        SubtitleStylePresetStore.shared.applyPreset(.classic, defaults: defaults)
+        let afterPreset = SubtitleStyle.current
+        XCTAssertTrue(afterPreset.hasShadow)
+        XCTAssertEqual(afterPreset.shadowOpacity, 50)
+        XCTAssertEqual(afterPreset.shadowSize, 5)
+    }
+
     func testSubtitleStyleFontAndPositionOptions() {
         var style = SubtitleStyle()
         XCTAssertEqual(style.mpvFontName, "")

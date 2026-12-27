@@ -4193,6 +4193,9 @@ struct PlayerSettingsPanel: View {
         case background
         case backgroundColor(String)
         case backgroundOpacityMinus, backgroundOpacityPlus
+        case shadow
+        case shadowOpacityMinus, shadowOpacityPlus
+        case shadowSizeMinus, shadowSizePlus
     }
 
     private enum AudioControl: Hashable {
@@ -4867,7 +4870,7 @@ struct PlayerSettingsPanel: View {
                         let nextIndex = (currentIndex + 1) % presets.count
                         let nextPreset = presets[nextIndex]
                         SubtitleStylePresetStore.shared.applyPreset(nextPreset)
-                        style = nextPreset.style
+                        style = SubtitleStyle.current
                         viewModel.applySubtitleStyle()
                     }
 
@@ -5055,6 +5058,56 @@ struct PlayerSettingsPanel: View {
                     )
                     .opacity(style.backgroundEnabled ? 1 : 0.46)
                     .disabled(!style.backgroundEnabled)
+
+                    toggleRow(
+                        title: L10n.string("subtitle_shadow", fallback: "Drop shadow"),
+                        isOn: style.hasShadow,
+                        focusKey: .shadow
+                    ) {
+                        updateStyle { $0.shadowEnabled = !$0.hasShadow }
+                    }
+
+                    stepperRow(
+                        title: L10n.string("subtitle_shadow_opacity", fallback: "Shadow opacity"),
+                        value: "\(Int((style.resolvedShadowOpacity * 100).rounded()))%",
+                        minusKey: .shadowOpacityMinus,
+                        plusKey: .shadowOpacityPlus,
+                        onMinus: {
+                            updateStyle {
+                                let current = Int(($0.resolvedShadowOpacity * 100).rounded())
+                                $0.shadowOpacity = max(current - 5, 0)
+                            }
+                        },
+                        onPlus: {
+                            updateStyle {
+                                let current = Int(($0.resolvedShadowOpacity * 100).rounded())
+                                $0.shadowOpacity = min(current + 5, 100)
+                            }
+                        }
+                    )
+                    .opacity(style.hasShadow ? 1 : 0.46)
+                    .disabled(!style.hasShadow)
+
+                    stepperRow(
+                        title: L10n.string("subtitle_shadow_size", fallback: "Shadow size"),
+                        value: "\(style.resolvedShadowSize)",
+                        minusKey: .shadowSizeMinus,
+                        plusKey: .shadowSizePlus,
+                        onMinus: {
+                            updateStyle {
+                                let range = SubtitleStyleDefaults.shadowSizeRange
+                                $0.shadowSize = max($0.resolvedShadowSize - 1, range.lowerBound)
+                            }
+                        },
+                        onPlus: {
+                            updateStyle {
+                                let range = SubtitleStyleDefaults.shadowSizeRange
+                                $0.shadowSize = min($0.resolvedShadowSize + 1, range.upperBound)
+                            }
+                        }
+                    )
+                    .opacity(style.hasShadow ? 1 : 0.46)
+                    .disabled(!style.hasShadow)
                 }
                 .padding(.vertical, 6)
                 .padding(.bottom, 26)
