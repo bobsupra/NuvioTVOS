@@ -44,10 +44,13 @@ public enum AudioTapProbe {
             // (lead - 1 s), so the pacing gate always decides decodeNext until the producer
             // runs out of segments.
             playhead: { [sink] in sink.playhead() },
-            shiftSeconds: { [weak session] in session?.playlistShiftSeconds ?? 0 },
             anchorIndex: { t in provider.segmentIndex(forPlaylistTime: t) },
             initData: { idx in cache.initData(versionID: cache.initVersionID(forSegment: idx)) },
-            segmentData: { idx in cache.peek(index: idx) },
+            segment: { [weak session, sink] idx in
+                let segment = session?.audioTapSegment(at: idx, in: cache)
+                if let segment { sink.setShift(segment.shiftSeconds) }
+                return segment
+            },
             highestStoredIndex: { cache.highestStoredIndex },
             decodeSegment: { initBlob, seg in decoder.decode(initData: initBlob, segment: seg) },
             emit: { [sink] buf in sink.emit(buf) }
@@ -193,10 +196,19 @@ public enum AudioTapProbe {
         private var firstSource: Double?
         private var lastSource: Double = 0
         private var lastEmittedEndPTS: Double = 0
+        /// What the stamps are away from the segments' own timestamps, which the reader paces on.
+        private var shiftSeconds: Double = 0
 
         func playhead() -> Double {
             lock.lock(); defer { lock.unlock() }
-            return max(0, lastEmittedEndPTS - (AudioTapDefaults.leadSeconds - 1))
+            return max(0, lastEmittedEndPTS - shiftSeconds - (AudioTapDefaults.leadSeconds - 1))
+        }
+
+        func setShift(_ seconds: Double) {
+            lock.lock(); defer { lock.unlock() }
+            // Before the first buffer the end is 0 on the segments' axis, not on the source's.
+            if buffers == 0 { lastEmittedEndPTS = seconds }
+            shiftSeconds = seconds
         }
 
         func emit(_ buf: AudioTapBuffer) {

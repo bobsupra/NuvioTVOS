@@ -4636,6 +4636,45 @@ hasIFrameRendition: Bool = false,
                                     initData: initData, segmentURL: seg.fileURL)
     }
 
+    // MARK: - Audio tap
+
+    /// A stored segment for the audio tap, with what its timestamps are away from the source's.
+    ///
+    /// That is the shift the segment was WRITTEN with, not `playlistShiftSeconds`. The published shift says
+    /// where AVPlayer shows the newest placement: a gate that opened 24 s below its boundary publishes
+    /// -24 s while its bytes carry 0 (AE#418), and a segment of an earlier producer carries that one's.
+    /// Live has one shift for the whole timeline and keeps it. A sequential origin's `sourceTime` is the item
+    /// axis (#368), whatever its segments were written with.
+    func audioTapSegment(at index: Int, in cache: SegmentCache) -> LoopbackAudioReader.Segment? {
+        guard let stored = cache.peekWithAxis(index: index) else { return nil }
+        guard !isLiveSession, !sequentialOrigin, let axis = stored.axis else {
+            return .init(data: stored.data, shiftSeconds: playlistShiftSeconds)
+        }
+        return .init(data: stored.data, shiftSeconds: Double(axis.videoShiftPts) * sourceVideoTbSeconds)
+    }
+
+    /// AVPlayer's position on the axis of the segments' timestamps, which is where the tap reads. The two
+    /// are the same until a gate opens below its boundary and AVPlayer shows its run that much later.
+    /// `index` is the segment the plan has at `itemSeconds`.
+    ///
+    /// A sequential origin never restarts its producer, so it has no such run, and its shift changes inside
+    /// a segment (#368). Live has no placement either.
+    func audioTapPlayhead(itemSeconds: Double, shownBy index: Int, axis: PresentationAxisMap) -> Double {
+        guard !isLiveSession, !sequentialOrigin,
+              let source = axis.sourceSeconds(forItemSeconds: itemSeconds) else { return itemSeconds }
+        anchorShiftLock.lock()
+        let carried = epochAxisByIndex.carried(at: index)
+        anchorShiftLock.unlock()
+        return carried.map { source - $0 } ?? itemSeconds
+    }
+
+    /// The first segment of the run the plan has at `index`: nothing the picture there shows is before it.
+    func audioTapRunStart(shownBy index: Int) -> Int? {
+        anchorShiftLock.lock()
+        defer { anchorShiftLock.unlock() }
+        return epochAxisByIndex.start(at: index)
+    }
+
     struct CompositorPreviewFile: Sendable {
         let url: URL
         /// Output-axis seconds of the keyframe the file shows.
