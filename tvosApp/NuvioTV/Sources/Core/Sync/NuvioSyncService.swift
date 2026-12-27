@@ -5131,6 +5131,7 @@ final class NuvioAPIClient {
             SMBServerStore.shared.reloadIfChanged()
             JellyfinServerStore.shared.reloadIfChanged()
             PlexServerStore.shared.reloadIfChanged()
+            PlexCollectionStore.shared.reloadIfChanged()
         }
     }
 

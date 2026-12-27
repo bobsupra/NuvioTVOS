@@ -406,6 +406,7 @@ final class ICloudSettingsSyncManager: ObservableObject {
             SMBServerStore.shared.reloadIfChanged()
             JellyfinServerStore.shared.reloadIfChanged()
             PlexServerStore.shared.reloadIfChanged()
+            PlexCollectionStore.shared.reloadIfChanged()
         }
         return changed
     }
