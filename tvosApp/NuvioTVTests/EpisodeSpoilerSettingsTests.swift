@@ -229,6 +229,83 @@ final class EpisodeSpoilerSettingsTests: XCTestCase {
         )
     }
 
+    private let shownSeries = NuvioMeta(id: "tmdb:77", name: "Shown", imdbId: "tt0000077", tmdbId: 77, type: "series")
+
+    private func completedEpisode(of contentId: String, _ episode: Int) -> WatchProgressRecord {
+        WatchProgressRecord(
+            progressKey: "\(contentId)_s1e\(episode)",
+            contentId: contentId,
+            contentType: "series",
+            videoId: "\(contentId):1:\(episode)",
+            season: 1,
+            episode: episode,
+            position: 100,
+            duration: 100,
+            lastWatchedAt: Date()
+        )
+    }
+
+    /// 2,000 completed episodes over 200 series; the series shown is stored under each of its ids.
+    private func watchHistory() -> [WatchProgressRecord] {
+        (1...200).flatMap { title in
+            (1...10).map { episode in
+                let ownID = episode == 9 ? " TMDB:77 " : episode == 10 ? "77" : "tt0000077"
+                return completedEpisode(of: title == 77 ? ownID : String(format: "tt%07d", title), episode)
+            }
+        }
+    }
+
+    private func trustedKeys(_ evidence: [String: Set<String>]) -> Set<String> {
+        EpisodeSpoilerPolicy.trustedWatchedEpisodeKeys(
+            for: shownSeries,
+            exactEpisodeKeys: [],
+            completedLedgerKeysByContentID: evidence
+        )
+    }
+
+    func testLedgerEvidenceOfOneSeriesCoversThatSeriesOnly() {
+        let records = watchHistory()
+        XCTAssertEqual(records.count, 2_000)
+        let wholeHistory = EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID(from: records)
+        let evidence = EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID(for: shownSeries, from: records)
+
+        XCTAssertEqual(evidence.count, 3, "ids in the evidence of one series; the watch history has \(wholeHistory.count)")
+        XCTAssertTrue(Set(evidence.keys) == ["tmdb:77", "tt0000077", "77"])
+        XCTAssertEqual(trustedKeys(evidence), trustedKeys(wholeHistory))
+        XCTAssertEqual(trustedKeys(evidence).count, 10)
+    }
+
+    func testLedgerEvidenceChangesOnlyWhenTheSeriesShownCompletesAnEpisode() {
+        var records = watchHistory()
+        let cached = EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID(for: shownSeries, from: records)
+
+        records.append(completedEpisode(of: "tt0000001", 11))
+        // Equal evidence is what stops a ledger announcement before the watched state is recomputed.
+        XCTAssertTrue(
+            EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID(for: shownSeries, from: records) == cached,
+            "another title's completed episode changed the evidence of the series shown"
+        )
+
+        records.append(completedEpisode(of: "tt0000077", 11))
+        let latest = EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID(for: shownSeries, from: records)
+        XCTAssertNotEqual(latest, cached)
+        XCTAssertTrue(trustedKeys(latest).contains("1:11"))
+        XCTAssertEqual(
+            trustedKeys(latest),
+            trustedKeys(EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID(from: records))
+        )
+    }
+
+    func testLedgerEvidenceIsNotReusedOnceTheSeriesGainsAnID() {
+        let catalogMeta = NuvioMeta(id: "tmdb:77", name: "Shown", type: "series")
+        let cached = EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID(for: catalogMeta, from: watchHistory())
+
+        XCTAssertEqual(trustedKeys(cached), ["1:9"])
+        XCTAssertTrue(EpisodeSpoilerPolicy.completedLedgerEvidence(cached, isFor: catalogMeta))
+        XCTAssertFalse(EpisodeSpoilerPolicy.completedLedgerEvidence(cached, isFor: shownSeries))
+        XCTAssertFalse(EpisodeSpoilerPolicy.completedLedgerEvidence([:], isFor: shownSeries))
+    }
+
     private func episode(_ season: Int, _ number: Int) -> NuvioVideo {
         NuvioVideo(
             id: "s\(season)e\(number)",

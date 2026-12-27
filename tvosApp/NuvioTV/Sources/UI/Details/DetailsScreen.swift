@@ -4734,6 +4734,24 @@ enum StreamPickerListBuilder {
         return Array(streams.prefix(limit))
     }
 
+    /// The source rows of the page shown, and how many sources the list holds. A row is built
+    /// for a source the page shows: the panel is evaluated on every focus move, and built one
+    /// for every source, twice. `excludedRowFocusID` is the last-played row shown above the list.
+    static func sourceRowsPage<Row>(
+        streams: [NuvioStream],
+        rowFocusIDs: [String],
+        excludedRowFocusID: String?,
+        limit: Int,
+        makeRow: (NuvioStream, String) -> Row
+    ) -> (rows: [Row], totalCount: Int) {
+        var rows: [Row] = []
+        var totalCount = 0
+        for (stream, focusID) in zip(streams, rowFocusIDs) where focusID != excludedRowFocusID {
+            if totalCount < limit { rows.append(makeRow(stream, focusID)) }
+            totalCount += 1
+        }
+        return (rows, totalCount)
+    }
 
     /// Distinct focus identities for rows with the same source identity. Use
     /// source ID and add-on name only so progressive metadata cannot change a
@@ -5148,7 +5166,8 @@ enum StreamPickerListBuilder {
         preserveAddonStreams: Bool = false,
         subtitleLanguages: [String] = [],
         preferAV1Sources: Bool? = nil,
-        capability: AppleTVCapability = .current
+        capability: AppleTVCapability = .current,
+        unavailabilityReason: (NuvioStream) -> String? = { $0.unavailabilityReason }
     ) -> [NuvioStream] {
         if preserveAddonStreams && option == .default {
             return streams
@@ -5164,7 +5183,8 @@ enum StreamPickerListBuilder {
                 preserveAddonStreams: preserveAddonStreams,
                 subtitleLanguages: subtitleLanguages,
                 preferAV1Sources: preferAV1Sources,
-                capability: capability
+                capability: capability,
+                unavailabilityReason: unavailabilityReason
             )
             var result = sortedPlayable
             for item in actionItemIndices {
@@ -5179,7 +5199,8 @@ enum StreamPickerListBuilder {
             preserveAddonStreams: preserveAddonStreams,
             subtitleLanguages: subtitleLanguages,
             preferAV1Sources: preferAV1Sources,
-            capability: capability
+            capability: capability,
+            unavailabilityReason: unavailabilityReason
         )
     }
 
@@ -5189,7 +5210,8 @@ enum StreamPickerListBuilder {
         preserveAddonStreams: Bool = false,
         subtitleLanguages: [String] = [],
         preferAV1Sources: Bool? = nil,
-        capability: AppleTVCapability = .current
+        capability: AppleTVCapability = .current,
+        unavailabilityReason: (NuvioStream) -> String?
     ) -> [NuvioStream] {
         // Parse sort facts once per stream, not on every O(n log n) comparison.
         // Keep mode-specific work out of modes that do not use it.
@@ -5212,6 +5234,7 @@ enum StreamPickerListBuilder {
                 element: stream,
                 resolution: resolutionValue,
                 isBad: isBad,
+                isAvailable: option != .recommended || unavailabilityReason(stream) == nil,
                 isAV1: effectivePreferAV1 && tags.isAV1,
                 quality: option == .quality || option == .recommended ? streamQuality(for: stream) : DebridStreamQuality.unknown,
                 size: option == .quality || option == .size || option == .recommended ? sizeBytes(for: stream) : 0,
@@ -5228,9 +5251,7 @@ enum StreamPickerListBuilder {
         switch option {
         case .recommended:
             return entries.sorted {
-                let available0 = $0.element.unavailabilityReason == nil
-                let available1 = $1.element.unavailabilityReason == nil
-                if available0 != available1 { return available0 && !available1 }
+                if $0.isAvailable != $1.isAvailable { return $0.isAvailable && !$1.isAvailable }
                 if $0.isBad != $1.isBad { return !$0.isBad && $1.isBad }
                 if $0.resolution != $1.resolution { return $0.resolution > $1.resolution }
                 if effectivePreferAV1, $0.isAV1 != $1.isAV1 { return $0.isAV1 && !$1.isAV1 }
@@ -13055,8 +13076,9 @@ private struct TvDetailsEpisodes: View {
         snapshot providedSnapshot: WatchedSnapshot? = nil
     ) {
         var ledgerEvidenceChanged = false
-        if refreshCompletedLedgerEvidence || !hasCachedCompletedLedgerEvidence {
-            let latestEvidence = EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID()
+        if refreshCompletedLedgerEvidence || !hasCachedCompletedLedgerEvidence
+            || !EpisodeSpoilerPolicy.completedLedgerEvidence(completedLedgerEpisodeKeysByContentID, isFor: meta) {
+            let latestEvidence = EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID(for: meta)
             ledgerEvidenceChanged = !hasCachedCompletedLedgerEvidence
                 || latestEvidence != completedLedgerEpisodeKeysByContentID
             completedLedgerEpisodeKeysByContentID = latestEvidence
@@ -14491,6 +14513,26 @@ struct StreamPickerUsenetRows: Equatable {
     }
 }
 
+/// The series' episode signature, kept while the episodes are the same: the picker's ratings
+/// task has it in its identity, so every focus move hashed every episode again.
+final class EpisodeVideosSignatureMemo {
+    private let compute: ([NuvioVideo]?) -> String
+    private var videos: [NuvioVideo]?
+    private var signature: String
+
+    init(compute: @escaping ([NuvioVideo]?) -> String = AddonRatingsService.episodeVideosSignature) {
+        self.compute = compute
+        signature = compute(nil)
+    }
+
+    func signature(for videos: [NuvioVideo]?) -> String {
+        if videos != self.videos { signature = compute(videos) }
+        // The newest copy is kept: an array equals a copy of itself without reading its elements.
+        self.videos = videos
+        return signature
+    }
+}
+
 /// Gives one card its Usenet check, so a check's progress redraws
 /// the Usenet cards and not the whole picker.
 private struct TvUsenetAvailabilityReader<Content: View>: View {
@@ -14607,6 +14649,8 @@ private struct TvStreamPickerOverlay: View {
     @State private var episodeRatings: [NuvioExternalRating] = []
     @State private var isFillerEpisode = false
     @State private var isRecapEpisode = false
+    /// Part of the ratings task's identity, which every focus move evaluates again.
+    @State private var episodeVideosSignature = EpisodeVideosSignatureMemo()
     @State private var ratingOrderRevision: UInt64 = 0
     @State private var showingP2PConsent = false
     @State private var pendingTorrentSelection: (stream: NuvioStream, player: ExternalPlayer?)? = nil
@@ -14866,7 +14910,7 @@ private struct TvStreamPickerOverlay: View {
             usenetOrderRevision = revision
             refreshDisplayedStreamsIfNeeded()
         }
-        .task(id: "\(episode?.id ?? "")-\(showFillerTags)-\(showRecapTags)-\(AddonRatingsService.episodeVideosSignature(meta.videos))") {
+        .task(id: "\(episode?.id ?? "")-\(showFillerTags)-\(showRecapTags)-\(episodeVideosSignature.signature(for: meta.videos))") {
             guard let episode else {
                 episodeRatings = []
                 isFillerEpisode = false
@@ -15438,8 +15482,9 @@ private struct TvStreamPickerOverlay: View {
 
     private func refreshSpoilerEvidence(refreshCompletedLedgerEvidence: Bool = false) {
         var ledgerEvidenceChanged = false
-        if refreshCompletedLedgerEvidence || !hasCachedCompletedLedgerEvidence {
-            let latestEvidence = EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID()
+        if refreshCompletedLedgerEvidence || !hasCachedCompletedLedgerEvidence
+            || !EpisodeSpoilerPolicy.completedLedgerEvidence(completedLedgerEpisodeKeysByContentID, isFor: meta) {
+            let latestEvidence = EpisodeSpoilerPolicy.completedLedgerEpisodeKeysByContentID(for: meta)
             ledgerEvidenceChanged = !hasCachedCompletedLedgerEvidence
                 || latestEvidence != completedLedgerEpisodeKeysByContentID
             completedLedgerEpisodeKeysByContentID = latestEvidence
@@ -15709,9 +15754,16 @@ private struct TvStreamPickerOverlay: View {
         let actions = cardActions
         // Resolve once per panel body — focus changes hit the cache path only.
         let style = streamListStyle
-        let rowsToShow = Array(activeSourceRowsWithFocusIDs.prefix(visibleStreamLimit))
+        let page = StreamPickerListBuilder.sourceRowsPage(
+            streams: activePickerStreams,
+            rowFocusIDs: activePickerRowFocusIDs,
+            excludedRowFocusID: pickerSortOption == .recommended ? lastPlayedSourceRowFocusID : nil,
+            limit: visibleStreamLimit,
+            makeRow: TvStreamPickerRow.init
+        )
+        let rowsToShow = page.rows
         let streamsToShow = rowsToShow.map(\.stream)
-        let totalCount = activeSourceRows.count
+        let totalCount = page.totalCount
         let badgeSettings = streamBadgeSettings
         let hasMore = totalCount > streamsToShow.count
         let picks = pickerSortOption == .recommended

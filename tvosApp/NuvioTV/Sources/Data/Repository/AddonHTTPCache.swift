@@ -65,6 +65,14 @@ final class AddonHTTPCache: @unchecked Sendable {
     private var indexSaveScheduled = false
     private let ioQueue = DispatchQueue(label: "nuvio.addon-http-cache.index", qos: .utility)
 
+    private struct Flight {
+        let identity: UUID
+        let task: Task<Data, Error>
+        var callers: Int
+    }
+    /// Requests in flight by key, guarded by `lock`.
+    private var flights: [String: Flight] = [:]
+
     init(directory: URL, capBytes: Int = AddonHTTPCache.defaultCapBytes) {
         self.directory = directory
         self.capBytes = capBytes
@@ -189,6 +197,8 @@ final class AddonHTTPCache: @unchecked Sendable {
 
     var storedBytes: Int { lock.withLock { totalBytes } }
     var storedKeys: Set<String> { lock.withLock { Set(entries.keys) } }
+    /// How many callers wait for the request in flight for `key` (tests).
+    func callersInFlight(forKey key: String) -> Int { lock.withLock { flights[key]?.callers ?? 0 } }
 
     // MARK: - Internals
 
@@ -271,6 +281,43 @@ final class AddonHTTPCache: @unchecked Sendable {
         if let since = storedCopyValidSince, let body = cache.body(forKey: key, validatedSince: since) {
             return body
         }
+        return try await cache.shared(key) { try await answer(to: request, session: session, cache: cache, key: key) }
+    }
+
+    /// One request per address at a time: a caller that asks while one is in flight waits for its
+    /// answer instead of asking the add-on again. The request belongs to all its callers: it
+    /// outlives the one that started it, and is cancelled only once every caller is. It leaves the
+    /// table when it ends, so a failure is never handed to a later caller.
+    private func shared(_ key: String, _ request: @escaping @Sendable () async throws -> Data) async throws -> Data {
+        let flight: Flight = lock.withLock {
+            if let current = flights[key] {
+                flights[key]?.callers += 1
+                return current
+            }
+            let identity = UUID()
+            let task = Task {
+                defer { self.lock.withLock { if self.flights[key]?.identity == identity { self.flights[key] = nil } } }
+                return try await request()
+            }
+            let started = Flight(identity: identity, task: task, callers: 1)
+            flights[key] = started
+            return started
+        }
+        return try await withTaskCancellationHandler {
+            try await flight.task.value
+        } onCancel: {
+            let wasLast: Bool = lock.withLock {
+                guard flights[key]?.identity == flight.identity else { return false }
+                flights[key]?.callers -= 1
+                guard flights[key]?.callers == 0 else { return false }
+                flights[key] = nil
+                return true
+            }
+            if wasLast { flight.task.cancel() }
+        }
+    }
+
+    private static func answer(to request: URLRequest, session: URLSession, cache: AddonHTTPCache, key: String) async throws -> Data {
         var conditional = request
         // These validators are ours: URLCache must not answer or turn the 304 into its own 200.
         conditional.cachePolicy = .reloadIgnoringLocalCacheData

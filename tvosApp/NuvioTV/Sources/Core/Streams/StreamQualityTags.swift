@@ -420,6 +420,15 @@ enum LastStreamQualityStore {
     private static let storageDirectoryName = "lastStreamQuality"
     private static let maxEntries = 200
     private static let lock = NSLock()
+    /// The records of one profile as its file holds them, guarded by `lock`.
+    ///
+    /// While a title's sources arrive, each add-on answer asks for the title's last quality,
+    /// and each time the whole file was read and decoded on the main thread, or the profile's
+    /// whole settings walked when it has no file. Kept under the profile's storage key, which
+    /// every call works out again: what was read for one profile is never served to another.
+    private static var cached: (key: String, records: [String: StreamQualityTags])?
+    /// Called with the storage key each time the records are read from storage.
+    static var onStorageReadForTesting: ((String) -> Void)?
 
     static func save(metaId: String, tags: StreamQualityTags, profileId: String? = nil) {
         // Never persist low-resolution (< 720p), unknown, or ticket streams as the title's preferred quality
@@ -434,10 +443,13 @@ enum LastStreamQualityStore {
         records[trimmedId] = tags
         persistRecords(records, profileId: profileId)
 
-        // Clear legacy UserDefaults key if present
-        defaults(for: profileId).removeObject(forKey: prefix + trimmedId)
+        // Clear legacy UserDefaults key if present: removing an absent key still tells
+        // every observer of the profile's settings that they changed.
+        defaults(for: profileId).setIfChanged(nil, forKey: prefix + trimmedId)
     }
 
+    /// Saves the quality only. Every place that starts a source saves its group itself
+    /// (`BingeGroupStore.save`), which also keeps the group of a source under 720p.
     static func save(metaId: String, stream: NuvioStream, profileId: String? = nil) {
         if SmartPlaybackSelector.isLowQualityOrTicketStream(stream) { return }
         var tags = StreamQualityTags.parse(stream: stream)
@@ -446,7 +458,6 @@ enum LastStreamQualityStore {
         }
         guard tags.resolution >= 720 else { return }
         save(metaId: metaId, tags: tags, profileId: profileId)
-        BingeGroupStore.save(seriesId: metaId, stream: stream, profileId: profileId)
     }
 
     static func save(
@@ -521,8 +532,11 @@ enum LastStreamQualityStore {
 
     private static func loadRecords(profileId: String?) -> [String: StreamQualityTags] {
         let key = storageKey(for: profileId)
+        if let cached, cached.key == key { return cached.records }
+        onStorageReadForTesting?(key)
         if let data = LargePayloadStore.read(key: key, directory: storageDirectoryName),
            let decoded = try? JSONDecoder().decode([String: StreamQualityTags].self, from: data) {
+            cached = (key, decoded)
             return decoded
         }
 
@@ -538,6 +552,7 @@ enum LastStreamQualityStore {
             }
             store.removeObject(forKey: k)
         }
+        cached = (key, migrated)
         if !migrated.isEmpty {
             persistRecords(migrated, profileId: profileId)
         }
@@ -546,13 +561,17 @@ enum LastStreamQualityStore {
 
     private static func persistRecords(_ records: [String: StreamQualityTags], profileId: String?) {
         let key = storageKey(for: profileId)
+        // Every writer comes through here with `lock` held: only a finished write is kept.
+        cached = nil
         if records.isEmpty {
             LargePayloadStore.remove(key: key, directory: storageDirectoryName)
             return
         }
         let bounded = Dictionary(uniqueKeysWithValues: records.prefix(maxEntries).map { ($0.key, $0.value) })
         guard let data = try? JSONEncoder().encode(bounded) else { return }
-        LargePayloadStore.write(data, key: key, directory: storageDirectoryName)
+        if LargePayloadStore.write(data, key: key, directory: storageDirectoryName) {
+            cached = (key, bounded)
+        }
     }
 
     private static func defaults(for profileId: String?) -> UserDefaults {

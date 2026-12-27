@@ -17,6 +17,45 @@ final class RecommendedStreamSortTests: XCTestCase {
         XCTAssertEqual(sorted.map(\.id), [first.id, second.id])
     }
 
+    func testRecommendedSortReadsEachAvailabilityNoticeOnce() {
+        // A notice is parsed from every line of a source's name and description: reading it inside
+        // the comparison cost two parses per comparison.
+        let resolutions = ["480p", "720p", "1080p", "2160p"]
+        let streams = (0..<100).map { index in
+            NuvioStream(
+                url: "https://example.test/\(index)", name: resolutions[index % 4],
+                description: index % 5 == 0 ? "Login required" : nil, addonName: "A"
+            )
+        }
+        var reads: [String] = []
+        let sorted = StreamPickerListBuilder.sorted(streams, by: .recommended) {
+            reads.append($0.id)
+            return $0.unavailabilityReason
+        }
+        XCTAssertEqual(sorted.count, 100)
+        XCTAssertEqual(reads.count, 100, "one read per source, not two per comparison")
+        XCTAssertEqual(Set(reads).count, 100)
+    }
+
+    func testRecommendedSortKeepsUnavailableSourcesLastInRecommendedOrder() {
+        func stream(_ path: String, _ name: String, _ description: String? = nil) -> NuvioStream {
+            NuvioStream(url: "https://example.test/\(path)", name: name, description: description, addonName: "A")
+        }
+        let lockedHDR = stream("locked", "2160p HDR", "🔒 Locked")
+        let hd = stream("hd", "1080p")
+        let needsLogin = stream("login", "720p", "Login required")
+        let startsSoon = stream("soon", "2160p", "Note: Starts in 2 hours")
+        let secondLogin = stream("login-2", "720p", "Login required")
+        let ultraHD = stream("uhd", "2160p")
+        let sorted = StreamPickerListBuilder.sorted(
+            [lockedHDR, hd, needsLogin, startsSoon, secondLogin, ultraHD], by: .recommended
+        )
+        XCTAssertEqual(
+            sorted.map(\.id),
+            [ultraHD.id, hd.id, lockedHDR.id, startsSoon.id, needsLogin.id, secondLogin.id]
+        )
+    }
+
     func testAudioRankingUsesDeclaredMetadataOnly() {
         func stream(_ name: String) -> NuvioStream {
             NuvioStream(url: "https://example.test/movie", name: name, description: nil, addonName: "A")
