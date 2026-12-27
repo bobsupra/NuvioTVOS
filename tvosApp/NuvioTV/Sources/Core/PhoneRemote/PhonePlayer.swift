@@ -159,10 +159,14 @@ final class PhonePlayer {
     func open(title mark: String) {
         guard let title = title(mark) else { return }
         CinemetaCatalogRepository.cacheCatalogMetadata(title.asMeta)
+        open(id: title.id, type: title.type)
+    }
+
+    func open(id: String, type: String) {
         var link = URLComponents()
         link.scheme = "nuvio"
         link.host = "title"
-        link.queryItems = [URLQueryItem(name: "type", value: title.type), URLQueryItem(name: "id", value: title.id)]
+        link.queryItems = [URLQueryItem(name: "type", value: type), URLQueryItem(name: "id", value: id)]
         VoiceInbox.shared.link = link.url
     }
 
