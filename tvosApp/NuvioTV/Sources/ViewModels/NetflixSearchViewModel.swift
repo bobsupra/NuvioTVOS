@@ -147,9 +147,7 @@ class NetflixSearchViewModel: ObservableObject {
             enrichmentTask?.cancel()
             allResults = []
             results = []
-            error = nil
-            emptyStateReason = nil
-            isLoading = false
+            showSettled(reason: nil)
             return
         }
 
@@ -165,9 +163,7 @@ class NetflixSearchViewModel: ObservableObject {
             hasReceivedResultsForGeneration = !cached.results.isEmpty
             allResults = cached.results
             applyFilter()
-            error = nil
-            emptyStateReason = cached.results.isEmpty ? cached.reason : nil
-            isLoading = false
+            showSettled(reason: cached.results.isEmpty ? cached.reason : nil)
             return
         }
 
@@ -201,6 +197,14 @@ class NetflixSearchViewModel: ObservableObject {
         if emptyStateReason != nil { emptyStateReason = nil }
     }
 
+    /// The same for a query answered from the cache or emptied, which also run
+    /// at the keystroke and again after its wait.
+    private func showSettled(reason: CatalogSearchReason?) {
+        if error != nil { error = nil }
+        if emptyStateReason != reason { emptyStateReason = reason }
+        if isLoading { isLoading = false }
+    }
+
     func performSearch(query: String) {
         invalidateSourceCacheIfNeeded()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -222,9 +226,7 @@ class NetflixSearchViewModel: ObservableObject {
             displayedResultsQueryKey = nil
             allResults = []
             results = []
-            error = nil
-            emptyStateReason = nil
-            isLoading = false
+            showSettled(reason: nil)
             return
         }
 
@@ -237,9 +239,7 @@ class NetflixSearchViewModel: ObservableObject {
             hasReceivedResultsForGeneration = !cached.results.isEmpty
             allResults = cached.results
             applyFilter()
-            error = nil
-            emptyStateReason = cached.results.isEmpty ? cached.reason : nil
-            isLoading = false
+            showSettled(reason: cached.results.isEmpty ? cached.reason : nil)
             if !cached.results.isEmpty { commitRecentSearch(trimmed, from: originProfileScope) }
             if SearchResultEnrichment.hasIncompleteLeadingResults(cached.results) {
                 enrich(cached.results, cacheKey: cacheKey, generation: generation, cacheable: true)
@@ -462,7 +462,7 @@ class NetflixSearchViewModel: ObservableObject {
 
     func clear() {
         sessionCommittedQuery = nil
-        emptyStateReason = nil
+        if emptyStateReason != nil { emptyStateReason = nil }
         searchText = ""
     }
 

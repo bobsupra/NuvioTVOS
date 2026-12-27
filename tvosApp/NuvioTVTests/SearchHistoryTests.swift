@@ -260,6 +260,7 @@ private protocol SearchLifecycleModel: AnyObject {
     var recentSearches: [String] { get }
     func performSearch(query: String)
     func reloadRecent()
+    func clear()
 }
 
 extension SearchViewModel: SearchLifecycleModel {}
@@ -1521,6 +1522,105 @@ final class SearchAndDiscoverLifecycleTests: XCTestCase {
         await fulfillment(of: [started[3]], timeout: 5)
         XCTAssertNil(viewModel.error)
         XCTAssertEqual(counts, [1, 1, 1], "a failed search is cleared once")
+    }
+
+    @MainActor
+    func testSearchPublishesOnlyChangesForACachedOrEmptiedQuery() async throws {
+        let repo = ControllableLifecycleRepository()
+        let viewModel = SearchViewModel(repository: repo, searchTimeout: 60)
+        try await assertCachedAndEmptiedQueriesPublishOnlyChanges(
+            viewModel,
+            repository: repo,
+            loading: viewModel.$isLoading.map { _ in () }.eraseToAnyPublisher(),
+            error: viewModel.$error.map { _ in () }.eraseToAnyPublisher(),
+            reason: viewModel.$emptyStateReason.map { _ in () }.eraseToAnyPublisher()
+        )
+    }
+
+    @MainActor
+    func testNetflixSearchPublishesOnlyChangesForACachedOrEmptiedQuery() async throws {
+        let repo = ControllableLifecycleRepository()
+        let viewModel = NetflixSearchViewModel(repository: repo, searchTimeout: 60)
+        try await assertCachedAndEmptiedQueriesPublishOnlyChanges(
+            viewModel,
+            repository: repo,
+            loading: viewModel.$isLoading.map { _ in () }.eraseToAnyPublisher(),
+            error: viewModel.$error.map { _ in () }.eraseToAnyPublisher(),
+            reason: viewModel.$emptyStateReason.map { _ in () }.eraseToAnyPublisher()
+        )
+    }
+
+    @MainActor
+    private func assertCachedAndEmptiedQueriesPublishOnlyChanges(
+        _ viewModel: any SearchLifecycleModel,
+        repository: ControllableLifecycleRepository,
+        loading: AnyPublisher<Void, Never>,
+        error: AnyPublisher<Void, Never>,
+        reason: AnyPublisher<Void, Never>
+    ) async throws {
+        let previousRecentSearches = UserDefaults.standard.object(forKey: SearchHistoryStore.storageKey)
+        defer { restoreRecentSearches(previousRecentSearches) }
+        let found = completeSearchMeta(id: "tt0000001", name: "Matrix", type: "movie")
+        repository.searchProgressivelyHandler = { query in
+            AsyncThrowingStream { continuation in
+                switch query {
+                case "Matrix":
+                    continuation.yield(CatalogSearchProgress(results: [found], isFinal: true, isComplete: true))
+                case "Nothing":
+                    continuation.yield(CatalogSearchProgress(
+                        results: [], isFinal: true, isComplete: true, reason: .noResults
+                    ))
+                case "Failing":
+                    continuation.finish(throwing: URLError(.notConnectedToInternet))
+                default:
+                    return // stays in flight
+                }
+                continuation.finish()
+            }
+        }
+        // Publications of loading, error and empty reason, in that order.
+        var counts = [0, 0, 0]
+        var cancellables = Set<AnyCancellable>()
+        for (index, publisher) in [loading, error, reason].enumerated() {
+            publisher.dropFirst().sink { counts[index] += 1 }.store(in: &cancellables)
+        }
+        // The keystroke, then the search its wait ends with, without the wait.
+        @discardableResult
+        func publications(typing query: String) -> [Int] {
+            counts = [0, 0, 0]
+            viewModel.searchText = query
+            viewModel.performSearch(query: query)
+            return counts
+        }
+
+        XCTAssertEqual(publications(typing: ""), [0, 0, 0], "emptied in an idle Search")
+        counts = [0, 0, 0]
+        viewModel.clear()
+        XCTAssertEqual(counts, [0, 0, 0], "cleared in an idle Search")
+
+        for query in ["Matrix", "Nothing"] {
+            publications(typing: query)
+            try await waitForSearchToFinish(viewModel)
+        }
+        XCTAssertEqual(publications(typing: "Nothing"), [0, 0, 0], "cached answer, same empty reason")
+        XCTAssertEqual(publications(typing: "Matrix"), [0, 0, 1], "cached answer clears the empty reason")
+        XCTAssertEqual(viewModel.results.map(\.id), ["tt0000001"])
+        XCTAssertEqual(publications(typing: "Matrix "), [0, 0, 0], "cached answer, nothing to change")
+        XCTAssertEqual(publications(typing: "Nothing"), [0, 0, 1], "cached answer sets the empty reason")
+        XCTAssertEqual(publications(typing: ""), [0, 0, 1], "emptied after an empty answer")
+
+        XCTAssertEqual(publications(typing: "Mat"), [1, 0, 0], "search in flight")
+        XCTAssertEqual(publications(typing: "Matrix"), [1, 0, 0], "cached answer ends the loading state")
+        XCTAssertEqual(publications(typing: "Mat"), [1, 0, 0], "search in flight")
+        XCTAssertEqual(publications(typing: ""), [1, 0, 0], "emptied while loading")
+
+        for query in ["Matrix", ""] {
+            publications(typing: "Failing")
+            try await waitForSearchToFinish(viewModel)
+            XCTAssertNotNil(viewModel.error)
+            XCTAssertEqual(publications(typing: query), [0, 1, 1], "\"\(query)\" after a failed search")
+            XCTAssertNil(viewModel.error)
+        }
     }
 
     @MainActor
