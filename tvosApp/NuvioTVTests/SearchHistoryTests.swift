@@ -255,9 +255,11 @@ private final class ControllableLifecycleRepository: MockCatalogRepository {
 private protocol SearchLifecycleModel: AnyObject {
     var searchText: String { get set }
     var results: [NuvioMeta] { get }
+    var resultsRevision: Int { get }
     var isLoading: Bool { get }
     var error: String? { get }
     var recentSearches: [String] { get }
+    var objectWillChange: ObservableObjectPublisher { get }
     func performSearch(query: String)
     func reloadRecent()
     func clear()
@@ -2471,6 +2473,113 @@ final class SearchProfileSwitchTests: XCTestCase {
         XCTAssertEqual(posts, 0)
         ProfileSettings.setActiveProfile(profileB, isPrimary: false)
         XCTAssertEqual(posts, 1)
+    }
+}
+
+/// The Search views observe the whole model: any publication redraws them, so these count them all.
+@MainActor
+final class SearchUnchangedPublicationTests: XCTestCase {
+    private let profile = "search-unchanged-\(UUID().uuidString)"
+    private let previousProfileID = ProfileSettings.activeProfileID
+    private let previousIsPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+    private let repository = ControllableLifecycleRepository()
+    private var search: AsyncThrowingStream<CatalogSearchProgress, Error>.Continuation?
+    private var publications = 0
+    private var counter: AnyCancellable?
+    private let matrix = NuvioMeta(id: "tt1", name: "Matrix", posterUrl: "a", type: "movie", year: 1999)
+
+    override func setUp() async throws {
+        ProfileSettings.setActiveProfile(profile, isPrimary: false)
+        repository.searchProgressivelyHandler = { _ in AsyncThrowingStream { self.search = $0 } }
+        // The refreshed record is the same title: nothing new to show.
+        repository.refreshMetadataHandler = { _, _ in self.matrix }
+    }
+
+    override func tearDown() async throws {
+        if let previousProfileID {
+            ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousIsPrimary)
+        } else {
+            ProfileSettings.clearActiveProfile()
+        }
+        UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profile)")
+    }
+
+    func testTheSecondPassOfACachedOrEmptiedQueryPublishesNothing() async throws {
+        // One letter is never saved: the empty history stays as it is too.
+        for query in ["M", "Matrix"] {
+            try await forEachModel { viewModel in
+                try await self.start(query, in: viewModel)
+                self.answer([self.matrix], isFinal: true)
+                try await self.waitUntil { !viewModel.isLoading }
+                viewModel.searchText = query + " "
+                XCTAssertEqual(self.count { viewModel.performSearch(query: query + " ") }, 0, "\(query), cached")
+                XCTAssertEqual(viewModel.results, [self.matrix])
+                viewModel.searchText = ""
+                XCTAssertEqual(self.count { viewModel.performSearch(query: "") }, 0, "\(query), emptied")
+                XCTAssertEqual(viewModel.results, [])
+            }
+        }
+    }
+
+    /// Titles whose list keeps its length and ids, but not what a card shows: a revision left as it
+    /// was would keep the old ones on screen.
+    func testTheReleasedTitlesFollowEveryChangeOfTheResults() async throws {
+        try await forEachModel { viewModel in
+            let memo = ReleasedTitlesMemo()
+            @MainActor func shown() -> [NuvioMeta] {
+                memo.update(viewModel.results, revision: viewModel.resultsRevision, hideUnreleased: true)
+                return memo.titles
+            }
+            try await self.start("Matrix", in: viewModel)
+            for (poster, year) in [("a", 1999), ("b", 1999), ("b", 2999), ("b", 2000)] {
+                let title = NuvioMeta(id: "tt1", name: "Matrix", posterUrl: poster, type: "movie", year: year)
+                let revision = viewModel.resultsRevision
+                self.answer([title])
+                self.answer([title])
+                try await self.waitUntil { viewModel.results == [title] }
+                XCTAssertEqual(shown(), year == 2999 ? [] : [title])
+                XCTAssertEqual(viewModel.resultsRevision, revision + 1)
+            }
+            viewModel.searchText = ""
+            XCTAssertEqual(shown(), [])
+        }
+    }
+
+    private func forEachModel(_ body: (any SearchLifecycleModel) async throws -> Void) async throws {
+        // One at a time: each starts from the settings the one before left.
+        for makeViewModel in [
+            { SearchViewModel(repository: self.repository, searchTimeout: 60) },
+            { NetflixSearchViewModel(repository: self.repository, searchTimeout: 60) }
+        ] as [() -> any SearchLifecycleModel] {
+            let viewModel = makeViewModel()
+            counter = viewModel.objectWillChange.sink { self.publications += 1 }
+            try await body(viewModel)
+            viewModel.searchText = ""
+        }
+    }
+
+    private func start(_ query: String, in viewModel: any SearchLifecycleModel) async throws {
+        search = nil
+        viewModel.performSearch(query: query)
+        try await waitUntil { self.search != nil }
+    }
+
+    private func answer(_ results: [NuvioMeta], isFinal: Bool = false) {
+        search?.yield(CatalogSearchProgress(results: results, isFinal: isFinal, isComplete: isFinal))
+    }
+
+    private func count(_ work: () -> Void) -> Int {
+        publications = 0
+        work()
+        return publications
+    }
+
+    private func waitUntil(_ condition: () -> Bool, line: UInt = #line) async throws {
+        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        guard condition() else {
+            XCTFail("timed out", line: line)
+            throw CancellationError()
+        }
     }
 }
 

@@ -120,7 +120,7 @@ class NetflixSearchViewModel: ObservableObject {
         displayedResultsQueryKey = nil
         hasReceivedResultsForGeneration = false
         allResults = []
-        results = []
+        applyFilter()
         error = nil
         emptyStateReason = nil
         isLoading = false
@@ -146,7 +146,7 @@ class NetflixSearchViewModel: ObservableObject {
             searchTask?.cancel()
             enrichmentTask?.cancel()
             allResults = []
-            results = []
+            applyFilter()
             showSettled(reason: nil)
             return
         }
@@ -172,7 +172,7 @@ class NetflixSearchViewModel: ObservableObject {
         if let displayedKey = displayedResultsQueryKey, !Self.sharesQueryPrefix(cacheKey, displayedKey) {
             displayedResultsQueryKey = nil
             allResults = []
-            results = []
+            applyFilter()
         }
 
         // Let an already-running prefix search finish streaming results while the
@@ -225,7 +225,7 @@ class NetflixSearchViewModel: ObservableObject {
             inFlightQueryKey = nil
             displayedResultsQueryKey = nil
             allResults = []
-            results = []
+            applyFilter()
             showSettled(reason: nil)
             return
         }
@@ -250,7 +250,7 @@ class NetflixSearchViewModel: ObservableObject {
         if let displayedKey = displayedResultsQueryKey, !Self.sharesQueryPrefix(cacheKey, displayedKey) {
             displayedResultsQueryKey = nil
             allResults = []
-            results = []
+            applyFilter()
         }
 
         inFlightQueryKey = cacheKey
@@ -346,7 +346,7 @@ class NetflixSearchViewModel: ObservableObject {
                 if self.desiredQueryKey == cacheKey {
                     self.displayedResultsQueryKey = nil
                     self.allResults = []
-                    self.results = []
+                    self.applyFilter()
                     self.emptyStateReason = .requestFailed
                     self.error = CatalogSearchReason.requestFailed.title
                     self.isLoading = false
@@ -376,7 +376,7 @@ class NetflixSearchViewModel: ObservableObject {
         } else {
             self.displayedResultsQueryKey = nil
             self.allResults = []
-            self.results = []
+            self.applyFilter()
             self.emptyStateReason = .requestFailed
             self.error = L10n.string(
                 "search_error_timeout",
@@ -425,11 +425,13 @@ class NetflixSearchViewModel: ObservableObject {
     }
 
     private func applyFilter() {
-        switch selectedType {
-        case .all: results = allResults
-        case .movie: results = allResults.filter { $0.type == "movie" }
-        case .series: results = allResults.filter { $0.type == "series" }
+        let shown: [NuvioMeta] = switch selectedType {
+        case .all: allResults
+        case .movie: allResults.filter { $0.type == "movie" }
+        case .series: allResults.filter { $0.type == "series" }
         }
+        // Every field is compared, so an enriched title with the same id still shows.
+        if results != shown { results = shown }
     }
 
     func applyRecent(_ term: String) {
@@ -485,7 +487,8 @@ class NetflixSearchViewModel: ObservableObject {
         // loaded as empty. Start from the stored list, or saving would
         // replace it with this one term.
         if recentSearches.isEmpty, SearchHistoryStore.isEnabled() {
-            recentSearches = SearchHistoryStore.load()
+            let stored = SearchHistoryStore.load()
+            if !stored.isEmpty { recentSearches = stored }
         }
         let (updated, newSession) = SearchHistoryStore.commit(
             term,
@@ -519,7 +522,7 @@ class NetflixSearchViewModel: ObservableObject {
         displayedResultsQueryKey = nil
         hasReceivedResultsForGeneration = false
         allResults = []
-        results = []
+        applyFilter()
         error = nil
         emptyStateReason = nil
         isLoading = false
