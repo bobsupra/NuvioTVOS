@@ -46,4 +46,40 @@ final class TVGridHeroScrollTargetTests: XCTestCase {
         XCTAssertEqual(stop(951, from: 326, rowHeight: 530), 951, "TV App, the second row")
         XCTAssertEqual(stop(700, from: 0, rowHeight: 836), 700, "a card too tall to fit under the hero's text")
     }
+
+    /// Desktop: Home scrolls to a row's frame, and the first row starts at 884.
+    private func shown(_ row: ClosedRange<CGFloat>, isPlaced: Bool) -> ClosedRange<CGFloat>? {
+        TVGridHeroScrollTarget(heroText: { nil }, heroHasFocus: false, firstRowHeight: 393.5, homePlacesRows: true)
+            .rowTarget(
+                CGRect(x: 0, y: row.lowerBound, width: 1920, height: row.upperBound - row.lowerBound),
+                isPlaced: isPlaced, heroText: text, viewHeight: 1080
+            )
+            .map { $0.minY...$0.maxY }
+    }
+
+    func testDesktopFirstRowKeepsTheLogoInsideTheScreen() {
+        XCTAssertEqual(shown(884...1277.5, isPlaced: true), 326...1406)
+        XCTAssertEqual(shown(884...1277.5, isPlaced: false), 326...1406)
+        // tvOS's own scroll, for Down from the hero and Up from the second row.
+        let rule = TVGridHeroScrollTarget(heroText: { nil }, heroHasFocus: false, firstRowHeight: 393.5, homePlacesRows: true)
+        XCTAssertEqual(rule.offset(353.5, from: 0, heroText: text, viewHeight: 1080), 326)
+        XCTAssertEqual(rule.offset(758.5, from: 801, heroText: text, viewHeight: 1080), 326)
+    }
+
+    /// Desktop builds a row once it is on screen: with the next one below the edge, Down did nothing.
+    func testDesktopKeepsTheNextRowOnScreen() {
+        XCTAssertEqual(shown(884...1394.5, isPlaced: true), 378.5...1458.5, "Large cards with labels: the next row is at 1448.5")
+        XCTAssertNil(shown(884...1420, isPlaced: true), "a row too tall for both")
+    }
+
+    func testDesktopLowerRowsLeaveNothingOfTheHero() {
+        XCTAssertEqual(shown(1331.5...1725, isPlaced: false), 1271.5...1904, "the second row")
+        XCTAssertEqual(shown(1779...2172.5, isPlaced: false), 1719...2172.5, "the third row")
+        XCTAssertNil(shown(1331.5...1725, isPlaced: true), "Up, placed by its anchor")
+    }
+
+    func testDesktopOtherScrollsAreNotOnesToARow() {
+        XCTAssertNil(shown(0...830, isPlaced: true), "the hero")
+        XCTAssertNil(shown(884...1964, isPlaced: false), "tvOS's own scroll")
+    }
 }

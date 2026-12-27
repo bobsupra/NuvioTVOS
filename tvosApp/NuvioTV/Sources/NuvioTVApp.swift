@@ -8876,6 +8876,8 @@ private final class TVHomeFocusWork {
     var rowTops: [String: CGFloat] = [:]
     /// Where the hero slideshow's text is in Home's scroll content, for `TVGridHeroScrollTarget`.
     var gridHeroText: CGRect?
+    /// Desktop: each row's height as laid out, for `TVGridHeroScrollTarget`.
+    var desktopRowHeights: [String: CGFloat] = [:]
     /// Each Home instance's own vertical scroll view box (keeps Main Home and Collection tabs separate,
     /// and holds `contentOffset.y` during `moveHome` animations).
     let verticalScrollBox = TVScrollViewBox()
@@ -11643,6 +11645,9 @@ struct TVHomeView: View {
                                 heroBleed: heroBleed,
                                 titleOnArt: titleOnArt
                             )
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                if homeLayout == "Desktop" { focusWork.desktopRowHeights[section.id] = height }
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -11863,11 +11868,14 @@ struct TVHomeView: View {
             }
             .scrollIndicators(.hidden)
             .scrollTargetBehavior(TVGridHeroScrollTarget(
-                // Desktop places its rows itself (`gridFocusedRowAnchor`).
-                heroText: { showsHero && homeLayout != "Desktop" ? focusWork.gridHeroText : nil },
+                heroText: { showsHero ? focusWork.gridHeroText : nil },
                 // Not while a card of another layout gets its focus back.
                 heroHasFocus: gridHeroHoldsPage && focusedSectionId == nil,
-                firstRowHeight: sections.first.map(estimatedGridHeight) ?? 0
+                firstRowHeight: sections.first.map { section in
+                    (homeLayout == "Desktop" ? focusWork.desktopRowHeights[section.id] : nil)
+                        ?? estimatedGridHeight(for: section)
+                } ?? 0,
+                homePlacesRows: homeLayout == "Desktop"
             ))
             // Ends each animated page scroll once the page stops (`scrollGridPage`).
             .onScrollPhaseChange { _, phase in
