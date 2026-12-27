@@ -3215,6 +3215,7 @@ struct SettingsView: View {
     /// The back button at the top of an open page.
     @FocusState private var pageBackFocused: Bool
     @AppStorage(SettingsKey.useTopNavigation) private var usesTopNavigation = false
+    @AppStorage(SettingsKey.useNuvioRail) private var usesNuvioRail = false
     @AppStorage(SettingsKey.useDesktopSettingsLayout) private var useDesktopSettingsLayout = false
     @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(WhatsNewSettings.dismissedVersionKey, store: .standard) private var whatsNewDismissedVersion = ""
@@ -3372,11 +3373,8 @@ struct SettingsView: View {
             }
             .onAppear(perform: alignGroupSelection)
             .onAppear(perform: returnToChangedSetting)
-            .onChange(of: usesTopNavigation) { _, _ in
-                // Switched from its row; from the search results, the search stays open.
-                guard isSettingsVisible, selectedCategory == .appearance, !search.isOpen else { return }
-                searchNavigator.returnAfterRebuild(to: "settings_top_navigation")
-            }
+            .onChange(of: usesTopNavigation) { _, _ in returnAfterTabsChange(to: "settings_top_navigation") }
+            .onChange(of: usesNuvioRail) { _, _ in returnAfterTabsChange(to: "settings_nuvio_rail") }
             .onChange(of: search.openingCategory, initial: true) { _, category in
                 guard let category else { return }
                 search.openingCategory = nil
@@ -3641,6 +3639,13 @@ struct SettingsView: View {
         guard let leaf = SettingsSearchNavigator.shared.settingToReturnTo?.settingsLeaf,
               ProfileSettings.current.bool(forKey: SettingsKey.useDesktopSettingsLayout) else { return [] }
         return SettingsPageGroup.route(to: leaf)?.pages ?? []
+    }
+
+    /// The setting with this title key swaps the tabs around Settings.
+    private func returnAfterTabsChange(to title: String) {
+        // Switched from its row; from the search results, the search stays open.
+        guard isSettingsVisible, selectedCategory == .appearance, !search.isOpen else { return }
+        searchNavigator.returnAfterRebuild(to: title)
     }
 
     /// The page was built again for a setting just changed: back to its row.
@@ -7043,7 +7048,13 @@ private struct AppearanceSettingsView: View {
                         "appearance_font_subtitle",
                         fallback: "Choose your preferred font"
                     ),
-                    selection: $appFont,
+                    selection: Binding(
+                        get: { appFont },
+                        set: { font in
+                            if font != appFont { SettingsSearchNavigator.shared.returnAfterRebuild(to: "appearance_font") }
+                            appFont = font
+                        }
+                    ),
                     options: AppFont.allCases.map(\.rawValue),
                     optionLabels: Dictionary(uniqueKeysWithValues: AppFont.allCases.map { ($0.rawValue, $0.displayName) }),
                     accentColor: accentColor

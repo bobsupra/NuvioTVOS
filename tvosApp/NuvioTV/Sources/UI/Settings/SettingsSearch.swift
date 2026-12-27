@@ -366,6 +366,8 @@ final class SettingsSearchNavigator: ObservableObject {
     /// The setting just changed builds the Settings page again: the new page goes back to it.
     /// Nil once its row has the focus.
     @Published private(set) var settingToReturnTo: SettingsSearchEntry?
+    /// Counts the returns: a row still asking for the focus for an earlier one leaves the new one alone.
+    private(set) var returnCount = 0
     /// Counts up when Back closed the pages the jump opened: Settings shows the results.
     @Published private(set) var resultsRequest = 0
 
@@ -420,6 +422,11 @@ final class SettingsSearchNavigator: ObservableObject {
     /// The setting with this title key is changing, and Settings is built again for it.
     func returnAfterRebuild(to title: String) {
         settingToReturnTo = WhatsNewSettings.searchEntry(title: title)
+        returnCount += 1
+    }
+
+    func isReturning(_ count: Int) -> Bool {
+        settingToReturnTo != nil && count == returnCount
     }
 
     func returned() {
@@ -712,18 +719,18 @@ private struct SettingsSearchAnchor: ViewModifier {
 
     private func check() {
         guard isTarget, navigator.isWaitingForRow, navigator.rowShown(title: title, group: group) else { return }
-        focusSoon {
-            if navigator.settingToReturnTo != nil { keepFocus(tries: 8) }
-        }
+        let count = navigator.returnCount
+        focusSoon { keepFocus(tries: 8, for: count) }
     }
 
     /// While Settings is built again, the old page or tvOS's bar can take the focus after the row
     /// asked for it: a few tries until the row has it.
-    private func keepFocus(tries: Int) {
+    private func keepFocus(tries: Int, for count: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard navigator.isReturning(count) else { return }
             guard tries > 0, !hasFocus() else { return navigator.returned() }
             takeFocus()
-            keepFocus(tries: tries - 1)
+            keepFocus(tries: tries - 1, for: count)
         }
     }
 
