@@ -21402,7 +21402,7 @@ struct TVCollectionFolderHeroView: View, Equatable {
     }
 
     private var heroHeight: CGFloat {
-        homeLayout == "Compact" ? 390 : 500
+        homeLayout == "Compact" ? 420 : 500
     }
 
     var body: some View {
@@ -21461,7 +21461,15 @@ struct TVHeroView: View {
     @AppStorage(SettingsKey.revealNextEpisodeSpoilers) private var revealNextEpisodeSpoilers = false
 
     private var heroHeight: CGFloat {
-        homeLayout == "Compact" ? 390 : 500
+        homeLayout == "Compact" ? 420 : 500
+    }
+
+    /// Compact's hero is shorter: its logo gives up the room the progress line or the name
+    /// under it takes, so it stays below the sidebar's button and the top navigation bar.
+    private func logoMaxHeight(hasNameBelow: Bool) -> CGFloat {
+        guard homeLayout == "Compact" else { return hasNameBelow ? 100 : 136 }
+        if hasNameBelow { return 58 }
+        return continueItem == nil ? 136 : 90
     }
 
     private var isContinueItemCurrentlyWatching: Bool {
@@ -21503,7 +21511,7 @@ struct TVHeroView: View {
         let nameBelow = meta.logoUrl == nil ? nil : AniListMetaBuilder.nameUnderLogo(meta)
         VStack(alignment: .leading, spacing: 18) {
             if let logoUrl = meta.logoUrl {
-                CachedHeroLogo(url: logoUrl, title: meta.name, nameBelow: nameBelow, logoMaxHeight: nameBelow == nil ? 136 : 100)
+                CachedHeroLogo(url: logoUrl, title: meta.name, nameBelow: nameBelow, logoMaxHeight: logoMaxHeight(hasNameBelow: nameBelow != nil))
                     .layoutPriority(nameBelow == nil ? 0 : 1)
             } else {
                 Text(meta.name)
@@ -21520,7 +21528,9 @@ struct TVHeroView: View {
                     .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(0.66)))
             }
 
-            if let description = heroDescription {
+            // Compact has no room left for it under both a name and a progress line.
+            if let description = heroDescription,
+               homeLayout != "Compact" || nameBelow == nil || continueItem == nil {
                 if isHeroDescriptionSpoilerHidden {
                     Text(description)
                         .font(.appFont(size: 24, weight: .regular))
@@ -21543,7 +21553,7 @@ struct TVHeroView: View {
         }
         .foregroundColor(.white)
         .padding(.leading, leadingPadding)
-        .padding(.top, homeLayout == "Compact" ? 82 : 140)
+        .padding(.top, homeLayout == "Compact" ? 120 : 140)
         .padding(.bottom, TVHomeLayout.heroBottomPadding)
         .frame(height: heroHeight, alignment: .bottomLeading)
     }
