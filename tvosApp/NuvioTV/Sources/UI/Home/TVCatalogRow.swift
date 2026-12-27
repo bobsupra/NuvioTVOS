@@ -901,6 +901,8 @@ enum TVGridHeroUpwardEntry {
 struct TVGridHeroScrollTarget: ScrollTargetBehavior {
     /// The hero's text, logo first, in the page's content. Nil without a hero.
     let heroText: () -> CGRect?
+    /// Where the first row starts there: under the hero, or under a banner between the two.
+    let rowsTop: () -> CGFloat?
     let heroHasFocus: Bool
     /// Height of the first row, or of a catalog's first row of cards.
     let firstRowHeight: CGFloat
@@ -912,15 +914,16 @@ struct TVGridHeroScrollTarget: ScrollTargetBehavior {
     /// About what a full logo, details, ratings and two lines of description take. The slides
     /// change by themselves: a short one leaves room for the next.
     private static let tallestText: CGFloat = 288
-    /// From the description to the first row: the hero's buttons, then the page's spacing.
+    /// From the description to the first row without a banner: the hero's buttons, then the page's spacing.
     private static let textToRows = TVAppHeroButtonLook.side + 34 + 58 + TVHomeGridLayout.sectionSpacing
 
     func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
-        guard let text = heroText() else { return }
-        if homePlacesRows, let rect = rowTarget(
+        guard let text = heroText(), let rowsTop = rowsTop() else { return }
+        if homePlacesRows || target.anchor == nil, let rect = rowTarget(
             target.rect,
             isPlaced: target.anchor != nil,
             heroText: text,
+            rowsTop: rowsTop,
             viewHeight: context.containerSize.height
         ) {
             target.rect = rect
@@ -929,6 +932,7 @@ struct TVGridHeroScrollTarget: ScrollTargetBehavior {
                 target.rect.minY,
                 from: context.originalTarget.rect.minY,
                 heroText: text,
+                rowsTop: rowsTop,
                 viewHeight: context.containerSize.height
             )
         } else if target.anchor == .top, target.rect.minY > text.maxY + Self.textToRows + 1 {
@@ -936,40 +940,41 @@ struct TVGridHeroScrollTarget: ScrollTargetBehavior {
         }
     }
 
-    func offset(_ asked: CGFloat, from current: CGFloat, heroText: CGRect, viewHeight: CGFloat) -> CGFloat {
+    func offset(_ asked: CGFloat, from current: CGFloat, heroText: CGRect, rowsTop: CGFloat, viewHeight: CGFloat) -> CGFloat {
         // Back to the hero: tvOS stops at its button, and ends Home's own scroll to the top.
         if heroHasFocus, asked <= current { return 0 }
-        let rowsTop = heroText.maxY + Self.textToRows
         // A row keeps about this much room empty under its cards.
         let rowBottom = rowsTop + firstRowHeight - (homePlacesRows ? 0 : 60)
-        guard let rest = firstRowOffset(rowBottom: rowBottom, heroText: heroText, viewHeight: viewHeight) else {
+        guard let rest = firstRowOffset(rowBottom: rowBottom, heroText: heroText, rowsTop: rowsTop, viewHeight: viewHeight) else {
             return asked
         }
-        guard asked > rest, asked < rowsTop - Self.topInset else { return asked }
+        guard asked > min(rest, heroText.minY), asked < rowsTop - Self.topInset else { return asked }
         // Going down, tvOS leaves about 170 pt under the card: more is a lower row of cards.
         guard asked < current || asked + viewHeight - rowBottom < 240 else { return asked }
         return rest
     }
 
-    /// Where the page stops with the first row under the hero's text. Nil when that row is too
-    /// tall to fit there: the card comes first.
-    private func firstRowOffset(rowBottom: CGFloat, heroText: CGRect, viewHeight: CGFloat) -> CGFloat? {
+    /// Where the page stops with the first row under the hero's text, or past the hero when a
+    /// banner takes the room. Nil when that row is too tall to fit there: the card comes first.
+    private func firstRowOffset(rowBottom: CGFloat, heroText: CGRect, rowsTop: CGFloat, viewHeight: CGFloat) -> CGFloat? {
         let logoTop = min(heroText.minY, heroText.maxY - Self.tallestText)
         // Desktop builds a row once it is on screen: Down needs the edge of the next one there.
         let lowest = rowBottom - viewHeight + (homePlacesRows ? TVHomeGridLayout.sectionSpacing + 10 : 0)
-        guard lowest < logoTop + (homePlacesRows ? 0 : 40) else { return nil }
+        guard lowest < logoTop + (homePlacesRows ? 0 : 40) else {
+            let heroEnd = heroText.maxY + Self.textToRows
+            return rowsTop > heroEnd + 1 ? heroEnd - Self.topInset : nil
+        }
         return min(logoTop, max(logoTop - Self.topInset, lowest))
     }
 
-    /// Desktop: what to show for one of Home's own scrolls to a row, whose frame is `row`. Placed
-    /// by an anchor, or only brought into view (`settleGridPageScroll`). Nil for other scrolls;
-    /// tvOS's own have the screen's height.
-    func rowTarget(_ row: CGRect, isPlaced: Bool, heroText: CGRect, viewHeight: CGFloat) -> CGRect? {
-        let rowsTop = heroText.maxY + Self.textToRows
+    /// What to show for one of Home's own scrolls to a row, whose frame is `row`: Desktop's, placed
+    /// by an anchor, and those that only bring it into view. Nil for other scrolls; tvOS's own
+    /// have the screen's height.
+    func rowTarget(_ row: CGRect, isPlaced: Bool, heroText: CGRect, rowsTop: CGFloat, viewHeight: CGFloat) -> CGRect? {
         guard row.height < viewHeight, row.minY > rowsTop - 1 else { return nil }
         var shown = row
         if row.minY <= rowsTop + 1 {
-            guard let rest = firstRowOffset(rowBottom: row.maxY, heroText: heroText, viewHeight: viewHeight) else {
+            guard let rest = firstRowOffset(rowBottom: row.maxY, heroText: heroText, rowsTop: rowsTop, viewHeight: viewHeight) else {
                 return nil
             }
             // The whole screen, so that every anchor stops there.
@@ -977,9 +982,12 @@ struct TVGridHeroScrollTarget: ScrollTargetBehavior {
             shown.size.height = viewHeight
         } else {
             guard !isPlaced else { return nil }
-            // With the room over its title, and far enough down to leave nothing of the hero.
+            // With the room over its title, the edge of the next row, which Down needs there, and
+            // far enough down to leave nothing of the hero.
             shown.origin.y -= Self.topInset
-            shown.size.height = max(row.maxY, rowsTop - Self.topInset + viewHeight) - shown.minY
+            let heroEnd = heroText.maxY + Self.textToRows
+            let bottom = max(row.maxY + TVHomeGridLayout.sectionSpacing + 10, heroEnd - Self.topInset + viewHeight)
+            shown.size.height = bottom - shown.minY
         }
         return shown
     }

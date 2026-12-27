@@ -6,10 +6,11 @@ import XCTest
 final class TVGridHeroScrollTargetTests: XCTestCase {
     /// The hero's text, from its logo (386) to its description; the first row starts at 884.
     private var text = CGRect(x: 80, y: 386, width: 960, height: 288)
+    private var rowsTop: CGFloat = 884
 
     private func stop(_ asked: CGFloat, from current: CGFloat, rowHeight: CGFloat, heroHasFocus: Bool = false) -> CGFloat {
-        TVGridHeroScrollTarget(heroText: { nil }, heroHasFocus: heroHasFocus, firstRowHeight: rowHeight)
-            .offset(asked, from: current, heroText: text, viewHeight: 1080)
+        TVGridHeroScrollTarget(heroText: { nil }, rowsTop: { nil }, heroHasFocus: heroHasFocus, firstRowHeight: rowHeight)
+            .offset(asked, from: current, heroText: text, rowsTop: rowsTop, viewHeight: 1080)
     }
 
     func testFirstRowKeepsTheLogoInsideTheScreen() {
@@ -32,6 +33,22 @@ final class TVGridHeroScrollTargetTests: XCTestCase {
         XCTAssertEqual(stop(758.5, from: 884, rowHeight: 443), 326, "Grid View")
     }
 
+    /// The Sign In banner, or the catalogs' error, sits between the hero and the first row:
+    /// 144 pt with its spacing. tvOS's scroll to the row goes that much further.
+    func testABannerAboveTheFirstRowKeepsTheLogoInsideTheScreen() {
+        rowsTop = 1028
+        XCTAssertEqual(stop(572.5, from: 0, rowHeight: 530), 386, "TV App, the logo right at the edge")
+        XCTAssertEqual(stop(497.5, from: 0, rowHeight: 443), 331, "Grid View")
+        XCTAssertEqual(stop(902.5, from: 1617.5, rowHeight: 530), 386, "TV App, back from a lower row")
+        // Desktop: the logo, the banner, the row and the edge of the next one do not all fit. The
+        // page goes on to 824, past the hero, and shows the other three.
+        XCTAssertEqual(shown(1028...1421.5, isPlaced: true), 824...1904, "Desktop")
+        XCTAssertEqual(shown(1028...1421.5, isPlaced: false), 824...1904, "Desktop")
+        rowsTop = 1172
+        XCTAssertEqual(stop(716.5, from: 0, rowHeight: 530), 824, "TV App, the same with both banners")
+        XCTAssertEqual(stop(1046.5, from: 1761.5, rowHeight: 530), 824, "and back from a lower row")
+    }
+
     func testBackToTheHeroReachesTheTop() {
         // Two quick presses of Back: the hero takes focus while the page is still on its way.
         XCTAssertEqual(stop(538, from: 900, rowHeight: 530, heroHasFocus: true), 0)
@@ -49,10 +66,10 @@ final class TVGridHeroScrollTargetTests: XCTestCase {
 
     /// Desktop: Home scrolls to a row's frame, and the first row starts at 884.
     private func shown(_ row: ClosedRange<CGFloat>, isPlaced: Bool) -> ClosedRange<CGFloat>? {
-        TVGridHeroScrollTarget(heroText: { nil }, heroHasFocus: false, firstRowHeight: 393.5, homePlacesRows: true)
+        TVGridHeroScrollTarget(heroText: { nil }, rowsTop: { nil }, heroHasFocus: false, firstRowHeight: 393.5, homePlacesRows: true)
             .rowTarget(
                 CGRect(x: 0, y: row.lowerBound, width: 1920, height: row.upperBound - row.lowerBound),
-                isPlaced: isPlaced, heroText: text, viewHeight: 1080
+                isPlaced: isPlaced, heroText: text, rowsTop: rowsTop, viewHeight: 1080
             )
             .map { $0.minY...$0.maxY }
     }
@@ -61,9 +78,9 @@ final class TVGridHeroScrollTargetTests: XCTestCase {
         XCTAssertEqual(shown(884...1277.5, isPlaced: true), 326...1406)
         XCTAssertEqual(shown(884...1277.5, isPlaced: false), 326...1406)
         // tvOS's own scroll, for Down from the hero and Up from the second row.
-        let rule = TVGridHeroScrollTarget(heroText: { nil }, heroHasFocus: false, firstRowHeight: 393.5, homePlacesRows: true)
-        XCTAssertEqual(rule.offset(353.5, from: 0, heroText: text, viewHeight: 1080), 326)
-        XCTAssertEqual(rule.offset(758.5, from: 801, heroText: text, viewHeight: 1080), 326)
+        let rule = TVGridHeroScrollTarget(heroText: { nil }, rowsTop: { nil }, heroHasFocus: false, firstRowHeight: 393.5, homePlacesRows: true)
+        XCTAssertEqual(rule.offset(353.5, from: 0, heroText: text, rowsTop: rowsTop, viewHeight: 1080), 326)
+        XCTAssertEqual(rule.offset(758.5, from: 801, heroText: text, rowsTop: rowsTop, viewHeight: 1080), 326)
     }
 
     /// Desktop builds a row once it is on screen: with the next one below the edge, Down did nothing.
@@ -74,8 +91,14 @@ final class TVGridHeroScrollTargetTests: XCTestCase {
 
     func testDesktopLowerRowsLeaveNothingOfTheHero() {
         XCTAssertEqual(shown(1331.5...1725, isPlaced: false), 1271.5...1904, "the second row")
-        XCTAssertEqual(shown(1779...2172.5, isPlaced: false), 1719...2172.5, "the third row")
+        XCTAssertEqual(shown(1779...2172.5, isPlaced: false), 1719...2236.5, "the third row, and the edge of the next")
         XCTAssertNil(shown(1331.5...1725, isPlaced: true), "Up, placed by its anchor")
+    }
+
+    /// Two quick presses of Down with Large cards and labels: the page stopped with the third row
+    /// below the edge, never built, and the next Down did nothing.
+    func testDesktopKeepsTheRowBelowALowerRowOnScreen() {
+        XCTAssertEqual(shown(1448.5...1959, isPlaced: false), 1388.5...2023, "the third row is at 2013")
     }
 
     func testDesktopOtherScrollsAreNotOnesToARow() {

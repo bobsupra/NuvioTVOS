@@ -8790,6 +8790,8 @@ private final class TVHomeFocusWork {
     /// The card that took Home's first focus behind the launch cover, until another card or
     /// the hero has focus (`TVHomeStartupFocus.movesToLateHero`).
     var startupFirstFocusCard: String?
+    /// The hero was asked to take focus from that card, and no card has taken focus since.
+    var lateHeroTakesFocus = false
     struct VisibleSectionsSignature: Equatable {
         let cwVisible: Bool
         let cwPlaceholder: Bool
@@ -8876,6 +8878,8 @@ private final class TVHomeFocusWork {
     var rowTops: [String: CGFloat] = [:]
     /// Where the hero slideshow's text is in Home's scroll content, for `TVGridHeroScrollTarget`.
     var gridHeroText: CGRect?
+    /// Where the grid's rows start there, under a banner when there is one.
+    var gridRowsTop: CGFloat?
     /// Desktop: each row's height as laid out, for `TVGridHeroScrollTarget`.
     var desktopRowHeights: [String: CGFloat] = [:]
     /// Each Home instance's own vertical scroll view box (keeps Main Home and Collection tabs separate,
@@ -11089,6 +11093,7 @@ struct TVHomeView: View {
             ) else { return }
             TVHomeDebugTrace.log("home.startupFocus late hero takes focus")
             focusWork.startupFirstFocusCard = nil
+            focusWork.lateHeroTakesFocus = true
             gridHeroFocusRequestGeneration &+= 1
         }
         // The launch cover waits this long for the hero's titles, then Home opens on a card.
@@ -11633,6 +11638,9 @@ struct TVHomeView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(TVHomeVerticalScroll.space)).minY } action: {
+                        focusWork.gridRowsTop = $0
+                    }
                     .environment(\.tvAppPage, true)
                     .environment(\.tvAppLightPage, !tvAppPageIsDark)
                 } else {
@@ -11651,6 +11659,9 @@ struct TVHomeView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(TVHomeVerticalScroll.space)).minY } action: {
+                        focusWork.gridRowsTop = $0
+                    }
                     .environment(\.tvAppPage, false)
                     .environment(\.tvAppLightPage, false)
                 }
@@ -11829,8 +11840,16 @@ struct TVHomeView: View {
                 // focused card can sit rows down a catalog, below that catalog's top.
                 .onChange(of: showsHero) { _, shows in
                     guard shows, TVHomeLayout.showsOneRowPerCatalog(homeLayout) else { return }
+                    // With the top bar, the cover leaves focus on the card.
+                    let coverGivesHeroFocus = isProfileFocusPending && !useTopNavigation
+                    let hadFocus = hasReceivedNativeHomeFocusSinceLaunch
                     DispatchQueue.main.async {
                         guard isActive,
+                              TVHomeStartupFocus.keepsRowUnderHero(
+                                  coverGivesHeroFocus: coverGivesHeroFocus,
+                                  hadFocus: hadFocus,
+                                  lateHeroTakesFocus: focusWork.lateHeroTakesFocus
+                              ),
                               !isGridHeroFocused,
                               pendingInitialFocusCardKey == nil,
                               overlayRestoreCardID == nil,
@@ -11840,7 +11859,7 @@ struct TVHomeView: View {
                         scrollGridPage(
                             verticalScrollProxy,
                             to: sectionID,
-                            anchor: gridFocusedRowAnchor,
+                            anchor: TVAppHome.usesSystemVerticalScroll(homeLayout) ? nil : gridFocusedRowAnchor,
                             animation: TVHomeLayout.verticalScrollAnimation
                         )
                     }
@@ -11869,6 +11888,7 @@ struct TVHomeView: View {
             .scrollIndicators(.hidden)
             .scrollTargetBehavior(TVGridHeroScrollTarget(
                 heroText: { showsHero ? focusWork.gridHeroText : nil },
+                rowsTop: { focusWork.gridRowsTop },
                 // Not while a card of another layout gets its focus back.
                 heroHasFocus: gridHeroHoldsPage && focusedSectionId == nil,
                 firstRowHeight: sections.first.map { section in
@@ -12945,6 +12965,7 @@ struct TVHomeView: View {
 
     private func acknowledgeNativeProfileCardFocus(_ cardKey: String) {
         hasReceivedNativeHomeFocusSinceLaunch = true
+        focusWork.lateHeroTakesFocus = false
         // A card has focus, so the hero has not. The hero's own focus change clears this, but
         // not when the hero went away while focused or refused a focus request.
         if isGridHeroFocused { isGridHeroFocused = false }
@@ -13541,7 +13562,7 @@ struct TVHomeView: View {
     private func scrollGridPage(
         _ proxy: ScrollViewProxy,
         to id: String,
-        anchor: UnitPoint,
+        anchor: UnitPoint?,
         animation: Animation
     ) {
         if TVHomeLayout.showsOneRowPerCatalog(homeLayout) && !TVAppHome.usesSystemVerticalScroll(homeLayout) {
@@ -19652,6 +19673,14 @@ enum TVHomeStartupFocus {
     ) -> Bool {
         guard coverLifted, homeInFront, let firstFocusCard else { return false }
         return focusedCard == firstFocusCard && sinceHomeAppeared <= lateHeroLimit
+    }
+
+    /// The hero's titles came and pushed the rows down: Home scrolls to the row that has focus.
+    /// Not when the hero is about to take focus, behind the launch cover, before anything had
+    /// focus or as a late hero: that scroll went on after the hero took it, and left Play in
+    /// focus with the logo above the screen.
+    static func keepsRowUnderHero(coverGivesHeroFocus: Bool, hadFocus: Bool, lateHeroTakesFocus: Bool) -> Bool {
+        !coverGivesHeroFocus && hadFocus && !lateHeroTakesFocus
     }
 
     /// Home holds the launch cover for its first rows. In the row layouts Home is loaded once

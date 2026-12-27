@@ -26,6 +26,10 @@ final class TVGridHeroScrollPageTests: XCTestCase {
         model.scrollToRow = 2
         await settle(model, at: 1346)
         XCTAssertEqual(model.offset, 1346, accuracy: 1, "a lower row's title is 60 pt from the top")
+        model.anchor = nil
+        model.scrollToRow = 1
+        await settle(model, at: 326)
+        XCTAssertEqual(model.offset, 326, accuracy: 1, "Home's scroll to the first row under a late hero")
     }
 
     /// Desktop: with rows this tall, the first one stops 10 pt lower, for the edge of the next.
@@ -51,7 +55,7 @@ final class TVGridHeroScrollPageTests: XCTestCase {
         model.focus = 1
         await settle(model, at: 336)
         XCTAssertEqual(model.offset, 336, accuracy: 1, "tvOS's own scroll for focus on the first row")
-        await scroll(to: 2, nil, stopsAt: 824, "a quick second Down leaves nothing of the hero")
+        await scroll(to: 2, nil, stopsAt: 858, "a quick second Down leaves nothing of the hero, and shows the third row's edge")
         await scroll(to: 1, UnitPoint(x: 0.5, y: 0.62), stopsAt: 336, "Home's own scroll to the first row")
         await scroll(to: 3, .top, stopsAt: 1868, "Back inside a lower row")
         await scroll(to: 2, nil, stopsAt: 1346, "a row above, shown with room over its title")
@@ -92,7 +96,7 @@ final class TVGridHeroScrollPageTests: XCTestCase {
                     .frame(maxWidth: .infinity)
                 }
                 .scrollTargetBehavior(TVGridHeroScrollTarget(
-                    heroText: { text }, heroHasFocus: false, firstRowHeight: model.homePlacesRows ? 468 : 530, homePlacesRows: model.homePlacesRows
+                    heroText: { text }, rowsTop: { 884 }, heroHasFocus: false, firstRowHeight: model.homePlacesRows ? 468 : 530, homePlacesRows: model.homePlacesRows
                 ))
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in model.offset = y }
                 .onChange(of: model.scrollToRow) { _, row in
