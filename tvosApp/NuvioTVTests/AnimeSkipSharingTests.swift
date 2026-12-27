@@ -37,6 +37,49 @@ final class AnimeSkipSharingTests: XCTestCase {
         XCTAssertEqual(HeldAnimeSkipAnswers.count(.episodes), 1)
     }
 
+    func testACancelledCallerAsksNothingMore() async {
+        let lookup = await lookUp(1, shows: 1)
+        lookup.cancel()
+        HeldAnimeSkipAnswers.answer(.shows)
+        HeldAnimeSkipAnswers.answer(.episodes)
+        _ = await lookup.value
+        XCTAssertEqual(HeldAnimeSkipAnswers.count(.episodes), 0)
+    }
+
+    func testAnotherShowOrClientIDGetsItsOwnRequests() async {
+        let first = await lookUp(1, shows: 1)
+        let otherShow = await lookUp(2, shows: 2)
+        let otherClient = await lookUp(1, clientID: "other", shows: 3)
+        HeldAnimeSkipAnswers.answer(.shows)
+        HeldAnimeSkipAnswers.answer(.episodes)
+        let starts = await [first.value, otherShow.value, otherClient.value]
+        XCTAssertEqual(starts, [10, 20, 10])
+        XCTAssertEqual(HeldAnimeSkipAnswers.count(.shows), 3)
+        XCTAssertEqual(HeldAnimeSkipAnswers.count(.episodes), 3)
+    }
+
+    /// A failure is not an answer: the next lookup asks again.
+    func testAFailedRequestIsNotKept() async {
+        HeldAnimeSkipAnswers.answer(.shows, status: 500)
+        HeldAnimeSkipAnswers.answer(.episodes, status: 500)
+        let withoutShows = await lookUp(1, shows: 1).value
+        HeldAnimeSkipAnswers.answer(.shows)
+        let withoutEpisodes = await lookUp(1, shows: 2).value
+        HeldAnimeSkipAnswers.answer(.episodes)
+        let start = await lookUp(1, shows: 2).value
+        XCTAssertEqual([withoutShows, withoutEpisodes, start], [nil, nil, 10])
+        XCTAssertEqual(HeldAnimeSkipAnswers.count(.shows), 2)
+        XCTAssertEqual(HeldAnimeSkipAnswers.count(.episodes), 2)
+    }
+
+    func testAFewShowsAreKept() async {
+        HeldAnimeSkipAnswers.answer(.shows)
+        HeldAnimeSkipAnswers.answer(.episodes)
+        for show in [1, 2, 3, 4, 5, 6, 1, 7, 1] { _ = await lookUp(show, shows: 1).value }
+        XCTAssertEqual(HeldAnimeSkipAnswers.count(.shows), 7)
+        XCTAssertEqual(HeldAnimeSkipAnswers.count(.episodes), 8)
+    }
+
     /// Starts a lookup, whose value is the opening's start, and leaves it a bounded time to make the `shows`th request for show ids.
     private func lookUp(_ aniListID: Int, clientID: String = "client", shows: Int) async -> Task<Double?, Never> {
         let lookup = Task { [service] in
