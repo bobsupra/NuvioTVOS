@@ -6,20 +6,27 @@ import AVFAudio
 /// thread at utility QoS; touches only SegmentCache read APIs, so it cannot stall playback.
 final class LoopbackAudioReader: @unchecked Sendable {
 
+    /// One stored segment, with what its own timestamps are away from the source's. The two come
+    /// together because the shift belongs to the bytes: segments of several producers sit in the cache
+    /// side by side, each written with its producer's shift.
+    struct Segment: Sendable {
+        let data: Data
+        let shiftSeconds: Double
+    }
+
     struct Dependencies: @unchecked Sendable {
-        /// Playlist-axis rendered position (renderedPositionMirror); nil before first render.
+        /// The rendered position on the axis of the segments' timestamps
+        /// (HLSVideoEngine.audioTapPlayhead); nil before first render.
         let playhead: @Sendable () -> Double?
-        /// Playlist-to-source shift at this moment (session.playlistShiftSeconds).
-        let shiftSeconds: @Sendable () -> Double
-        /// Segment index for a playlist time (provider.segmentIndex(forPlaylistTime:)).
+        /// The segment to begin with for such a position.
         let anchorIndex: @Sendable (Double) -> Int
         /// Init blob for a segment index.
         let initData: @Sendable (Int) -> Data?
-        /// Non-blocking segment bytes (cache.peek(index:)).
-        let segmentData: @Sendable (Int) -> Data?
+        /// Non-blocking segment read (HLSVideoEngine.audioTapSegment).
+        let segment: @Sendable (Int) -> Segment?
         /// Highest index the producer has ever stored (cache.highestStoredIndex).
         let highestStoredIndex: @Sendable () -> Int
-        /// Decode one composed segment to playlist-axis chunks (AudioTapSegmentDecoder.decode).
+        /// Decode one composed segment to chunks on its own timestamps (AudioTapSegmentDecoder.decode).
         let decodeSegment: @Sendable (Data, Data) -> [AudioTapChunk]
         /// Deliver one tap buffer to the consumer stream.
         let emit: @Sendable (AudioTapBuffer) -> Void
@@ -122,7 +129,7 @@ final class LoopbackAudioReader: @unchecked Sendable {
         let idx = nextIndex ?? deps.anchorIndex(playhead)
         nextIndex = idx
 
-        guard let segment = deps.segmentData(idx) else {
+        guard let segment = deps.segment(idx) else {
             if idx > deps.highestStoredIndex() {
                 // Not produced yet: wait, the producer is behind us.
                 missStreak = 0
@@ -141,7 +148,7 @@ final class LoopbackAudioReader: @unchecked Sendable {
         missStreak = 0
 
         guard let initBlob = deps.initData(idx) else { return .slept }
-        let chunks = deps.decodeSegment(initBlob, segment)
+        let chunks = deps.decodeSegment(initBlob, segment.data)
         guard !chunks.isEmpty else {
             // Undecodable segment (codec change mid-restart, corrupt fragment): skip it.
             EngineLog.emit("[AudioTap] seg\(idx) yielded no audio, skipping", category: .engine)
@@ -150,11 +157,10 @@ final class LoopbackAudioReader: @unchecked Sendable {
             return .slept
         }
 
-        let shift = deps.shiftSeconds()
         for chunk in chunks {
             held.append(start: chunk.ptsSeconds,
                         buffer: AudioTapBuffer(buffer: chunk.buffer,
-                                               sourceTime: chunk.ptsSeconds + shift,
+                                               sourceTime: chunk.ptsSeconds + segment.shiftSeconds,
                                                discontinuity: pendingDiscontinuity,
                                                channels: chunk.channels))
             pendingDiscontinuity = false

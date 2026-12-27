@@ -1526,7 +1526,7 @@ Verifies the PCM audio tap (#95) across the stream-copy, bridge and software aud
 | `--software` | Drives the SW sink through a real session. | off |
 | `--dialogue` | Installs the tap with `channels: .dialogue` (#908). | off |
 
-**Default (loopback).** Brings up the loopback session headless and decodes the audio tap as fast as segments are produced. It writes mono Float32 48 kHz WAV and prints buffer count, PCM seconds, discontinuity count, and the covered `sourceTime` span. A clean run reports exactly one discontinuity (the install itself).
+**Default (loopback).** Brings up the loopback session headless and decodes the audio tap as fast as segments are produced. It writes mono Float32 48 kHz WAV and prints buffer count, PCM seconds, discontinuity count, and the covered `sourceTime` span. The span is in the source's own time: a file whose timestamps start at 600 s reads from 600. A clean run reports exactly one discontinuity (the install itself).
 
 **`--remote`** drives the remote-HLS delivery path instead: direct AVPlayer ingest of an HLS URL, no loopback. That covers rendition / variant resolution, segment fetch + decrypt, and playhead-follow decode.
 
