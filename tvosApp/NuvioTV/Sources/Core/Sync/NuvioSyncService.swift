@@ -5126,6 +5126,12 @@ final class NuvioAPIClient {
             // once, including over the local migration fallback if present.
             ProfileSettings.importLegacyTrailerSoundIfNeeded(legacyValue, in: defaults)
         }
+        // The stores live on the main thread; the pull runs off it.
+        Task { @MainActor in
+            SMBServerStore.shared.reloadIfChanged()
+            JellyfinServerStore.shared.reloadIfChanged()
+            PlexServerStore.shared.reloadIfChanged()
+        }
     }
 
     // MARK: - Android-compatible debrid_settings feature

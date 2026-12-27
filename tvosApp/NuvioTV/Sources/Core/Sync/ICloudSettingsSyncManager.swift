@@ -402,6 +402,11 @@ final class ICloudSettingsSyncManager: ObservableObject {
                   let legacySound = payload[SettingsKey.trailerPreviewSound] as? Bool {
             ProfileSettings.importLegacyTrailerSoundIfNeeded(legacySound, in: defaults)
         }
+        if changed {
+            SMBServerStore.shared.reloadIfChanged()
+            JellyfinServerStore.shared.reloadIfChanged()
+            PlexServerStore.shared.reloadIfChanged()
+        }
         return changed
     }
 }
