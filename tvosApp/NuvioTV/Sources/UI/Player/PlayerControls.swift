@@ -171,12 +171,12 @@ struct PlayerControls: View {
                     || PlayerCurrentTimeVisibility.shouldShow(status: viewModel.status, enabled: playerShowCurrentTime)) {
                 PlayerEstimatedFinishTime(
                     clock: viewModel.clock,
+                    ticks: viewModel.clock.ticks(controlsVisible: isControlsLayerVisible),
                     playbackSpeed: Double(viewModel.playbackSpeed.rawValue),
                     status: viewModel.status,
                     showsCurrentTime: playerShowCurrentTime,
                     showsFinishTime: playerShowFinishTime,
-                    isScrubbing: viewModel.isScrubbing,
-                    pendingSeekDelta: viewModel.pendingSeekDelta
+                    isScrubbing: viewModel.isScrubbing
                 )
                 .padding(.top, 50)
                 .padding(.horizontal, 60)
@@ -1946,10 +1946,10 @@ struct PlayerControls: View {
     private var finiteTimelineBar: some View {
         PlayerTimelineBar(
             clock: viewModel.clock,
+            ticks: viewModel.clock.ticks(controlsVisible: isControlsLayerVisible),
             isTimelineFocused: isTimelineFocused,
             isScrubbing: viewModel.isScrubbing,
             isHoldingSeek: viewModel.isHoldingSeek,
-            pendingSeekDelta: viewModel.pendingSeekDelta,
             speedMultiplier: viewModel.seekSpeedMultiplier,
             seekStepSeconds: viewModel.seekStepSeconds,
             chapters: viewModel.chapters,
@@ -1961,9 +1961,9 @@ struct PlayerControls: View {
             // overlay never participates in controls layout or hit testing.
             SeekPreviewTimelineCard(
                 clock: viewModel.clock,
+                ticks: viewModel.clock.ticks(controlsVisible: isControlsLayerVisible),
                 isScrubbing: viewModel.isScrubbing,
                 isHoldingSeek: viewModel.isHoldingSeek,
-                pendingSeekDelta: viewModel.pendingSeekDelta,
                 image: ((viewModel.isHoldingSeek || viewModel.isScrubbing) && viewModel.isSeekPreviewEnabled) ? viewModel.scrubThumbnail : nil,
                 isStale: viewModel.scrubThumbnailIsStale,
                 naturalSize: viewModel.videoNaturalSize,
@@ -2000,7 +2000,6 @@ struct PlayerControls: View {
             handleMove(direction, from: .timeline)
         }
         .animation(.easeOut(duration: 0.14), value: focusedControl)
-        .animation(.easeOut(duration: 0.12), value: viewModel.pendingSeekDelta)
         .animation(.easeOut(duration: 0.16), value: viewModel.isScrubbing)
     }
 }
@@ -2049,6 +2048,12 @@ enum PlayerQuickMenuItem: Equatable {
     case row(PlayerQuickMenuRow)
     case separator(id: String)
     case sectionHeader(id: String, title: String, isCompactTop: Bool)
+
+    /// Whether the view built for `other` can show this item. Only a row has an in-place update.
+    func canReuseView(of other: PlayerQuickMenuItem) -> Bool {
+        if case .row(let row) = self, case .row(let otherRow) = other { return row.id == otherRow.id }
+        return self == other
+    }
 }
 
 struct PlayerQuickMenuContent: Equatable {
@@ -2572,10 +2577,17 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
         let isPageChange = snapshot.content.pageID != content.pageID
         let previousOffset = scrollView.contentOffset
         let preservedFocusID = lastFocusedRowID
+        let keepsRows = !isPageChange
+            && snapshot.content.items.elementsEqual(content.items) { $0.canReuseView(of: $1) }
+        let replacedViews = keepsRows ? [] : stack.arrangedSubviews
         content = snapshot.content
 
         let targetFocusID = isPageChange ? content.initialFocusID : (preservedFocusID ?? content.initialFocusID)
-        buildRows(resetScroll: isPageChange, preferredID: targetFocusID)
+        if keepsRows {
+            updateRows(preferredID: targetFocusID)
+        } else {
+            buildRows(resetScroll: isPageChange, preferredID: targetFocusID)
+        }
 
         superview?.layoutIfNeeded()
         layoutIfNeeded()
@@ -2584,10 +2596,21 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
             let maxOffsetY = max(0, scrollView.contentSize.height - scrollView.bounds.height)
             scrollView.contentOffset = CGPoint(x: 0, y: min(max(0, previousOffset.y), maxOffsetY))
         } else {
+            // An update that comes before the focus has moved must not look for a row of the old page.
+            lastFocusedRowID = nil
             scrollInitialFocusIntoViewIfNeeded()
         }
         updateScrollFadeMask()
 
+        // SwiftUI calls this inside its own update. Moving the focus there, or removing the row whose press opened the
+        // page (UIKit then cancels that press), has SwiftUI read the graph it is updating: both wait for the update's end.
+        DispatchQueue.main.async { [weak self] in
+            self?.focusPendingRow()
+            replacedViews.forEach { $0.removeFromSuperview() }
+        }
+    }
+
+    private func focusPendingRow() {
         setNeedsFocusUpdate()
         updateFocusIfNeeded()
         if let target = pendingFocus, let focusSystem = UIFocusSystem.focusSystem(for: self) {
@@ -2596,8 +2619,24 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
         }
     }
 
+    private func updateRows(preferredID: String?) {
+        headerLabel.text = content.header
+        let rows = content.items.compactMap { item -> PlayerQuickMenuRow? in
+            if case .row(let row) = item { return row }
+            return nil
+        }
+        for (button, row) in zip(rowButtons, rows) where button.row != row {
+            button.configure(with: row)
+        }
+        pendingFocus = resolveFocusRow(preferredID: preferredID)
+    }
+
+    /// The views it replaces are only hidden: `update` removes them.
     private func buildRows(resetScroll: Bool, preferredID: String?) {
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        stack.arrangedSubviews.forEach {
+            stack.removeArrangedSubview($0)
+            $0.isHidden = true
+        }
         rowButtons = []
         hasPinnedInitialFocus = false
         lastFocusedControl = nil
@@ -2610,8 +2649,8 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
             switch item {
             case .row(let row):
                 let button = PlayerQuickMenuRowButton(row: row)
-                button.onTap = { [weak self] in
-                    guard let self, !row.isDisabled else { return }
+                button.onTap = { [weak self, weak button] in
+                    guard let self, let row = button?.row, !row.isDisabled else { return }
                     self.actions[row.id]?()
                     if row.closesMenu {
                         self.onRequestDismiss?()
@@ -2759,7 +2798,7 @@ final class PlayerQuickMenuPill: UIView {
 /// One menu row cloned from Rivulet's `CardTrackRowButton`, with flush left-margin
 /// alignment for icons, checkmarks, and titles.
 final class PlayerQuickMenuRowButton: UIControl {
-    let row: PlayerQuickMenuRow
+    private(set) var row: PlayerQuickMenuRow
     var onTap: (() -> Void)?
 
     let pill = PlayerQuickMenuPill()
@@ -2773,10 +2812,24 @@ final class PlayerQuickMenuRowButton: UIControl {
     ))
 
     var checkmarkView: UIImageView { leadingIconView }
+    private var rowConstraints: [NSLayoutConstraint] = []
 
     init(row: PlayerQuickMenuRow) {
         self.row = row
         super.init(frame: .zero)
+        isAccessibilityElement = true
+        addSubview(pill)
+        addSubview(contentContainer)
+        [leadingIconView, titleLabel, subtitleLabel, chevronView].forEach {
+            contentContainer.addSubview($0)
+            $0.translatesAutoresizingMaskIntoConstraints = false
+        }
+        contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        configure(with: row)
+    }
+
+    func configure(with row: PlayerQuickMenuRow) {
+        self.row = row
         typealias M = PlayerQuickMenuListView.Metrics
 
         let hasSubtitle = !(row.subtitle?.isEmpty ?? true)
@@ -2813,16 +2866,7 @@ final class PlayerQuickMenuRowButton: UIControl {
 
         alpha = row.isDisabled ? 0.48 : 1.0
         accessibilityLabel = hasSubtitle ? "\(row.title), \(row.subtitle ?? "")" : row.title
-        isAccessibilityElement = true
         accessibilityTraits = row.isDisabled ? [.notEnabled] : (row.isSelected ? [.button, .selected] : [.button])
-
-        addSubview(pill)
-        addSubview(contentContainer)
-        [leadingIconView, titleLabel, subtitleLabel, chevronView].forEach {
-            contentContainer.addSubview($0)
-            $0.translatesAutoresizingMaskIntoConstraints = false
-        }
-        contentContainer.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLeadingX: CGFloat = hasLeadingGlyph
             ? M.leadingContentX + M.leadingGlyphWidth + M.leadingGlyphSpacing
@@ -2859,8 +2903,10 @@ final class PlayerQuickMenuRowButton: UIControl {
             constraints.append(titleLabel.centerYAnchor.constraint(equalTo: contentContainer.centerYAnchor))
         }
 
+        NSLayoutConstraint.deactivate(rowConstraints)
         NSLayoutConstraint.activate(constraints)
-        applyFocus(false)
+        rowConstraints = constraints
+        applyFocus(isFocused)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -2904,10 +2950,11 @@ final class PlayerQuickMenuRowButton: UIControl {
 }
 
 private struct SeekPreviewTimelineCard: View {
-    @ObservedObject var clock: PlaybackClock
+    let clock: PlaybackClock
+    @ObservedObject var ticks: PlaybackClock
     let isScrubbing: Bool
     var isHoldingSeek: Bool = false
-    let pendingSeekDelta: Double
+    private var pendingSeekDelta: Double { clock.pendingSeekDelta }
     let image: CGImage?
     var isStale: Bool = false
     var naturalSize: CGSize = CGSize(width: 16, height: 9)
@@ -2947,6 +2994,17 @@ private struct SeekPreviewTimelineCard: View {
 
 // MARK: - Isolated Timeline Bar
 
+extension PlaybackClock {
+    /// Never written.
+    private static let stopped = PlaybackClock()
+
+    /// The clock whose ticks evaluate a view of the controls again: this one while they show, one
+    /// that never ticks while they stay mounted at zero opacity.
+    func ticks(controlsVisible: Bool) -> PlaybackClock {
+        controlsVisible ? self : .stopped
+    }
+}
+
 enum PlayerFinishEstimate {
     static func date(now: Date, position: Double, duration: Double, speed: Double) -> Date? {
         guard position.isFinite, duration.isFinite, speed.isFinite,
@@ -2971,19 +3029,22 @@ enum PlayerFinishTimeVisibility {
 }
 
 private struct PlayerEstimatedFinishTime: View {
-    @ObservedObject var clock: PlaybackClock
+    let clock: PlaybackClock
+    /// `clock` while the controls show (`PlaybackClock.ticks(controlsVisible:)`).
+    @ObservedObject var ticks: PlaybackClock
     let playbackSpeed: Double
     let status: PlayerStatus
     let showsCurrentTime: Bool
     let showsFinishTime: Bool
     let isScrubbing: Bool
-    let pendingSeekDelta: Double
+    private var pendingSeekDelta: Double { clock.pendingSeekDelta }
 
     var body: some View {
         let showCurrent = PlayerCurrentTimeVisibility.shouldShow(status: status, enabled: showsCurrentTime)
         let showFinish = PlayerFinishTimeVisibility.shouldShow(status: status, enabled: showsFinishTime)
         if showCurrent || showFinish {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            // Hidden, its own ticker stops too: once a day stands for never.
+            TimelineView(.periodic(from: .now, by: ticks === clock ? 1 : 86_400)) { context in
                 let position = isScrubbing ? (clock.scrubTarget ?? clock.position) : clock.position + pendingSeekDelta
                 VStack(alignment: .trailing, spacing: 4) {
                     // The Apple TV's own wall clock, above the estimate, on the pause screen.
@@ -3012,6 +3073,8 @@ private struct PlayerEstimatedFinishTime: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
+            // Right at once when the controls show, not faded in from what it showed last.
+            .animation(nil, value: ticks === clock)
         }
     }
 }
@@ -3228,11 +3291,13 @@ struct PlayerLiveTimelineBar: View {
 }
 
 private struct PlayerTimelineBar: View {
-    @ObservedObject var clock: PlaybackClock
+    let clock: PlaybackClock
+    /// `clock` while the controls show (`PlaybackClock.ticks(controlsVisible:)`).
+    @ObservedObject var ticks: PlaybackClock
     let isTimelineFocused: Bool
     let isScrubbing: Bool
     var isHoldingSeek: Bool = false
-    let pendingSeekDelta: Double
+    private var pendingSeekDelta: Double { clock.pendingSeekDelta }
     var speedMultiplier: Int? = nil
     var seekStepSeconds: Int = PlayerSeekSettings.defaultStep
     /// Chapters of the file: marks on the track and the chapter's name by the time.
@@ -3413,6 +3478,9 @@ private struct PlayerTimelineBar: View {
                 .foregroundColor(.white.opacity(isTimelineFocused ? 0.82 : 0.54))
             }
         }
+        // At the position at once when the controls show, not moved there from where it stopped.
+        .animation(nil, value: ticks === clock)
+        .animation(.easeOut(duration: 0.12), value: pendingSeekDelta)
     }
 }
 
@@ -3871,7 +3939,7 @@ enum SubtitleLanguageDisplay {
 }
 
 extension SubtitleLanguagePreferences {
-    /// The order both subtitle menus list languages in: the preferred ones first, in priority
+    /// The order both subtitle menus and the phone list languages in: the preferred ones first, in priority
     /// order, then the others by name. Ranks are computed before the sort, once per language:
     /// a rank reads the name against every preferred language.
     static func menuOrder(
@@ -4095,43 +4163,6 @@ func subtitlePanelOptions(
     }
     guard options.contains(where: isPreferred) else { return options }
     return options.filter { $0.isSelected || isPreferred($0) }
-}
-
-/// By language, the preferred ones first.
-func groupedSubtitleLanguages(from options: [SubtitlePanelOption]) -> [SubtitleLanguageGroup] {
-    var groups: [String: [SubtitlePanelOption]] = [:]
-    var order: [String] = []
-    for option in options {
-        if case .generatedEnglish = option.kind { continue }
-        if groups[option.language] == nil {
-            order.append(option.language)
-        }
-        groups[option.language, default: []].append(option)
-    }
-    let preferredLanguages = SubtitleLanguagePreferences.orderedFromDefaults()
-    let sortedLanguages = order.sorted { lhs, rhs in
-        let lhsRank = preferredLanguages.enumerated().compactMap { idx, target in
-            SubtitleLanguagePreferences.matchRank(lhs, target: target).map { (idx, $0) }
-        }.min(by: <)
-        let rhsRank = preferredLanguages.enumerated().compactMap { idx, target in
-            SubtitleLanguagePreferences.matchRank(rhs, target: target).map { (idx, $0) }
-        }.min(by: <)
-        switch (lhsRank, rhsRank) {
-        case let (left?, right?) where left != right:
-            return left < right
-        case (_?, nil):
-            return true
-        case (nil, _?):
-            return false
-        default:
-            break
-        }
-        return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
-    }
-
-    return sortedLanguages.map { lang in
-        SubtitleLanguageGroup(language: lang, options: groups[lang] ?? [])
-    }
 }
 
 extension PlayerViewModel {

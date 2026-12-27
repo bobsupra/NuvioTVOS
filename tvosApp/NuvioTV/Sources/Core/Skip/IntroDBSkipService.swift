@@ -207,7 +207,8 @@ final class IntroDBSkipService: @unchecked Sendable {
 
     private let session: URLSession
     private let stateLock = NSLock()
-    private var cache: [String: [SkipInterval]] = [:]
+    /// One per episode, kept once answered. A failed one is removed, to be asked again.
+    private var lookups: [String: Task<[SkipInterval]?, Never>] = [:]
     struct SeasonSample {
         let episode: Int
         let intervals: [SkipInterval]
@@ -242,10 +243,6 @@ final class IntroDBSkipService: @unchecked Sendable {
                 queryItems.append(URLQueryItem(name: "is_movie", value: "true"))
             }
         }
-        if let cached = cachedIntervals(for: cacheKey) {
-            if let season, let episode, let duration, duration > 0 { seedSeasonTemplate(imdbId: imdbId, season: season, episode: episode, intervals: cached, duration: duration) }
-            return mergedWithSeasonInference(cached, imdbId: imdbId, season: season, episode: episode, duration: duration)
-        }
 
         guard var components = URLComponents(string: normalizedBase + "/segments") else {
             return []
@@ -253,11 +250,40 @@ final class IntroDBSkipService: @unchecked Sendable {
         components.queryItems = queryItems
         guard let url = components.url else { return [] }
 
+        guard let intervals = await lookup(url, key: cacheKey, isMovie: isMovie).value, !Task.isCancelled else {
+            // A failed request is transient; do not turn it into an
+            // authoritative empty result. A same-season template is a safe
+            // fallback only when the target duration is known.
+            return inferredSeasonIntervals(imdbId: imdbId, season: season, episode: episode, duration: duration)
+        }
+        if let season, let episode, let duration, duration > 0 { seedSeasonTemplate(imdbId: imdbId, season: season, episode: episode, intervals: intervals, duration: duration) }
+        return mergedWithSeasonInference(intervals, imdbId: imdbId, season: season, episode: episode, duration: duration)
+    }
+
+    /// The player asks twice per episode and cancels its first caller, so the
+    /// request is shared and belongs to neither.
+    private func lookup(_ url: URL, key: String, isMovie: Bool) -> Task<[SkipInterval]?, Never> {
+        stateLock.withLock {
+            if let lookup = lookups[key] { return lookup }
+            let lookup = Task {
+                let intervals = await fetchIntervals(from: url, isMovie: isMovie)
+                if intervals == nil { stateLock.withLock { lookups[key] = nil } }
+                return intervals
+            }
+            lookups[key] = lookup
+            return lookup
+        }
+    }
+
+    /// Nil when the request failed.
+    private func fetchIntervals(from url: URL, isMovie: Bool) async -> [SkipInterval]? {
         do {
-            let (data, response) = try await session.data(from: url)
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 8
+            let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode) else {
-                return inferredSeasonIntervals(imdbId: imdbId, season: season, episode: episode, duration: duration)
+                return nil
             }
             let decoded = try JSONDecoder().decode(IntroDBSegmentsResponse.self, from: data)
             let intervals: [SkipInterval]
@@ -293,14 +319,9 @@ final class IntroDBSkipService: @unchecked Sendable {
                 .compactMap { $0 }
                 .sorted { $0.startTime < $1.startTime }
             }
-            storeCachedIntervals(intervals, for: cacheKey)
-            if let season, let episode, let duration, duration > 0 { seedSeasonTemplate(imdbId: imdbId, season: season, episode: episode, intervals: intervals, duration: duration) }
-            return mergedWithSeasonInference(intervals, imdbId: imdbId, season: season, episode: episode, duration: duration)
+            return intervals
         } catch {
-            // A failed request is transient; do not turn it into an
-            // authoritative empty result. A same-season template is a safe
-            // fallback only when the target duration is known.
-            return inferredSeasonIntervals(imdbId: imdbId, season: season, episode: episode, duration: duration)
+            return nil
         }
     }
 
@@ -328,18 +349,6 @@ final class IntroDBSkipService: @unchecked Sendable {
             intervals: intervals,
             duration: duration
         )
-        stateLock.unlock()
-    }
-
-    private func cachedIntervals(for key: String) -> [SkipInterval]? {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return cache[key]
-    }
-
-    private func storeCachedIntervals(_ intervals: [SkipInterval], for key: String) {
-        stateLock.lock()
-        cache[key] = intervals
         stateLock.unlock()
     }
 
@@ -499,10 +508,11 @@ final class AnimeSkipService: @unchecked Sendable {
 
     private let session: URLSession
     private let stateLock = NSLock()
-    /// The anime-skip show ids of an AniList entry, once asked.
-    private var knownShowIDs: [Int: [String]] = [:]
-    /// A show's episodes, once fetched.
-    private var knownEpisodes: [String: [Episode]] = [:]
+    /// The anime-skip show ids of an AniList entry, one lookup per entry and
+    /// client ID, kept once answered. A failed one is removed, to be asked again.
+    private var showIDLookups: [String: Task<[String]?, Never>] = [:]
+    /// A show's episodes, kept the same way.
+    private var episodeLookups: [String: Task<[Episode]?, Never>] = [:]
 
     init(session: URLSession? = nil) {
         if let session {
@@ -531,25 +541,43 @@ final class AnimeSkipService: @unchecked Sendable {
     }
 
     private func showIDs(aniListID: Int, clientID: String) async -> [String] {
-        if let known = stateLock.withLock({ knownShowIDs[aniListID] }) { return known }
         let query = "{ findShowsByExternalId(service: ANILIST, serviceId: \"\(aniListID)\") { id } }"
-        guard let payload = await send(query, clientID: clientID) else { return [] }
-        // Ids go back into a query, so anything but a plain id is dropped.
-        let ids = (payload.findShowsByExternalId ?? []).map(\.id).filter(Self.isPlainID)
-        stateLock.withLock { knownShowIDs[aniListID] = ids }
-        return ids
+        return await answer(of: "\(aniListID):\(clientID)", in: \.showIDLookups) {
+            guard let payload = await self.send(query, clientID: clientID) else { return nil }
+            // Ids go back into a query, so anything but a plain id is dropped.
+            return (payload.findShowsByExternalId ?? []).map(\.id).filter(Self.isPlainID)
+        } ?? []
     }
 
     private func episodes(showID: String, clientID: String) async -> [Episode]? {
-        if let known = stateLock.withLock({ knownEpisodes[showID] }) { return known }
         let query = "{ findEpisodesByShowId(showId: \"\(showID)\") { season number baseDuration timestamps { at type { name } } } }"
-        guard let list = await send(query, clientID: clientID)?.findEpisodesByShowId else { return nil }
-        stateLock.withLock {
-            // A few shows at most are kept.
-            if knownEpisodes.count >= 6 { knownEpisodes.removeAll() }
-            knownEpisodes[showID] = list
+        // A few shows at most are kept.
+        return await answer(of: "\(showID):\(clientID)", in: \.episodeLookups, limit: 6) {
+            await self.send(query, clientID: clientID)?.findEpisodesByShowId
         }
-        return list
+    }
+
+    /// The player asks twice per episode and cancels its first caller, so a
+    /// request is shared and belongs to neither. A cancelled caller starts none.
+    private func answer<Answer>(
+        of key: String,
+        in lookups: ReferenceWritableKeyPath<AnimeSkipService, [String: Task<Answer?, Never>]>,
+        limit: Int = .max,
+        request: @escaping () async -> Answer?
+    ) async -> Answer? {
+        guard !Task.isCancelled else { return nil }
+        let lookup = stateLock.withLock {
+            if let lookup = self[keyPath: lookups][key] { return lookup }
+            if self[keyPath: lookups].count >= limit { self[keyPath: lookups].removeAll() }
+            let lookup = Task {
+                let answer = await request()
+                if answer == nil { stateLock.withLock { self[keyPath: lookups][key] = nil } }
+                return answer
+            }
+            self[keyPath: lookups][key] = lookup
+            return lookup
+        }
+        return await lookup.value
     }
 
     private static func isPlainID(_ id: String) -> Bool {

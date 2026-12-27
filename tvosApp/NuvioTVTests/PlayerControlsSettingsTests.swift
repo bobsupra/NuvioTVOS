@@ -5062,6 +5062,136 @@ final class PlayerQuickMenuPanelTests: XCTestCase {
         XCTAssertEqual(backPopCount, 1)
     }
 
+    private func makeRows(_ count: Int, selected: Int) -> [PlayerQuickMenuRow] {
+        (0..<count).map { PlayerQuickMenuRow(id: "row-\($0)", title: "Track \($0)", isSelected: $0 == selected) }
+    }
+
+    func testSelectionChangeUpdatesTheRowsInPlace() {
+        let list = PlayerQuickMenuListView(snapshot: makeSnapshot(rows: makeRows(40, selected: 3)))
+        let before = list.rowButtons
+
+        list.update(with: makeSnapshot(rows: makeRows(40, selected: 27)))
+
+        XCTAssertEqual(list.rowButtons.count, 40)
+        XCTAssertEqual(zip(before, list.rowButtons).filter { $0 !== $1 }.count, 0, "rows built for one change")
+        XCTAssertEqual(list.rowButtons.filter { !$0.checkmarkView.isHidden }.map(\.row.id), ["row-27"])
+        XCTAssertEqual(list.rowButtons.filter { $0.accessibilityTraits.contains(.selected) }.map(\.row.id), ["row-27"])
+    }
+
+    func testRowUpdatedInPlaceLooksAndActsLikeANewOne() {
+        let plain = PlayerQuickMenuRow(id: "row", title: "Position")
+        let full = PlayerQuickMenuRow(
+            id: "row", title: "English", subtitle: "Ready", systemImage: "waveform", showsChevron: true, closesMenu: true
+        )
+        let disabled = PlayerQuickMenuRow(id: "row", title: "Sync", isDisabled: true)
+        var dismissals = 0
+        let list = PlayerQuickMenuListView(snapshot: makeSnapshot(rows: [plain]))
+        list.onRequestDismiss = { dismissals += 1 }
+        let button = list.rowButtons[0]
+
+        for (row, expectedDismissals) in [(full, 1), (disabled, 1), (plain, 1), (full, 2)] {
+            list.update(with: makeSnapshot(rows: [row]))
+            let freshList = PlayerQuickMenuListView(snapshot: makeSnapshot(rows: [row]))
+            for menu in [list, freshList] {
+                menu.frame = CGRect(x: 0, y: 0, width: PlayerQuickMenuListView.menuWidth, height: 200)
+                menu.setNeedsLayout() // no superview here passes the change on
+                menu.layoutIfNeeded()
+            }
+            let fresh = freshList.rowButtons[0]
+
+            XCTAssertTrue(list.rowButtons[0] === button)
+            XCTAssertEqual(button.bounds.size, CGSize(width: 408, height: row.subtitle == nil ? 64 : 84))
+            XCTAssertEqual(button.frame, fresh.frame)
+            XCTAssertEqual(button.titleLabel.frame, fresh.titleLabel.frame)
+            XCTAssertEqual(button.titleLabel.text, fresh.titleLabel.text)
+            XCTAssertEqual(button.subtitleLabel.text, fresh.subtitleLabel.text)
+            XCTAssertEqual(button.subtitleLabel.isHidden, fresh.subtitleLabel.isHidden)
+            XCTAssertEqual(button.leadingIconView.isHidden, fresh.leadingIconView.isHidden)
+            XCTAssertEqual(button.chevronView.isHidden, fresh.chevronView.isHidden)
+            XCTAssertEqual(button.alpha, fresh.alpha)
+            XCTAssertEqual(button.canBecomeFocused, fresh.canBecomeFocused)
+            XCTAssertEqual(button.accessibilityLabel, fresh.accessibilityLabel)
+            XCTAssertEqual(button.accessibilityTraits, fresh.accessibilityTraits)
+            button.onTap?()
+            XCTAssertEqual(dismissals, expectedDismissals)
+        }
+    }
+
+    @MainActor
+    func testFocusStaysThroughAChangeOnThePageAndGoesToTheFirstRowOfANewOne() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let container = try XCTUnwrap(window.rootViewController?.view)
+        let list = PlayerQuickMenuListView(snapshot: makeSnapshot(rows: makeRows(40, selected: 3)))
+        PlayerQuickMenuPanelView.present(
+            listView: list, in: container, triggerFrame: CGRect(x: 1620, y: 920, width: 70, height: 70), animated: false
+        )
+        await waitForFocus(on: list.rowButtons[3])
+        let before = list.rowButtons
+
+        // A change on the page leaves the focus where it is, on the same object, and still drawn focused.
+        var rows = makeRows(40, selected: 27)
+        rows[5] = PlayerQuickMenuRow(id: "row-5", title: "Track 5", subtitle: "Ready")
+        list.update(with: makeSnapshot(rows: rows))
+        XCTAssertEqual(before[5].bounds.height, 84)
+        await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+        XCTAssertTrue(before[3].isFocused)
+        XCTAssertEqual(before[3].titleLabel.textColor, .black)
+
+        // When the focused row can no longer hold it, the focus moves once the update is over.
+        rows[3] = PlayerQuickMenuRow(id: "row-3", title: "Track 3", isDisabled: true)
+        list.update(with: makeSnapshot(rows: rows))
+        XCTAssertTrue(before[3].isFocused, "focus moved inside the update")
+        await waitForFocus(on: before[27])
+
+        list.update(with: makeSnapshot(pageID: "speed.other", rows: makeRows(40, selected: -1)))
+        XCTAssertEqual(zip(before, list.rowButtons).filter { $0 === $1 }.count, 0)
+        await waitForFocus(on: list.rowButtons[0])
+    }
+
+    /// SwiftUI updates the menu inside its own graph update. A pressed row that leaves the window there has its press
+    /// cancelled, and a focus that moves there is reported: both make SwiftUI read the graph it is updating.
+    @MainActor
+    func testChangeOfPageKeepsTheOldRowsAndTheFocusUntilTheUpdateIsOver() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let container = try XCTUnwrap(window.rootViewController?.view)
+        let list = PlayerQuickMenuListView(snapshot: makeSnapshot(rows: makeRows(4, selected: 3)))
+        let panel = PlayerQuickMenuPanelView.present(
+            listView: list, in: container, triggerFrame: CGRect(x: 1620, y: 920, width: 70, height: 70), animated: false
+        )
+        await waitForFocus(on: list.rowButtons[3])
+        let before = list.rowButtons
+
+        list.update(with: makeSnapshot(pageID: "speed.other", rows: makeRows(2, selected: -1), initialFocusID: "row-1"))
+        XCTAssertEqual(before.filter { $0.window == nil }.count, 0, "rows removed inside the update")
+        XCTAssertTrue(before[3].isFocused, "focus moved inside the update")
+        XCTAssertEqual(before.filter { !$0.isHidden }.count, 0, "old rows drawn over the new page")
+        XCTAssertEqual(
+            panel.bounds.height,
+            PlayerQuickMenuListView.Metrics.headerHeight + 2 * PlayerQuickMenuListView.Metrics.rowHeight + PlayerQuickMenuListView.Metrics.bottomInset,
+            accuracy: 0.5
+        )
+
+        // A second update before the focus has moved keeps the row the page opens on.
+        list.update(with: makeSnapshot(pageID: "speed.other", rows: makeRows(2, selected: 0), initialFocusID: "row-1"))
+        await waitForFocus(on: list.rowButtons[1])
+        XCTAssertEqual(before.filter { $0.superview != nil }.count, 0, "old rows left in the menu")
+    }
+
+    /// Lets the main queue turn until the row has the focus; bounded, so a regression fails instead of hanging.
+    @MainActor
+    private func waitForFocus(on row: PlayerQuickMenuRowButton, line: UInt = #line) async {
+        for _ in 0..<200 where !row.isFocused { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(row.isFocused, "\(row.row.id) never got the focus", line: line)
+    }
+
     func testQuickMenuSnapshotsBuildForSubtitlesAudioAndSpeedWithoutExclusivityViolation() {
         let model = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(
             engineSettingProvider: { "MPVKit" },
