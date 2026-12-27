@@ -17,15 +17,28 @@ struct AnimeTheme: Codable, Equatable, Sendable {
         return episodes.contains { Self.range($0, holds: episode) }
     }
 
+    /// Distance in episodes from `episode` to the closest range this theme covers (0 when it plays there).
+    func distance(to episode: Int) -> Int {
+        guard !episodes.isEmpty else { return 0 }
+        return episodes.map { Self.distance(in: $0, to: episode) }.min() ?? .max
+    }
+
     private static func range(_ text: String, holds episode: Int) -> Bool {
-        text.split(separator: ",").contains { part in
+        distance(in: text, to: episode) == 0
+    }
+
+    private static func distance(in text: String, to episode: Int) -> Int {
+        text.split(separator: ",").map { part -> Int in
             let ends = part.split(separator: "-", omittingEmptySubsequences: false).map {
                 $0.trimmingCharacters(in: .whitespaces)
             }
-            guard ends.count <= 2, let first = Int(ends[0]) else { return false }
-            guard ends.count == 2 else { return episode == first }
-            return episode >= first && episode <= (Int(ends[1]) ?? .max)
-        }
+            guard ends.count <= 2, let first = Int(ends[0]) else { return .max }
+            guard ends.count == 2 else { return abs(episode - first) }
+            let last = Int(ends[1]) ?? .max
+            if episode < first { return first - episode }
+            if episode > last { return episode - last }
+            return 0
+        }.min() ?? .max
     }
 }
 
@@ -42,6 +55,8 @@ actor AnimeThemes {
     static let retryAfter: TimeInterval = 12 * 3600
     static let maxSoundBytes = 12 * 1024 * 1024
     static let shortest: Double = 15
+    /// Nearest same-anime themes from other episode ranges tried as a fallback when addons misnumber episodes.
+    static let maxFallbackThemes = 4
 
     struct Sound: Codable, Equatable, Sendable {
         let seconds: Double
@@ -91,28 +106,48 @@ actor AnimeThemes {
             save(saved, malID)
         }
         guard var saved, !Task.isCancelled else { return [] }
-        var sounds: [Sound] = []
-        for theme in Self.wanted(saved.themes, episode: episode, kind: kind) {
-            if saved.sounds[theme.link.absoluteString] == nil, let sound = try? await sound(of: theme) {
+        let wantedThemes = Self.wanted(saved.themes, episode: episode, kind: kind)
+        var primarySounds: [Sound] = []
+        var usedLinks: Set<String> = []
+        for theme in wantedThemes {
+            let link = theme.link.absoluteString
+            if saved.sounds[link] == nil, let sound = try? await sound(of: theme) {
                 // The other half of the episode may have saved a sound of its own meanwhile.
                 let now = load(malID)
                 saved.sounds.merge(now?.sounds ?? [:]) { mine, _ in mine }
-                saved.sounds[theme.link.absoluteString] = sound
-                saved.madeHere = (saved.madeHere ?? []).union(now?.madeHere ?? []).union([theme.link.absoluteString])
+                saved.sounds[link] = sound
+                saved.madeHere = (saved.madeHere ?? []).union(now?.madeHere ?? []).union([link])
                 save(saved, malID)
             }
             guard !Task.isCancelled else { return [] }
-            if let sound = saved.sounds[theme.link.absoluteString] { sounds.append(sound) }
+            if let sound = saved.sounds[link], usedLinks.insert(link).inserted { primarySounds.append(sound) }
         }
         if kind == .ending {
             // The first and the last episode often end with the opening: it helps if it is here already.
-            sounds += saved.themes.filter { $0.kind == .opening }.compactMap { saved.sounds[$0.link.absoluteString] }
+            for theme in saved.themes where theme.kind == .opening {
+                let link = theme.link.absoluteString
+                if let sound = saved.sounds[link], usedLinks.insert(link).inserted { primarySounds.append(sound) }
+            }
         }
-        return sounds.map { sound in
+        // Already-cached themes from other episode ranges of the same anime handle cour-split or
+        // off-by-N addon numbering without downloading anything extra.
+        var fallbackSounds: [Sound] = []
+        for theme in Self.fallbacks(saved.themes, episode: episode, kind: kind, excluding: wantedThemes) {
+            let link = theme.link.absoluteString
+            if let sound = saved.sounds[link], usedLinks.insert(link).inserted { fallbackSounds.append(sound) }
+        }
+        return primarySounds.map { sound in
             HeardEpisode(
                 episode: 0,
                 pieces: [.init(start: 0, duration: sound.seconds, signature: sound.signature)],
                 opening: HeardOpening(start: 0, end: sound.seconds)
+            )
+        } + fallbackSounds.map { sound in
+            HeardEpisode(
+                episode: 0,
+                pieces: [.init(start: 0, duration: sound.seconds, signature: sound.signature)],
+                opening: HeardOpening(start: 0, end: sound.seconds),
+                isOtherEpisodeTheme: true
             )
         }
     }
@@ -143,6 +178,22 @@ actor AnimeThemes {
     static func wanted(_ themes: [AnimeTheme], episode: Int, kind: AnimeTheme.Kind) -> [AnimeTheme] {
         // An opening listed from the second episode on often plays somewhere in the first one too.
         themes.filter { $0.kind == kind && ($0.plays(in: episode) || (episode == 1 && $0.plays(in: 2))) }
+    }
+
+    /// Nearest same-kind themes from other episode ranges of the same anime, capped to keep the
+    /// ShazamKit catalog small on long-running series.
+    static func fallbacks(
+        _ themes: [AnimeTheme], episode: Int, kind: AnimeTheme.Kind, excluding wanted: [AnimeTheme]
+    ) -> [AnimeTheme] {
+        let excluded = Set(wanted.map(\.link.absoluteString))
+        return themes.enumerated()
+            .filter { $0.element.kind == kind && !excluded.contains($0.element.link.absoluteString) }
+            .sorted { a, b in
+                let distA = a.element.distance(to: episode), distB = b.element.distance(to: episode)
+                return distA != distB ? distA < distB : a.offset < b.offset
+            }
+            .prefix(maxFallbackThemes)
+            .map(\.element)
     }
 
     // MARK: AnimeThemes
