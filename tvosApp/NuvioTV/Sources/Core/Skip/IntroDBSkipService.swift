@@ -508,10 +508,11 @@ final class AnimeSkipService: @unchecked Sendable {
 
     private let session: URLSession
     private let stateLock = NSLock()
-    /// The anime-skip show ids of an AniList entry, once asked.
-    private var knownShowIDs: [Int: [String]] = [:]
-    /// A show's episodes, once fetched.
-    private var knownEpisodes: [String: [Episode]] = [:]
+    /// The anime-skip show ids of an AniList entry, one lookup per entry and
+    /// client ID, kept once answered. A failed one is removed, to be asked again.
+    private var showIDLookups: [String: Task<[String]?, Never>] = [:]
+    /// A show's episodes, kept the same way.
+    private var episodeLookups: [String: Task<[Episode]?, Never>] = [:]
 
     init(session: URLSession? = nil) {
         if let session {
@@ -540,25 +541,43 @@ final class AnimeSkipService: @unchecked Sendable {
     }
 
     private func showIDs(aniListID: Int, clientID: String) async -> [String] {
-        if let known = stateLock.withLock({ knownShowIDs[aniListID] }) { return known }
         let query = "{ findShowsByExternalId(service: ANILIST, serviceId: \"\(aniListID)\") { id } }"
-        guard let payload = await send(query, clientID: clientID) else { return [] }
-        // Ids go back into a query, so anything but a plain id is dropped.
-        let ids = (payload.findShowsByExternalId ?? []).map(\.id).filter(Self.isPlainID)
-        stateLock.withLock { knownShowIDs[aniListID] = ids }
-        return ids
+        return await answer(of: "\(aniListID):\(clientID)", in: \.showIDLookups) {
+            guard let payload = await self.send(query, clientID: clientID) else { return nil }
+            // Ids go back into a query, so anything but a plain id is dropped.
+            return (payload.findShowsByExternalId ?? []).map(\.id).filter(Self.isPlainID)
+        } ?? []
     }
 
     private func episodes(showID: String, clientID: String) async -> [Episode]? {
-        if let known = stateLock.withLock({ knownEpisodes[showID] }) { return known }
         let query = "{ findEpisodesByShowId(showId: \"\(showID)\") { season number baseDuration timestamps { at type { name } } } }"
-        guard let list = await send(query, clientID: clientID)?.findEpisodesByShowId else { return nil }
-        stateLock.withLock {
-            // A few shows at most are kept.
-            if knownEpisodes.count >= 6 { knownEpisodes.removeAll() }
-            knownEpisodes[showID] = list
+        // A few shows at most are kept.
+        return await answer(of: "\(showID):\(clientID)", in: \.episodeLookups, limit: 6) {
+            await self.send(query, clientID: clientID)?.findEpisodesByShowId
         }
-        return list
+    }
+
+    /// The player asks twice per episode and cancels its first caller, so a
+    /// request is shared and belongs to neither. A cancelled caller starts none.
+    private func answer<Answer>(
+        of key: String,
+        in lookups: ReferenceWritableKeyPath<AnimeSkipService, [String: Task<Answer?, Never>]>,
+        limit: Int = .max,
+        request: @escaping () async -> Answer?
+    ) async -> Answer? {
+        guard !Task.isCancelled else { return nil }
+        let lookup = stateLock.withLock {
+            if let lookup = self[keyPath: lookups][key] { return lookup }
+            if self[keyPath: lookups].count >= limit { self[keyPath: lookups].removeAll() }
+            let lookup = Task {
+                let answer = await request()
+                if answer == nil { stateLock.withLock { self[keyPath: lookups][key] = nil } }
+                return answer
+            }
+            self[keyPath: lookups][key] = lookup
+            return lookup
+        }
+        return await lookup.value
     }
 
     private static func isPlainID(_ id: String) -> Bool {
