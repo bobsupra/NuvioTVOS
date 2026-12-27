@@ -68,6 +68,8 @@ struct PlaybackLoadRequest: Equatable {
     var isAnime: Bool
     var isLiveStream: Bool
     var isSports: Bool
+    /// Somebody listens for the opening or the ending (see `MPVSound`; AetherEngine needs no preparing).
+    var isListenedTo: Bool
     var autoplay: Bool
     /// Runtime controls that must survive an Aether → MPV handoff.
     var playbackRate: Float
@@ -114,6 +116,7 @@ struct PlaybackLoadRequest: Equatable {
         isAnime: Bool = false,
         isLiveStream: Bool = false,
         isSports: Bool = false,
+        isListenedTo: Bool = false,
         autoplay: Bool = true,
         playbackRate: Float = 1,
         aspectMode: PlayerAspectMode = .fit,
@@ -149,6 +152,7 @@ struct PlaybackLoadRequest: Equatable {
             || Self.hasAnimeURLHints(videoURL)
         self.isLiveStream = isLiveStream
         self.isSports = isSports
+        self.isListenedTo = isListenedTo
         self.autoplay = autoplay
         self.playbackRate = playbackRate
         self.aspectMode = aspectMode

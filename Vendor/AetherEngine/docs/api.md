@@ -1644,6 +1644,7 @@ A settings screen reads `AetherEngine.displayCapabilities` instead of guessing f
 | `audioShaping`, `setAudioShaping(_:)`, `$audioShapingState` | Shape the session's audio before it reaches the output (AE#923). See [Audio shaping](#audio-shaping). |
 | `normalizationGainDB`, `setNormalizationGain(_:)`, `normalizationGainReport` | Per-track loudness gain on audio-only sessions, lift included. See [Track loudness on audio-only sessions](#track-loudness-on-audio-only-sessions). |
 | `makeAudioSampler(reader:)`, `AudioSampler` | Short stretches of the playing audio track from anywhere in the title, without moving playback. See [sound from elsewhere](#sound-from-elsewhere-in-the-title). |
+| `RecordedSound.read(_:onSound:)` | The first audio track of a Matroska stream that another player is still writing, in the tap's format. Blocks until the stream ends or `onSound` returns `false`, so give it a thread of its own. |
 | `installAudioTap(channels:leadSeconds:)`, `removeAudioTap()`, `audioTapHasDeliverySource`, `AetherEngine.audioTapFormat` | Opt-in decoded PCM, mono Float32 48 kHz with source-PTS stamps, off the render path. `channels` is an `AudioTapChannels`: `.downmix` (default) or `.dialogue` (the centre channel alone). See [the audio tap contract](#the-audio-tap-ends-with-its-session). |
 
 **`$audioTracks` on `.remoteBypass`** lists the audio tracks AVPlayer built for the item, normally just the one playing. They are read from their format descriptions:
@@ -2851,6 +2852,7 @@ EngineNetwork.proxyConfigurations = [home]     // before load()
 | --- | --- |
 | `AetherEngine.version` | The engine release this source descends from, as the string a published tag carries. See note 1. |
 | `diagnostics.liveTelemetry` | 1 Hz `LiveTelemetry?` snapshot while playing or paused, nil while idle. See [Live telemetry](#live-telemetry). |
+| `sourceByteSize` | The playing file's size in bytes, as its HTTP origin states it. `nil` for a local file, a custom reader, HLS, and an origin that doesn't say. |
 | `LiveTelemetry.softwareCacheSeekHits`, `softwareCacheSeekMisses`, `softwareCacheSourceEpoch` | Optional cumulative counters of the software-VOD packet cache. `nil` on other paths. See note 2. |
 | `LiveTelemetry.objectAudio` | An `ObjectAudioActivity` while `objectAudioRendering` plays TrueHD Atmos or DTS:X. See [Live telemetry](#live-telemetry). |
 | `diagnostics.sessionCacheStatus` | The VOD session cache's budget and state. See [Session cache budget and status](#session-cache-budget-and-status). |

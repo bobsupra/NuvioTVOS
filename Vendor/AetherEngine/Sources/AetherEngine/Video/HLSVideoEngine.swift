@@ -4388,6 +4388,7 @@ hasIFrameRendition: Bool = false,
     var demuxerBytesFetched: Int64 {
         (subsystemSnapshot().demuxer?.avioBytesFetched ?? 0) + retiredTotals().demuxerBytes
     }
+    var sourceByteSize: Int64? { subsystemSnapshot().demuxer?.statedByteSize }
     public var segmentCacheCount: Int { subsystemSnapshot().cache?.count ?? 0 }
     var demuxerMeasuredBytesPerSecond: Double {
         subsystemSnapshot().demuxer?.measuredBytesPerSecond ?? 0

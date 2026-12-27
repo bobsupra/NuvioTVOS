@@ -1796,6 +1796,7 @@ class PlayerViewModel: ObservableObject {
             isAnime: activeMeta?.isAnime == true,
             isLiveStream: isLiveStream,
             isSports: isLiveStream && (activeMeta?.isSports ?? false),
+            isListenedTo: willHearOpenings,
             autoplay: watchPartyPlayerBridge == nil,
             playbackRate: playbackSpeed.rawValue,
             aspectMode: aspectMode,

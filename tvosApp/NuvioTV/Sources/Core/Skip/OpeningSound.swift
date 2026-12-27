@@ -27,6 +27,14 @@ enum OpeningSound {
     static let sharedProvider = "shared"
     /// The same from one who shares without an account.
     static let anonymousProvider = "shared-anonymous"
+    /// More bits a second than any disc plays.
+    private static let fastestFile = 150_000_000.0
+
+    /// What an add-on says about how big the file is, unless that is the whole pack's size.
+    static func fileSize(told size: Int64?, duration: Double) -> Int64? {
+        size.flatMap { Double($0) * 8 > duration * fastestFile ? nil : $0 }
+    }
+
     /// Openings later than this are not looked for.
     static let listenSeconds: Double = 15 * 60
     /// Less of the opening than this isn't worth a skip.

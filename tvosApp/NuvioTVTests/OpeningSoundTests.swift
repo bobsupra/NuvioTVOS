@@ -1034,7 +1034,7 @@ final class OpeningSoundTests: XCTestCase {
         let heard = SkipInterval(startTime: 60, endTime: 150, type: "intro", provider: OpeningSound.provider)
         let marked = SkipInterval(startTime: 60, endTime: 150, type: "intro", provider: "introdb")
         XCTAssertTrue(viewModel.shouldAutoSkip(interval: heard))
-        let run = OpeningSoundRun(show: "tt1", season: 1, shift: 0)
+        let run = OpeningSoundRun(show: "tt1", season: 1, shift: 0, engine: .aether)
         run.isOpen = true
         viewModel.openingSoundRuns[.opening] = run
         XCTAssertFalse(viewModel.shouldAutoSkip(interval: heard))
@@ -1049,7 +1049,7 @@ final class OpeningSoundTests: XCTestCase {
     /// A shorter cut of another season's opening: nobody may land in the story behind it.
     @MainActor
     func testAnOpeningFromAnotherSeasonIsSkippedAsFarAsItWasHeard() {
-        let viewModel = PlayerViewModel(), run = OpeningSoundRun(show: "tt1", season: 2, shift: 1)
+        let viewModel = PlayerViewModel(), run = OpeningSoundRun(show: "tt1", season: 2, shift: 1, engine: .aether)
         viewModel.openingSoundRuns[.opening] = run
         let guessed = SkipInterval(startTime: 60, endTime: 150, type: "intro", provider: OpeningSound.unsureProvider)
         XCTAssertEqual(viewModel.skippableEnd(of: guessed), 150)
@@ -1070,7 +1070,7 @@ final class OpeningSoundTests: XCTestCase {
     func testTheRestOfASkippedOpeningIsSkippedAsItIsHeard() async throws {
         let viewModel = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(aetherControllerFactory: { nil }))
         defer { viewModel.shutdown() }
-        let run = OpeningSoundRun(show: "tt1", season: 2, shift: 0)
+        let run = OpeningSoundRun(show: "tt1", season: 2, shift: 0, engine: .aether)
         viewModel.openingSoundRuns[.opening] = run
         (viewModel.time, viewModel.status) = (PlayerTime(current: 62, duration: 1_400), .playing)
         let guessed = SkipInterval(startTime: 60, endTime: 150, type: "intro", provider: OpeningSound.unsureProvider)
@@ -1116,5 +1116,11 @@ final class OpeningSoundTests: XCTestCase {
         viewModel.seek(to: 100)
         viewModel.showFoundBySound(longer)
         XCTAssertNil(viewModel.activeSkipInterval)
+    }
+
+    func testTheSizeOfAWholePackIsNotTheFiles() {
+        XCTAssertNil(OpeningSound.fileSize(told: 91_109_908_552, duration: 1432))
+        XCTAssertEqual(OpeningSound.fileSize(told: 25_760_000_000, duration: 2996), 25_760_000_000)
+        XCTAssertNil(OpeningSound.fileSize(told: nil, duration: 1432))
     }
 }
