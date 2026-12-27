@@ -3932,7 +3932,7 @@ enum SubtitleLanguageDisplay {
 }
 
 extension SubtitleLanguagePreferences {
-    /// The order both subtitle menus list languages in: the preferred ones first, in priority
+    /// The order both subtitle menus and the phone list languages in: the preferred ones first, in priority
     /// order, then the others by name. Ranks are computed before the sort, once per language:
     /// a rank reads the name against every preferred language.
     static func menuOrder(
@@ -4156,43 +4156,6 @@ func subtitlePanelOptions(
     }
     guard options.contains(where: isPreferred) else { return options }
     return options.filter { $0.isSelected || isPreferred($0) }
-}
-
-/// By language, the preferred ones first.
-func groupedSubtitleLanguages(from options: [SubtitlePanelOption]) -> [SubtitleLanguageGroup] {
-    var groups: [String: [SubtitlePanelOption]] = [:]
-    var order: [String] = []
-    for option in options {
-        if case .generatedEnglish = option.kind { continue }
-        if groups[option.language] == nil {
-            order.append(option.language)
-        }
-        groups[option.language, default: []].append(option)
-    }
-    let preferredLanguages = SubtitleLanguagePreferences.orderedFromDefaults()
-    let sortedLanguages = order.sorted { lhs, rhs in
-        let lhsRank = preferredLanguages.enumerated().compactMap { idx, target in
-            SubtitleLanguagePreferences.matchRank(lhs, target: target).map { (idx, $0) }
-        }.min(by: <)
-        let rhsRank = preferredLanguages.enumerated().compactMap { idx, target in
-            SubtitleLanguagePreferences.matchRank(rhs, target: target).map { (idx, $0) }
-        }.min(by: <)
-        switch (lhsRank, rhsRank) {
-        case let (left?, right?) where left != right:
-            return left < right
-        case (_?, nil):
-            return true
-        case (nil, _?):
-            return false
-        default:
-            break
-        }
-        return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
-    }
-
-    return sortedLanguages.map { lang in
-        SubtitleLanguageGroup(language: lang, options: groups[lang] ?? [])
-    }
 }
 
 extension PlayerViewModel {

@@ -227,12 +227,20 @@ final class PhonePlayer {
     /// As in the TV's own menu: by language, the preferred ones first.
     func subtitles() -> [String: Any] {
         guard let player = open, player.canPickSubtitles else { return ["list": []] }
-        let options = subtitlePanelOptions(for: player)
-        let ordered = options.filter { $0.kind == .generatedEnglish } + groupedSubtitleLanguages(from: options).flatMap { Self.around($0.options, most: 40, where: \.isSelected) }
+        let ordered = Self.ordered(subtitlePanelOptions(for: player))
         // Some films have hundreds of them.
         let shown = ordered.enumerated().filter { $0.offset < 160 || $0.element.isSelected }.map(\.element)
         texts = Dictionary(shown.map { (Self.mark($0.id), $0) }) { first, _ in first }
         return ["list": shown.map(Self.line)]
+    }
+
+    static func ordered(
+        _ options: [SubtitlePanelOption],
+        preferredLanguages: [String] = SubtitleLanguagePreferences.orderedFromDefaults(),
+        matchRank: (String, String) -> Int? = { SubtitleLanguagePreferences.matchRank($0, target: $1) }
+    ) -> [SubtitlePanelOption] {
+        let groups = PlayerControls.groupedSubtitleLanguages(from: options, preferredLanguages: preferredLanguages, matchRank: matchRank)
+        return options.filter { $0.kind == .generatedEnglish } + groups.flatMap { around($0.options, most: 40, where: \.isSelected) }
     }
 
     nonisolated static func line(for option: SubtitlePanelOption) -> [String: Any] {
