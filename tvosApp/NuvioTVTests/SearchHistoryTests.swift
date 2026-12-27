@@ -263,6 +263,7 @@ private protocol SearchLifecycleModel: AnyObject {
     func performSearch(query: String)
     func reloadRecent()
     func clear()
+    func activeProfileDidChange()
 }
 
 extension SearchViewModel: SearchLifecycleModel {}
@@ -2521,6 +2522,59 @@ final class SearchUnchangedPublicationTests: XCTestCase {
         }
     }
 
+    func testAnUnchangedBatchAndTheEndOfASearchPublishOnlyLoading() async throws {
+        SearchHistoryStore.save(["Matrix"])
+        try await forEachModel { viewModel in
+            try await self.start("Matrix", in: viewModel)
+            self.answer([self.matrix])
+            try await self.waitUntil { !viewModel.results.isEmpty }
+            self.publications = 0
+            self.answer([self.matrix])
+            self.answer([self.matrix], isFinal: true)
+            try await self.waitUntil { !viewModel.isLoading }
+            XCTAssertEqual(self.publications, 1)
+        }
+    }
+
+    func testATimeoutWithResultsPublishesOnlyLoading() async throws {
+        try await forEachModel(searchTimeout: 1) { viewModel in
+            try await self.start("Matrix", in: viewModel)
+            self.answer([self.matrix])
+            try await self.waitUntil { !viewModel.results.isEmpty }
+            self.publications = 0
+            try await self.waitUntil { !viewModel.isLoading }
+            XCTAssertEqual(self.publications, 1)
+            XCTAssertEqual(viewModel.results, [self.matrix])
+        }
+    }
+
+    func testAFailedSearchPublishesEachOfTheThreeOnce() async throws {
+        try await forEachModel { viewModel in
+            for isThrown in [true, false] {
+                try await self.start("Matrix", in: viewModel)
+                self.publications = 0
+                if isThrown {
+                    self.search?.finish(throwing: URLError(.notConnectedToInternet))
+                } else {
+                    self.search?.yield(CatalogSearchProgress(results: [], isFinal: true, isComplete: false))
+                }
+                try await self.waitUntil { !viewModel.isLoading }
+                XCTAssertEqual(self.publications, 3)
+                XCTAssertNotNil(viewModel.error)
+            }
+        }
+    }
+
+    func testAChangeOfSourcesOrProfileInAnIdleSearchPublishesNoneOfItsState() async throws {
+        try await forEachModel { viewModel in
+            let settings = ProfileSettings.current
+            settings.set(!settings.bool(forKey: SettingsKey.cinemetaDisabled), forKey: SettingsKey.cinemetaDisabled)
+            XCTAssertEqual(self.count { viewModel.performSearch(query: "") }, 0, "sources")
+            // The text and the history, which are set again for the new profile.
+            XCTAssertEqual(self.count { viewModel.activeProfileDidChange() }, 2, "profile")
+        }
+    }
+
     /// Titles whose list keeps its length and ids, but not what a card shows: a revision left as it
     /// was would keep the old ones on screen.
     func testTheReleasedTitlesFollowEveryChangeOfTheResults() async throws {
@@ -2545,11 +2599,13 @@ final class SearchUnchangedPublicationTests: XCTestCase {
         }
     }
 
-    private func forEachModel(_ body: (any SearchLifecycleModel) async throws -> Void) async throws {
+    private func forEachModel(
+        searchTimeout: TimeInterval = 60, _ body: (any SearchLifecycleModel) async throws -> Void
+    ) async throws {
         // One at a time: each starts from the settings the one before left.
         for makeViewModel in [
-            { SearchViewModel(repository: self.repository, searchTimeout: 60) },
-            { NetflixSearchViewModel(repository: self.repository, searchTimeout: 60) }
+            { SearchViewModel(repository: self.repository, searchTimeout: searchTimeout) },
+            { NetflixSearchViewModel(repository: self.repository, searchTimeout: searchTimeout) }
         ] as [() -> any SearchLifecycleModel] {
             let viewModel = makeViewModel()
             counter = viewModel.objectWillChange.sink { self.publications += 1 }
