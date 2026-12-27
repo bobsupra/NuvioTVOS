@@ -363,6 +363,9 @@ final class SettingsSearchNavigator: ObservableObject {
     @Published var returnsToResults = false
     /// A page the jump opened, asked to close: Back closed the one it opened inside it.
     @Published private(set) var closingPage: SettingsSearchPage?
+    /// The setting just changed builds the Settings page again: the new page goes back to it.
+    /// Nil once its row has the focus.
+    @Published private(set) var settingToReturnTo: SettingsSearchEntry?
     /// Counts up when Back closed the pages the jump opened: Settings shows the results.
     @Published private(set) var resultsRequest = 0
 
@@ -412,6 +415,15 @@ final class SettingsSearchNavigator: ObservableObject {
         // A category already on screen never reports, so the jump gives up after a while.
         startWait(Self.categoryWait)
         askRowsAgain()
+    }
+
+    /// The setting with this title key is changing, and Settings is built again for it.
+    func returnAfterRebuild(to title: String) {
+        settingToReturnTo = WhatsNewSettings.searchEntry(title: title)
+    }
+
+    func returned() {
+        settingToReturnTo = nil
     }
 
     /// The rows on screen say whether they're the one, a few times while the page settles.
@@ -486,6 +498,7 @@ final class SettingsSearchNavigator: ObservableObject {
     func cancel() {
         fallbackTask?.cancel()
         target = nil
+        settingToReturnTo = nil
         standIn = nil
         lateTarget = nil
         forgetPages()
@@ -561,6 +574,7 @@ final class SettingsSearchNavigator: ObservableObject {
             first = shown.first(where: { $0.group == target.group })
         }
         self.target = nil
+        settingToReturnTo = nil
         if target.row != nil, target.entry.editor == nil {
             lateTarget = (target, Date().addingTimeInterval(Self.lateWait))
         }
@@ -649,7 +663,7 @@ extension EnvironmentValues {
 extension View {
     /// A settings row a search can land on: it takes the focus when it's the one searched for.
     func settingsSearchAnchor(title: String, focus: FocusState<Bool>.Binding) -> some View {
-        modifier(SettingsSearchAnchor(title: title, takeFocus: { focus.wrappedValue = true }))
+        modifier(SettingsSearchAnchor(title: title, takeFocus: { focus.wrappedValue = true }, hasFocus: { focus.wrappedValue }))
     }
 
     /// A row of several buttons (colors, icons): `takeFocus` focuses the one to land on.
@@ -667,6 +681,7 @@ extension View {
 private struct SettingsSearchAnchor: ViewModifier {
     let title: String
     let takeFocus: () -> Void
+    var hasFocus: () -> Bool = { true }
 
     @Environment(\.settingsSearchGroup) private var group
     @Environment(\.isSettingsSearchTarget) private var isTarget
@@ -697,7 +712,19 @@ private struct SettingsSearchAnchor: ViewModifier {
 
     private func check() {
         guard isTarget, navigator.isWaitingForRow, navigator.rowShown(title: title, group: group) else { return }
-        focusSoon {}
+        focusSoon {
+            if navigator.settingToReturnTo != nil { keepFocus(tries: 8) }
+        }
+    }
+
+    /// While Settings is built again, the old page or tvOS's bar can take the focus after the row
+    /// asked for it: a few tries until the row has it.
+    private func keepFocus(tries: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard tries > 0, !hasFocus() else { return navigator.returned() }
+            takeFocus()
+            keepFocus(tries: tries - 1)
+        }
     }
 
     /// After the page has settled: its own focus handling runs first.

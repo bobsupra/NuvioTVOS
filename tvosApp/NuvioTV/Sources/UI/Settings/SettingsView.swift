@@ -755,12 +755,15 @@ private struct SettingsDisabledDimming: ViewModifier {
 /// a tab's content while it is open, or a notice over the app. Inside, Settings disables rows
 /// only for settings that do not apply. The flag changes in the same update as the disabling.
 private struct SettingsCoveredFromOutside: ViewModifier {
+    /// The page was built again for a setting whose row takes the focus back, from tvOS's sidebar too.
+    let isReturning: Bool
     @Environment(\.isEnabled) private var isEnabled
 
     func body(content: Content) -> some View {
         content.transformEnvironment(\.pageIsCovered) { [isEnabled] isCovered in
             isCovered = isCovered || !isEnabled
         }
+        .environment(\.isEnabled, isEnabled || isReturning)
     }
 }
 
@@ -3207,7 +3210,7 @@ struct SettingsView: View {
     @State private var groupSelection: SettingsPageGroup = .you
     /// The pages opened inside the group, outermost first. Empty, the pane
     /// lists the group's pages.
-    @State private var leafPath: [SettingsLeaf] = []
+    @State private var leafPath: [SettingsLeaf] = pagesToReturnTo()
     @FocusState private var focusedLeafRow: SettingsLeaf?
     /// The back button at the top of an open page.
     @FocusState private var pageBackFocused: Bool
@@ -3368,6 +3371,12 @@ struct SettingsView: View {
                 }
             }
             .onAppear(perform: alignGroupSelection)
+            .onAppear(perform: returnToChangedSetting)
+            .onChange(of: usesTopNavigation) { _, _ in
+                // Switched from its row; from the search results, the search stays open.
+                guard isSettingsVisible, selectedCategory == .appearance, !search.isOpen else { return }
+                searchNavigator.returnAfterRebuild(to: "settings_top_navigation")
+            }
             .onChange(of: search.openingCategory, initial: true) { _, category in
                 guard let category else { return }
                 search.openingCategory = nil
@@ -3460,7 +3469,7 @@ struct SettingsView: View {
             NuvioSyncManager.current?.flushPendingPushes()
         }
         // Outermost, so that it sees only what disables Settings from outside.
-        .modifier(SettingsCoveredFromOutside())
+        .modifier(SettingsCoveredFromOutside(isReturning: searchNavigator.settingToReturnTo != nil))
     }
 
     private var isTopBarEntryObserverEnabled: Bool {
@@ -3551,8 +3560,15 @@ struct SettingsView: View {
                 } else {
                     language = .system
                 }
-                appLanguageTag = language.tag
-                AppLocaleManager.shared.setLanguage(language, persist: true)
+                if language != AppLocaleManager.shared.language {
+                    searchNavigator.returnAfterRebuild(to: "appearance_language")
+                }
+                // Not with the picker's closing animation: the old page would fade out beside the
+                // new one, and tvOS's sidebar would keep the focus.
+                withTransaction(\.disablesAnimations, true) {
+                    appLanguageTag = language.tag
+                    AppLocaleManager.shared.setLanguage(language, persist: true)
+                }
             }
         )
     }
@@ -3617,6 +3633,20 @@ struct SettingsView: View {
         DispatchQueue.main.async {
             focusedLanguagePreference = picker
         }
+    }
+
+    /// Desktop Settings Layout: the pages down to the setting just changed. Open from the start,
+    /// because tvOS's sidebar keeps the focus when the page is replaced right after it appears.
+    private static func pagesToReturnTo() -> [SettingsLeaf] {
+        guard let leaf = SettingsSearchNavigator.shared.settingToReturnTo?.settingsLeaf,
+              ProfileSettings.current.bool(forKey: SettingsKey.useDesktopSettingsLayout) else { return [] }
+        return SettingsPageGroup.route(to: leaf)?.pages ?? []
+    }
+
+    /// The page was built again for a setting just changed: back to its row.
+    private func returnToChangedSetting() {
+        guard let entry = searchNavigator.settingToReturnTo else { return }
+        openSettingEntry(entry, returnsToResults: searchNavigator.returnsToResults)
     }
 
     /// Goes to a setting a search found: the page it's placed on, opened with the pages above
