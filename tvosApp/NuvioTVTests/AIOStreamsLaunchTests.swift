@@ -46,6 +46,41 @@ final class AIOStreamsLaunchTests: XCTestCase {
         XCTAssertTrue(AIOStreamsHost.isOnScreen, "the run record would say Nuvio was not on screen")
     }
 
+    /// "Test Node.js only" starts no AIOStreams: stream searches must not wait for its addon.
+    func testTheNodeSelfTestIsNotAIOStreamsStarting() throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["AIO_TESTS"] == "1", "AIOStreams runs in this test process")
+        let standard = UserDefaults.standard
+        let addon = standard.object(forKey: AIOStreamsHost.addonKey)
+        // A simulator where AIOStreams was set up keeps its own configuration.
+        let isSetUp = AIOStreamsHost().manifestURL != nil
+        if !isSetUp {
+            standard.set("http://127.0.0.1:\(AIOStreamsHost.aioPort)/stremio/12345678-1234-1234-1234-1234567890ab/p/manifest.json",
+                         forKey: "aio.experiment.manifest")
+        }
+        let selfTest = AIOStreamsHost(phase: .starting, runKind: .nodeTest)
+        let start = AIOStreamsHost(phase: .starting, runKind: .aio)
+        defer {
+            start.setAddonEnabled(false)
+            standard.set(addon, forKey: AIOStreamsHost.addonKey)
+            if !isSetUp {
+                standard.removeObject(forKey: "aio.experiment.manifest")
+                // Where a host moves the saved address.
+                SecItemDelete([
+                    kSecClass: kSecClassGenericPassword, kSecAttrService: "nuvio.aio.experiment", kSecAttrAccount: "manifest",
+                ] as CFDictionary)
+            }
+        }
+        let manifest = try XCTUnwrap(selfTest.manifestURL, "a configuration is saved")
+
+        selfTest.setAddonEnabled(true)
+        XCTAssertFalse(AIOStreamsHost.isServingAddon)
+        XCTAssertNil(AIOStreamsHost.startingAddonURL(besides: []))
+
+        start.setAddonEnabled(true)
+        XCTAssertTrue(AIOStreamsHost.isServingAddon, "a real start still counts")
+        XCTAssertEqual(AIOStreamsHost.startingAddonURL(besides: [])?.absoluteString, manifest)
+    }
+
     private func hostsBuiltAtLaunch() -> Int {
         var built = 0
         AIOStreamsHost.startWithNuvioIfWanted(defaults: defaults) { built += 1 }
