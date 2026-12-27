@@ -794,12 +794,12 @@ struct ProductionBrowseCard: View {
     let onSelect: () -> Void
 
     @FocusState private var isFocused: Bool
-    @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
-    @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
-    @AppStorage(SettingsKey.focusHighlighter) private var focusHighlighter = false
-    @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
-    @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
     @Environment(\.cardAppearance) private var cardAppearance
+    private var posterLabels: Bool { cardAppearance.posterLabels }
+    private var smoothFocus: Bool { cardAppearance.smoothFocus }
+    private var focusHighlighter: Bool { cardAppearance.focusHighlighter }
+    private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
+    private var liquidGlassCards: Bool { cardAppearance.liquidGlassCards }
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
     private var cardCornerRadius: CGFloat {

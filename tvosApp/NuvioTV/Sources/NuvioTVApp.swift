@@ -928,6 +928,24 @@ final class TVTabModels: ObservableObject {
     }
 }
 
+/// When the root loads the stores of the media servers. The active profile is published again when
+/// it is only renamed or pulled from the account, and loading decodes every library of its servers.
+@MainActor
+final class MediaServerReloadRule {
+    private var loadedProfileID: String?
+
+    /// The viewer picked a profile. The active one picked again is loaded again: the account pull may
+    /// have brought servers since.
+    func profileChosen() { loadedProfileID = nil }
+
+    /// Whether the stores must be loaded for the profile just published.
+    func needsReload(for profileID: String?) -> Bool {
+        guard profileID != loadedProfileID else { return false }
+        loadedProfileID = profileID
+        return profileID != nil
+    }
+}
+
 struct ContentView: View {
     private enum ContinueWatchingResumePositionMode: Sendable {
         case currentItem
@@ -1086,6 +1104,7 @@ struct ContentView: View {
     @StateObject private var profileViewModel = ProfileViewModel()
     @StateObject private var syncManager = NuvioSyncManager()
     @StateObject private var tabModels = TVTabModels()
+    @State private var mediaServerReloadRule = MediaServerReloadRule()
     // Both search screens are backed by their own view model. Only the one
     // picked by `SettingsKey.searchStyle` is rendered, but both are held here
     // so switching styles doesn't tear down and refetch the other's state.
@@ -1182,6 +1201,7 @@ struct ContentView: View {
                         // $activeProfile here would auto-enter a profile the
                         // moment the sync refreshes it mid-selection.
                         .onReceive(profileViewModel.profileChosen) { _ in
+                            mediaServerReloadRule.profileChosen()
                             selectedTab = .home
                             beginProfileGate()
                             withAnimation(.easeInOut(duration: 0.28)) {
@@ -1452,7 +1472,7 @@ struct ContentView: View {
         }
         .onReceive(profileViewModel.$activeProfile.receive(on: RunLoop.main)) { profile in
             syncManager.activeProfileChanged(profile)
-            guard profile != nil else { return }
+            guard mediaServerReloadRule.needsReload(for: profile?.id) else { return }
             SMBServerStore.shared.reload()
             SMBLibraryIndex.shared.reload()
             JellyfinServerStore.shared.reload()
@@ -11508,6 +11528,9 @@ struct TVHomeView: View {
                             backdropBleed: heroBleed,
                             parallax: homeLayout == "Desktop",
                             holdsPage: gridHeroHoldsPage,
+                            isInView: TVHeroSlideshowCountdown.isHeroInView(
+                                layout: homeLayout, holdsPage: gridHeroHoldsPage, focusedSectionID: focusedSectionId, in: sections
+                            ),
                             shouldAllowUpwardEntry: {
                                 // Desktop has the same hero above one row per catalog.
                                 guard TVHomeLayout.showsOneRowPerCatalog(homeLayout) else { return true }
@@ -22105,6 +22128,54 @@ enum TVHeroTrailerPreviewTiming {
     }
 }
 
+/// The hero slideshow's countdown to its next slide: when it runs, and its loop.
+enum TVHeroSlideshowCountdown {
+    /// The hero stays mounted while Home is scrolled past it. Grid View brings a focused
+    /// card's catalog to the top of the screen; TV App and Desktop keep the hero showing
+    /// above their first row.
+    static func isHeroInView(layout: String, holdsPage: Bool, focusedSectionID: String?, in sections: [TVHomeSection]) -> Bool {
+        holdsPage || (TVHomeLayout.showsOneRowPerCatalog(layout)
+            && TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: focusedSectionID, in: sections))
+    }
+
+    static func isEligible(
+        isInView: Bool, isPlaybackAllowed: Bool, isSceneActive: Bool, itemCount: Int,
+        trailersEnabled: Bool, isAnyFocused: Bool, isTrailerUnavailable: Bool
+    ) -> Bool {
+        isInView && isPlaybackAllowed && isSceneActive && itemCount > 1
+            && (!trailersEnabled || !isAnyFocused || isTrailerUnavailable)
+    }
+
+    @MainActor
+    static func run(
+        model: TVHeroSliderProgressModel,
+        isEligible: () -> Bool,
+        now: () -> Double = { CACurrentMediaTime() },
+        sleep: (Double) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) },
+        advance: () -> Void
+    ) async {
+        model.setCountdownProgress(0)
+        guard isEligible() else { return }
+
+        let startTime = now()
+        while !Task.isCancelled {
+            let elapsed = max(0, now() - startTime)
+            model.setCountdownProgress(elapsed / 10)
+            guard elapsed < 10 else {
+                guard !Task.isCancelled, isEligible() else { return }
+                advance()
+                return
+            }
+
+            do {
+                try await sleep(0.25)
+            } catch {
+                return
+            }
+        }
+    }
+}
+
 private struct AppleTvPageSlider: View {
     let totalCount: Int
     let selectedIndex: Int
@@ -22203,6 +22274,8 @@ private struct TVGridHeroSlideshowView: View {
     /// Home changes it with the animation of the page scroll it goes with, so the art's edge
     /// and the dots move with the page.
     var holdsPage: Bool = true
+    /// False once Home is scrolled past the hero: the slideshow then waits on its slide.
+    var isInView: Bool = true
     var shouldAllowUpwardEntry: () -> Bool = { true }
     var onBlockedUpwardEntry: (() -> Void)? = nil
     var onFocusChange: ((Bool) -> Void)? = nil
@@ -22292,9 +22365,11 @@ private struct TVGridHeroSlideshowView: View {
     }
 
     private var isFallbackCountdownEligible: Bool {
-        isPlaybackAllowed && scenePhase == .active && items.count > 1
-            && (!trailersEnabled || !isAnyFocused
-                || unavailableTrailerPreviewIdentity == currentTrailerPreviewIdentity)
+        TVHeroSlideshowCountdown.isEligible(
+            isInView: isInView, isPlaybackAllowed: isPlaybackAllowed, isSceneActive: scenePhase == .active,
+            itemCount: items.count, trailersEnabled: trailersEnabled, isAnyFocused: isAnyFocused,
+            isTrailerUnavailable: unavailableTrailerPreviewIdentity == currentTrailerPreviewIdentity
+        )
     }
 
     private var fallbackCountdownTaskIdentity: String {
@@ -22711,24 +22786,8 @@ private struct TVGridHeroSlideshowView: View {
 
     @MainActor
     private func runFallbackCountdown() async {
-        sliderProgressModel.setCountdownProgress(0)
-        guard isFallbackCountdownEligible else { return }
-
-        let startTime = CACurrentMediaTime()
-        while !Task.isCancelled {
-            let elapsed = max(0, CACurrentMediaTime() - startTime)
-            sliderProgressModel.setCountdownProgress(elapsed / 10)
-            guard elapsed < 10 else {
-                guard !Task.isCancelled, isFallbackCountdownEligible else { return }
-                setIndex((index + 1) % items.count)
-                return
-            }
-
-            do {
-                try await Task.sleep(nanoseconds: 250_000_000)
-            } catch {
-                return
-            }
+        await TVHeroSlideshowCountdown.run(model: sliderProgressModel, isEligible: { isFallbackCountdownEligible }) {
+            setIndex((index + 1) % items.count)
         }
     }
 

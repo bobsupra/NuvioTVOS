@@ -2261,12 +2261,18 @@ final class ReleasedTitlesMemo {
     private var hidesUnreleased = false
     private(set) var titles: [NuvioMeta] = []
     private(set) var ids: [String] = []
+    private let isUnreleased: (NuvioMeta) -> Bool
+
+    /// The release test is replaceable so that a test can count it.
+    init(isUnreleased: @escaping (NuvioMeta) -> Bool = { ContentReleasePolicy.isUnreleased($0) }) {
+        self.isUnreleased = isUnreleased
+    }
 
     func update(_ source: [NuvioMeta], revision: Int, hideUnreleased: Bool) {
         guard revision != self.revision || hideUnreleased != hidesUnreleased else { return }
         self.revision = revision
         hidesUnreleased = hideUnreleased
-        titles = hideUnreleased ? source.filter { !ContentReleasePolicy.isUnreleased($0) } : source
+        titles = hideUnreleased ? source.filter { !isUnreleased($0) } : source
         ids = titles.map(\.id)
     }
 }

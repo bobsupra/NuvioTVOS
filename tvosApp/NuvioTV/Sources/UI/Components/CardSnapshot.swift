@@ -30,6 +30,9 @@ struct GridCardSnapshotKey: Equatable {
     let mode: Int
     let retainsFocusAppearance: Bool
     var width: CGFloat = 0
+    /// What the card's closures read of its screen that is fixed when the card is built.
+    var isScreenEnabled = true
+    var isUnderFullScreenOverlay = false
 }
 
 

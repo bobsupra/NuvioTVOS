@@ -158,7 +158,7 @@ final class AIOStreamsHost: ObservableObject {
     /// The heap limit the running Node.js got.
     @Published private(set) var appliedNodeMemoryLimit: Int?
 
-    private var stateTimer: Timer?
+    private(set) var stateTimer: Timer?
     /// From Nuvio opening to Node.js being started.
     private var launchOffset: TimeInterval?
     /// When Nuvio saw AIOStreams answering, after Node.js was started.
@@ -194,7 +194,9 @@ final class AIOStreamsHost: ObservableObject {
     /// Nuvio's memory in the log while AIOStreams runs (`MemoryLog`).
     private var memoryTimer: DispatchSourceTimer?
 
-    init() {
+    init(phase: Phase = .stopped, runKind: RunKind? = nil) {
+        self.phase = phase
+        self.runKind = runKind
         autoStart = UserDefaults.standard.bool(forKey: Self.autoStartKey)
         addonEnabled = UserDefaults.standard.object(forKey: Self.addonKey) as? Bool ?? true
         detailedLog = UserDefaults.standard.bool(forKey: Self.detailedLogKey)
@@ -599,7 +601,7 @@ final class AIOStreamsHost: ObservableObject {
         guard eligible else {
             setupRenewalTimer?.invalidate()
             setupRenewalTimer = nil
-            setupPairingToken = nil
+            if setupPairingToken != nil { setupPairingToken = nil }
             queueConfigurationSetupClose()
             return
         }
@@ -909,8 +911,10 @@ final class AIOStreamsHost: ObservableObject {
 
     // MARK: - State
 
-    private func readState(_ file: URL, backupFile: URL?) {
-        appMemoryMB = Self.appFootprintMB()
+    /// Every few seconds for as long as AIOStreams runs. `@Published` redraws its views even
+    /// for an equal value, so only a change is assigned.
+    func readState(_ file: URL, backupFile: URL?, footprintMB: Int? = AIOStreamsHost.appFootprintMB()) {
+        if appMemoryMB != footprintMB { appMemoryMB = footprintMB }
         if let backupFile { takeBackup(from: backupFile) }
         guard let data = try? Data(contentsOf: file),
               let state = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
@@ -929,13 +933,14 @@ final class AIOStreamsHost: ObservableObject {
             default: break
             }
         }
-        installProgress = state["status"] as? String == "installing" ? state["installing"] as? String : nil
+        let progress = state["status"] as? String == "installing" ? state["installing"] as? String : nil
+        if installProgress != progress { installProgress = progress }
         if let version = state["version"] as? String, !version.isEmpty, version != packageVersion {
             packageVersion = version
             UserDefaults.standard.set(version, forKey: Self.versionKey)
         }
-        if let seconds = state["startupSeconds"] as? Double { startupSeconds = seconds }
-        if let rss = state["rssMB"] as? Int { nodeMemoryMB = rss }
+        if let seconds = state["startupSeconds"] as? Double, startupSeconds != seconds { startupSeconds = seconds }
+        if let rss = state["rssMB"] as? Int, nodeMemoryMB != rss { nodeMemoryMB = rss }
         if phase == .running, wasStarting, let startDate {
             noticedSeconds = Date().timeIntervalSince(startDate)
             Self.note(String(format: "Nuvio saw AIOStreams answering %.2f s after starting Node.js", noticedSeconds ?? 0))
@@ -1023,8 +1028,9 @@ final class AIOStreamsHost: ObservableObject {
                 ?? "\(held) data refreshes held until after the start")
         }
         guard !parts.isEmpty else { return }
-        startupProfile = (launchOffset == nil ? "Start, seconds after Node.js started: " : "Start, seconds after Nuvio opened: ")
+        let profile = (launchOffset == nil ? "Start, seconds after Node.js started: " : "Start, seconds after Nuvio opened: ")
             + parts.joined(separator: " · ")
+        if startupProfile != profile { startupProfile = profile }
     }
 
     /// When this app process started (Nuvio opened), from the kernel.
