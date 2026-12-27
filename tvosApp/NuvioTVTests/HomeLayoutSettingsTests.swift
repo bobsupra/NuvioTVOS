@@ -4728,3 +4728,201 @@ final class TVGridHeroUpwardEntryTests: XCTestCase {
         )
     }
 }
+
+final class TVTransientFolderNavigationTests: XCTestCase {
+    private func destination(folderID: String, depth: Int = 0) -> CollectionHomeDestination {
+        let folderJSON = #"{"id":"\#(folderID)","title":"\#(folderID)"}"#.data(using: .utf8)!
+        let folder = try! JSONDecoder().decode(NuvioCollectionFolder.self, from: folderJSON)
+        return CollectionHomeDestination(
+            id: CollectionHomeID(
+                profileID: "p1",
+                collectionID: "browse:\(depth):\(folderID)",
+                folderID: folderID
+            ),
+            collectionTitle: "Collections",
+            folder: TVCollectionFolderItem(
+                collectionId: "browse:\(depth):\(folderID)",
+                folder: folder,
+                sources: [],
+                viewMode: .followLayout,
+                showAllTab: false
+            )
+        )
+    }
+
+    func testPopTargetReturnsPreviousFolderOrHomeAndIgnoresInactiveTab() {
+        let a = destination(folderID: "a", depth: 0)
+        let b = destination(folderID: "b", depth: 1)
+
+        XCTAssertEqual(
+            TVTransientFolderNavigation.popTarget(selectedTab: .collection(a.id), stack: [a]),
+            TVTransientFolderNavigation.PopTransition(nextTab: .home, poppingID: a.id)
+        )
+        XCTAssertEqual(
+            TVTransientFolderNavigation.popTarget(selectedTab: .collection(b.id), stack: [a, b]),
+            TVTransientFolderNavigation.PopTransition(nextTab: .collection(a.id), poppingID: b.id)
+        )
+        // Duplicate Back press during deferred cleanup must not pop again.
+        XCTAssertNil(
+            TVTransientFolderNavigation.popTarget(selectedTab: .home, stack: [a])
+        )
+        XCTAssertNil(
+            TVTransientFolderNavigation.popTarget(selectedTab: .search, stack: [a])
+        )
+    }
+
+    func testPrunedStackClearsWhenLeavingTransientStackAndDropsPoppedNestedEntry() {
+        let a = destination(folderID: "a", depth: 0)
+        let b = destination(folderID: "b", depth: 1)
+        let c = destination(folderID: "c", depth: 2)
+
+        XCTAssertEqual(
+            TVTransientFolderNavigation.prunedStack([a, b], keepingSelectedTab: .home, removing: a.id),
+            []
+        )
+        XCTAssertEqual(
+            TVTransientFolderNavigation.prunedStack([a, b], keepingSelectedTab: .search, removing: nil),
+            []
+        )
+        XCTAssertEqual(
+            TVTransientFolderNavigation.prunedStack([a, b], keepingSelectedTab: .collection(a.id), removing: b.id),
+            [a]
+        )
+        XCTAssertEqual(
+            TVTransientFolderNavigation.prunedStack([a, b, c], keepingSelectedTab: .collection(a.id), removing: b.id),
+            [a]
+        )
+    }
+
+    func testStackBeforePushClearsStaleUnselectedEntriesAndKeepsActiveStack() {
+        let a = destination(folderID: "a", depth: 0)
+        let b = destination(folderID: "b", depth: 1)
+
+        XCTAssertEqual(
+            TVTransientFolderNavigation.stackBeforePush([a], selectedTab: .home),
+            []
+        )
+        XCTAssertEqual(
+            TVTransientFolderNavigation.stackBeforePush([a], selectedTab: .collection(a.id)),
+            [a]
+        )
+        XCTAssertEqual(
+            TVTransientFolderNavigation.stackBeforePush([a, b], selectedTab: .collection(b.id)),
+            [a, b]
+        )
+    }
+
+    @MainActor
+    func testTopBarContentVisibilityRepairRestoresAlphaAndHiddenSelectedView() throws {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+
+        let homeVC = UIViewController()
+        homeVC.tabBarItem = UITabBarItem(title: "Home", image: nil, tag: 0)
+        homeVC.view.backgroundColor = .red
+        let searchVC = UIViewController()
+        searchVC.tabBarItem = UITabBarItem(title: "Search", image: nil, tag: 1)
+        let tabVC = UITabBarController()
+        tabVC.viewControllers = [homeVC, searchVC]
+        tabVC.selectedIndex = 0
+        window.rootViewController = tabVC
+        window.makeKeyAndVisible()
+        tabVC.view.setNeedsLayout()
+        tabVC.view.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        let wrapper = try XCTUnwrap(homeVC.view.superview)
+        homeVC.view.alpha = 0
+        homeVC.view.isHidden = true
+        wrapper.alpha = 0
+
+        XCTAssertTrue(TVTopBarContentVisibilityRepair.repairIfNeeded(tabBarController: tabVC))
+        XCTAssertFalse(homeVC.view.isHidden)
+        XCTAssertEqual(homeVC.view.alpha, 1, accuracy: 0.001)
+        XCTAssertEqual(homeVC.view.layer.opacity, 1, accuracy: 0.001)
+        XCTAssertEqual(wrapper.alpha, 1, accuracy: 0.001)
+        XCTAssertEqual(wrapper.layer.opacity, 1, accuracy: 0.001)
+
+        // Second pass on an already healthy controller is a no-op.
+        XCTAssertFalse(TVTopBarContentVisibilityRepair.repairIfNeeded(tabBarController: tabVC))
+    }
+
+    @MainActor
+    func testTwoPhaseTransientTabPopKeepsHomeVisibleInStandardTabView() async throws {
+        enum TestTab: Hashable {
+            case home, search, settings
+            case transient(String)
+        }
+
+        @MainActor
+        final class TestState: ObservableObject {
+            @Published var selectedTab: TestTab = .home
+            @Published var transientStack: [String] = []
+        }
+
+        struct TestRoot: View {
+            @ObservedObject var state: TestState
+
+            var body: some View {
+                AnyView(
+                    TabView(selection: $state.selectedTab) {
+                        Color.red
+                            .tabItem { Label("Home", systemImage: "house") }
+                            .tag(TestTab.home)
+                        Color.blue
+                            .tabItem { Label("Search", systemImage: "magnifyingglass") }
+                            .tag(TestTab.search)
+                        Color.green
+                            .tabItem { Label("Settings", systemImage: "gear") }
+                            .tag(TestTab.settings)
+                        ForEach(state.transientStack, id: \.self) { id in
+                            Color.orange
+                                .tabItem { Label(id, systemImage: "rectangle.stack") }
+                                .tag(TestTab.transient(id))
+                        }
+                    }
+                )
+            }
+        }
+
+        func findTabBarController(in root: UIViewController) -> UITabBarController? {
+            if let tab = root as? UITabBarController { return tab }
+            for child in root.children {
+                if let found = findTabBarController(in: child) { return found }
+            }
+            return nil
+        }
+
+        let state = TestState()
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let host = UIHostingController(rootView: TestRoot(state: state))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        try await Task.sleep(nanoseconds: 250_000_000)
+        let tabVC = try XCTUnwrap(findTabBarController(in: host))
+
+        state.transientStack.append("t1")
+        state.selectedTab = .transient("t1")
+        try await Task.sleep(nanoseconds: 350_000_000)
+
+        // Phase 1: select Home first while the transient tab is still mounted.
+        state.selectedTab = .home
+        try await Task.sleep(nanoseconds: 350_000_000)
+        // Phase 2: remove the now-inactive transient tab.
+        state.transientStack.removeAll()
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let homeVC = try XCTUnwrap(tabVC.viewControllers?.first)
+        XCTAssertEqual(tabVC.selectedIndex, 0)
+        XCTAssertNotNil(homeVC.view.window)
+        XCTAssertFalse(homeVC.view.isHidden)
+        XCTAssertEqual(homeVC.view.alpha, 1.0, accuracy: 0.001)
+    }
+}
