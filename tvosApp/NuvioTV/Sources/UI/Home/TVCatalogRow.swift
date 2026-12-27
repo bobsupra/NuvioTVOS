@@ -918,7 +918,7 @@ struct TVGridHeroScrollTarget: ScrollTargetBehavior {
     private static let textToRows = TVAppHeroButtonLook.side + 34 + 58 + TVHomeGridLayout.sectionSpacing
 
     func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
-        guard let text = heroText(), let rowsTop = rowsTop() else { return }
+        guard target.anchor != TVHomeLazyRows.jumpAnchor, let text = heroText(), let rowsTop = rowsTop() else { return }
         if homePlacesRows || target.anchor == nil, let rect = rowTarget(
             target.rect,
             isPlaced: target.anchor != nil,
@@ -1065,6 +1065,45 @@ enum CollectionFolderGridMetrics: ScalablePosterMetrics {
 final class TVRowCardStaging {
     var isDecided = false
     var isActive = false
+}
+
+/// The rows a grid layout's lazy stack holds at the moment. It takes down those far above the
+/// screen. Not observed: only a press of Back reads it.
+final class TVHomeLazyRows {
+    fileprivate var built: Set<String> = []
+
+    /// `.top` for a page, but known to `TVGridHeroScrollTarget`, which leaves the jump alone. SwiftUI
+    /// sets the jump's offset again without that rule once the row is built, then with it, while
+    /// tvOS scrolls for focus: the rule's correction counted twice and the page ended above its
+    /// top. tvOS's scroll follows the rule, so it puts the row in its place.
+    static let jumpAnchor = UnitPoint.topLeading
+
+    /// Desktop: Back from far down the page puts row `id` at the top at once when the stack has
+    /// taken it down; false when it is there to scroll to. SwiftUI's animated scroll goes by an
+    /// estimate of where such a row is, and ended below it: the row was never built, the card
+    /// Back asked focus for did not exist, and tvOS gave focus to a card of the second row.
+    @MainActor
+    func jump(to id: String, using proxy: ScrollViewProxy) -> Bool {
+        guard !built.contains(id) else { return false }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(id, anchor: Self.jumpAnchor)
+        }
+        return true
+    }
+}
+
+/// Records row `id` in `rows` while the lazy stack holds it.
+struct TVHomeLazyRowPresence: ViewModifier {
+    let id: String
+    let rows: TVHomeLazyRows
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { rows.built.insert(id) }
+            .onDisappear { rows.built.remove(id) }
+    }
 }
 
 /// Home asking a row (which holds its cards' focus, `TVCatalogRow.ownsCardFocus`) to put focus

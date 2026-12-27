@@ -8868,6 +8868,8 @@ private final class TVHomeFocusWork {
     /// rows around where focus was stay built (not all taken down in the jump's frame either).
     var rowStageTask: Task<Void, Never>?
     var isStagingRowsAfterJump = false
+    /// Grid View and Desktop: the rows their lazy stack holds.
+    let lazyRows = TVHomeLazyRows()
     var focusedRowIndex: Int = 0
     /// Each row's height as last laid out, for the empty space that stands in for it while it
     /// is not built. A guessed height there moved every row below it when a row was taken down
@@ -11656,6 +11658,7 @@ struct TVHomeView: View {
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                                 if homeLayout == "Desktop" { focusWork.desktopRowHeights[section.id] = height }
                             }
+                            .modifier(TVHomeLazyRowPresence(id: section.id, rows: focusWork.lazyRows))
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -11881,6 +11884,9 @@ struct TVHomeView: View {
                             scrollGridPage(verticalScrollProxy, to: "home-grid-hero-top", anchor: .top, animation: animation)
                         }
                     } else if let targetId = targetScrollToTopSectionId ?? firstFocusableSectionId {
+                        if homeLayout == "Desktop", focusWork.lazyRows.jump(to: targetId, using: verticalScrollProxy) {
+                            return
+                        }
                         scrollGridPage(verticalScrollProxy, to: targetId, anchor: .top, animation: animation)
                     }
                 }
