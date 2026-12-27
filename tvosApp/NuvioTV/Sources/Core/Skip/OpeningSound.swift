@@ -93,9 +93,47 @@ enum OpeningSound {
     /// Told for another release, by nobody in particular or only guessed, so worth looking for in this file.
     static func isDoubtful(_ interval: SkipInterval) -> Bool { trust(interval) <= 3 }
 
+    /// Maximum distance on each edge between a sound-measured segment and a container chapter
+    /// for the segment to snap to the chapter's exact cut.
+    static let chapterSnapMaxEdgeDelta: Double = 4
+    /// Minimum shared fraction of the longer of the segment and the chapter when snapping.
+    static let chapterSnapOverlap: Double = 0.85
+
+    /// Aligns a sound- or file-measured opening/ending to a matching container chapter so skips
+    /// land on exact chapter cuts instead of window-edge jitter. Leaves `unsureProvider` alone
+    /// (another season's opening may still be finding its end) and never snaps to chapters named
+    /// as another kind (Recap, Preview, or the opposite song).
+    static func aligned(_ interval: SkipInterval, to chapters: [PlaybackChapter]) -> SkipInterval {
+        guard !chapters.isEmpty, interval.isIntro || interval.isEnding, interval.provider != unsureProvider else { return interval }
+        let length = interval.endTime - interval.startTime
+        guard length > 0 else { return interval }
+        let longest = interval.isIntro ? PlaybackChapters.maxOpeningSeconds : PlaybackChapters.maxEndingSeconds
+        let opposite: PlaybackChapters.Kind = interval.isIntro ? .ending : .opening
+        var best: (chapter: PlaybackChapter, error: Double)?
+        for chapter in chapters where chapter.durationSeconds >= PlaybackChapters.minSegmentSeconds && chapter.durationSeconds <= longest {
+            guard ChapterName.extra(chapter.name) == nil,
+                  ChapterName(chapter.name)?.kind != opposite else { continue }
+            let startDelta = abs(chapter.startSeconds - interval.startTime)
+            let endDelta = abs(chapter.endSeconds - interval.endTime)
+            guard startDelta <= chapterSnapMaxEdgeDelta, endDelta <= chapterSnapMaxEdgeDelta else { continue }
+            let overlap = min(chapter.endSeconds, interval.endTime) - max(chapter.startSeconds, interval.startTime)
+            guard overlap >= chapterSnapOverlap * max(length, chapter.durationSeconds) else { continue }
+            let error = startDelta + endDelta
+            if best.map({ error < $0.error }) ?? true {
+                best = (chapter, error)
+            }
+        }
+        guard let chapter = best?.chapter else { return interval }
+        return SkipInterval(
+            startTime: chapter.startSeconds, endTime: chapter.endSeconds,
+            type: interval.type, provider: interval.provider
+        )
+    }
+
     /// What was recognized or shared takes the place of a segment of the same kind that is trusted less.
-    static func merged(sound: [SkipInterval], others: [SkipInterval]) -> [SkipInterval] {
+    static func merged(sound: [SkipInterval], others: [SkipInterval], chapterList: [PlaybackChapter] = []) -> [SkipInterval] {
         sound.reduce(others) { segments, found in
+            let found = aligned(found, to: chapterList)
             guard !segments.contains(where: { isSameKind($0, found) && trust($0) >= trust(found) }) else { return segments }
             return (segments.filter { !isSameKind($0, found) } + [found]).sorted { $0.startTime < $1.startTime }
         }
@@ -255,6 +293,9 @@ struct HeardEpisode: Codable, Equatable, Sendable {
     /// Only another season told it so far, and this one may play more: nil once two of its episodes
     /// were compared past both ends.
     var isInherited: Bool?
+    /// Set only in memory for ready-made themes from another episode range of the same anime:
+    /// lower priority than the episode's listed theme and never shared under this episode number.
+    var isOtherEpisodeTheme: Bool?
 
     var hasSureOpening: Bool { opening != nil && isUnsure != true }
     /// Good enough for other viewers.
@@ -355,6 +396,8 @@ struct OpeningMatcher {
         let taught: HeardOpening?
         /// The same opening as before, heard further: it ends elsewhere than it seemed.
         var isCorrection = false
+        /// Matched a fallback theme from another episode range of the same anime.
+        var isFallback = false
     }
 
     private struct Run {
@@ -474,11 +517,12 @@ struct OpeningMatcher {
         guard run.hits >= Self.hitsToKnow, let opening = other.opening else { return nil }
         let there = run.last - run.shift, end = opening.end + run.shift
         guard there > opening.start - Self.overlap, there < opening.end - Self.overlap, end > 0 else { return nil }
-        let basis: Basis = other.isInherited == true ? .inherited : other.isCertain ? .known : other.hasSureOpening ? .paired : .unsure
+        let isFallback = other.isOtherEpisodeTheme == true
+        let basis: Basis = isFallback ? .paired : other.isInherited == true ? .inherited : other.isCertain ? .known : other.hasSureOpening ? .paired : .unsure
         func finding(_ index: Int, _ basis: Basis, isCorrection: Bool = false) -> Finding {
             Finding(
                 opening: HeardOpening(start: tellings[index].start, end: tellings[index].end),
-                basis: basis, other: run.episode, taught: nil, isCorrection: isCorrection
+                basis: basis, other: run.episode, taught: nil, isCorrection: isCorrection, isFallback: isFallback
             )
         }
 
@@ -641,6 +685,8 @@ actor OpeningListener {
     /// While another season's opening goes on, how far it was heard: here it may be shorter. Read by
     /// the player at the moment of a skip.
     nonisolated let heardEnd = OSAllocatedUnfairLock<Double?>(initialState: nil)
+    /// Whether the current finding matched a fallback theme from another episode range of the same anime.
+    nonisolated let isFallbackTheme = OSAllocatedUnfairLock<Bool>(initialState: false)
 
     /// What was heard so far, for openings that come later: the sound can be well ahead by the time
     /// they are downloaded.
@@ -695,6 +741,7 @@ actor OpeningListener {
         (heard.opening, heard.isUnsure, heard.isNewSong, heard.sameIn, heard.isInherited, basis) = (nil, nil, nil, nil, nil, nil)
         (taught, agreeing) = ([:], [])
         heardEnd.withLock { $0 = nil }
+        isFallbackTheme.withLock { $0 = false }
     }
 
     /// Openings to compare with that come later, also with what was heard already: ready-made ones,
@@ -820,6 +867,7 @@ actor OpeningListener {
         if finding.basis == .known, !told.isEmpty, together.count < 3 { return }
         basis = finding.basis
         agreeing = together
+        isFallbackTheme.withLock { $0 = finding.isFallback }
         (heard.opening, heard.isUnsure) = (finding.opening, finding.basis <= .unsure ? true : nil)
         heard.sameIn = finding.basis == .known || together.isEmpty ? nil : together.sorted()
         heard.isInherited = finding.basis == .inherited ? true : nil

@@ -1123,4 +1123,99 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(OpeningSound.fileSize(told: 25_760_000_000, duration: 2996), 25_760_000_000)
         XCTAssertNil(OpeningSound.fileSize(told: nil, duration: 1432))
     }
+
+    func testSoundSegmentsSnapToMatchingUnnamedChaptersOnly() {
+        let chapters = [
+            PlaybackChapter(id: 0, name: "Chapter 01", startSeconds: 0, endSeconds: 53),
+            PlaybackChapter(id: 1, name: "Chapter 02", startSeconds: 53, endSeconds: 143),
+            PlaybackChapter(id: 2, name: "Chapter 03", startSeconds: 143, endSeconds: 1310),
+            PlaybackChapter(id: 3, name: "Chapter 04", startSeconds: 1310, endSeconds: 1400),
+            PlaybackChapter(id: 4, name: "Preview", startSeconds: 1400, endSeconds: 1430),
+        ]
+        // Jitter within 4 s on both edges snaps to exact chapter cuts.
+        let heardOP = SkipInterval(startTime: 53.7, endTime: 142.3, type: "intro", provider: OpeningSound.provider)
+        let heardED = SkipInterval(startTime: 1308.5, endTime: 1402.0, type: "outro", provider: OpeningSound.provider)
+        let merged = OpeningSound.merged(sound: [heardOP, heardED], others: [], chapterList: chapters)
+        XCTAssertEqual(merged, [
+            SkipInterval(startTime: 53, endTime: 143, type: "intro", provider: OpeningSound.provider),
+            SkipInterval(startTime: 1310, endTime: 1400, type: "outro", provider: OpeningSound.provider),
+        ])
+
+        // Unsure / inherited segments stay unsnapped until confirmed.
+        let unsure = SkipInterval(startTime: 53.7, endTime: 142.3, type: "intro", provider: OpeningSound.unsureProvider)
+        XCTAssertEqual(OpeningSound.aligned(unsure, to: chapters), unsure)
+
+        // Chapters shifted more than 4 s on an edge (e.g. cold open + OP combined) never snap.
+        let combined = [PlaybackChapter(id: 0, name: "Chapter 01", startSeconds: 45, endSeconds: 143)]
+        XCTAssertEqual(OpeningSound.aligned(heardOP, to: combined), heardOP)
+
+        // Short segments require >= 85% overlap so a 3 s shift on each side doesn't distort a 15 s opening.
+        let shortOP = SkipInterval(startTime: 60, endTime: 75, type: "intro", provider: OpeningSound.provider)
+        let looseShortChapter = [PlaybackChapter(id: 0, name: "Chapter 01", startSeconds: 57, endSeconds: 78)]
+        XCTAssertEqual(OpeningSound.aligned(shortOP, to: looseShortChapter), shortOP)
+        let tightShortChapter = [PlaybackChapter(id: 0, name: "Chapter 01", startSeconds: 59.5, endSeconds: 75.5)]
+        XCTAssertEqual(OpeningSound.aligned(shortOP, to: tightShortChapter).startTime, 59.5)
+
+        // Explicit Recap / Preview / opposite-song chapters never trap a sound match.
+        let recapChapters = [PlaybackChapter(id: 0, name: "Recap", startSeconds: 53, endSeconds: 143)]
+        XCTAssertEqual(OpeningSound.aligned(heardOP, to: recapChapters), heardOP)
+        let previewED = SkipInterval(startTime: 1400.5, endTime: 1429.5, type: "outro", provider: OpeningSound.provider)
+        XCTAssertEqual(OpeningSound.aligned(previewED, to: chapters), previewED)
+
+        // Refusing the snapped time suppresses the sound segment via segments(without:).
+        let refused = SkipInterval(startTime: 53, endTime: 143, type: "intro", provider: OpeningSound.provider)
+        let afterRefuse = OpeningSound.segments(without: [refused]) { isRefused in
+            OpeningSound.merged(sound: [heardOP].filter { !isRefused($0) }, others: [], chapterList: chapters)
+        }
+        XCTAssertTrue(afterRefuse.isEmpty)
+    }
+
+    func testFallbackThemeMatchesBelowExactThemeAndListenerTracksFlag() async throws {
+        var fallback = episode(0, heard: 0...40, opening: .init(start: 0, end: 40))
+        fallback.isOtherEpisodeTheme = true
+        var matcher = OpeningMatcher(episodes: [fallback])
+        let fallbackFinding = try XCTUnwrap(findings(&matcher, to: 100, same: 10...49, shift: 10).first?.finding)
+        XCTAssertEqual(fallbackFinding.basis, .paired)
+        XCTAssertTrue(fallbackFinding.isFallback)
+
+        // Exact theme (.known) ranks strictly above a fallback theme (.paired).
+        let exact = episode(0, heard: 0...40, opening: .init(start: 0, end: 40))
+        var bothMatcher = OpeningMatcher(episodes: [fallback, exact])
+        let exactFindings = stride(from: 0.0, to: 100, by: OpeningMatcher.hop).compactMap { time -> OpeningMatcher.Finding? in
+            let hits = (10.0...49.0).contains(time)
+                ? [Hit(episode: 0, time: time - 10), Hit(episode: 1, time: time - 10)]
+                : []
+            return bothMatcher.add(at: time, hits: hits)
+        }
+        XCTAssertTrue(exactFindings.contains { $0.basis == .known && !$0.isFallback })
+
+        // OpeningListener tracks isFallbackTheme and clears it on forgetOpening().
+        let themeA = melody(seconds: 30, seed: 31)
+        let themeB = melody(seconds: 30, seed: 41)
+        let refA = OpeningListener(episode: 0, others: []) { _, _ in }
+        try await play(themeA, to: refA)
+        var fallbackSong = await refA.finish()
+        fallbackSong.opening = .init(start: 0, end: 30)
+        fallbackSong.isOtherEpisodeTheme = true
+
+        let refB = OpeningListener(episode: 0, others: []) { _, _ in }
+        try await play(themeB, to: refB)
+        var exactSong = await refB.finish()
+        exactSong.opening = .init(start: 0, end: 30)
+
+        let listener = OpeningListener(episode: 1, others: [fallbackSong, exactSong]) { _, _ in }
+        try await play(melody(seconds: 5, seed: 1) + themeA + melody(seconds: 5, seed: 2), to: listener)
+        let firstBasis = await listener.basis
+        XCTAssertEqual(firstBasis, .paired)
+        XCTAssertTrue(listener.isFallbackTheme.withLock { $0 })
+
+        await listener.forgetOpening()
+        XCTAssertFalse(listener.isFallbackTheme.withLock { $0 })
+
+        let exactListener = OpeningListener(episode: 2, others: [fallbackSong, exactSong]) { _, _ in }
+        try await play(melody(seconds: 5, seed: 3) + themeB + melody(seconds: 5, seed: 4), to: exactListener)
+        let exactBasis = await exactListener.basis
+        XCTAssertEqual(exactBasis, .known)
+        XCTAssertFalse(exactListener.isFallbackTheme.withLock { $0 })
+    }
 }

@@ -27,6 +27,8 @@ final class OpeningSoundRun {
     var isInherited = false
     /// How far another season's opening was heard, in seconds of the sound, once nobody listens.
     var heardEnd: Double?
+    /// Matched a fallback theme from another episode range of the same anime.
+    var isFallbackTheme = false
     /// Found in samples taken ahead, before it was listened to.
     var ahead: (heard: HeardEpisode, basis: OpeningMatcher.Basis)?
     /// Where the opening ends. It is heard until then: its end may be elsewhere than in the other
@@ -39,6 +41,12 @@ final class OpeningSoundRun {
         self.shift = shift
         self.engine = engine
     }
+}
+
+/// The audio track `OpeningSound` is currently sampling/listening against.
+enum OpeningSoundAudioTrack: Equatable {
+    case internalTrack(Int)
+    case external
 }
 
 /// An anime film counts as the only episode of its MyAnimeList entry.
@@ -67,6 +75,14 @@ extension PlayerViewModel {
         let shift = abs(difference) < 0.5 ? 0 : difference
         openingSoundFileSize = playingFileSize
         openingSoundFileName = effectiveFilename
+        if let activeTrack = currentOpeningSoundAudioTrack {
+            if let previousTrack = openingSoundAudioTrack, previousTrack != activeTrack {
+                openingSoundAudioTrack = activeTrack
+                restartOpeningSoundForAudioTrackChange()
+            } else if openingSoundAudioTrack == nil {
+                openingSoundAudioTrack = activeTrack
+            }
+        }
         lookUpFilm()
         lookUpSharedOpening()
         lookAhead(shift: shift)
@@ -113,6 +129,33 @@ extension PlayerViewModel {
     var willHearOpenings: Bool {
         openEpisode != nil || (!isStandalonePlaybackSession && !isLiveStream && activeMeta?.isMovie == true && mayPlayAnime
             && OpeningSound.isEnabled(in: ProfileSettings.current))
+    }
+
+    private var currentOpeningSoundAudioTrack: OpeningSoundAudioTrack? {
+        guard let engine = aetherController?.engine else { return nil }
+        if engine.currentExternalAudio != nil { return .external }
+        return engine.activeAudioTrackIndex.map(OpeningSoundAudioTrack.internalTrack)
+    }
+
+    /// Restarts sound look-ahead and any unfinished live listeners after an audio track switch
+    /// so `AudioSampler` and `OpeningListener` read the newly selected track instead of the old one.
+    func restartOpeningSoundForAudioTrackChange() {
+        openingSampleTask?.cancel()
+        openingSampleTask = nil
+        for part in OpeningSoundRun.Part.allCases {
+            // Keep parts that already have a confirmed opening/ending: the video's timestamps don't move.
+            guard known(part).allSatisfy(OpeningSound.isDoubtful) else { continue }
+            if let run = openingSoundRuns[part], !run.isFinished {
+                run.isFinished = true
+                run.consumer?.cancel()
+                run.themes?.cancel()
+                run.unsubscribe?()
+                run.unsubscribe = nil
+                run.listener = nil
+            }
+            openingSoundRuns[part] = nil
+            openingSoundListeners[part] = nil
+        }
     }
 
     /// The episode being played, when openings are to be recognized in it.
@@ -264,6 +307,7 @@ extension PlayerViewModel {
         guard openingSampleTask == nil, let shared = sharedOpeningTask, let (meta, (season, episode)) = episodeWithOpening,
               activeEngineKind == .aether else { return }
         let ids = animeEpisodeIDs(season: season, episode: episode), imdbID = Self.imdbID(of: meta), stored = Self.openingSoundSave
+        let otherSeasons = OpeningSound.otherSeasons(than: season, in: meta.videos?.map(\.season) ?? [])
         openingSampleTask = Task(priority: .utility) { [weak self] in
             // The file's own times need no samples.
             await shared.value
@@ -273,22 +317,41 @@ extension PlayerViewModel {
             for part in OpeningSoundRun.Part.allCases {
                 guard !Task.isCancelled, self?.wantsSamples(of: part) == true else { continue }
                 let songs = await Self.knownSongs(part, show: meta.id, season: season, episode: episode, ids: ids, imdbID: imdbID)
-                guard !songs.isEmpty, !Task.isCancelled, self?.wantsSamples(of: part) == true else { continue }
+                let inherited: [HeardEpisode]
+                if songs.isEmpty, part == .opening {
+                    inherited = await Self.sounds(ofOtherSeasons: otherSeasons, of: meta.id, imdbID: ids.isEmpty ? imdbID : nil)
+                } else {
+                    inherited = []
+                }
+                let candidates = songs.isEmpty ? inherited : songs
+                guard !candidates.isEmpty, !Task.isCancelled, self?.wantsSamples(of: part) == true else { continue }
                 if sampler == nil {
                     sampler = await self?.aetherController?.makeOpeningSampler { [weak self] in (self?.clock.buffered ?? 0) - shift }
                 }
                 // This can go on for most of the episode, so it mustn't hold the player: in Picture in
                 // Picture nothing else would end it.
                 guard let reader = sampler, !Task.isCancelled, let duration = self?.time.duration,
-                      let places = self?.samplePlaces(part, songs: songs), let refused = self?.refusedPlaces(part, shift: shift) else { return }
-                let found = await OpeningSamples.find(
-                    songs, in: episode, at: places, refused: refused,
-                    wants: { [weak self] place in
-                        self.map { $0.wantsSamples(of: part) && place > $0.time.current - OpeningSamples.keyframeDistance } ?? false
-                    },
-                    sample: { await reader.sample(at: $0 - shift) },
-                    isRight: { part == .opening || OpeningSound.ending(start: $0.start + shift, end: $0.end + shift, duration: duration) != nil }
-                )
+                      let places = self?.samplePlaces(part, songs: candidates), let refused = self?.refusedPlaces(part, shift: shift) else { return }
+                let found: (heard: HeardEpisode, basis: OpeningMatcher.Basis, isFallback: Bool)?
+                if !songs.isEmpty {
+                    found = await OpeningSamples.find(
+                        songs, in: episode, at: places, refused: refused,
+                        wants: { [weak self] place in
+                            self.map { $0.wantsSamples(of: part) && place > $0.time.current - OpeningSamples.keyframeDistance } ?? false
+                        },
+                        sample: { await reader.sample(at: $0 - shift) },
+                        isRight: { part == .opening || OpeningSound.ending(start: $0.start + shift, end: $0.end + shift, duration: duration) != nil }
+                    )
+                } else {
+                    found = await OpeningSamples.findInherited(
+                        inherited, in: episode, at: places, refused: refused,
+                        wants: { [weak self] place in
+                            self.map { $0.wantsSamples(of: part) && place > $0.time.current - OpeningSamples.keyframeDistance } ?? false
+                        },
+                        sample: { await reader.sample(at: $0 - shift) },
+                        isRight: { part == .opening || OpeningSound.ending(start: $0.start + shift, end: $0.end + shift, duration: duration) != nil }
+                    )
+                }
                 // Heard as it plays meanwhile, it needs no more.
                 guard let found, let opening = found.heard.opening, !Task.isCancelled, let self, self.wantsSamples(of: part) else { continue }
                 let run = self.openingSoundRuns[part] ?? {
@@ -298,8 +361,8 @@ extension PlayerViewModel {
                     self.openingSoundRuns[part] = run
                     return run
                 }()
-                run.ahead = found
-                self.wasFound(opening, by: found.basis, part, in: run)
+                run.ahead = (found.heard, found.basis)
+                self.wasFound(opening, by: found.basis, part, in: run, isFallback: found.isFallback)
             }
         }
     }
@@ -321,10 +384,17 @@ extension PlayerViewModel {
             // Where the season's other episodes had it, too. A ready-made song begins at its own zero.
             let others = songs.filter { $0.episode > 0 }.compactMap { $0.opening.map { ($0.start + $0.end) / 2 } }
             let end = min(OpeningSound.listenSeconds, duration)
-            return OpeningSamples.places(in: min(time.current, end)...end, songSeconds: seconds, likely: marked + others)
+            let stretch = min(time.current, end)...end
+            let chapterHints = OpeningSamples.chapterHints(
+                in: chapters, stretch: stretch, songSeconds: seconds, isOpening: true, duration: duration
+            )
+            return OpeningSamples.places(in: stretch, songSeconds: seconds, likely: marked + chapterHints + others)
         case .ending:
             guard let stretch = OpeningSound.endingStretch(ofDuration: duration) else { return [] }
-            return OpeningSamples.places(in: stretch, songSeconds: seconds, likely: marked, fromTheEnd: true)
+            let chapterHints = OpeningSamples.chapterHints(
+                in: chapters, stretch: stretch, songSeconds: seconds, isOpening: false, duration: duration
+            )
+            return OpeningSamples.places(in: stretch, songSeconds: seconds, likely: marked + chapterHints, fromTheEnd: true)
         }
     }
 
@@ -455,8 +525,10 @@ extension PlayerViewModel {
               !isLiveStream, let numbers = openingNumbers, time.duration >= 60 else { return }
         let duration = time.duration, imdbID = Self.imdbID(of: meta)
         let ids = animeEpisodeIDs(season: numbers.season, episode: numbers.episode)
-        let opening = OpeningContribution.times(skipSegments.first { $0.isIntro && !OpeningSound.isGuess($0) }, duration: duration)
-        let ending = OpeningContribution.times(skipSegments.first { $0.isEnding && !OpeningSound.isGuess($0) }, duration: duration)
+        let opening = openingSoundRuns[.opening]?.isFallbackTheme == true ? nil
+            : OpeningContribution.times(skipSegments.first { $0.isIntro && !OpeningSound.isGuess($0) }, duration: duration)
+        let ending = openingSoundRuns[.ending]?.isFallbackTheme == true ? nil
+            : OpeningContribution.times(skipSegments.first { $0.isEnding && !OpeningSound.isGuess($0) }, duration: duration)
         let refused = wrongSkipIntervals
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         var numbersElsewhere = ["season": "\(numbers.season)", "episode": "\(numbers.episode)"]
@@ -551,7 +623,8 @@ extension PlayerViewModel {
         let onFound = { @Sendable [weak self, weak run] (opening: HeardOpening, basis: OpeningMatcher.Basis) in
             _ = Task { @MainActor in
                 guard let self, let run, self.openingSoundRuns[part] === run, !run.isFinished else { return }
-                self.wasFound(opening, by: basis, part, in: run)
+                let isFallback = run.listener?.isFallbackTheme.withLock { $0 } ?? false
+                self.wasFound(opening, by: basis, part, in: run, isFallback: isFallback)
             }
         }
         let listener = before ?? OpeningListener(episode: episode, others: others, onFound: onFound)
@@ -623,9 +696,13 @@ extension PlayerViewModel {
         }
     }
 
-    private func wasFound(_ heard: HeardOpening, by basis: OpeningMatcher.Basis, _ part: OpeningSoundRun.Part, in run: OpeningSoundRun) {
+    private func wasFound(
+        _ heard: HeardOpening, by basis: OpeningMatcher.Basis, _ part: OpeningSoundRun.Part,
+        in run: OpeningSoundRun, isFallback: Bool = false
+    ) {
         // An episode that isn't sure knows no better than what was refused, and a sound two episodes
         // share can be a scene played again: it has to agree with a time somebody told.
+        run.isFallbackTheme = isFallback
         if part == .opening {
             if basis <= .unsure, !refused(part).isEmpty { return }
             let agrees = marked(shift: run.shift).map { OpeningSound.isSamePlace($0, heard) }
@@ -640,7 +717,8 @@ extension PlayerViewModel {
             SkipInterval(startTime: start, endTime: end, type: "intro", provider: basis <= .unsure ? OpeningSound.unsureProvider : OpeningSound.provider)
         case .ending: OpeningSound.ending(start: start, end: end, duration: time.duration)
         }
-        guard let found, !isRefused(found) else {
+        let snapped = found.map { OpeningSound.aligned($0, to: chapters) }
+        guard let found, let snapped, !isRefused(found), !isRefused(snapped) else {
             // The song plays somewhere in the story, or the viewer said it isn't this: it may still come.
             if let listener = run.listener { Task(priority: .utility) { await listener.forgetOpening() } }
             return
@@ -649,7 +727,7 @@ extension PlayerViewModel {
         // Something better may still tell it.
         guard basis > .unsure else { return }
         // Where another season's ends here may be put right the next time.
-        if basis != .inherited { keepFound(found) }
+        if basis != .inherited { keepFound(snapped) }
         // The button is there already, and the rest tells whether the end is right.
         guard part != .opening || run.isFinished else {
             // What two episodes only just told can go on after a middle that isn't the same, and that is
@@ -674,6 +752,32 @@ extension PlayerViewModel {
         OpeningSound.marked(in: skipSegments).map { HeardOpening(start: max(0, $0.startTime - shift), end: $0.endTime - shift) }
     }
 
+    /// Prefetches the next episode's shared timings and anime theme fingerprints while the current
+    /// episode's credits play so the next episode starts with them already cached.
+    func prefetchOpenings(for next: NuvioVideo) {
+        preResolvedOpeningPrefetchTask?.cancel()
+        preResolvedOpeningPrefetchTask = nil
+        guard OpeningSound.isEnabled(in: ProfileSettings.current),
+              let meta = activeMeta, meta.isSeries,
+              next.season > 0, next.episode > 0 else { return }
+        let ids: [String] = mayPlayAnime
+            ? [next.id, meta.imdbId.map { "\($0):\(next.season):\(next.episode)" }].compactMap { $0 }
+            : []
+        let imdbID = Self.imdbID(of: meta)
+        let season = next.season, episodeNumber = next.episode
+        preResolvedOpeningPrefetchTask = Task(priority: .utility) {
+            guard let episode = await Self.databaseEpisode(anime: ids, imdbID: imdbID, season: season, episode: episodeNumber),
+                  !Task.isCancelled else { return }
+            _ = await OpeningDatabase.shared.shared(episode.show, by: .accounts)
+            guard !Task.isCancelled else { return }
+            _ = await OpeningDatabase.shared.shared(episode.show, by: .anonymous)
+            guard !Task.isCancelled, let malID = episode.malID else { return }
+            _ = await AnimeThemes.shared.references(malID: malID, episode: episode.episode, kind: .opening)
+            guard !Task.isCancelled else { return }
+            _ = await AnimeThemes.shared.references(malID: malID, episode: episode.episode, kind: .ending)
+        }
+    }
+
     /// Another file, or the end of playback.
     func resetOpeningSound() {
         OpeningSoundRun.Part.allCases.forEach(finishOpeningSound)
@@ -687,6 +791,9 @@ extension PlayerViewModel {
         sharedOpeningTask = nil
         openingSampleTask?.cancel()
         openingSampleTask = nil
+        preResolvedOpeningPrefetchTask?.cancel()
+        preResolvedOpeningPrefetchTask = nil
+        openingSoundAudioTrack = nil
         openingSoundFileSize = nil
         openingSoundFileName = nil
     }
@@ -704,6 +811,8 @@ extension PlayerViewModel {
         run.heardEnd = listener.heardEnd.withLock { $0 }
         // A film has no other episodes to teach.
         guard part == .opening, openingFilm == nil else { return }
+        let isFallbackTheme = run.isFallbackTheme
+        guard !isFallbackTheme else { return }
         let marked = marked(shift: run.shift), isSure = OpeningSound.marked(in: skipSegments).map(OpeningSound.isSure) ?? false
         let isAgreed = run.isAgreed, ahead = run.ahead
         let (show, season) = (run.show, run.season), profile = ProfileSettings.activeProfileScope, share = OpeningShare.of(profile)
@@ -713,7 +822,11 @@ extension PlayerViewModel {
             var basis = await listener.basis, sound = await listener.finish()
             let taught = await listener.taught, agreeing = await listener.agreeing
             // Found ahead, and skipped or not heard yet.
-            if let ahead, sound.opening == nil { (sound.opening, sound.sameIn, basis) = (ahead.heard.opening, ahead.heard.sameIn, ahead.basis) }
+            if let ahead, sound.opening == nil {
+                (sound.opening, sound.sameIn, sound.isInherited, basis) = (
+                    ahead.heard.opening, ahead.heard.sameIn, ahead.heard.isInherited, ahead.basis
+                )
+            }
             if isAgreed { sound.sameIn = nil }
             let heard = OpeningSound.learned(sound, by: basis, marked: marked, isSure: isSure)
             // A scene played again teaches the other episode nothing.

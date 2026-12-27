@@ -568,6 +568,7 @@ class PlayerViewModel: ObservableObject {
     private var nextEpisodeAutoPlayDeadline: Date?
     private var watchPartySuspendedAutoPlayWasCancelled: Bool?
     private var preResolvedNextEpisodeTask: Task<PreparedNextStream?, Never>?
+    var preResolvedOpeningPrefetchTask: Task<Void, Never>?
     private var preResolvedNextEpisodeId: String?
     private var preResolvedNextStream: PreparedNextStream?
     @Published private(set) var animeFillerEpisodeIDs: Set<String> = []
@@ -777,14 +778,18 @@ class PlayerViewModel: ObservableObject {
         guard skipSegmentsEnabled else { return [] }
         return OpeningSound.segments(without: wrongSkipIntervals) { isRefused in
             func good(_ segments: [SkipInterval]) -> [SkipInterval] { segments.filter { !isRefused($0) } }
-            return OpeningSound.merged(sound: good(soundSkipIntervals), others: PlexSkipMarkers.merged(
-                plex: good(plexSkipIntervals),
-                others: PlaybackChapters.merged(
-                    introDB: AnimeSkipService.merging(introDB: good(skipIntervals), animeSkip: good(animeSkipIntervals)),
-                    chapters: good(chapterSkipIntervals),
-                    chapterList: chapters
-                )
-            ))
+            return OpeningSound.merged(
+                sound: good(soundSkipIntervals),
+                others: PlexSkipMarkers.merged(
+                    plex: good(plexSkipIntervals),
+                    others: PlaybackChapters.merged(
+                        introDB: AnimeSkipService.merging(introDB: good(skipIntervals), animeSkip: good(animeSkipIntervals)),
+                        chapters: good(chapterSkipIntervals),
+                        chapterList: chapters
+                    )
+                ),
+                chapterList: chapters
+            )
         }
     }
     /// What the viewer said doesn't fit this file (the player's Options).
@@ -823,6 +828,8 @@ class PlayerViewModel: ObservableObject {
     var sharedOpeningTask: Task<Void, Never>?
     /// Looks for the opening and the ending ahead, once for each file.
     var openingSampleTask: Task<Void, Never>?
+    /// Audio track the active look-ahead sampler and live listeners belong to.
+    var openingSoundAudioTrack: OpeningSoundAudioTrack?
     /// The same segments for the views: the opening and the ending colored on
     /// the timeline, their badges in the chapter list.
     @Published private(set) var skipSegments: [SkipInterval] = []
@@ -1516,6 +1523,7 @@ class PlayerViewModel: ObservableObject {
         openingFilmTask?.cancel()
         sharedOpeningTask?.cancel()
         openingSampleTask?.cancel()
+        preResolvedOpeningPrefetchTask?.cancel()
         scrubThumbnailTask?.cancel()
         preResolvedNextEpisodeTask?.cancel()
         preResolvedStreamWarmTask?.cancel()
@@ -3176,6 +3184,7 @@ class PlayerViewModel: ObservableObject {
         let episodeId = next.id
         preResolvedNextEpisodeId = episodeId
         preResolvedNextStream = nil
+        prefetchOpenings(for: next)
         print("[NextEpisode] pre-resolve started for S\(next.season)E\(next.episode) (usenetAhead=\(preparesUsenetAhead))")
 
         preResolvedNextEpisodeTask = Task { @MainActor [weak self] in
@@ -3246,6 +3255,8 @@ class PlayerViewModel: ObservableObject {
         let preservePrewarm = preservedURL != nil && preResolvedStreamWarmURL == preservedURL
         preResolvedNextEpisodeTask?.cancel()
         preResolvedNextEpisodeTask = nil
+        preResolvedOpeningPrefetchTask?.cancel()
+        preResolvedOpeningPrefetchTask = nil
         preResolvedNextStream = nil
         preResolvedNextEpisodeId = nil
         if !preservePrewarm {
@@ -3406,10 +3417,11 @@ class PlayerViewModel: ObservableObject {
 
     /// An opening or an ending was recognized by its sound (see `openingSoundTick`).
     func showFoundBySound(_ interval: SkipInterval) {
-        keepSkipChoices(for: [interval])
+        let resolved = OpeningSound.aligned(interval, to: chapters)
+        keepSkipChoices(for: [resolved])
         // Two episodes only tell their opening once it is over: no button for its last moments.
-        if time.current > interval.endTime - OpeningSound.shortestSkip {
-            dismissedSkipIntervalIds.insert(interval.id)
+        if time.current > resolved.endTime - OpeningSound.shortestSkip {
+            dismissedSkipIntervalIds.insert(resolved.id)
         }
         soundSkipIntervals = OpeningSound.adding(interval, to: soundSkipIntervals)
         updateSkipIntervalState()
@@ -5536,8 +5548,11 @@ class PlayerViewModel: ObservableObject {
         // The next episode can have the very same chapters.
         if !PlaybackChapters.isSameList(chapters, latestChapters) || (needsChapterSkipIntervals && !c.isPlayerLoading) {
             needsChapterSkipIntervals = false
+            let newChapterSkips = PlaybackChapters.skipIntervals(from: latestChapters, isEpisode: activeEpisodeNumbers != nil)
+            let alignedSound = soundSkipIntervals.map { OpeningSound.aligned($0, to: latestChapters) }
+            keepSkipChoices(for: newChapterSkips + alignedSound)
             chapters = latestChapters
-            chapterSkipIntervals = PlaybackChapters.skipIntervals(from: latestChapters, isEpisode: activeEpisodeNumbers != nil)
+            chapterSkipIntervals = newChapterSkips
         }
         autoStartChapterThumbnailsIfReady()
 
