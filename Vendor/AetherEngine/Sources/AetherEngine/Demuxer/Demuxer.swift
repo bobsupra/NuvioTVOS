@@ -653,6 +653,10 @@ public final class Demuxer: @unchecked Sendable {
     // Memory probe: compare against RSS growth; 0 for file:// sources.
     var avioBytesFetched: Int64 { avioProvider?.cumulativeBytesFetched ?? 0 }
 
+    /// `sourceByteSize` without the access lock, which a read in flight can hold for seconds. A custom
+    /// reader isn't asked: only the demux thread may call it.
+    var statedByteSize: Int64? { (avioProvider as? AVIOReader)?.resolvedByteSize }
+
     /// Measured throughput of recent source reads in bytes per second, or 0 when unavailable.
     var measuredBytesPerSecond: Double { avioProvider?.measuredBytesPerSecond ?? 0 }
 

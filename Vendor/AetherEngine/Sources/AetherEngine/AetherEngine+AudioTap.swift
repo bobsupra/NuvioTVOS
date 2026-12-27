@@ -122,22 +122,29 @@ extension AetherEngine {
         }
         let decoder = AudioTapSegmentDecoder(channels: channels)
         let mirror = renderedPositionMirror
+        let axis = presentationAxisMirror
         let live = isLive
         let deps = LoopbackAudioReader.Dependencies(
-            playhead: { mirror.get() },
-            shiftSeconds: { [weak session] in session?.playlistShiftSeconds ?? 0 },
-            anchorIndex: { [weak cache] t in
+            playhead: { [weak session] in
+                let item = mirror.get()
+                return session?.audioTapPlayhead(
+                    itemSeconds: item, shownBy: provider.segmentIndex(forPlaylistTime: item), axis: axis.get()) ?? item
+            },
+            anchorIndex: { [weak cache, weak session] t in
                 let mapped = provider.segmentIndex(forPlaylistTime: t)
                 // Live: the sliding window can outrun the mapping; never anchor behind
                 // what AVPlayer itself is fetching.
-                return live ? max(mapped, cache?.targetIndex ?? 0) : mapped
+                if live { return max(mapped, cache?.targetIndex ?? 0) }
+                // A run that opened below its boundary holds what comes before it in its first segment.
+                let shown = provider.segmentIndex(forPlaylistTime: mirror.get())
+                return max(mapped, session?.audioTapRunStart(shownBy: shown) ?? 0)
             },
             initData: { [weak cache] idx in
                 guard let cache else { return nil }
                 return cache.initData(versionID: cache.initVersionID(forSegment: idx))
                     ?? cache.fetchInit(timeout: 2)
             },
-            segmentData: { [weak cache] idx in cache?.peek(index: idx) },
+            segment: { [weak cache, weak session] idx in cache.flatMap { session?.audioTapSegment(at: idx, in: $0) } },
             highestStoredIndex: { [weak cache] in cache?.highestStoredIndex ?? -1 },
             decodeSegment: { initBlob, seg in decoder.decode(initData: initBlob, segment: seg) },
             emit: yield

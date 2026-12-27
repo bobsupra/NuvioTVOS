@@ -1189,6 +1189,8 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
     private var pendingHTTPHeaders: [String: String] = [:]
     private var pendingHTTPHeaderSourceURL: URL?
     private var pendingIsLiveStream = false
+    /// The playing file's sound, while openings are to be recognized in it.
+    private(set) var sound: MPVSound?
     private var pendingLoadConfiguration: MPVLoadConfiguration?
     private var currentMediaTitle: String?
     private var currentMediaArtist: String?
@@ -2151,7 +2153,11 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         )
         let playerAddress = MPVStreamProtocolBridge.playerAddress(
             for: url, isLiveStream: pendingIsLiveStream, hasHTTPHeaders: sourceHasHTTPHeaders)
-        let loadfileStatus = command("loadfile", args: [playerAddress, "replace"])
+        sound?.stop()
+        sound = lastSubmittedLoadRequest?.isListenedTo == true ? MPVSound(recorder: self) : nil
+        // As the file's own option: the one playing until now would still be recorded otherwise.
+        let recording = sound?.path.map { ["-1", "stream-record=%\($0.utf8.count)%\($0)"] } ?? []
+        let loadfileStatus = command("loadfile", args: [playerAddress, "replace"] + recording)
         // loadfile replace creates its playlist entry synchronously. Unlike
         // path/duration, the entry ID distinguishes reloading the same URL.
         let playlistEntryID = loadfileStatus.flatMap { $0 >= 0 ? readOptionalInt64Property("playlist/0/id") : nil }
@@ -2279,6 +2285,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         seekWatchdogLog("[SeekWatchdog][#\(seekId)] ⏩ Seek started -> target: \(targetMs)ms (current: \(positionMs)ms, duration: \(durationMs)ms, isLocalCache: \(isLocalOrDiskCacheStream))")
         subtitleTranslationState.cancelPendingTranslations()
         rememberExplicitSeek(to: targetMs)
+        sound?.willSeek(to: Double(targetMs) / 1000)
         command("seek", args: [String(format: "%.3f", Double(targetMs) / 1000.0), exact ? "absolute+exact" : "absolute+keyframes"])
     }
 
@@ -3018,6 +3025,8 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         teardownMPVRemoteCommands()
         #endif
+        sound?.stop()
+        sound = nil
         guard let ctx = mpv else { return }
         mpv = nil  // nil first so the event loop stops reading
         clearPendingTrackCommands()
@@ -4853,6 +4862,23 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             }
         }
     }
+}
+
+// MARK: - Sound
+
+extension MPVPlayerViewController: MPVSoundRecorder {
+    func record(to path: String?) {
+        setStringProperty("stream-record", path ?? "")
+    }
+
+    var loadedUntil: Double? {
+        readOptionalFlagProperty("seeking") == false ? readDoubleProperty("demuxer-cache-time") : nil
+    }
+
+    var hasLoadedAll: Bool { readOptionalFlagProperty("demuxer-cache-state/eof") == true }
+    var playedUntil: Double { Double(positionMs) / 1000 }
+    var fileSize: Int64? { readOptionalInt64Property("file-size").flatMap { $0 > 0 ? $0 : nil } }
+    var playsHLS: Bool { readOptionalStringProperty("file-format")?.contains("hls") == true }
 }
 
 // MARK: - Metal Layer

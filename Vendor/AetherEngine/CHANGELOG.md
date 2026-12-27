@@ -12,6 +12,26 @@ the public-API contract.
 
 ### Nuvio Host Patches
 
+- **A jump lands where it was asked to after a segment opened below its boundary (Nuvio host patch).**
+  Such a segment (AE#418) makes AVPlayer show its whole run late, and a seek was aimed through that
+  delay. AVPlayer takes the delay along only once it holds a second segment of the run, so a jump soon
+  after the start ended up later by all of it: started at 42 s in the reproduction, a jump to 10 s
+  showed 25 s and one to 120 s showed 140 s. The seek now leaves out what AVPlayer leaves behind. A jump
+  into such a stretch landed early by the backoff of its own segment, which nobody knows beforehand, so
+  the engine reads where the landing sits (AE#481) and seeks once more when it is over 1.5 s off, at most
+  twice. The clock also follows runs whose reading was ambiguous (AE#1247). The reading waits for the
+  landing on a slow link. Sources whose keyframes are where their index says never get here.
+- **The audio tap's times stay right where a segment opened below its boundary (Nuvio host patch).**
+  On the native path the tap added the session's published shift to every segment's own timestamps.
+  That shift says where AVPlayer shows the newest placement (AE#418), not what a segment was written
+  with. After a start or a seek into a stretch whose Cues promise keyframes that are not there, all of
+  the tap's sound was stamped too early by the whole backoff (24 s in the reproduction), and it was
+  read that far ahead of the picture, so the stretch in between was never handed over. Segments an
+  earlier producer left in the cache got the newer producer's shift as well. Each segment now comes
+  with the shift it was written with (`SegmentLineage`), and the reader paces on the segments' axis.
+  Nuvio takes its opening fingerprints from this sound, so one taken after such a start was off by it.
+  Live streams, sequential origins, the remote HLS tap and the software path keep their behaviour.
+  `aetherctl audiotap` now also states source time on a source that does not start at zero.
 - **The audio tap can run further ahead (Nuvio host patch).** `installAudioTap(channels:leadSeconds:)`
   hands the audio over up to `leadSeconds` ahead of the playhead, as far as the session has loaded for
   playback, instead of 10 s (native path) or the 4 s the software path decodes ahead. On the software
@@ -26,6 +46,11 @@ the public-API contract.
   host gives it, or through the engine's own byte store where the source allows a second request
   (`LoadOptions.maxConcurrentSourceRequests`). Nuvio looks for a known opening and ending with it
   before they play.
+- **The sound another player records, in the tap's format (Nuvio host patch).** `RecordedSound.read`
+  reads a Matroska stream while it is still being written, from an `IOReader` that can't seek, and hands
+  over its first audio track as `AudioTapBuffer`. Nuvio recognizes openings with it while MPV plays.
+- **How big the playing file is (Nuvio host patch).** `sourceByteSize` is the size its HTTP origin states.
+  Add-ons sometimes tell the size of a whole season pack for each of its episodes.
 - **Subtitle lines the drain has not decoded yet are no longer evicted (Nuvio host patch).** The
   packet store keeps 32 MB per stream and dropped the oldest packets past that, on the assumption
   that text tracks stay far below it. A film typeset with 33 MB of ASS in ten seconds pushed out

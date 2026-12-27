@@ -31,7 +31,7 @@ What you choose there isn't lost: see A Settings Code below.
 - **Arrows and OK**: tap an arrow or swipe across the circle, tap the middle to select. Hold an arrow to keep moving, hold OK for the menu of a title.
 - **Pointer**: an arrow on the TV moves with your finger, a tap selects what's under it.
 - **Gyroscope**: hold the circle and turn the phone. With **Pointer** it moves the arrow on the TV, with **Arrows** it steps from one item to the next.
-- **Playback**: play, pause, 10 seconds back and forward, next episode, **Skip Intro**. Drag the line to go anywhere in the video; the opening and the ending are marked on it.
+- **Playback**: play, pause, 10 seconds back and forward, next episode, **Skip Intro**. Drag the line to go anywhere in the video; the opening and the ending are marked on it. Its lighter part is what's loaded already, and beside it stands how much that is.
 - **Episodes, Sources, Subs**: choose another episode, stream or subtitles without covering the picture. When the TV shows the list of streams, Sources shows it too.
 - **Downloads**: how far they are, and pause, resume, cancel or delete them.
 - **Details**: tap the title to see the description, quality, sound and subtitles, and when it ends. **More like this** offers similar titles; select one and the phone asks before opening it on the TV.
