@@ -162,6 +162,8 @@ actor AniListClient {
 
     func clearCache() {
         cache.removeAll()
+        // Notes this build again: without it, the next launch would drop what is saved from here on.
+        cache.removeAllIfWritten(byAnotherBuildThan: AniListDiskCache.currentBuild)
     }
 
     /// How long whether a picture exists is remembered.

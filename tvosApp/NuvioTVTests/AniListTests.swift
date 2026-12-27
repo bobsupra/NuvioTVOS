@@ -384,6 +384,21 @@ final class AniListTests: XCTestCase {
         XCTAssertTrue(AniListDiskCache.currentBuild.hasPrefix("\(AniListDiskCache.formatVersion)|"))
     }
 
+    func testAnswersSavedAfterAClearAreKeptAtTheNextLaunch() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AniListTests-\(UUID().uuidString)")
+        let cache = AniListDiskCache(directory: directory)
+        defer { cache.removeAll() }
+        let client = AniListClient(cache: cache, dropsAnswersFromOtherBuilds: true)
+        cache.write(Data("before".utf8), key: "before")
+        await client.clearCache()
+        XCTAssertNil(cache.read(key: "before", maxAge: .infinity))
+        cache.write(Data("after".utf8), key: "after")
+
+        _ = AniListClient(cache: cache, dropsAnswersFromOtherBuilds: true)
+
+        XCTAssertEqual(cache.read(key: "after", maxAge: .infinity), Data("after".utf8))
+    }
+
     func testAnswersPastTheAgeLimitAreDroppedWhenTheFolderIsFirstUsed() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AniListTests-\(UUID().uuidString)")
         let earlier = AniListDiskCache(directory: directory)
