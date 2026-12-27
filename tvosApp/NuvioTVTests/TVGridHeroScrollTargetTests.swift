@@ -1,0 +1,49 @@
+import XCTest
+@testable import NuvioTV
+
+/// Where Home stops when a scroll would leave the hero slideshow cut by the top of the screen.
+/// The offsets are the ones tvOS asks for on a 1920x1080 screen.
+final class TVGridHeroScrollTargetTests: XCTestCase {
+    /// The hero's text, from its logo (386) to its description; the first row starts at 884.
+    private var text = CGRect(x: 80, y: 386, width: 960, height: 288)
+
+    private func stop(_ asked: CGFloat, from current: CGFloat, rowHeight: CGFloat, heroHasFocus: Bool = false) -> CGFloat {
+        TVGridHeroScrollTarget(heroText: { nil }, heroHasFocus: heroHasFocus, firstRowHeight: rowHeight)
+            .offset(asked, from: current, heroText: text, viewHeight: 1080)
+    }
+
+    func testFirstRowKeepsTheLogoInsideTheScreen() {
+        XCTAssertEqual(stop(428.5, from: 0, rowHeight: 530), 326, "TV App")
+        XCTAssertEqual(stop(353.5, from: 0, rowHeight: 443), 326, "Grid View")
+        // The largest cards leave less room above the logo, but do not cut it.
+        XCTAssertEqual(stop(503, from: 0, rowHeight: 610), 354, "TV App, Large cards")
+        XCTAssertEqual(stop(503, from: 0, rowHeight: 658), 386, "TV App, Large cards with labels")
+        text = CGRect(x: 80, y: 376, width: 960, height: 298)
+        XCTAssertEqual(stop(503, from: 0, rowHeight: 658), 376, "the same, under a taller text")
+    }
+
+    func testAShortSlideLeavesRoomForTheNextOne() {
+        text = CGRect(x: 80, y: 471, width: 960, height: 203)
+        XCTAssertEqual(stop(428.5, from: 0, rowHeight: 530), 326)
+    }
+
+    func testBackToTheFirstRowLeavesNoSliverOfTheHero() {
+        XCTAssertEqual(stop(758.5, from: 1473.5, rowHeight: 530), 326, "TV App")
+        XCTAssertEqual(stop(758.5, from: 884, rowHeight: 443), 326, "Grid View")
+    }
+
+    func testBackToTheHeroReachesTheTop() {
+        // Two quick presses of Back: the hero takes focus while the page is still on its way.
+        XCTAssertEqual(stop(538, from: 900, rowHeight: 530, heroHasFocus: true), 0)
+        XCTAssertEqual(stop(326, from: 326, rowHeight: 530, heroHasFocus: true), 0)
+        // Down from the hero is asked for before Home knows that a row has focus.
+        XCTAssertEqual(stop(428.5, from: 0, rowHeight: 530, heroHasFocus: true), 326)
+    }
+
+    func testOtherScrollsAreLeftAlone() {
+        XCTAssertEqual(stop(0, from: 326, rowHeight: 443), 0, "the hero")
+        XCTAssertEqual(stop(696.5, from: 326, rowHeight: 443), 696.5, "Grid View, the catalog's second row of cards")
+        XCTAssertEqual(stop(951, from: 326, rowHeight: 530), 951, "TV App, the second row")
+        XCTAssertEqual(stop(700, from: 0, rowHeight: 836), 700, "a card too tall to fit under the hero's text")
+    }
+}

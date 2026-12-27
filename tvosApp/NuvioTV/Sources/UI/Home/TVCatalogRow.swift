@@ -894,6 +894,56 @@ enum TVGridHeroUpwardEntry {
     }
 }
 
+/// Grid View and TV App: keeps the hero slideshow's logo on screen above the first row. tvOS
+/// scrolls just enough to show the focused card, which cut the hero's logo at the top of the
+/// screen, or left only the hero's bottom edge there after Back from a lower row. Every scroll
+/// of the page passes here: tvOS's own for focus, and Home's `scrollTo`.
+struct TVGridHeroScrollTarget: ScrollTargetBehavior {
+    /// The hero's text, logo first, in the page's content. Nil without a hero.
+    let heroText: () -> CGRect?
+    let heroHasFocus: Bool
+    /// Height of the first row, or of a catalog's first row of cards.
+    let firstRowHeight: CGFloat
+
+    private static let topInset: CGFloat = 60
+    /// About what a full logo, details, ratings and two lines of description take. The slides
+    /// change by themselves: a short one leaves room for the next.
+    private static let tallestText: CGFloat = 288
+    /// From the description to the first row: the hero's buttons, then the page's spacing.
+    private static let textToRows = TVAppHeroButtonLook.side + 34 + 58 + TVHomeGridLayout.sectionSpacing
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        guard let text = heroText() else { return }
+        if target.anchor == nil {
+            target.rect.origin.y = offset(
+                target.rect.minY,
+                from: context.originalTarget.rect.minY,
+                heroText: text,
+                viewHeight: context.containerSize.height
+            )
+        } else if target.anchor == .top, target.rect.minY > text.maxY + Self.textToRows + 1 {
+            target.rect.origin.y -= Self.topInset
+        }
+    }
+
+    func offset(_ asked: CGFloat, from current: CGFloat, heroText: CGRect, viewHeight: CGFloat) -> CGFloat {
+        // Back to the hero: tvOS stops at its button, and ends Home's own scroll to the top.
+        if heroHasFocus, asked <= current { return 0 }
+        let logoTop = min(heroText.minY, heroText.maxY - Self.tallestText)
+        let rowsTop = heroText.maxY + Self.textToRows
+        // A row keeps about this much room empty under its cards.
+        let rowBottom = rowsTop + firstRowHeight - 60
+        let lowest = rowBottom - viewHeight
+        // Too tall to fit under the hero's text: the card comes first.
+        guard lowest < logoTop + 40 else { return asked }
+        let rest = min(logoTop, max(logoTop - Self.topInset, lowest))
+        guard asked > rest, asked < rowsTop - Self.topInset else { return asked }
+        // Going down, tvOS leaves about 170 pt under the card: more is a lower row of cards.
+        guard asked < current || asked + viewHeight - rowBottom < 240 else { return asked }
+        return rest
+    }
+}
+
 enum TVHomeBackAction: Equatable {
     case returnToRowBeginning(sectionID: String, cardKey: String)
     case moveToContinueWatchingOrTop(sectionID: String, cardKey: String)

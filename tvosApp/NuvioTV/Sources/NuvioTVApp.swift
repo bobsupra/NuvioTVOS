@@ -8874,6 +8874,8 @@ private final class TVHomeFocusWork {
     var rowHeights: [String: CGFloat] = [:]
     /// Where each row built so far starts in Home's scroll content, for `moveHome`.
     var rowTops: [String: CGFloat] = [:]
+    /// Where the hero slideshow's text is in Home's scroll content, for `TVGridHeroScrollTarget`.
+    var gridHeroText: CGRect?
     /// Each Home instance's own vertical scroll view box (keeps Main Home and Collection tabs separate,
     /// and holds `contentOffset.y` during `moveHome` animations).
     let verticalScrollBox = TVScrollViewBox()
@@ -11538,6 +11540,7 @@ struct TVHomeView: View {
                                     in: sections
                                 )
                             },
+                            onTextFrameChange: { focusWork.gridHeroText = $0 },
                             onBlockedUpwardEntry: TVHomeLayout.showsOneRowPerCatalog(homeLayout) ? {
                                 handleBlockedGridHeroUpwardEntry(
                                     sections: sections,
@@ -11859,6 +11862,13 @@ struct TVHomeView: View {
                 }
             }
             .scrollIndicators(.hidden)
+            .scrollTargetBehavior(TVGridHeroScrollTarget(
+                // Desktop places its rows itself (`gridFocusedRowAnchor`).
+                heroText: { showsHero && homeLayout != "Desktop" ? focusWork.gridHeroText : nil },
+                // Not while a card of another layout gets its focus back.
+                heroHasFocus: gridHeroHoldsPage && focusedSectionId == nil,
+                firstRowHeight: sections.first.map(estimatedGridHeight) ?? 0
+            ))
             // Ends each animated page scroll once the page stops (`scrollGridPage`).
             .onScrollPhaseChange { _, phase in
                 settleGridPageScroll(verticalScrollProxy, phase: phase)
@@ -22275,6 +22285,7 @@ private struct TVGridHeroSlideshowView: View {
     /// False once Home is scrolled past the hero: the slideshow then waits on its slide.
     var isInView: Bool = true
     var shouldAllowUpwardEntry: () -> Bool = { true }
+    var onTextFrameChange: ((CGRect) -> Void)? = nil
     var onBlockedUpwardEntry: (() -> Void)? = nil
     var onFocusChange: ((Bool) -> Void)? = nil
     let onSelect: (NuvioMeta) -> Void
@@ -22878,6 +22889,11 @@ private struct TVGridHeroSlideshowView: View {
         }
         .animation(.easeInOut(duration: 0.28), value: item.id)
         .frame(maxWidth: 960, alignment: .leading)
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .named(TVHomeVerticalScroll.space))
+        } action: { frame in
+            onTextFrameChange?(frame)
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         // Sits 34 pt (24 spacing + 10 top padding) above the 64 pt buttons ending at y 772.
         .padding(.bottom, TVAppHeroButtonLook.side + 34 + 58)
