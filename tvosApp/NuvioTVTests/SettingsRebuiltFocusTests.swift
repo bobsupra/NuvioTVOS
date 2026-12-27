@@ -45,6 +45,24 @@ final class SettingsRebuiltFocusTests: XCTestCase {
         try await assertTheNewPageFocuses("App Language")
     }
 
+    func testWithDesktopSettingsLayoutThePageOpensAgain() async throws {
+        let key = SettingsKey.useDesktopSettingsLayout
+        let saved = ProfileSettings.current.object(forKey: key)
+        defer { ProfileSettings.current.set(saved, forKey: key) }
+        ProfileSettings.current.set(true, forKey: key)
+        UserDefaults(suiteName: suite)?.set(true, forKey: key)
+        try await open("Top Navigation Bar")
+        try await press("Top Navigation Bar")
+        try await assertTheNewPageFocuses("Top Navigation Bar")
+        try await press("Top Navigation Bar")
+        try await assertTheNewPageFocuses("Top Navigation Bar")
+        try await press("Back from Layout")
+        try await press("Appearance, ")
+        try await press("App Language")
+        try await press("English")
+        try await assertTheNewPageFocuses("App Language")
+    }
+
     /// Goes to the row as Settings' search does, under the top bar.
     private func open(_ title: String) async throws {
         let store = try XCTUnwrap(UserDefaults(suiteName: suite))
