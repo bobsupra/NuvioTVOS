@@ -99,11 +99,15 @@ struct EpochAxisTable: Equatable, Sendable {
         return epochs[index]
     }
 
+    /// The index the epoch holding `index` opened at.
+    func start(at index: Int) -> Int? {
+        epochs.keys.filter { $0 <= index }.max()
+    }
+
     /// The normalization alone for the bytes holding `index`, which is what an axis measured there has
     /// to be read through to leave AVPlayer's own displacement behind.
     func carried(at index: Int) -> Double? {
-        guard let start = epochs.keys.filter({ $0 <= index }).max() else { return nil }
-        return epochs[start]?.carried
+        start(at: index).flatMap { epochs[$0]?.carried }
     }
 
     /// PR #533: the source-to-item offset the bytes holding `index` were written with, as AVPlayer

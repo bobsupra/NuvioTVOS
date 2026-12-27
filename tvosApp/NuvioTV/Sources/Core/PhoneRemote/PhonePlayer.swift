@@ -73,6 +73,14 @@ final class PhonePlayer {
     /// From the clock: `time` stands still while a panel is open.
     var position: Int? { choice != nil ? nil : open.map { Int($0.clock.position) } }
 
+    /// How far it is loaded, the same as the TV's own timeline shows. 0 where there is no line for it.
+    var buffered: Int {
+        guard choice == nil, let player = open, !player.isLiveStream else { return 0 }
+        return Self.seconds(player.clock.buffered)
+    }
+
+    nonisolated static func seconds(_ time: Double) -> Int { time.isFinite ? Int(min(max(time, 0), 1e6)) : 0 }
+
     private var hidesTitles: Bool { ProfileSettings.current.bool(forKey: SettingsKey.hideUnwatchedEpisodeTitles) }
 
     /// The opening and the ending for the line the phone seeks on, in the colors they have on the TV.

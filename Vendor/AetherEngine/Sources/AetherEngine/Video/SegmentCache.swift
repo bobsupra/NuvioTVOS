@@ -1029,6 +1029,17 @@ final class SegmentCache: @unchecked Sendable {
         return readOrDrop(index: index, url: url)
     }
 
+    /// `peek`, with the axis those very bytes were written on (nil when their producer stated none). Taken
+    /// together: a producer restarted at `index` replaces both.
+    func peekWithAxis(index: Int) -> (data: Data, axis: SegmentLineage.Axis?)? {
+        condition.lock()
+        let url = entries[index]
+        let axis = lineages[index]?.axis
+        condition.unlock()
+        guard let url, let data = readOrDrop(index: index, url: url) else { return nil }
+        return (data, axis)
+    }
+
     /// AE#451: the bookkeeping is not the file, and this is where the bookkeeping is redeemed.
     ///
     /// Every caller reads this answer as "the segment is on disk": the server streams the URL it

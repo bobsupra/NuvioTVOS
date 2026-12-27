@@ -45,6 +45,10 @@ final class PhonePlayerTests: XCTestCase {
         XCTAssertTrue(PhonePlayer.marks(segments, duration: 0, settings: store).isEmpty)
     }
 
+    func testWhatIsLoadedIsAlwaysANumberThePageCanUse() {
+        XCTAssertEqual([12.9, 0, -3, .nan, .infinity, 1e300].map(PhonePlayer.seconds), [12, 0, 0, 0, 0, 1_000_000])
+    }
+
     func testTheLanguageOfTheSoundHasItsName() {
         let names = [("eng", ""), ("ja", "ja"), ("jpn", "Japanese"), ("pt-BR", ""), ("und", ""), ("", "")].map { PhonePlayer.language(of: AudioTrack(id: "1", name: "Track 1", language: $0.0, isSelected: true, languageName: $0.1)) }
         XCTAssertEqual(names, ["English", "Japanese", "Japanese", "Portuguese (Brazil)", "Track 1", "Track 1"])

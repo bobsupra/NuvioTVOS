@@ -190,23 +190,61 @@ extension AetherEngine {
     /// arm at 600 kbps / 300 ms) without keeping a sampler alive into the next seek.
     static let landingAxisWaitSeconds = 3.0
 
+    /// How far off a jump may land before it is done again. Above `axisSnapsBelowSeconds`, so what AVPlayer
+    /// settles itself is left to it.
+    static let landingToleranceSeconds = 1.5
+
+    /// A jump out of AVPlayer's buffer to a stored segment: the map may still hold the run that played there
+    /// before, but AVPlayer builds this stretch anew.
+    func settleAxisBeforeRebuild(session: HLSVideoEngine, landingItemSeconds: Double, isPlaced: Bool) {
+        guard !isPlaced, let expected = session.axisOfAStoredLanding(at: landingItemSeconds),
+              let mapped = presentationAxis.shiftSeconds(atItemSeconds: landingItemSeconds),
+              abs(expected - mapped) >= HLSVideoEngine.axisSnapsBelowSeconds else { return }
+        var map = presentationAxis
+        map.appendSeam(shiftSeconds: expected, activatingAtItemSeconds: landingItemSeconds)
+        setPresentationAxis(map)
+    }
+
     /// AE#481: read what the run holding a seek landing carries, and correct the axis when the timeline
     /// disagrees with the composition it inherited. Silent in every session whose landing stays inside
     /// the run it was already playing, which is what a fast link produces.
-    func verifyAxisAtSeekLanding(session: HLSVideoEngine, landingItemSeconds: Double) {
+    ///
+    /// `correct` seeks again when the picture is elsewhere than `askedSource`: a gate can open below its boundary
+    /// at the landing itself (AE#418), which nobody knows before the seek. Elsewhere it is never called.
+    func verifyAxisAtSeekLanding(session: HLSVideoEngine, landingItemSeconds: Double, askedSource: Double,
+                                 correct: @escaping @MainActor () async -> Void) {
         landingAxisTask?.cancel()
         landingAxisTask = Task { @MainActor [weak self, weak session] in
+            // Counted from the landing: on a slow link that alone takes longer than the reading does.
             var waited = 0.0
-            while waited < Self.landingAxisWaitSeconds {
+            var waitedForLanding = 0.0
+            while waited < Self.landingAxisWaitSeconds, waitedForLanding < Self.placementVerificationWaitSeconds {
                 try? await Task.sleep(for: .milliseconds(Self.placementVerificationIntervalMS))
-                waited += Double(Self.placementVerificationIntervalMS) / 1000
                 guard !Task.isCancelled, let self, let session else { return }
+                if self.programmaticSeekInFlight {
+                    waitedForLanding += Double(Self.placementVerificationIntervalMS) / 1000
+                } else {
+                    waited += Double(Self.placementVerificationIntervalMS) / 1000
+                }
                 let ranges = await self.avPlayerLoadedRanges()
                 guard !Task.isCancelled else { return }
+                session.measurePlacementHoldingLanding(
+                    landingItemSeconds: landingItemSeconds, ranges: ranges, itemClock: self.nativeClockSeconds)
                 // A publication is the end of it: the axis it wrote is the one every later reading
                 // composes onto, and sampling on would re-read what this just published.
-                if session.applyLandingAxisReading(
-                    landingItemSeconds: landingItemSeconds, ranges: ranges) { return }
+                let isPublished = session.applyLandingAxisReading(
+                    landingItemSeconds: landingItemSeconds, ranges: ranges)
+                if let axis = session.landingAxis(landingItemSeconds: landingItemSeconds, ranges: ranges) {
+                    let landed = landingItemSeconds + axis
+                    guard abs(landed - askedSource) > Self.landingToleranceSeconds else { return }
+                    EngineLog.emit(
+                        "[AetherEngine] jump to source \(String(format: "%.2f", askedSource))s landed at "
+                        + "\(String(format: "%.2f", landed))s; seeking again", category: .engine)
+                    // Not in this task: the seek cancels it.
+                    Task { @MainActor in await correct() }
+                    return
+                }
+                if isPublished { return }
             }
         }
     }
@@ -589,6 +627,10 @@ extension AetherEngine {
         Self.pumpBytesFetched(software: softwareHost?.demuxerBytesFetched,
                               native: nativeVideoSession?.demuxerBytesFetched)
     }
+
+    /// The playing file's size in bytes, as its HTTP origin states it. Nil until a source is open, when
+    /// the origin doesn't say, for a local file or a custom reader, and on the routes AVPlayer reads by itself.
+    public var sourceByteSize: Int64? { softwareHost?.sourceByteSize ?? nativeVideoSession?.sourceByteSize }
 
     /// AE#514: the played-media ledger of whichever path owns the pump, same precedence as the byte
     /// counter above. nil before a pipeline exists and on the paths with no pump to feed one.

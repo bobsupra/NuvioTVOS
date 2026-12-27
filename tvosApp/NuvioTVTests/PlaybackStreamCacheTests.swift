@@ -546,9 +546,17 @@ extension PlaybackStreamCacheTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let holeReader = PlaybackStreamCacheIOReader(source: source)
+        XCTAssertFalse(holeReader.didMissCachedChunk)
         XCTAssertEqual(read(holeReader, size: 8).count, 4)
+        XCTAssertTrue(holeReader.didMissCachedChunk)
+        holeReader.resetCachedChunkMiss()
+        XCTAssertFalse(holeReader.didMissCachedChunk)
         XCTAssertEqual(read(holeReader, size: 1).count, -1)
+        XCTAssertTrue(holeReader.didMissCachedChunk)
+        holeReader.resetCachedChunkMiss()
         holeReader.close()
+        XCTAssertEqual(read(holeReader, size: 1).count, -1)
+        XCTAssertFalse(holeReader.didMissCachedChunk)
 
         try Data([5, 6]).write(to: source.cacheDirectory.appendingPathComponent("chunk_1.bin"))
         let corruptReader = PlaybackStreamCacheIOReader(source: source)

@@ -262,7 +262,7 @@ final class PhoneRemote: ObservableObject {
     func tell() {
         guard let phone else { return }
         video.keepPicture { PhoneRemote.shared.tell() }
-        for (key, value) in [("now", now), ("at", video.position ?? 0), ("art", video.picture), ("marks", video.marks), ("get", downloads)] as [(String, Any)] { say(key, value) }
+        for (key, value) in [("now", now), ("at", video.position ?? 0), ("buf", video.buffered), ("art", video.picture), ("marks", video.marks), ("get", downloads)] as [(String, Any)] { say(key, value) }
         // An answer even when there is no news: the page takes silence for an Apple TV that sleeps.
         phone.say("{}")
     }

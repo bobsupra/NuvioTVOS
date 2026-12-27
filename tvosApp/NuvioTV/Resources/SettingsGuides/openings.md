@@ -105,6 +105,7 @@ As far as your Apple TV has downloaded the video. So how early the button is rea
 | A link with [Hybrid Disk Cache](setting:tvos_settings_hybrid_disk_cache) on | As far as the disk cache has got, up to 10 minutes |
 | Usenet | As far as its read-ahead has got: with [Read Ahead on Disk](setting:usenet_disk_read_ahead_title) on, often the whole episode after a while |
 | A video in Downloads | At least as far as an ordinary link. It is read from the disk |
+| Any of them in MPVKit ([Player Engine](setting:tvos_settings_player_engine)) | As far as MPVKit has loaded: half a minute from the disk or the disk cache, minutes from a link |
 
 It doesn't matter whether the Apple TV has a hardware decoder for the video. Nothing more is downloaded for it: Nuvio listens to what is loaded anyway. The button is there as soon as the song is recognized. Nuvio then hears the opening to its end, in case it is longer or shorter in this episode, and stops.
 
@@ -120,7 +121,7 @@ Resuming in the middle of an opening works too: the button appears after a few s
 - **It downloads a bit more**: about 10 MB for each place in a 1080p episode, usually a few places.
 - **When it's off**, Nuvio reads ahead like this only while you have paused.
 
-Leave it off if your service allows only one connection at a time, or if you pay for the data. Torrents and HLS streams are never read this way.
+Leave it off if your service allows only one connection at a time, or if you pay for the data. Torrents and HLS streams are never read this way, and neither is anything in MPVKit.
 
 ## When the button is in the wrong place
 Tell Nuvio, and it looks for the right one. While the episode plays:
@@ -238,7 +239,7 @@ With sharing off, nothing about you or your files is sent. Nuvio only downloads 
 - **The button came after the song had begun**: too little of the video was loaded ahead, or you jumped right before the opening. The next time you play the file, it's there from the start. A larger [Buffer Profile](setting:tvos_settings_buffer_profile) helps, and so does [Look Through the Whole File](setting:tvos_settings_opening_ahead).
 - **No button in an anime**: the episode may use another version of the song or talk over it, the opening may be too new for AnimeThemes, or the add-on's numbers may point to another season.
 - **No button in another series**: Nuvio needs two episodes of the season first, unless another season had the same opening. Openings under 30 seconds or with different music every time can't be learned.
-- **No button at all**: it needs AetherEngine, so check [Player Engine](setting:tvos_settings_player_engine). It doesn't work in an external player, or while a Plex, Jellyfin or Emby server converts the video.
+- **No button at all**: it doesn't work in an external player, or while a Plex, Jellyfin or Emby server converts the video.
 - **The button is in the wrong place**: the time most likely comes from IntroDB and was made for another release. Press **Opening Doesn't Fit**, see "When the button is in the wrong place".
 - **There is no Opening Doesn't Fit**: this episode has no opening marked, or [Recognize Openings and Endings by Sound](setting:tvos_settings_opening_by_sound) is off.
 - **"Nothing is sent from this Apple TV yet"**: you haven't chosen how to share on this Apple TV, or the sign-in at GitHub has ended. Turn sharing off and on again.

@@ -155,11 +155,11 @@ form input::placeholder,#code::placeholder{color:rgba(255,255,255,.62)}form inpu
 .time{display:grid;gap:2px}
 .time div{display:flex;justify-content:space-between;font-size:13px;line-height:17px;color:var(--soft)}
 input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:26px;margin:0;background:none;cursor:pointer;touch-action:none}
-input[type=range]::-webkit-slider-runnable-track{height:5px;border-radius:3px;background:var(--marks,linear-gradient(transparent,transparent)),linear-gradient(to right,#fff var(--p,0%),rgba(255,255,255,.22) var(--p,0%))}
-input[type=range]::-moz-range-track{height:5px;border-radius:3px;background:var(--marks,linear-gradient(transparent,transparent)),linear-gradient(to right,#fff var(--p,0%),rgba(255,255,255,.22) var(--p,0%))}
+input[type=range]::-webkit-slider-runnable-track{height:5px;border-radius:3px;background:var(--marks,linear-gradient(transparent,transparent)),linear-gradient(to right,#fff var(--p,0%),rgba(255,255,255,.5) var(--p,0%) var(--b,0%),rgba(255,255,255,.2) var(--b,0%))}
+input[type=range]::-moz-range-track{height:5px;border-radius:3px;background:var(--marks,linear-gradient(transparent,transparent)),linear-gradient(to right,#fff var(--p,0%),rgba(255,255,255,.5) var(--p,0%) var(--b,0%),rgba(255,255,255,.2) var(--b,0%))}
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;margin-top:-8.5px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px rgba(0,0,0,.35);transition:transform .15s}
 input[type=range]::-moz-range-thumb{width:22px;height:22px;border:0;border-radius:50%;background:#fff}
-[data-seek]{pointer-events:none}.time,.now,.who,.slides,.slides body{touch-action:none}.time,.now,.who{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}.slide{position:relative;height:24px;margin:-5px 0 -7px}.slide::before{content:'';position:absolute;inset:-6px 0}.slide input{display:block;height:24px}@media (max-width:700px){.wide .foot button{font-size:13px;gap:5px;padding:0 2px}}.slides [data-seek]::-webkit-slider-thumb{transform:scale(1.35);box-shadow:0 0 0 6px rgba(255,255,255,.28)}
+[data-seek]{pointer-events:none}.time,.now,.who,.slides,.slides body{touch-action:none}.time,.now,.who{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}.slide{position:relative;height:24px;margin:-5px 0 4px}.slide>small{position:absolute;right:0;bottom:-10px;font-size:11px;line-height:12px;color:var(--soft);pointer-events:none}.slide::before{content:'';position:absolute;inset:-6px 0}.slide input{display:block;height:24px}@media (max-width:700px){.wide .foot button{font-size:13px;gap:5px;padding:0 2px}}.slides [data-seek]::-webkit-slider-thumb{transform:scale(1.35);box-shadow:0 0 0 6px rgba(255,255,255,.28)}
 .deck{display:flex;align-items:center;justify-content:space-evenly}
 .deck .pp{width:calc(var(--c)*1.25);height:calc(var(--c)*1.25);background:#fff;color:#000;border-color:#fff}
 
@@ -404,7 +404,7 @@ function rail(l = tint ? marks : [], len = now.len, more_ = 'aria-label="Positio
   const beside = tint === 'named' ? on.map((m) => `<small style="left:${X((m.a + m.z) / 2 / len)};color:${m.c}">${esc(m.t)}</small>`) : tint === 'under' ? on.map((m) => `<i style="left:${m.from};width:calc((100% - 22px)*${((m.z - m.a) / len).toFixed(4)});background:${m.c}"></i>`) : [];
   return `<span class="rail${tint === 'named' && on.length ? ' named' : ''}"${paint ? ` style="--marks:${paint}"` : ''}><input type="range" min="0" step="1" ${more_}>${beside.join('')}</span>`;
 }
-const time = () => !now.len ? '' : `<div class="time">${rail()}<div class="num"><span data-at></span><span data-rest></span></div></div>`;
+const time = () => !now.len ? '' : `<div class="time">${rail()}<div class="num"><span data-at></span><span data-ahead></span><span data-rest></span></div></div>`;
 const allow = () => gyro && asks && !sensor && !answer ? `<button type="button" class="main" ${go('allow')}>Allow motion</button>` : '';
 let tip = '', tipping = 0, sent_ = false;
 const form = () => `<form>${Voice ? b(ear ? 'Done' : 'Speak', svg(D.mic, 22), go('ear'), 'round on' + (ear ? ' ear' : '')) : ''}${ear || sent_ ? `<div id="said" role="status"><span>${esc(tip || 'Listening…')}</span></div>` : `<input id="text" autocomplete="off" enterkeyhint="send" aria-label="Command or title for the Apple TV" placeholder="${esc(tip || 'Command or title')}">`}<button class="main"${sent_ ? ' disabled' : ''}>Send</button></form>`;
@@ -506,7 +506,7 @@ const VIEW = {
     return w ? cols(allow() + small, top + (page === 'remote' ? hint() : '')) : (now.title && has('now') ? `<div class="art">${pic()}</div>` : '') + top + (page === 'remote' ? allow() : '') + small + (page === 'remote' && holding() ? hint() : '');
   },
 };
-const slide = () => now.len ? `<div class="slide">${rail()}</div>` : '';
+const slide = () => now.len ? `<div class="slide">${rail()}<small class="num" data-ahead></small></div>` : '';
 const card = () => has('now') ? `<section class="now" aria-label="Now playing"><div>${now.title ? `<div class="pic">${pic()}</div>` : ''}${who()}${look === 'A' && skips() ? playBtn(20) : ''}${jump() || nextBtn(20)}</div>${grown()}${getting()}${slide()}</section>` : jump() + getting();
 const keys = () => `<div class="keys">${b('Back', svg(D.back, 25), k('back'), '')}${skip(0, 27, 'extra')}${playBtn(24, '')}${skip(1, 27, 'extra')}${b('Home', svg(D.home, 25), k('home'), '')}</div>`;
 const sheetPage = (w) => { const head = `<header>${picks('tabs', names().slice(1), page, 'page')}${b('Close', svg(D.close), go('page:remote'), 'bare')}</header>`; return w ? cols(lists().replace(/<button type="button" class="next".*$/, ''), head + (now.title || now.pick ? `<div class="who"><b>${esc(now.title || now.pick)}</b><span data-line></span></div>` : '') + keys()) : head + lists(); };
@@ -553,6 +553,9 @@ function render(cramped) {
 const clock = (s) => { const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); };
 // The Apple TV says every two seconds where the video is, in between the page counts by itself.
 const place = () => Math.max(0, Math.min(now.len || 1e9, at0 + (now.plays ? (Date.now() - since) / 1000 * (now.rate || 1) : 0))), stand = (v) => { at0 = v; since = Date.now(); };
+// How much is loaded after the place it plays at. In steps, so that it doesn't flicker.
+let buf = 0;
+const ahead = () => { const s = buf - place(); return !now.len || s <= 0 ? '' : buf >= now.len - 2 ? 'Loaded to the end' : 'Buffer ' + (s < 60 ? (s < 10 ? Math.round(s) : Math.round(s / 5) * 5) + ' s' : Math.floor(s / 60) + ' min'); };
 const STATES = { paused: 'paused', planned: 'planned', failed: 'failed', sending: 'to the NAS', done: 'Done' }, how = (g) => g.state === 'done' ? 'Done' : [g.part != null ? Math.floor(g.part * 100) + '%' : '', STATES[g.state]].filter(Boolean).join(' · ');
 const loadRows = (l) => l.map((g) => `<div><div><b>${esc(g.name)}</b><span class="num">${esc([how(g), g.speed].filter(Boolean).join(' · '))}</span></div><div class="bar" style="--p:${(g.part || 0) * 100}%"><i></i></div></div>`).join('');
 let files = null, sure = ''; // every download there is, and the one about to be deleted
@@ -581,6 +584,8 @@ function live() {
   for (const x of $$('[data-gets]')) x.innerHTML = loadRows(gets);
   if (files) fileRows();
   const end = new Date(Date.now() + left / (now.rate || 1) * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); for (const x of $$('[data-ends]')) if (x.textContent !== end) x.textContent = end;
+  for (const x of $$('[data-ahead]')) x.textContent = ahead();
+  for (const r of $$('[data-seek]')) r.style.setProperty('--b', !now.len ? '0%' : buf >= now.len - 2 ? '100%' : X(buf / now.len));
   if (dragging || !now.len) return; for (const r of $$('[data-seek]')) { r.max = now.len; r.value = at; } times(at);
 }
 function times(v) {
@@ -614,6 +619,7 @@ function told(m) {
   if (m.art !== undefined && m.art !== art) { art = m.art; new_ = true; }
   if (m.now) { const was = id(), was_ = whose(), ep = now.s + ':' + now.e, here = place(), had = now.pick; now = m.now; if (had !== now.pick) { srcs = null; if (page === 'sources') ask(page); } stand(here); if (was !== id()) new_ = true; if (was_ !== whose()) { info = null; chosen = null; if (opened) ask('info'); } if (ep !== now.s + ':' + now.e) { season = now.s ?? null; stand(0); if (['episodes', 'sources', 'subs'].includes(page)) { subs = null; ask(page); } } }
   if (m.at !== undefined) stand(m.at);
+  if (m.buf !== undefined) buf = m.buf;
   if (m.info) { info = m.info; if (opened) new_ = true; const need = (alike && info.like || []).map((x) => x.id).filter((x) => !posters[x] && !wanted.has(x)); if (need.length) { need.forEach((x) => wanted.add(x)); say({ k: 'posters', v: need }); } }
   if (m.poster && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(m.poster.src)) { posters[m.poster.id] = m.poster.src; for (const x of $$('[data-poster]')) if (x.dataset.poster === m.poster.id) x.innerHTML = poster(m.poster); }
   if (m.marks) { marks = m.marks.filter((x) => x.z > x.a && /^#[0-9a-f]{6}$/i.test(x.c)); new_ = true; }
