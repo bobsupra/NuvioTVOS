@@ -441,6 +441,8 @@ Read `audioTapHasDeliverySource` synchronously after installing. `false` means t
 - A source that states only a channel count is read in the default order for that count.
 - Dialogue that lives only in Atmos objects is not in the centre channel and is missed either way.
 
+**What `sourceTime` states.** The time of the sound in the source, the axis of `AetherEngine.sourceTime`, also after a start or a seek that opened a segment below its boundary (AE#418) and across segments of several producers. On the native path each segment's own shift is used for it, not `playlistShiftSeconds`, which describes where AVPlayer shows the newest one. After such a landing the buffers can step back once, to the picture, with `discontinuity` set. On a `sequentialOrigin` source that axis starts at 0 (#368). An audio delay (`setAudioDelay(_:)`) is written into the native path's segments, so there it is part of the time.
+
 **Further ahead.** `installAudioTap(channels:leadSeconds:)` hands the audio over up to `leadSeconds` ahead of the playhead (10 s without it, on the software path about 4 s). It reaches as far as the session has loaded for playback and downloads nothing for it, so the real lead is the buffer's. A local file on the software path isn't loaded ahead, so there the tap reads the file's sound a second time, from the disk. A live or remote HLS session ignores it.
 
 ### Sound from elsewhere in the title
@@ -1644,6 +1646,7 @@ A settings screen reads `AetherEngine.displayCapabilities` instead of guessing f
 | `audioShaping`, `setAudioShaping(_:)`, `$audioShapingState` | Shape the session's audio before it reaches the output (AE#923). See [Audio shaping](#audio-shaping). |
 | `normalizationGainDB`, `setNormalizationGain(_:)`, `normalizationGainReport` | Per-track loudness gain on audio-only sessions, lift included. See [Track loudness on audio-only sessions](#track-loudness-on-audio-only-sessions). |
 | `makeAudioSampler(reader:)`, `AudioSampler` | Short stretches of the playing audio track from anywhere in the title, without moving playback. See [sound from elsewhere](#sound-from-elsewhere-in-the-title). |
+| `RecordedSound.read(_:onSound:)` | The first audio track of a Matroska stream that another player is still writing, in the tap's format. Blocks until the stream ends or `onSound` returns `false`, so give it a thread of its own. |
 | `installAudioTap(channels:leadSeconds:)`, `removeAudioTap()`, `audioTapHasDeliverySource`, `AetherEngine.audioTapFormat` | Opt-in decoded PCM, mono Float32 48 kHz with source-PTS stamps, off the render path. `channels` is an `AudioTapChannels`: `.downmix` (default) or `.dialogue` (the centre channel alone). See [the audio tap contract](#the-audio-tap-ends-with-its-session). |
 
 **`$audioTracks` on `.remoteBypass`** lists the audio tracks AVPlayer built for the item, normally just the one playing. They are read from their format descriptions:
@@ -2851,6 +2854,7 @@ EngineNetwork.proxyConfigurations = [home]     // before load()
 | --- | --- |
 | `AetherEngine.version` | The engine release this source descends from, as the string a published tag carries. See note 1. |
 | `diagnostics.liveTelemetry` | 1 Hz `LiveTelemetry?` snapshot while playing or paused, nil while idle. See [Live telemetry](#live-telemetry). |
+| `sourceByteSize` | The playing file's size in bytes, as its HTTP origin states it. `nil` for a local file, a custom reader, HLS, and an origin that doesn't say. |
 | `LiveTelemetry.softwareCacheSeekHits`, `softwareCacheSeekMisses`, `softwareCacheSourceEpoch` | Optional cumulative counters of the software-VOD packet cache. `nil` on other paths. See note 2. |
 | `LiveTelemetry.objectAudio` | An `ObjectAudioActivity` while `objectAudioRendering` plays TrueHD Atmos or DTS:X. See [Live telemetry](#live-telemetry). |
 | `diagnostics.sessionCacheStatus` | The VOD session cache's budget and state. See [Session cache budget and status](#session-cache-budget-and-status). |

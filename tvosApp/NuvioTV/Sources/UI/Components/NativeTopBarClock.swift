@@ -783,3 +783,148 @@ private final class TopBarUpwardScrollGuardController<Content: View>: UIHostingC
         return y.isFinite ? y : nil
     }
 }
+
+/// Repairs a `UITabBarController` whose selected view or wrapper container was left
+/// hidden, transparent, or detached after an interrupted or dynamic tab removal.
+enum TVTopBarContentVisibilityRepair {
+    @MainActor
+    static func repairIfNeeded(tabBarController: UITabBarController) -> Bool {
+        guard tabBarController.view.window != nil,
+              tabBarController.transitionCoordinator == nil,
+              let selectedVC = tabBarController.selectedViewController,
+              let selectedView = selectedVC.view else {
+            return false
+        }
+
+        var repaired = false
+        if selectedView.isHidden {
+            selectedView.isHidden = false
+            repaired = true
+        }
+        if selectedView.alpha < 0.99 {
+            selectedView.alpha = 1
+            repaired = true
+        }
+        if selectedView.layer.opacity < 0.99 {
+            selectedView.layer.opacity = 1
+            repaired = true
+        }
+
+        var current = selectedView.superview
+        while let view = current, view !== tabBarController.view, view !== tabBarController.tabBar {
+            if view.isHidden {
+                view.isHidden = false
+                repaired = true
+            }
+            if view.alpha < 0.99 {
+                view.alpha = 1
+                repaired = true
+            }
+            if view.layer.opacity < 0.99 {
+                view.layer.opacity = 1
+                repaired = true
+            }
+            current = view.superview
+        }
+
+        if selectedView.window == nil,
+           let idx = tabBarController.viewControllers?.firstIndex(where: { $0 === selectedVC }) {
+            tabBarController.selectedIndex = idx
+            tabBarController.view.setNeedsLayout()
+            tabBarController.view.layoutIfNeeded()
+            repaired = true
+        }
+        return repaired
+    }
+}
+
+struct NativeTopBarSelectedContentGuard: UIViewRepresentable {
+    let enabled: Bool
+    let selectionSignature: String
+
+    func makeUIView(context: Context) -> GuardView { GuardView() }
+
+    func updateUIView(_ view: GuardView, context: Context) {
+        view.configure(enabled: enabled, selectionSignature: selectionSignature)
+    }
+
+    static func dismantleUIView(_ view: GuardView, coordinator: ()) {
+        view.dismantle()
+    }
+
+    final class GuardView: UIView {
+        private var isGuardEnabled = false
+        private var lastSelectionSignature = ""
+        private var generation: UInt = 0
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil {
+                generation &+= 1
+                return
+            }
+            if isGuardEnabled {
+                scheduleRepair()
+            }
+        }
+
+        func configure(enabled: Bool, selectionSignature: String) {
+            let enabledChanged = isGuardEnabled != enabled
+            let signatureChanged = lastSelectionSignature != selectionSignature
+            isGuardEnabled = enabled
+            lastSelectionSignature = selectionSignature
+            if !enabled {
+                generation &+= 1
+                return
+            }
+            if enabledChanged || signatureChanged {
+                scheduleRepair()
+            }
+        }
+
+        func dismantle() {
+            isGuardEnabled = false
+            generation &+= 1
+        }
+
+        private func scheduleRepair() {
+            generation &+= 1
+            let currentGeneration = generation
+            DispatchQueue.main.async { [weak self] in
+                self?.runRepair(generation: currentGeneration)
+            }
+            for delay in [0.15, 0.45] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.runRepair(generation: currentGeneration)
+                }
+            }
+        }
+
+        private func runRepair(generation: UInt) {
+            guard self.generation == generation,
+                  isGuardEnabled,
+                  let window,
+                  let root = window.rootViewController else { return }
+            var visited = Set<ObjectIdentifier>()
+            func visit(_ controller: UIViewController) {
+                guard visited.insert(ObjectIdentifier(controller)).inserted else { return }
+                if let tab = controller as? UITabBarController,
+                   tab.view.window === window,
+                   !tab.tabBar.isHidden {
+                    _ = TVTopBarContentVisibilityRepair.repairIfNeeded(tabBarController: tab)
+                }
+                for child in controller.children { visit(child) }
+                if let presented = controller.presentedViewController { visit(presented) }
+            }
+            visit(root)
+        }
+    }
+}

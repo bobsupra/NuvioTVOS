@@ -3902,14 +3902,17 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     func makeOpeningSampler(loadedUntil: @escaping @MainActor () -> Double) async -> OpeningSampler? {
         guard !isAwaitingEngineLoad, let context = thumbnailSourceContext, !context.isLive, !context.isKnownHLS else { return nil }
         if context.playbackURL?.isFileURL == true {
-            return SoundSampler { [weak self] in self?.engine.makeAudioSampler().map { ($0, nil) } }
+            return SoundSampler { [weak self] in self?.engine.makeAudioSampler().map { ($0, nil, nil) } }
         }
         if !OpeningSound.readsAhead(in: ProfileSettings.current), let url = context.playbackURL,
            let cached = await PlaybackStreamCacheManager.shared.thumbnailSource(for: url) {
             guard thumbnailSourceContext == context, durationMs > 0 else { return nil }
             let bytesPerSecond = Double(cached.fileLength) / (Double(durationMs) / 1000)
-            return SoundSampler { [weak self] in
-                self?.engine.makeAudioSampler(reader: PlaybackStreamCacheIOReader(source: cached)).map { ($0, nil) }
+            return SoundSampler(cacheRanges: {
+                await PlaybackStreamCacheManager.shared.currentCachedRanges()
+            }) { [weak self] in
+                let cacheReader = PlaybackStreamCacheIOReader(source: cached)
+                return self?.engine.makeAudioSampler(reader: cacheReader).map { ($0, nil, cacheReader) }
             } mayRead: { [weak self] place in
                 let ranges = await PlaybackStreamCacheManager.shared.currentCachedRanges()
                 return self?.thumbnailSourceContext == context
@@ -3923,7 +3926,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             let reader = SeekPreviewRangeReader(
                 transport: transport, maximumFetchBytes: OpeningSamples.requestBytes, cacheLimitBytes: OpeningSamples.keptBytes
             )
-            return self?.engine.makeAudioSampler(reader: reader).map { ($0, reader) }
+            return self?.engine.makeAudioSampler(reader: reader).map { ($0, reader, nil) }
         } mayRead: { [weak self] place in
             guard let self, self.thumbnailSourceContext == context else { return false }
             return (isUsenet && OpeningSamples.isLoaded(place, playing: self.engine.sourceTime, until: loadedUntil()))
@@ -8466,25 +8469,32 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 /// What `makeOpeningSampler` hands out.
 @MainActor
 private final class SoundSampler: OpeningSampler {
-    typealias Source = (sampler: AudioSampler, reader: SeekPreviewRangeReader?)
+    typealias Source = (sampler: AudioSampler, reader: SeekPreviewRangeReader?, cacheReader: PlaybackStreamCacheIOReader?)
 
     private let transport: SeekPreviewRangeTransport?
+    private let cacheRanges: (@MainActor () async -> [Range<Int64>])?
     private let open: @MainActor () -> Source?
     private let mayRead: @MainActor (_ place: Double) async -> Bool
     private var source: Source?
+    private var blockedPlaces: [Double: [Range<Int64>]] = [:]
     private var isReading = false
     private var isClosed = false
 
-    init(over transport: SeekPreviewRangeTransport? = nil, open: @escaping @MainActor () -> Source?,
+    init(over transport: SeekPreviewRangeTransport? = nil,
+         cacheRanges: (@MainActor () async -> [Range<Int64>])? = nil,
+         open: @escaping @MainActor () -> Source?,
          mayRead: @escaping @MainActor (_ place: Double) async -> Bool = { _ in true }) {
-        (self.transport, self.open, self.mayRead) = (transport, open, mayRead)
+        (self.transport, self.cacheRanges, self.open, self.mayRead) = (transport, cacheRanges, open, mayRead)
     }
 
     func sample(at place: Double) async -> AudioSampler.Outcome {
         guard !isClosed, transport?.trippedReason == nil else { return .unavailable }
+        let rangesBefore = await cacheRanges?()
+        if let rangesBefore, blockedPlaces[place] == rangesBefore { return .yielded }
         guard await mayRead(place) else { return .yielded }
         guard !isClosed, let current = source ?? open() else { return .unavailable }
         source = current
+        current.cacheReader?.resetCachedChunkMiss()
         current.reader?.setNetworkPermitted(true)
         isReading = true
         // The next file doesn't wait for a read of this one.
@@ -8493,8 +8503,15 @@ private final class SoundSampler: OpeningSampler {
         } onCancel: {
             current.sampler.close()
             current.reader?.close()
+            current.cacheReader?.close()
         }
         isReading = false
+        if case .unavailable = outcome, let cacheReader = current.cacheReader, cacheReader.didMissCachedChunk {
+            if let rangesBefore { blockedPlaces[place] = rangesBefore }
+            closeSource()
+            return .yielded
+        }
+        blockedPlaces.removeValue(forKey: place)
         return isClosed || source != nil ? outcome : .yielded
     }
 
@@ -8514,6 +8531,7 @@ private final class SoundSampler: OpeningSampler {
     private func closeSource() {
         source?.sampler.close()
         source?.reader?.close()
+        source?.cacheReader?.close()
         source = nil
     }
 }

@@ -346,7 +346,7 @@ public final class AetherEngine: ObservableObject {
     /// scrub. `deferred` is a seek stashed before the session could take it (#127/#178). Tracked
     /// separately so none can drop isSeeking before the others settle. Routed through
     /// `setProgrammaticSeek`/`setNativeScrubSeek`/`setDeferredSeek`.
-    private var programmaticSeekInFlight = false
+    private(set) var programmaticSeekInFlight = false
     private var nativeScrubSeekInFlight = false
     private var deferredSeekInFlight = false
 
@@ -8736,6 +8736,16 @@ resumeOverride: selection.resumePosition,
         max(0, sourceSeconds - playlistShift)
     }
 
+    /// The item time for a jump out of a displaced run that leaves its delay behind: aimed through that, the
+    /// jump landed later by all of it. Where the position falls into the run AVPlayer still holds, it would
+    /// show that run's picture, so the target stays.
+    nonisolated static func itemTarget(
+        _ target: Double, leavingBehind displacement: Double, loaded: [(Double, Double)]
+    ) -> Double {
+        let planned = max(0, target + displacement)
+        return displacement == 0 || loaded.contains { planned >= $0.0 && planned <= $0.1 } ? target : planned
+    }
+
     nonisolated static func sequentialSeekStaysResident(
         target: Double,
         sequentialOrigin: Bool,
@@ -8747,7 +8757,8 @@ resumeOverride: selection.resumePosition,
         return frontier.contains(target)
     }
 
-    func seek(to seconds: Double, origin: SeekOrigin, exact: Bool = false, departure: Double? = nil) async {
+    func seek(to seconds: Double, origin: SeekOrigin, exact: Bool = false, departure: Double? = nil,
+              correctionsLeft: Int = 2) async {
         // AE#1088: read before anything below moves the clock. The engine's own rejoin has no departure
         // a host could act on.
         let asked = departure ?? currentTime
@@ -9024,10 +9035,20 @@ resumeOverride: selection.resumePosition,
         //
         // An item that answers nothing reads as not placed, which is the behaviour this rule had
         // before, so a failed read costs the axis and never the session.
-        let landingRange = nativeVideoSession != nil && nativeHost != nil
-            ? await avPlayerLoadedRanges().first { clockTarget >= $0.0 && clockTarget <= $0.1 }
-            : nil
+        let loadedRanges = nativeVideoSession != nil && nativeHost != nil
+            ? await avPlayerLoadedRanges()
+            : []
         guard loadGeneration == loadGen, seekGeneration == seekGen else { return }
+        if let session = nativeVideoSession {
+            let isHeld = loadedRanges.contains { clockTarget >= $0.0 && clockTarget <= $0.1 }
+            let left = isHeld ? 0 : session.leaveRun(loaded: loadedRanges, playhead: nativeClockSeconds)
+            let planned = Self.itemTarget(clockTarget, leavingBehind: left, loaded: loadedRanges)
+            if planned != clockTarget {
+                clockTarget = planned
+                session.composeWithout(left, landingItemSeconds: planned)
+            }
+        }
+        let landingRange = loadedRanges.first { clockTarget >= $0.0 && clockTarget <= $0.1 }
         nativeVideoSession?.snapAxisAfterSeek(
             landingItemSeconds: clockTarget, landingIsPlaced: landingRange != nil, landingRange: landingRange)
         // AE#481: and what the landing's run carries is a READING, not the composition it inherits. A
@@ -9037,7 +9058,14 @@ resumeOverride: selection.resumePosition,
         // the session. Armed here rather than at the landing because the sampler waits for a run to
         // hold the target anyway, and a superseded seek cancels it.
         if let session = nativeVideoSession, nativeHost != nil {
-            verifyAxisAtSeekLanding(session: session, landingItemSeconds: clockTarget)
+            let asked = PresentationAxis.source(displayTime: target, origin: sourcePresentationOrigin)
+            settleAxisBeforeRebuild(session: session, landingItemSeconds: clockTarget, isPlaced: landingRange != nil)
+            verifyAxisAtSeekLanding(session: session, landingItemSeconds: clockTarget, askedSource: asked) { [weak self] in
+                guard let self, correctionsLeft > 0, self.loadGeneration == loadGen, self.seekGeneration == seekGen
+                else { return }
+                await self.seek(to: seconds, origin: origin, exact: exact, departure: departure,
+                                correctionsLeft: correctionsLeft - 1)
+            }
         }
         // AE#412: inside a keyframe drought, audio opened plan boundaries the keyframe-gated cutter
         // folded, so the landing segment can carry no random-access point at all. AVPlayer reaches

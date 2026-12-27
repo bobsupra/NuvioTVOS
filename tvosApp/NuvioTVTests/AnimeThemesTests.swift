@@ -186,4 +186,55 @@ final class AnimeThemesTests: XCTestCase {
         let none = await themes.references(malID: 1, episode: 1, kind: .opening)
         XCTAssertEqual(none, [])
     }
+
+    func testDistanceAndFallbackThemesOrderNearestFirstAndRespectLimit() {
+        let op1 = theme(.opening, "OP1", ["1-12"])
+        let op2 = theme(.opening, "OP2", ["13-24"])
+        let op3 = theme(.opening, "OP3", ["25-36"])
+        let op4 = theme(.opening, "OP4", ["37-48"])
+        let op5 = theme(.opening, "OP5", ["49-60"])
+        let op6 = theme(.opening, "OP6", ["61-72"])
+        let ed1 = theme(.ending, "ED1", ["1-72"])
+        let all = [op1, op2, op3, op4, op5, op6, ed1]
+
+        XCTAssertEqual(op2.distance(to: 15), 0)
+        XCTAssertEqual(op2.distance(to: 10), 3)
+        XCTAssertEqual(op2.distance(to: 30), 6)
+        XCTAssertEqual(theme(.opening, "open", []).distance(to: 99), 0)
+        XCTAssertEqual(theme(.opening, "bad", ["?"]).distance(to: 5), .max)
+
+        let wanted = AnimeThemes.wanted(all, episode: 26, kind: .opening)
+        XCTAssertEqual(wanted, [op3])
+        let fallbacks = AnimeThemes.fallbacks(all, episode: 26, kind: .opening, excluding: wanted)
+        XCTAssertEqual(fallbacks, [op2, op4, op1, op5])
+        XCTAssertEqual(fallbacks.count, AnimeThemes.maxFallbackThemes)
+    }
+
+    func testCachedOtherEpisodeThemesAreReturnedAsFallbacksWithoutDownloading() async throws {
+        let op1 = melody(seconds: 30, seed: 11)
+        let op2 = melody(seconds: 30, seed: 22)
+        let server = Server(
+            list: try reply([
+                ["type": "OP", "group": NSNull(), "entries": [entry("1-12", "https://a.animethemes.moe/OP1.caf")]],
+                ["type": "OP", "group": NSNull(), "entries": [entry("13-24", "https://a.animethemes.moe/OP2.caf")]],
+                ["type": "OP", "group": NSNull(), "entries": [entry("25-36", "https://a.animethemes.moe/OP3.caf")]]
+            ]),
+            sounds: ["OP1.caf": try file(op1), "OP2.caf": try file(op2)]
+        )
+        let themes = AnimeThemes(folder: folder.appendingPathComponent("saved"), database: OpeningDatabase(site: nil), fetch: { try await server.answer($0) })
+        // Cache OP1 via episode 1; OP2 and OP3 are not downloaded.
+        let ep1 = await themes.references(malID: 9, episode: 1, kind: .opening)
+        XCTAssertEqual(ep1.count, 1)
+        XCTAssertNil(ep1.first?.isOtherEpisodeTheme)
+        var asked = await server.asked
+        XCTAssertEqual(asked, ["graphql", "OP1.caf"])
+
+        // Episode 14 downloads OP2 (wanted), returns cached OP1 as fallback, and does NOT download OP3.
+        let ep14 = await themes.references(malID: 9, episode: 14, kind: .opening)
+        XCTAssertEqual(ep14.count, 2)
+        XCTAssertNil(ep14[0].isOtherEpisodeTheme)
+        XCTAssertEqual(ep14[1].isOtherEpisodeTheme, true)
+        asked = await server.asked
+        XCTAssertEqual(asked, ["graphql", "OP1.caf", "OP2.caf"])
+    }
 }

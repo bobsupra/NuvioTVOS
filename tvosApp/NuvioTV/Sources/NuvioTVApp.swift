@@ -385,6 +385,56 @@ func collectionDestinationRoute(
     return nil
 }
 
+/// Pure transition rules for pushing, popping, and deferring removal of transient
+/// collection tabs so `UITabBarController` finishes switching back to Home before
+/// removing the outgoing tab's view controller.
+enum TVTransientFolderNavigation {
+    struct PopTransition: Equatable {
+        let nextTab: TVTab
+        let poppingID: CollectionHomeID
+    }
+
+    static func popTarget(
+        selectedTab: TVTab,
+        stack: [CollectionHomeDestination]
+    ) -> PopTransition? {
+        guard case .collection(let activeID) = selectedTab,
+              let activeIndex = stack.lastIndex(where: { $0.id == activeID }) else {
+            return nil
+        }
+        let nextTab: TVTab = activeIndex > 0
+            ? .collection(stack[activeIndex - 1].id)
+            : .home
+        return PopTransition(nextTab: nextTab, poppingID: activeID)
+    }
+
+    static func prunedStack(
+        _ stack: [CollectionHomeDestination],
+        keepingSelectedTab tab: TVTab,
+        removing poppedID: CollectionHomeID?
+    ) -> [CollectionHomeDestination] {
+        guard case .collection(let activeID) = tab,
+              let activeIndex = stack.lastIndex(where: { $0.id == activeID }) else {
+            return []
+        }
+        return stack.enumerated().compactMap { index, destination in
+            guard index <= activeIndex, destination.id != poppedID else { return nil }
+            return destination
+        }
+    }
+
+    static func stackBeforePush(
+        _ stack: [CollectionHomeDestination],
+        selectedTab: TVTab
+    ) -> [CollectionHomeDestination] {
+        guard case .collection(let activeID) = selectedTab,
+              stack.contains(where: { $0.id == activeID }) else {
+            return []
+        }
+        return stack
+    }
+}
+
 enum TVScreen: Equatable, CustomStringConvertible {
     case login
     case profileSelection
@@ -976,6 +1026,7 @@ struct ContentView: View {
     /// sidebar tabs under Home instead of a full-screen overlay. The stack
     /// grows one entry per nested folder; Back pops the top.
     @State private var transientFolderStack: [CollectionHomeDestination] = []
+    @State private var transientFolderCleanupGeneration: UInt = 0
     /// Series context for the current playback, captured at play time so the
     /// player can offer/auto-play the next episode. Empty for movies/trailers.
     @State private var playbackEpisodes: [NuvioVideo] = []
@@ -1279,12 +1330,14 @@ struct ContentView: View {
             if isPreparingProfile, tab != .home, tab != .profile {
                 liftProfileGate(generation: profileGateGeneration)
             }
-            // Leaving the browsing stack for any other tab clears it, so a
-            // folder opened from Home doesn't linger in the sidebar. Selecting
-            // one of the browsing tabs themselves keeps the stack.
+            // Leaving the browsing stack for any other tab clears it after the
+            // tab transition completes, so a folder opened from Home doesn't
+            // linger in the sidebar or disrupt UITabBarController mid-switch.
             if !transientFolderStack.isEmpty,
                !transientFolderStack.contains(where: { .collection($0.id) == tab }) {
-                transientFolderStack.removeAll()
+                let usesTopNav = ProfileSettings.store(for: profileViewModel.activeProfile?.id)
+                    .bool(forKey: SettingsKey.useTopNavigation)
+                scheduleTransientFolderCleanup(removing: nil, delay: usesTopNav ? 0.35 : 0.15)
             }
         }
         .onChange(of: activeScreen) { oldScreen, newScreen in
@@ -1876,10 +1929,28 @@ struct ContentView: View {
         )
     }
 
+    private func scheduleTransientFolderCleanup(removing poppedID: CollectionHomeID?, delay: TimeInterval) {
+        transientFolderCleanupGeneration &+= 1
+        let generation = transientFolderCleanupGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard transientFolderCleanupGeneration == generation else { return }
+            if let poppedID, selectedTab == .collection(poppedID) { return }
+            let pruned = TVTransientFolderNavigation.prunedStack(
+                transientFolderStack,
+                keepingSelectedTab: selectedTab,
+                removing: poppedID
+            )
+            if pruned != transientFolderStack {
+                transientFolderStack = pruned
+            }
+        }
+    }
+
     /// Push a folder as a transient browsing tab under Home and select it.
     /// Nested folders stack; a depth-tagged collectionID keeps each `Tab`
     /// value distinct even if two folders share an id.
     private func pushTransientFolder(folder: TVCollectionFolderItem, collectionTitle: String) {
+        transientFolderCleanupGeneration &+= 1
         // Already pinned to the sidebar? Select that tab rather than duplicate
         // it as a browsing tab. (The selectedTab change clears any open stack.)
         if let profileID = profileViewModel.activeProfile?.id,
@@ -1892,6 +1963,13 @@ struct ContentView: View {
         if let top = transientFolderStack.last, top.folder.id == folder.id {
             selectedTab = .collection(top.id)
             return
+        }
+        let baseStack = TVTransientFolderNavigation.stackBeforePush(
+            transientFolderStack,
+            selectedTab: selectedTab
+        )
+        if baseStack != transientFolderStack {
+            transientFolderStack = baseStack
         }
         let depth = transientFolderStack.count
         let id = CollectionHomeID(
@@ -1908,20 +1986,28 @@ struct ContentView: View {
         selectedTab = .collection(id)
     }
 
-    /// Pop the top browsing tab and select the one beneath (or Home).
-    /// The selection change is non-animated so returning to the restored Home
-    /// (or parent) is instantaneous rather than sliding/cross-fading.
+    /// Pop the top browsing tab in two phases: select the tab beneath (or Home)
+    /// first, then remove the inactive transient tab after the transition finishes.
     private func popTransientFolder() {
-        var transaction = Transaction()
-        transaction.animation = nil
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            if !transientFolderStack.isEmpty {
-                transientFolderStack.removeLast()
+        guard let transition = TVTransientFolderNavigation.popTarget(
+            selectedTab: selectedTab,
+            stack: transientFolderStack
+        ) else { return }
+        let usesTopNav = ProfileSettings.store(for: profileViewModel.activeProfile?.id)
+            .bool(forKey: SettingsKey.useTopNavigation)
+        if usesTopNav {
+            selectedTab = transition.nextTab
+        } else {
+            var transaction = Transaction()
+            transaction.animation = nil
+            withTransaction(transaction) {
+                selectedTab = transition.nextTab
             }
-            let next: TVTab = transientFolderStack.last.map { .collection($0.id) } ?? .home
-            selectedTab = next
         }
+        scheduleTransientFolderCleanup(
+            removing: transition.poppingID,
+            delay: usesTopNav ? 0.35 : 0.15
+        )
     }
 
     private var selectedCollectionFolder: TVCollectionFolderItem? {
@@ -8103,6 +8189,12 @@ private struct TVMainTabView: View {
             )
         )
         .background(NativeTopBarClock(enabled: useTopNavigation))
+        .background(
+            NativeTopBarSelectedContentGuard(
+                enabled: useTopNavigation,
+                selectionSignature: "\(selectedTab.rawValue)|\(transientFolderStack.count)"
+            )
+        )
         .background(Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea())
         .sheet(isPresented: $showingReauthSheet) {
             ReauthSheet(auth: authManager) {
