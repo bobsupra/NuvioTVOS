@@ -234,6 +234,8 @@ final class SoftwarePlaybackHost {
         demuxer?.avioBytesFetched
     }
 
+    var sourceByteSize: Int64? { demuxer?.statedByteSize }
+
     /// AE#514: bytes of the played streams by presentation time on the source axis (the axis of
     /// `sourceClockSeconds`), fed by the read loops once the timeline fold has been applied.
     nonisolated let playedMediaLedger = PlayedMediaLedger()

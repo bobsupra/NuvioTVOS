@@ -590,6 +590,10 @@ extension AetherEngine {
                               native: nativeVideoSession?.demuxerBytesFetched)
     }
 
+    /// The playing file's size in bytes, as its HTTP origin states it. Nil until a source is open, when
+    /// the origin doesn't say, for a local file or a custom reader, and on the routes AVPlayer reads by itself.
+    public var sourceByteSize: Int64? { softwareHost?.sourceByteSize ?? nativeVideoSession?.sourceByteSize }
+
     /// AE#514: the played-media ledger of whichever path owns the pump, same precedence as the byte
     /// counter above. nil before a pipeline exists and on the paths with no pump to feed one.
     var playedMediaLedger: PlayedMediaLedger? {

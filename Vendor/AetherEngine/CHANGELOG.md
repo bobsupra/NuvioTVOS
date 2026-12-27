@@ -26,6 +26,11 @@ the public-API contract.
   host gives it, or through the engine's own byte store where the source allows a second request
   (`LoadOptions.maxConcurrentSourceRequests`). Nuvio looks for a known opening and ending with it
   before they play.
+- **The sound another player records, in the tap's format (Nuvio host patch).** `RecordedSound.read`
+  reads a Matroska stream while it is still being written, from an `IOReader` that can't seek, and hands
+  over its first audio track as `AudioTapBuffer`. Nuvio recognizes openings with it while MPV plays.
+- **How big the playing file is (Nuvio host patch).** `sourceByteSize` is the size its HTTP origin states.
+  Add-ons sometimes tell the size of a whole season pack for each of its episodes.
 - **Subtitle lines the drain has not decoded yet are no longer evicted (Nuvio host patch).** The
   packet store keeps 32 MB per stream and dropped the oldest packets past that, on the assumption
   that text tracks stay far below it. A film typeset with 33 MB of ASS in ten seconds pushed out

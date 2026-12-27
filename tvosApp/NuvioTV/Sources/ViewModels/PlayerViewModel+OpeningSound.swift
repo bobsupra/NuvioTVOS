@@ -10,8 +10,9 @@ final class OpeningSoundRun {
     let season: Int
     /// The player's time less the sound's.
     var shift: Double
+    let engine: PlayerEngineKind
     var listener: OpeningListener?
-    var subscription: UUID?
+    var unsubscribe: (() -> Void)?
     var consumer: Task<Void, Never>?
     /// Gets the anime's openings while the listening already goes on.
     var themes: Task<Void, Never>?
@@ -32,10 +33,11 @@ final class OpeningSoundRun {
     /// episodes, and one that only two of them told may be proven by this one.
     var end: Double?
 
-    init(show: String, season: Int, shift: Double) {
+    init(show: String, season: Int, shift: Double, engine: PlayerEngineKind) {
         self.show = show
         self.season = season
         self.shift = shift
+        self.engine = engine
     }
 }
 
@@ -56,15 +58,14 @@ extension PlayerViewModel {
 
     /// Called with every sample of the playback clock.
     func openingSoundTick() {
-        guard let controller = aetherController else { return }
-        let sourceTime = controller.sourceTimeSeconds
         // During a seek one clock is at its target already and the other isn't.
-        guard sourceTime > 0, !controller.isPlayerLoading else { return }
+        guard let sound = playingSound, sound.time > 0, !sound.isLoading else { return }
+        let sourceTime = sound.time
         // A file that doesn't begin at zero has two times for the same place. Not `time`: it stands
         // still while a menu is open.
-        let difference = Double(controller.positionMs) / 1000 - sourceTime
+        let difference = sound.position - sourceTime
         let shift = abs(difference) < 0.5 ? 0 : difference
-        openingSoundFileSize = activeVideoSize
+        openingSoundFileSize = playingFileSize
         openingSoundFileName = effectiveFilename
         lookUpFilm()
         lookUpSharedOpening()
@@ -74,7 +75,11 @@ extension PlayerViewModel {
             let isWanted = wantsSound(of: part, at: sourceTime, shift: shift)
             if let run = openingSoundRuns[part] {
                 run.shift = shift
-                if let end = run.end, sourceTime + shift > end - 1 {
+                if run.engine != activeEngineKind, !run.isFinished {
+                    // The other engine took over, and what was heard goes on with its sound.
+                    finishOpeningSound(part)
+                    openingSoundRuns[part] = nil
+                } else if let end = run.end, sourceTime + shift > end - 1 {
                     run.isDone = true
                     finishOpeningSound(part)
                 } else if !isWanted {
@@ -82,11 +87,32 @@ extension PlayerViewModel {
                     // Played again from before that place, it is listened to again.
                     if !run.isDone { openingSoundRuns[part] = nil }
                 }
-            } else if isWanted, !controller.playsRemoteHLS, activeEngineKind == .aether,
-                      let (meta, numbers) = episodeWithOpening {
+            } else if isWanted, sound.isHearable, let (meta, numbers) = episodeWithOpening {
                 startOpeningSound(part, show: meta.id, season: numbers.season, episode: numbers.episode, shift: shift)
             }
         }
+    }
+
+    /// Where the playing engine is, in seconds of the sound and of the player. MPV counts both the same.
+    private var playingSound: (time: Double, position: Double, isLoading: Bool, isHearable: Bool)? {
+        switch activeEngineKind {
+        case .aether:
+            aetherController.map { ($0.sourceTimeSeconds, Double($0.positionMs) / 1000, $0.isPlayerLoading, !$0.playsRemoteHLS) }
+        case .mpv:
+            { ($0.playedUntil, $0.playedUntil, $0.isPlayerLoading, $0.sound != nil && !$0.playsHLS) }(sessionCoordinator.mpvController)
+        }
+    }
+
+    /// The file's own size. An add-on may tell the size of the whole pack for each of its episodes.
+    private var playingFileSize: Int64? {
+        let own = activeEngineKind == .mpv ? sessionCoordinator.mpvController.fileSize : aetherController?.engine.sourceByteSize
+        return own ?? OpeningSound.fileSize(told: activeVideoSize, duration: time.duration)
+    }
+
+    /// Before the file is loaded: whether somebody will listen to it. A film's songs aren't known yet.
+    var willHearOpenings: Bool {
+        openEpisode != nil || (!isStandalonePlaybackSession && !isLiveStream && activeMeta?.isMovie == true && mayPlayAnime
+            && OpeningSound.isEnabled(in: ProfileSettings.current))
     }
 
     /// The episode being played, when openings are to be recognized in it.
@@ -143,8 +169,8 @@ extension PlayerViewModel {
 
     /// Whether the sound can tell another place for what was refused.
     func canHear(_ kind: PlaybackChapters.Kind) -> Bool {
-        guard let controller = aetherController, activeEngineKind == .aether, !controller.playsRemoteHLS else { return false }
-        return kind == .opening ? mayHear(.opening) && controller.sourceTimeSeconds < OpeningSound.listenSeconds : mayHear(.ending)
+        guard let sound = playingSound, sound.isHearable else { return false }
+        return kind == .opening ? mayHear(.opening) && sound.time < OpeningSound.listenSeconds : mayHear(.ending)
     }
 
     private var mayPlayAnime: Bool { activeMeta.map(OpeningSound.mayBeAnime) ?? false }
@@ -196,7 +222,7 @@ extension PlayerViewModel {
     /// same size and length. Then the button is right without listening.
     private func lookUpSharedOpening() {
         guard sharedOpeningTask == nil, let (meta, numbers) = episodeWithOpening, time.duration >= 60 else { return }
-        let duration = time.duration, size = activeVideoSize, tracks = fileTracks, name = SharedOpenings.nameHash(effectiveFilename)
+        let duration = time.duration, size = playingFileSize, tracks = fileTracks, name = SharedOpenings.nameHash(effectiveFilename)
         // The size can come a moment later; without it the tracks have to do.
         guard (size ?? 0) > 0 || (tracks != nil && time.current >= 10) else { return }
         let ids = animeEpisodeIDs(season: numbers.season, episode: numbers.episode), imdbID = Self.imdbID(of: meta)
@@ -267,7 +293,7 @@ extension PlayerViewModel {
                 guard let found, let opening = found.heard.opening, !Task.isCancelled, let self, self.wantsSamples(of: part) else { continue }
                 let run = self.openingSoundRuns[part] ?? {
                     // Nothing listens there yet, and now nothing has to.
-                    let run = OpeningSoundRun(show: meta.id, season: season, shift: shift)
+                    let run = OpeningSoundRun(show: meta.id, season: season, shift: shift, engine: self.activeEngineKind)
                     (run.isFinished, run.isDone) = (true, true)
                     self.openingSoundRuns[part] = run
                     return run
@@ -490,7 +516,7 @@ extension PlayerViewModel {
     }
 
     private func startOpeningSound(_ part: OpeningSoundRun.Part, show: String, season: Int, episode: Int, shift: Double) {
-        let run = OpeningSoundRun(show: show, season: season, shift: shift)
+        let run = OpeningSoundRun(show: show, season: season, shift: shift, engine: activeEngineKind)
         openingSoundRuns[part] = run
         let ids = animeEpisodeIDs(season: season, episode: episode)
         let previous = Self.openingSoundSave, before = openingSoundListeners[part]
@@ -535,12 +561,22 @@ extension PlayerViewModel {
         run.listener = listener
         openingSoundListeners[part] = listener
         if part == .opening { addThemes(to: listener, of: run) }
-        sceneAudioTapBroker.updateEngine(aetherController?.engine)
-        let (id, stream) = sceneAudioTapBroker.subscribe(
+        return (subscribe(run, to: part), listener)
+    }
+
+    private func subscribe(_ run: OpeningSoundRun, to part: OpeningSoundRun.Part) -> AsyncStream<AudioTapBuffer> {
+        if run.engine == .mpv, let sound = sessionCoordinator.mpvController.sound {
+            let (id, stream) = sound.listen(upTo: part == .opening ? OpeningSound.listenSeconds : Double.infinity)
+            run.unsubscribe = { sound.stopListening(id) }
+            return stream
+        }
+        let broker = sceneAudioTapBroker
+        broker.updateEngine(aetherController?.engine)
+        let (id, stream) = broker.subscribe(
             bufferingCapacity: OpeningListener.bufferingCapacity, yieldsToOthers: true, leadSeconds: OpeningListener.lead
         )
-        run.subscription = id
-        return (stream, listener)
+        run.unsubscribe = { broker.unsubscribe(id: id) }
+        return stream
     }
 
     /// The listening doesn't wait for the download: until it is here, the season's episodes are compared.
@@ -661,8 +697,8 @@ extension PlayerViewModel {
         run.isFinished = true
         run.consumer?.cancel()
         run.themes?.cancel()
-        if let id = run.subscription { sceneAudioTapBroker.unsubscribe(id: id) }
-        run.subscription = nil
+        run.unsubscribe?()
+        run.unsubscribe = nil
         guard let listener = run.listener else { return }
         run.listener = nil
         run.heardEnd = listener.heardEnd.withLock { $0 }
