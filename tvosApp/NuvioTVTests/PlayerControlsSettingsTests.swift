@@ -5152,6 +5152,39 @@ final class PlayerQuickMenuPanelTests: XCTestCase {
         await waitForFocus(on: list.rowButtons[0])
     }
 
+    /// SwiftUI updates the menu inside its own graph update. A pressed row that leaves the window there has its press
+    /// cancelled, and a focus that moves there is reported: both make SwiftUI read the graph it is updating.
+    @MainActor
+    func testChangeOfPageKeepsTheOldRowsAndTheFocusUntilTheUpdateIsOver() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let container = try XCTUnwrap(window.rootViewController?.view)
+        let list = PlayerQuickMenuListView(snapshot: makeSnapshot(rows: makeRows(4, selected: 3)))
+        let panel = PlayerQuickMenuPanelView.present(
+            listView: list, in: container, triggerFrame: CGRect(x: 1620, y: 920, width: 70, height: 70), animated: false
+        )
+        await waitForFocus(on: list.rowButtons[3])
+        let before = list.rowButtons
+
+        list.update(with: makeSnapshot(pageID: "speed.other", rows: makeRows(2, selected: -1), initialFocusID: "row-1"))
+        XCTAssertEqual(before.filter { $0.window == nil }.count, 0, "rows removed inside the update")
+        XCTAssertTrue(before[3].isFocused, "focus moved inside the update")
+        XCTAssertEqual(before.filter { !$0.isHidden }.count, 0, "old rows drawn over the new page")
+        XCTAssertEqual(
+            panel.bounds.height,
+            PlayerQuickMenuListView.Metrics.headerHeight + 2 * PlayerQuickMenuListView.Metrics.rowHeight + PlayerQuickMenuListView.Metrics.bottomInset,
+            accuracy: 0.5
+        )
+
+        // A second update before the focus has moved keeps the row the page opens on.
+        list.update(with: makeSnapshot(pageID: "speed.other", rows: makeRows(2, selected: 0), initialFocusID: "row-1"))
+        await waitForFocus(on: list.rowButtons[1])
+        XCTAssertEqual(before.filter { $0.superview != nil }.count, 0, "old rows left in the menu")
+    }
+
     /// Lets the main queue turn until the row has the focus; bounded, so a regression fails instead of hanging.
     @MainActor
     private func waitForFocus(on row: PlayerQuickMenuRowButton, line: UInt = #line) async {

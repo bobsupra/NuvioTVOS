@@ -2579,6 +2579,7 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
         let preservedFocusID = lastFocusedRowID
         let keepsRows = !isPageChange
             && snapshot.content.items.elementsEqual(content.items) { $0.canReuseView(of: $1) }
+        let replacedViews = keepsRows ? [] : stack.arrangedSubviews
         content = snapshot.content
 
         let targetFocusID = isPageChange ? content.initialFocusID : (preservedFocusID ?? content.initialFocusID)
@@ -2595,15 +2596,17 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
             let maxOffsetY = max(0, scrollView.contentSize.height - scrollView.bounds.height)
             scrollView.contentOffset = CGPoint(x: 0, y: min(max(0, previousOffset.y), maxOffsetY))
         } else {
+            // An update that comes before the focus has moved must not look for a row of the old page.
+            lastFocusedRowID = nil
             scrollInitialFocusIntoViewIfNeeded()
         }
         updateScrollFadeMask()
 
-        if keepsRows {
-            // SwiftUI calls this inside its own update: the focus moves once that update is over.
-            DispatchQueue.main.async { [weak self] in self?.focusPendingRow() }
-        } else {
-            focusPendingRow()
+        // SwiftUI calls this inside its own update. Moving the focus there, or removing the row whose press opened the
+        // page (UIKit then cancels that press), has SwiftUI read the graph it is updating: both wait for the update's end.
+        DispatchQueue.main.async { [weak self] in
+            self?.focusPendingRow()
+            replacedViews.forEach { $0.removeFromSuperview() }
         }
     }
 
@@ -2628,8 +2631,12 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
         pendingFocus = resolveFocusRow(preferredID: preferredID)
     }
 
+    /// The views it replaces are only hidden: `update` removes them.
     private func buildRows(resetScroll: Bool, preferredID: String?) {
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        stack.arrangedSubviews.forEach {
+            stack.removeArrangedSubview($0)
+            $0.isHidden = true
+        }
         rowButtons = []
         hasPinnedInitialFocus = false
         lastFocusedControl = nil
