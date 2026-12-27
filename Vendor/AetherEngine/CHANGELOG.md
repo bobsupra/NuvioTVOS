@@ -12,6 +12,15 @@ the public-API contract.
 
 ### Nuvio Host Patches
 
+- **A jump lands where it was asked to after a segment opened below its boundary (Nuvio host patch).**
+  Such a segment (AE#418) makes AVPlayer show its whole run late, and a seek was aimed through that
+  delay. AVPlayer takes the delay along only once it holds a second segment of the run, so a jump soon
+  after the start ended up later by all of it: started at 42 s in the reproduction, a jump to 10 s
+  showed 25 s and one to 120 s showed 140 s. The seek now leaves out what AVPlayer leaves behind. A jump
+  into such a stretch landed early by the backoff of its own segment, which nobody knows beforehand, so
+  the engine reads where the landing sits (AE#481) and seeks once more when it is over 1.5 s off, at most
+  twice. The clock also follows runs whose reading was ambiguous (AE#1247). The reading waits for the
+  landing on a slow link. Sources whose keyframes are where their index says never get here.
 - **The audio tap's times stay right where a segment opened below its boundary (Nuvio host patch).**
   On the native path the tap added the session's published shift to every segment's own timestamps.
   That shift says where AVPlayer shows the newest placement (AE#418), not what a segment was written

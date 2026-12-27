@@ -840,6 +840,17 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// reading a question about ONE segment: asked of the whole plan, "does this run open on a playlist
     /// position" is a coincidence 31 boundaries wide.
     private var firstDeliveredIndexSinceSeek: Int?
+
+    /// The axis read where the last seek landed, once AVPlayer's own ranges told it. Guarded by `anchorShiftLock`.
+    private var measuredLandingAxis: Double?
+
+    /// How much later than the playlist says AVPlayer puts a segment it jumps to, negative, and the segment
+    /// that opened the run it plays. Guarded by `anchorShiftLock`.
+    private var measuredBase: Double = 0
+    private var runOpeningIndex: Int?
+
+    /// What that could be instead after a jump. Guarded by `anchorShiftLock`.
+    private var otherBases: [Double] = []
     /// The landing that made AVPlayer open a new timeline (AE#534). A later seek inside that timeline keeps
     /// it, because the reading may not have come round yet. A placement or a published reading ends it.
     private var rebuiltLandingSeconds: Double?
@@ -5960,6 +5971,128 @@ hasIFrameRendition: Bool = false,
         return abs(shift) < axisSnapsBelowSeconds ? 0 : shift
     }
 
+    /// The host seeks out of AVPlayer's buffer. A run that opened below its boundary is late by that much
+    /// (AE#418), and AVPlayer takes it along only once it holds a second segment of the run: with the first one
+    /// alone it still puts the next segment where the playlist has it. Measured against the picture: a run held
+    /// from 40.0 to 64.0, all of it one segment 20 s late, did not take the 20 s along; held to 72.0 it did.
+    ///
+    /// Returns what is left behind, negative, and composes the next placement without it.
+    func leaveRun(loaded: [(Double, Double)], playhead: Double) -> Double {
+        guard !isLiveSession, !sequentialOrigin else { return 0 }
+        anchorShiftLock.lock()
+        let offset = placementOffsetSeconds
+        let base = lastPublishedPlacement?.assumedBase ?? measuredBase
+        let opening = lastPublishedPlacement?.index ?? runOpeningIndex
+        otherBases = [offset, base, 0]
+        anchorShiftLock.unlock()
+        guard abs(offset - base) >= Self.axisSnapsBelowSeconds, let end = opening.flatMap(plannedSpan)?.end else { return 0 }
+        let held = loaded.first { $0.0 <= playhead && playhead <= $0.1 }?.1 ?? 0
+        let isTakenAlong = held > end - offset + Self.placementSeamToleranceSeconds
+        anchorShiftLock.lock()
+        measuredBase = isTakenAlong ? offset : base
+        anchorShiftLock.unlock()
+        return isTakenAlong ? 0 : offset - base
+    }
+
+    /// From the landing on the next placement composes without what `leaveRun` left behind.
+    func composeWithout(_ displacement: Double, landingItemSeconds: Double) {
+        anchorShiftLock.lock()
+        let offset = placementOffsetSeconds - displacement
+        lastPublishedPlacement = nil
+        anchorShiftLock.unlock()
+        publishPlaylistShift(playlistShiftSeconds - displacement, seamItemSeconds: landingItemSeconds, offset: offset)
+    }
+
+    /// What a landing outside AVPlayer's buffer should be read through when its segment is still stored: what
+    /// that was written with, not what an earlier run had there.
+    func axisOfAStoredLanding(at itemSeconds: Double) -> Double? {
+        guard !isLiveSession, !sequentialOrigin else { return nil }
+        anchorShiftLock.lock()
+        let base = measuredBase
+        anchorShiftLock.unlock()
+        let index = segmentIndexForPlaylistTime(itemSeconds + base)
+        anchorShiftLock.lock()
+        defer { anchorShiftLock.unlock() }
+        return epochAxisByIndex.sourceAxis(at: index).map { $0 + base }
+    }
+
+    /// The axis the run holding a landing has, read off AVPlayer's ranges since the seek. Nil until they tell it.
+    func landingAxis(landingItemSeconds: Double, ranges: [(Double, Double)]) -> Double? {
+        guard !isLiveSession, !sequentialOrigin else { return nil }
+        anchorShiftLock.lock()
+        let measured = measuredLandingAxis
+        let isPending = lastPublishedPlacement != nil
+        let opening = firstDeliveredIndexSinceSeek
+        let written = opening.flatMap { epochAxisByIndex.sourceAxis(at: $0) }
+        let carried = opening.flatMap { epochAxisByIndex.carried(at: $0) }
+        let bases = [Self.placementBase(offset: placementOffsetSeconds, displacement: lastPlacementDisplacement), measuredBase] + otherBases
+        anchorShiftLock.unlock()
+        if let measured { return measured }
+        guard !isPending, let opening, let written, let span = plannedSpan(at: opening),
+              let base = Self.landingBase(landing: landingItemSeconds, ranges: ranges, opening: span, bases: bases)
+        else { return nil }
+        let axis = base + written
+        anchorShiftLock.lock()
+        measuredLandingAxis = axis
+        measuredBase = base
+        runOpeningIndex = opening
+        anchorShiftLock.unlock()
+        if abs(axis - playlistShiftSeconds) >= Self.axisSnapsBelowSeconds {
+            publishPlaylistShift(axis, seamItemSeconds: min(landingItemSeconds, span.start - base), offset: axis - (carried ?? 0))
+        }
+        return axis
+    }
+
+    /// A placement on another base than the one it was composed on, or whose run opens at the landing itself and
+    /// so says nothing by where it opens (AE#1247): after a jump out of a displaced run there are few it can be.
+    func measurePlacementHoldingLanding(landingItemSeconds: Double, ranges: [(Double, Double)], itemClock: Double) {
+        anchorShiftLock.lock()
+        let placement = lastPublishedPlacement
+        let opening = firstDeliveredIndexSinceSeek
+        let others = otherBases
+        anchorShiftLock.unlock()
+        guard !isLiveSession, let placement, placement.index == opening, let span = plannedSpan(at: placement.index),
+              let base = Self.landingBase(
+                landing: landingItemSeconds, ranges: ranges, opening: span, bases: [placement.assumedBase] + others),
+              abs(base - placement.assumedBase) >= Self.axisSnapsBelowSeconds
+        else { return }
+        reconcileAxisWithObservedPlacement(
+            observedItemStart: placement.advertisedStart - base + heldStartOffset(atSegment: placement.index),
+            itemClock: itemClock, source: .rebuiltTimeline)
+    }
+
+    private func plannedSpan(at index: Int) -> (start: Double, end: Double)? {
+        restartLock.lock()
+        defer { restartLock.unlock() }
+        guard index >= 0, index < segmentPlan.count else { return nil }
+        let start = segmentPlan[index].startSeconds
+        return (start, start + segmentPlan[index].durationSeconds)
+    }
+
+    /// Which of `bases` the timeline under a landing carries, by where the landing's opening segment sits.
+    static func landingBase(
+        landing: Double, ranges: [(Double, Double)], opening: (start: Double, end: Double), bases: [Double]
+    ) -> Double? {
+        guard let start = ranges.first(where: { $0.0 <= landing && landing <= $0.1 })?.0 else { return nil }
+        if runOpensAtSeekLanding(start, seekLanding: landing, exemptSeam: nil) {
+            return baseHoldingLanding(landing, opening: opening, bases: bases)
+        }
+        return bases.map { (base: $0, off: abs(start - (opening.start - $0))) }
+            .filter { $0.off <= placementSeamToleranceSeconds }.min { $0.off < $1.off }?.base
+    }
+
+    /// The one base that puts the opening segment over the landing. Nil when a clearly different one does too.
+    static func baseHoldingLanding(_ landing: Double, opening: (start: Double, end: Double), bases: [Double]) -> Double? {
+        func holds(_ base: Double, margin: Double) -> Bool {
+            landing >= opening.start - base - margin && landing < opening.end - base + margin
+        }
+        guard let base = bases.first(where: { holds($0, margin: 0) }) else { return nil }
+        let isOnlyOne = bases.allSatisfy {
+            abs($0 - base) < axisSnapsBelowSeconds || !holds($0, margin: placementSeamToleranceSeconds)
+        }
+        return isOnlyOne && bases.contains { abs($0 - base) >= axisSnapsBelowSeconds } ? base : nil
+    }
+
     /// AE#418 round 2: the host seeked and the axis was small enough for AVPlayer to throw away.
     /// Publishing zero from the landing forward is what keeps the clock over the picture; the seam
     /// leaves everything below the landing on the axis its bytes were placed with.
@@ -5970,6 +6103,7 @@ hasIFrameRendition: Bool = false,
         // AE#481: the landing reading asks about the segment that opens the run it lands in, so the
         // record starts empty at every seek. A stale one would describe the run before this seek.
         anchorShiftLock.lock()
+        measuredLandingAxis = nil
         let staysInRebuiltRun = landingIsPlaced && rebuiltLandingSeconds.map { landing in
             landingRange.map { landing >= $0.0 && landing <= $0.1 } ?? false
         } ?? false
@@ -6050,7 +6184,8 @@ hasIFrameRendition: Bool = false,
         assumedBase: Double,
         standingAxis: Double,
         openingHeldStartOffset: Double = 0,
-        rebuiltWithLead: Bool = false
+        rebuiltWithLead: Bool = false,
+        openingSegmentEnd: Double? = nil
     ) -> (axis: Double, runStart: Double)? {
         guard let held = ranges.first(where: {
             $0.0.isFinite && $0.1.isFinite && $0.0 <= landingItemSeconds && landingItemSeconds <= $0.1
@@ -6068,7 +6203,13 @@ hasIFrameRendition: Bool = false,
         // AE#1247: a run that opens at the landing is the seek itself, not the segment's position.
         // The sampler reads again once AVPlayer has filled it in below.
         guard !runOpensAtSeekLanding(
-            held.0, seekLanding: landingItemSeconds, exemptSeam: nil) else { return nil }
+            held.0, seekLanding: landingItemSeconds, exemptSeam: nil) else {
+            // Unless only a rebuilt timeline puts the opening segment over the target.
+            guard let openingSegmentEnd,
+                  baseHoldingLanding(landingItemSeconds, opening: (openingSegmentStart, openingSegmentEnd),
+                                     bases: [assumedBase, 0]) == 0 else { return nil }
+            return abs(worth - standingAxis) > axisRepublishEpsilonSeconds ? (worth, openingSegmentStart) : nil
+        }
         // AE#1211: where the keyframe of the run's opening segment sits, which is the held start less
         // that segment's offset between the two.
         let holding = (held.0 - openingHeldStartOffset, held.1)
@@ -6126,6 +6267,7 @@ hasIFrameRendition: Bool = false,
         restartLock.lock()
         let advertisedStart = opening >= 0 && opening < segmentPlan.count
             ? segmentPlan[opening].startSeconds : nil
+        let advertisedEnd = advertisedStart.map { $0 + segmentPlan[opening].durationSeconds }
         restartLock.unlock()
         guard let advertisedStart else { return false }
         // AE#1319: an epoch's opening has its keyframe's lead in its worth. A segment cut inside one does not,
@@ -6140,7 +6282,8 @@ hasIFrameRendition: Bool = false,
             assumedBase: Self.placementBase(offset: standingOffset, displacement: displacement),
             standingAxis: standing,
             openingHeldStartOffset: heldStartOffset(atSegment: opening),
-            rebuiltWithLead: rebuiltLanding != nil && lead != 0)
+            rebuiltWithLead: rebuiltLanding != nil && lead != 0,
+            openingSegmentEnd: advertisedEnd)
         else { return false }
         let reportedStart = ranges.first { $0.0 <= landing && landing <= $0.1 }?.0 ?? reading.runStart
         EngineLog.emit(
@@ -6157,6 +6300,9 @@ hasIFrameRendition: Bool = false,
         // so the next placement must not compose onto it.
         anchorShiftLock.lock()
         rebuiltLandingSeconds = nil
+        measuredLandingAxis = reading.axis
+        measuredBase = reading.axis - openingSourceShift - lead
+        runOpeningIndex = opening
         anchorShiftLock.unlock()
         publishPlaylistShift(
             reading.axis, seamItemSeconds: reading.runStart, offset: reading.axis - carried - lead)
@@ -6392,6 +6538,11 @@ hasIFrameRendition: Bool = false,
                 assumedBase: placement.assumedBase, observedItemStart: observedItemStart,
                 heldStartOffset: heldStartOffset)
         else { return }
+        anchorShiftLock.lock()
+        if firstDeliveredIndexSinceSeek == placement.index { measuredLandingAxis = reading.axis }
+        measuredBase = reading.base
+        runOpeningIndex = placement.index
+        anchorShiftLock.unlock()
         // Round 7: only the run this placement opened says anything about where a placement sits. A
         // timeline AVPlayer rebuilt puts the segment on a base that is a statement about the rebuild,
         // and round 6 let exactly those readings set the parameter (the reporter's 2.00x, and a 21 s
