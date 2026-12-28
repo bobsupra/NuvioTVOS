@@ -4019,6 +4019,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             forwardBufferSeconds: forwardBufferSeconds,
             throughputMbps: telemetry?.networkThroughputMbps.map { max($0, linkMbps) },
             bitrateMbps: telemetry?.averageBitrateMbps ?? containerBitrate,
+            // Only AVPlayer reports its buffer, and only AVPlayer keeps to this target.
+            bufferTargetSeconds: telemetry?.forwardBufferSeconds.map { _ in adaptiveVODBufferPolicy.target },
             playbackHoldsConnection: !UsenetStreamServer.isStreamURL(thumbnailSourceContext?.playbackURL))
     }
 
@@ -6159,6 +6161,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let isTorrentStream = TorrentStreamServer.isStreamURL(request.videoURL)
         self.isLocalPlaybackCache = isLocalPlaybackCache
         self.isRemoteStream = isRemote || isLocalPlaybackCache || isUsenetStream || isTorrentStream
+            || PluginLoopbackServer.isResolveURL(request.videoURL)
 
         let streamKey = request.canonicalMediaKey
             ?? TrickplayDiskCache.streamKey(for: request.videoURL.absoluteString)
@@ -6306,6 +6309,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let isTorrentStream = TorrentStreamServer.isStreamURL(request.videoURL)
         self.isLocalPlaybackCache = isLocalPlaybackCache
         self.isRemoteStream = isRemote || isLocalPlaybackCache || isUsenetStream || isTorrentStream
+            || PluginLoopbackServer.isResolveURL(request.videoURL)
         let streamKey = request.canonicalMediaKey
             ?? TrickplayDiskCache.streamKey(for: request.videoURL.absoluteString)
         self.currentStreamKey = streamKey

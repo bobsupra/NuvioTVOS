@@ -15599,7 +15599,7 @@ private struct TvStreamPickerOverlay: View {
     private var filterRow: some View {
         HStack(spacing: 18) {
             // Reload the sources, as the refresh button at the start of the
-            // Android TV row does. Holding Up still works too.
+            // Android TV row does.
             if onRefresh != nil {
                 TvStreamIconButton(
                     systemImage: "arrow.clockwise",

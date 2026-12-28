@@ -57,6 +57,20 @@ enum VoiceEnglishTitles {
         return (inFilms?.metas ?? []) + (inSeries?.metas ?? [])
     }
 
+    /// "movie" or "series" for an IMDb id, which doesn't say it itself; nil when it is neither.
+    static func type(of id: String) async -> String? {
+        struct Answer: Decodable {
+            struct Meta: Decodable { let imdb_id: String? }
+            let meta: Meta?
+        }
+        async let film: Answer? = load("/meta/movie/\(id).json")
+        async let series: Answer? = load("/meta/series/\(id).json")
+        let (inFilms, inSeries) = await (film, series)
+        // Among films Cinemeta has something for every id. For an episode it is without the id.
+        if inSeries?.meta?.imdb_id != nil { return "series" }
+        return inFilms?.meta?.imdb_id == nil ? nil : "movie"
+    }
+
     /// The titles of `english` that `listed` does not have, after it.
     static func matches(_ listed: [Match], english: [Title]) -> [Match] {
         let ranks = ranks(english), known = Set(listed.compactMap(\.englishID))

@@ -5212,6 +5212,15 @@ extension PlaybackStreamCacheTests {
         PlaybackStreamDiskBudget.shared.lock.withLock { PlaybackStreamDiskBudget.shared.forget(currentSessionDir) }
     }
 
+    /// A read returns before its last chunk is on disk and before the anchor has moved past it.
+    private func waitForCache(_ server: PlaybackStreamCacheServer, anchor: Int64, cachedBytes: Int64) async throws {
+        for _ in 0..<1500 {
+            if await server.currentEffectiveAnchorOffset == anchor,
+               await server.contiguousCachedBytesAhead(of: 0) == cachedBytes { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
     func testFullyCachedVBRFileFillsRemainingProgressToEOF() async throws {
         let chunkSize = Int(PlaybackStreamDiskCache.defaultChunkSize)
         let fileLength = Int64(chunkSize) * 10 // 20 MiB
@@ -5252,6 +5261,7 @@ extension PlaybackStreamCacheTests {
         XCTAssertEqual(anchorData.count, Int(anchorReadLen))
         await server.updateTimeline(playheadOffset: Int64(chunkSize) * 2, durationSeconds: 100, isSeek: false)
 
+        try await waitForCache(server, anchor: anchorReadLen, cachedBytes: fileLength)
         let progressAt40Pct = await server.contiguousCachedForwardFractionFromAnchor()
         XCTAssertEqual(progressAt40Pct.bytesAhead, Int64(chunkSize) * 6)
         XCTAssertEqual(progressAt40Pct.fractionAhead, 1.0, accuracy: 0.0001)
@@ -5261,6 +5271,7 @@ extension PlaybackStreamCacheTests {
         eofReq.setValue("bytes=\(anchorReadLen)-\(fileLength - 1)", forHTTPHeaderField: "Range")
         let (eofData, _) = try await URLSession.shared.data(for: eofReq)
         XCTAssertEqual(eofData.count, Int(fileLength - anchorReadLen))
+        try await waitForCache(server, anchor: fileLength, cachedBytes: fileLength)
         let progressAtEOF = await server.contiguousCachedForwardFractionFromAnchor()
         XCTAssertEqual(progressAtEOF.bytesAhead, 0)
         XCTAssertEqual(progressAtEOF.fractionAhead, 1.0, accuracy: 0.0001)
@@ -5299,6 +5310,7 @@ extension PlaybackStreamCacheTests {
         let (gapAnchorData, _) = try await URLSession.shared.data(for: gapAnchorReq)
         XCTAssertEqual(gapAnchorData.count, Int(anchorReadLen))
 
+        try await waitForCache(gapServer, anchor: anchorReadLen, cachedBytes: Int64(chunkSize) * 7)
         let gapProgress = await gapServer.contiguousCachedForwardFractionFromAnchor()
         XCTAssertEqual(gapProgress.bytesAhead, Int64(chunkSize) * 3) // chunks 4, 5, 6 = 6 MiB out of 12 MiB remaining
         XCTAssertEqual(gapProgress.fractionAhead, 0.5, accuracy: 0.0001)

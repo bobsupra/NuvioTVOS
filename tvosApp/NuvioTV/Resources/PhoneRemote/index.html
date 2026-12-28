@@ -113,6 +113,7 @@ header .bare:first-child{margin-left:-10px}header .bare:last-child{margin-right:
 form{display:flex;gap:8px}
 form .round{width:var(--b);height:var(--b)}
 form input{flex:1;min-width:0;height:var(--b);padding:0 1.1em;border:var(--edge);border-radius:99px;background:rgba(255,255,255,.06);font-size:16px}
+form input.wanted{border:1px solid rgba(255,255,255,.75);background:rgba(255,255,255,.12)}
 form input::placeholder,#code::placeholder{color:rgba(255,255,255,.62)}form input:placeholder-shown{text-overflow:ellipsis}
 #said{flex:1;min-width:0;height:var(--b);padding:0 1.1em;border:1px solid rgba(255,255,255,.5);border-radius:99px;background:rgba(255,255,255,.1);display:flex;flex-direction:column;justify-content:center;font-size:15px;line-height:18px;overflow-wrap:anywhere}
 #said span{max-height:36px;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end}
@@ -315,8 +316,21 @@ const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 const to = Object.fromEntries(new URLSearchParams(location.hash.slice(1))), kept = (n, v) => { try { if (v === undefined) return localStorage[n]; localStorage[n] = v; } catch {} };
 const me = [to.i, kept('me')].find((v) => /^[a-z0-9]{6,16}$/.test(v)) || Array.from(crypto.getRandomValues(new Uint8Array(8)), (v) => (v % 36).toString(36)).join('');
 kept('me', me); if (to.a && to.i !== me) { const p = new URLSearchParams(location.hash.slice(1)); p.set('i', me); history.replaceState(null, '', '#' + p); }
-const WEB = 'https://david325345.github.io/nuvio-openings/remote/', home = ['a', 'p', 'u', 'k', 'f'].map((n) => n + '=' + to[n]).join('&') + '&i=' + me;
+const WEB = 'https://david325345.github.io/nuvio-openings/remote/', home = () => ['a', 'p', 'u', 'k', 'f'].map((n) => n + '=' + to[n]).join('&') + '&i=' + me;
 let pc, talk, seen = null, heard = 0, tries = 0;
+// The router may give the Apple TV another address, its own name in the home network stays. A page from the Apple TV moves
+// there at once, so that this is what gets saved. Where the phone can't find names, and in a page saved already, it stays.
+// The other name is for the connection itself: Safari takes only a UUID there.
+const hex = [...to.u || ''].map((c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join(''), own = `nuvio-${to.u}.local`, twin = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(12, 15)}-8${hex.slice(15, 16)}00-006e7576696f.local`, local = location.protocol === 'http:' && !!to.u, named = local && location.hostname === own;
+async function move() {
+  if (!local || named || navigator.standalone || matchMedia('(display-mode: standalone)').matches) return;
+  try { await fetch(`http://${own}:${location.port}/icon.png`, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(4000) }); } catch { return; }
+  if (!touched_) location.replace(`http://${own}:${location.port}/` + location.hash);
+}
+async function where() {
+  try { const v = (await (await fetch('/where', { cache: 'no-store', signal: AbortSignal.timeout(2000) })).text()).trim(); if (/^\d+(\.\d+){3}$/.test(v)) to.a = v; } catch {}
+}
+let touched_ = false; addEventListener('pointerdown', () => { touched_ = true; }, { capture: true, once: true });
 
 // ---- straight to the Apple TV: everything needed is after the # in the address, which a browser never sends to the web
 const ready = () => pc && !['closed', 'failed', 'disconnected'].includes(pc.connectionState) && talk && talk.readyState === 'open';
@@ -328,6 +342,7 @@ let lostAt = Date.now(), dozing = false; const asleep = () => !!stated && lostAt
 let stated = 'Connecting'; const show = () => { const n = state(); if (!n) lostAt = 0; else if (!lostAt) lostAt = Date.now(); if (n !== stated) { stated = n; news(); } };
 async function connect() {
   if (!to.a || ready()) return;
+  if (named) await where(); if (ready()) return;
   if (pc) pc.close();
   const p = pc = new RTCPeerConnection(), t = p.createDataChannel('talk', { negotiated: true, id: 0, ordered: false });
   t.onopen = () => { tries = 0; met = false; newest = {}; wanted.clear(); heard = Date.now(); show(); if (tab('again') === '1') { if (has('text') && look !== 'A') writing = true; listen(); } say({ k: 'me', v: me }); if (page !== 'remote') ask(page); else if (opened) ask('info'); if (to.go === 'ear') { to.go = ''; if (has('text')) { if (look !== 'A') writing = true; render(); note(Ear ? 'Tap the microphone and speak.' : 'This browser doesn’t allow speech recognition. Use the microphone on the keyboard.', 8000); } } };
@@ -337,7 +352,7 @@ async function connect() {
   talk = t;
   await p.setLocalDescription();
   const mid = /a=mid:(\S+)/.exec(p.localDescription.sdp)[1];
-  await p.setRemoteDescription({ type: 'answer', sdp: ['v=0', 'o=- 1 1 IN IP4 0.0.0.0', 's=-', 't=0 0', 'a=ice-lite', 'a=group:BUNDLE ' + mid, `m=application ${to.p} UDP/DTLS/SCTP webrtc-datachannel`, 'c=IN IP4 ' + to.a, 'a=mid:' + mid, 'a=ice-ufrag:' + to.u, 'a=ice-pwd:' + to.k, 'a=fingerprint:sha-256 ' + to.f.match(/../g).join(':'), 'a=setup:passive', 'a=sctp-port:5000', 'a=max-message-size:16384', `a=candidate:1 1 UDP 2130706431 ${to.a} ${to.p} typ host`, 'a=end-of-candidates', ''].join('\r\n') });
+  await p.setRemoteDescription({ type: 'answer', sdp: ['v=0', 'o=- 1 1 IN IP4 0.0.0.0', 's=-', 't=0 0', 'a=ice-lite', 'a=group:BUNDLE ' + mid, `m=application ${to.p} UDP/DTLS/SCTP webrtc-datachannel`, 'c=IN IP4 ' + to.a, 'a=mid:' + mid, 'a=ice-ufrag:' + to.u, 'a=ice-pwd:' + to.k, 'a=fingerprint:sha-256 ' + to.f.match(/../g).join(':'), 'a=setup:passive', 'a=sctp-port:5000', 'a=max-message-size:16384', `a=candidate:1 1 UDP 2130706431 ${to.a} ${to.p} typ host`, `a=candidate:2 1 UDP 2130706175 ${twin} ${to.p} typ host`, 'a=end-of-candidates', ''].join('\r\n') });
   setTimeout(() => { if (pc === p && !ready()) later(); }, 6000);
 }
 let wait;
@@ -357,7 +372,7 @@ const LOOKS = [['A', 'Classic'], ['B', 'Buttons'], ['C', 'Touch'], ['D', 'Player
 const PARTS = [['now', 'Now playing'], ['episodes', 'Episodes'], ['sources', 'Sources'], ['subs', 'Subtitles'], ['next', 'Next episode button'], ['jump', 'Skip Intro button'], ['skip', 'Skip 10 seconds'], ['pointer', 'Pointer'], ['gyro', 'Gyroscope'], ['text', 'Typing and microphone'], ['get', 'Downloads']];
 const CARDS = [['A', 'In place'], ['B', 'Full screen'], ['C', 'Panel'], ['', 'Off']], LINES = [['in', 'On the line'], ['named', 'Named'], ['under', 'Below'], ['', 'Off']];
 let alike = true, shape = 'A', tint = 'in', opened = false, more = false, info = null, chosen = null, posters = {}, wanted = new Set(), marks = [];
-let look = 'A', off = new Set(), page = 'remote', writing = false;
+let look = 'A', off = new Set(), page = 'remote', writing = false, wants = null;
 let now = {}, art = '', eps = null, srcs = null, subs = null, lang = '', gets = [], season = null, quality = 'All', at0 = 0, since = 0;
 let mode = to.m === 'point' ? 'point' : 'keys', gyro = isSecureContext && to.go === 'gyro', haptics = true, awake = true, dim = true, dimAt = 20, pace = 4;
 const DIMS = [5, 10, 20, 30, 60, 120, 300, 600], long = (t) => t < 60 ? t + ' s' : t / 60 + ' min';
@@ -407,9 +422,10 @@ function rail(l = tint ? marks : [], len = now.len, more_ = 'aria-label="Positio
 const time = () => !now.len ? '' : `<div class="time">${rail()}<div class="num"><span data-at></span><span data-ahead></span><span data-rest></span></div></div>`;
 const allow = () => gyro && asks && !sensor && !answer ? `<button type="button" class="main" ${go('allow')}>Allow motion</button>` : '';
 let tip = '', tipping = 0, sent_ = false;
-const form = () => `<form>${Voice ? b(ear ? 'Done' : 'Speak', svg(D.mic, 22), go('ear'), 'round on' + (ear ? ' ear' : '')) : ''}${ear || sent_ ? `<div id="said" role="status"><span>${esc(tip || 'Listening…')}</span></div>` : `<input id="text" autocomplete="off" enterkeyhint="send" aria-label="Command or title for the Apple TV" placeholder="${esc(tip || 'Command or title')}">`}<button class="main"${sent_ ? ' disabled' : ''}>Send</button></form>`;
+const empty = () => !wants ? 'Command, title or link' : wants.hint || (wants.secret ? 'Password or key' : 'Text for the TV');
+const form = () => `<form>${Voice ? b(ear ? 'Done' : 'Speak', svg(D.mic, 22), go('ear'), 'round on' + (ear ? ' ear' : '')) : ''}${ear || sent_ ? `<div id="said" role="status"><span>${esc(tip || 'Listening…')}</span></div>` : `<input id="text"${wants && wants.secret ? ' type="password"' : ''}${wants ? ' class="wanted"' : ''} autocomplete="off" enterkeyhint="send" aria-label="${esc(wants ? empty() : 'Command, title or link for the Apple TV')}" placeholder="${esc(tip || empty())}">`}<button class="main"${sent_ ? ' disabled' : ''}>Send</button></form>`;
 function field(t, ms) {
-  clearTimeout(tipping); tip = t; const s = $('#said span'), f = $('#text'); if (s) s.textContent = t || 'Listening…'; else if (f) f.placeholder = t || 'Command or title'; else if (t) note(t, ms || 0);
+  clearTimeout(tipping); tip = t; const s = $('#said span'), f = $('#text'); if (s) s.textContent = t || 'Listening…'; else if (f) f.placeholder = t || empty(); else if (t) note(t, ms || 0);
   if (ms) tipping = setTimeout(() => { field(''); if (sent_) { sent_ = false; if (!ear) writing = false; render(); } }, ms);
 }
 const must = () => gyro && !sensor && (answer || !asks);
@@ -615,6 +631,7 @@ function told(m) {
   let new_ = false; const id = () => JSON.stringify([now.title, now.line, now.name, now.len > 0, now.eps, now.srcs, now.subs, now.jump, now.next, now.pick]), whose = () => JSON.stringify([now.title, now.line, now.name]);
   if (m.get) { for (const g of m.get) { const was = gets.find((o) => o.name === g.name); if (was && was.state !== g.state && (g.state === 'done' || g.state === 'failed')) note((g.state === 'done' ? 'Downloaded: ' : 'Couldn’t be downloaded: ') + g.name, 6000); } new_ = (page === 'set' || page === 'get') && !m.get.length !== !gets.length; gets = m.get; getsAt = Date.now(); kept('gets', JSON.stringify([getsAt, gets])); }
   if (m.no) note(m.no, 5000);
+  if (m.field) asked_(m.field);
   if (m.files) { const was = files && files.length; files = m.files; if (page === 'get' && !was !== !files.length) new_ = true; }
   if (m.art !== undefined && m.art !== art) { art = m.art; new_ = true; }
   if (m.now) { const was = id(), was_ = whose(), ep = now.s + ':' + now.e, here = place(), had = now.pick; now = m.now; if (had !== now.pick) { srcs = null; if (page === 'sources') ask(page); } stand(here); if (was !== id()) new_ = true; if (was_ !== whose()) { info = null; chosen = null; if (opened) ask('info'); } if (ep !== now.s + ':' + now.e) { season = now.s ?? null; stand(0); if (['episodes', 'sources', 'subs'].includes(page)) { subs = null; ask(page); } } }
@@ -697,7 +714,7 @@ const DO = {
   sub(id) { let name = ''; for (const s of subs.list) { s.on = s.id === id; if (s.on) name = s.name; } say({ k: 'sub', v: id }); note(id ? 'Subtitles: ' + name : 'Subtitles off'); render(); },
   lang(i) { lang = [...new Set(subs.list.map((s) => s.lang))][i]; render(); },
   season(v) { season = +v; ask('episodes', season); render(); }, quality(v) { quality = v; render(); },
-  write(how) { tip = ''; sent_ = false; if (how === 'ear' && !Ear && look === 'D') return DO.ear(); writing = !writing; if (!writing && ear) stopEar(); render(); if (writing) { if (how === 'ear' && Ear) DO.ear(); else $('#text').focus(); } },
+  write(how) { shut_ = writing && opened_ && wants && !('secret' in wants) ? wants.hint : null; opened_ = false; tip = ''; sent_ = false; if (how === 'ear' && !Ear && look === 'D') return DO.ear(); writing = !writing; if (!writing && ear) stopEar(); render(); if (writing) { if (how === 'ear' && Ear) DO.ear(); else $('#text').focus(); } },
   ear() { if (!Ear) return web('ear'); if (ear) stopEar(); else listen(); }, haptics() { haptics = !haptics; share(); render(); }, awake() { awake = !awake; share(); render(); stay(); }, upright() { upright = !upright; share(); render(); stand_(); }, alike() { alike = !alike; info = null; share(); render(); }, shape(v) { shape = v; opened = false; share(); render(); }, tint(v) { tint = v; share(); render(); },
   pick(v) { chosen = (info && info.like || []).find((x) => x.id === v) || null; render(); }, unpick() { chosen = null; render(); }, show(v) { const x = chosen; say({ k: 'open', v }); chosen = null; opened = false; render(); if (x) note('Opening ' + x.name + '…'); },
   async copy() { const t = code(); try { await navigator.clipboard.writeText(t); } catch { const x = Object.assign(document.createElement('textarea'), { value: t, readOnly: true }); x.style.cssText = 'position:fixed;left:-99px'; document.body.append(x); x.select(); const done = document.execCommand('copy'); x.remove(); if (!done) return note('Hold your finger on the code to copy it.'); } note('Copied: ' + t); },
@@ -713,7 +730,17 @@ app.addEventListener('input', (e) => {
   x.value = ''; x.blur(); wear(o); info = null; share(); render(); stand_(); note('The settings are taken over.');
 });
 const czech = (navigator.languages || []).some((l) => /^cs/i.test(l)); // some commands are known in Czech too, whatever language the page is in
-const send = (v) => { say({ k: 'text', v, lang: czech || /[ěščřžůťďň]/i.test(v) ? 'cs' : (navigator.language || 'en').slice(0, 2) }); page = 'remote'; if (writing) sent_ = true; tip = 'Sent: “' + v + '”'; render(); field(tip, writing ? 1100 : 3500); };
+const send = (v) => { say({ k: 'text', v, lang: czech || /[ěščřžůťďň]/i.test(v) ? 'cs' : (navigator.language || 'en').slice(0, 2) }); page = 'remote'; if (writing) sent_ = true; tip = wants ? 'Sent' : 'Sent: “' + (v.length > 60 ? v.slice(0, 58) + '…' : v) + '”'; render(); field(tip, writing ? 1100 : 3500); };
+
+// The TV waits for words: the field opens by itself, and closes with the one on the TV. The keyboard comes along where
+// the browser lets it, an iPhone wants one tap for it. A search closed by hand doesn't open by itself again.
+let opened_ = false, shut_ = null;
+function asked_(f) {
+  const was = wants; wants = 'hint' in f ? f : null; if (!was === !wants && (!wants || was.hint === wants.hint && was.secret === wants.secret)) return;
+  const f_ = $('#text'), words = f_ ? f_.value : ''; if (!has('text') || page !== 'remote' || ear || typing() && words) { if (f_) f_.placeholder = tip || empty(); return; }
+  if (wants) { clearTimeout(tipping); tip = ''; sent_ = false; if (look !== 'A' && !writing && shut_ !== wants.hint) writing = opened_ = true; render(); const n = $('#text'); if (n && (!touch || navigator.vibrate)) n.focus(); }
+  else { if (opened_ && writing && !sent_) writing = false; opened_ = false; if (typing()) $('#text').blur(); if (!sent_) render(); }
+}
 
 // ---- the browser's own recognizer, one tap and what was said goes out by itself. Only over https, and the browser
 // may send the sound to Apple or Google, so it says that before the first time.
@@ -778,7 +805,7 @@ function web(v = 'gyro') {
 $('#no').onclick = () => $('#notice').close();
 $('#yes').onclick = async () => {
   $('#yes').disabled = true; $('#nx').textContent = '';
-  try { await fetch(WEB, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(6000) }); location.href = WEB + '#' + home + '&go=' + why + '&m=' + mode; } catch { $('#nx').textContent = 'There is no internet right now, so this can’t be turned on. The remote keeps working.'; }
+  try { await fetch(WEB, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(6000) }); location.href = WEB + '#' + home() + '&go=' + why + '&m=' + mode; } catch { $('#nx').textContent = 'There is no internet right now, so this can’t be turned on. The remote keeps working.'; }
   $('#yes').disabled = false;
 };
 
@@ -787,6 +814,15 @@ const FULL = 25, STEP = 11, asks = typeof DeviceOrientationEvent !== 'undefined'
 let finger = null, from = null, swiped = false, turn = null, zero = null, sensor = false, last = 0, sent = 0, moved = false, begun = 0, way2 = [0, 0], answer = '', when = 0, held = 0;
 const way = (x, y) => Math.abs(x) > Math.abs(y) ? (x > 0 ? 'ri' : 'le') : (y > 0 ? 'dn' : 'up');
 const ball = (x, y) => { const o = $('.ball'); if (o) o.style.transform = `translate(${x * 74}%,${y * 74}%)`; };
+// A quick flick goes on past a few more and slows down, as on the Apple TV's own remote. The next touch stops it. Not in a
+// video, where every step is ten seconds.
+let trail = [], run = 0; const halt = () => clearTimeout(run);
+function fling(e) {
+  const p = spot(e), a = trail.find((t) => e.timeStamp - t[0] < 90); if (!a || now.len) return; const x = p[0] - a[1], y = p[1] - a[2], t = e.timeStamp - a[0], pace_ = Math.max(Math.abs(x), Math.abs(y)) / Math.max(t, 16);
+  const v = way(x, y), n = Math.min(v === 'le' || v === 'ri' ? 6 : 3, Math.round((pace_ - .8) * 3)); if (Math.hypot(x, y) < 24) return;
+  const on = (i) => { if (i > n || !ready()) return; key(v); run = setTimeout(on, 90 + 35 * i, i + 1); }; if (n > 0) run = setTimeout(on, 90, 1);
+}
+addEventListener('pointerdown', halt, true); addEventListener('keydown', halt, true);
 app.addEventListener('pointerdown', (e) => {
   const x = e.target.closest('[data-k]'); if (!x) return; clearTimeout(held); swiped = false;
   const v = x.dataset.k, again = () => { swiped = true; from = null; key(v); held = setTimeout(again, 150); };
@@ -820,20 +856,20 @@ for (const n of ['touchmove', 'gesturestart']) addEventListener(n, (e) => { if (
 function hold(p) {
   const whole = look === 'C', glow = $('.glow', p), shine = (e) => { if (!glow) return; const c = box(p); glow.style.transform = `translate(${spot(e)[0] - c.x}px,${spot(e)[1] - c.y}px)`; };
   p.addEventListener('pointerdown', (e) => {
-    if (from && gyro && e.pointerId !== finger) return; finger = e.pointerId; document.documentElement.classList.toggle('busy', gyro); from = spot(e); if (!whole && !holding()) { moved = false; return; }
+    if (from && gyro && e.pointerId !== finger) return; finger = e.pointerId; document.documentElement.classList.toggle('busy', gyro); from = spot(e); trail = [[e.timeStamp, ...from]]; if (!whole && !holding()) { moved = false; return; }
     swiped = moved = false; last = begun = 0; way2 = [0, 0]; zero = turn; try { p.setPointerCapture(e.pointerId); } catch {} p.classList.add('held'); shine(e); if ($('.ball')) $('.ball').textContent = '';
     if (whole && !holding()) { clearTimeout(held); held = setTimeout(() => { if (from && !moved) { moved = true; key('ok', true); } }, 550); }
   });
   p.addEventListener('pointermove', (e) => {
     if (!from || e.pointerId !== finger) return; shine(e); const x = spot(e)[0] - from[0], y = spot(e)[1] - from[1], m = Math.hypot(x, y);
-    if (!holding()) { if (m > 14) clearTimeout(held); if (m > 58) { swiped = moved = true; from = spot(e); key(way(x, y)); } return; }
+    if (!holding()) { trail.push([e.timeStamp, ...spot(e)]); if (trail.length > 40) trail.shift(); if (m > 14) clearTimeout(held); if (m > 58) { swiped = moved = true; from = spot(e); key(way(x, y)); } return; }
     if (gyro && sensor) return; const r = Math.min(p.clientWidth, 340) * 0.3;
     if (mode === 'point') { from = spot(e); begun += m; if (begun > 8) moved = true; const gain = 2.2 + Math.min(3, m * 0.25); glide(x * gain, y * gain); const c = box(p); ball(Math.max(-1, Math.min(1, (spot(e)[0] - c.x) / c.width * 2 - 1)), Math.max(-1, Math.min(1, (spot(e)[1] - c.y) / c.height * 2 - 1))); }
     else lean(x / r, y / r, m / r);
   });
   const up = (e) => {
     if (e.pointerId !== finger) return; document.documentElement.classList.remove('busy'); if (!from) { finger = null; if (dirty) news(); return; } const x = spot(e)[0] - from[0], y = spot(e)[1] - from[1]; from = null; p.classList.remove('held');
-    if (!holding()) { if (e.type === 'pointerup') { if (!moved && Math.hypot(x, y) > 30) { swiped = true; key(way(x, y)); setTimeout(() => { swiped = false; }, 60); } else if (whole && !moved) key('ok'); } }
+    if (!holding()) { if (e.type === 'pointerup') { if (!moved && Math.hypot(x, y) > 30) { swiped = true; key(way(x, y)); setTimeout(() => { swiped = false; }, 60); fling(e); } else if (moved) fling(e); else if (whole) key('ok'); } }
     else { if (mode === 'point' && (way2[0] || way2[1])) { sent = 0; glide(0, 0); } ball(0, 0); if ($('.ball')) $('.ball').textContent = gyro ? 'Hold' : 'Drag'; if (e.type === 'pointerup' && !moved) { key(mode === 'point' ? 'click' : 'ok'); if (ticks && !gyro && haptics) flip.click(); } }
     if (dirty) news();
   };
@@ -864,7 +900,7 @@ $('#dark').addEventListener('click', () => { touched = Date.now(); document.body
 setInterval(() => { if (from || ear) touched = Date.now(); document.body.classList.toggle('dark', dim && ready() && Date.now() - touched > dimAt * 1000); stay(); }, 1000);
 
 WIDE.addEventListener('change', render); for (const x of ['resize', 'orientationchange', 'pageshow', 'scroll']) addEventListener(x, soon); if (self.visualViewport) for (const x of ['resize', 'scroll']) visualViewport.addEventListener(x, soon); addEventListener('focusout', () => { if (typing()) typed = Date.now(); setTimeout(settle, 750); }); setInterval(() => { if (!document.hidden) settle(); }, 1000);
-stated = state(); render(); stand_(); connect();
+stated = state(); render(); stand_(); connect(); move();
 </script>
 </body>
 </html>
