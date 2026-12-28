@@ -101,6 +101,7 @@ struct PlayerControls: View {
     @AppStorage(SettingsKey.playerShowEngineSwitch) private var playerShowEngineSwitch = false
     @AppStorage(SettingsKey.playerShowCurrentTime) private var playerShowCurrentTime = true
     @AppStorage(SettingsKey.playerShowFinishTime) private var playerShowFinishTime = true
+    @AppStorage(SettingsKey.streamBadgesInPlayer) private var streamBadgesInPlayer = false
     @AppStorage(SettingsKey.loudnessNormalizer) private var loudnessNormalizer = false
     @AppStorage(SettingsKey.loudnessTargetPreset) private var loudnessTargetPreset = "standard"
 
@@ -111,6 +112,7 @@ struct PlayerControls: View {
                 VStack {
                     Spacer(minLength: 0)
                     bottomControls
+                        .environment(\.playerControlsVisible, isControlsLayerVisible)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -169,12 +171,12 @@ struct PlayerControls: View {
                     || PlayerCurrentTimeVisibility.shouldShow(status: viewModel.status, enabled: playerShowCurrentTime)) {
                 PlayerEstimatedFinishTime(
                     clock: viewModel.clock,
+                    ticks: viewModel.clock.ticks(controlsVisible: isControlsLayerVisible),
                     playbackSpeed: Double(viewModel.playbackSpeed.rawValue),
                     status: viewModel.status,
                     showsCurrentTime: playerShowCurrentTime,
                     showsFinishTime: playerShowFinishTime,
-                    isScrubbing: viewModel.isScrubbing,
-                    pendingSeekDelta: viewModel.pendingSeekDelta
+                    isScrubbing: viewModel.isScrubbing
                 )
                 .padding(.top, 50)
                 .padding(.horizontal, 60)
@@ -741,7 +743,7 @@ struct PlayerControls: View {
                             isSelected: option.isSelected,
                             closesMenu: true
                         ) {
-                            selectSubtitlePickerOption(option)
+                            viewModel.selectSubtitle(option)
                         }
                     }
                 }
@@ -763,7 +765,7 @@ struct PlayerControls: View {
                             isSelected: option.isSelected,
                             closesMenu: true
                         ) {
-                            selectSubtitlePickerOption(option)
+                            viewModel.selectSubtitle(option)
                         }
                     }
                 }
@@ -885,16 +887,11 @@ struct PlayerControls: View {
             }
 
         case .audioDialogue:
-            for mode in EnhanceDialogueMode.allCases {
-                builder.addRow(
-                    id: "audio.dialogue.\(mode.rawValue)",
-                    title: mode.title,
-                    isSelected: viewModel.enhanceDialogueMode == mode,
-                    closesMenu: true
-                ) {
-                    viewModel.setEnhanceDialogueMode(mode)
-                }
+            let dialogue = Self.dialogueMenuItems(selectedMode: viewModel.enhanceDialogueMode) { [weak viewModel] in
+                viewModel?.setEnhanceDialogueMode($0)
             }
+            builder.items = dialogue.items
+            builder.actions = dialogue.actions
 
         case .audioLoudness:
             for preset in ["standard", "night", "boost"] {
@@ -920,6 +917,24 @@ struct PlayerControls: View {
             ),
             actions: builder.actions
         )
+    }
+
+    static func dialogueMenuItems(
+        selectedMode: EnhanceDialogueMode,
+        onSelect: @escaping (EnhanceDialogueMode) -> Void
+    ) -> (items: [PlayerQuickMenuItem], actions: [String: () -> Void]) {
+        var builder = QuickMenuBuilder()
+        for mode in EnhanceDialogueMode.allCases {
+            builder.addRow(
+                id: "audio.dialogue.\(mode.rawValue)",
+                title: mode.title,
+                isSelected: selectedMode == mode,
+                closesMenu: false
+            ) {
+                onSelect(mode)
+            }
+        }
+        return (builder.items, builder.actions)
     }
 
     private func appendSubtitleRootItems(into builder: inout QuickMenuBuilder) {
@@ -1080,7 +1095,7 @@ struct PlayerControls: View {
                 isSelected: none.isSelected && !viewModel.isPrimaryGeneratedSubtitleSelected,
                 closesMenu: true
             ) {
-                selectSubtitlePickerOption(none)
+                viewModel.selectSubtitle(none)
             }
         }
 
@@ -1331,17 +1346,6 @@ struct PlayerControls: View {
         return rawName
     }
 
-    private func selectSubtitlePickerOption(_ option: SubtitlePanelOption) {
-        switch option.kind {
-        case .track(let track):
-            viewModel.selectSubtitle(track)
-        case .external(let subtitle):
-            viewModel.selectExternalSubtitle(subtitle)
-        case .generatedEnglish:
-            viewModel.selectGeneratedSubtitle(slot: .primary)
-        }
-    }
-
     private func selectSecondarySubtitlePickerOption(_ option: SubtitlePanelOption) {
         switch option.kind {
         case .track(let track):
@@ -1445,14 +1449,7 @@ struct PlayerControls: View {
         playerButtonOrder = order
     }
 
-    /// Whether `subtitlePanelOptions` would list anything, without building the list. The body
-    /// asks on every pass; the list costs a locale lookup and a track search per add-on subtitle.
-    /// Every add-on subtitle is an option, and with none of them no track is filtered out.
-    private var canShowSubtitlePicker: Bool {
-        viewModel.offersGeneratedSubtitles
-            || !viewModel.availableExternalSubtitles.isEmpty
-            || viewModel.subtitles.contains { $0.id != "off" }
-    }
+    private var canShowSubtitlePicker: Bool { viewModel.canPickSubtitles }
 
     private var canShowAudioPicker: Bool {
         !viewModel.audioTracks.isEmpty || isPlaybackStarted
@@ -1593,6 +1590,12 @@ struct PlayerControls: View {
                 .font(.system(size: 38, weight: .bold))
                 .foregroundColor(.white)
                 .lineLimit(1)
+
+            // Settings → Streams → Show in player.
+            if streamBadgesInPlayer, let filename = viewModel.playerBadgeFilename {
+                PlayerStreamBadgeStrip(filename: filename)
+                    .padding(.top, 6)
+            }
         }
     }
 
@@ -1866,14 +1869,18 @@ struct PlayerControls: View {
     }
 
     private var subtitleLanguageGroups: [SubtitleLanguageGroup] {
-        groupedSubtitleLanguages(from: subtitlePickerOptions)
+        Self.groupedSubtitleLanguages(from: subtitlePickerOptions)
     }
 
     private var secondarySubtitleLanguageGroups: [SubtitleLanguageGroup] {
-        groupedSubtitleLanguages(from: subtitlePanelOptions(for: viewModel, slot: .secondary, includeGenerated: false))
+        Self.groupedSubtitleLanguages(from: subtitlePanelOptions(for: viewModel, slot: .secondary, includeGenerated: false))
     }
 
-    private func groupedSubtitleLanguages(from options: [SubtitlePanelOption]) -> [SubtitleLanguageGroup] {
+    static func groupedSubtitleLanguages(
+        from options: [SubtitlePanelOption],
+        preferredLanguages: [String] = SubtitleLanguagePreferences.orderedFromDefaults(),
+        matchRank: (String, String) -> Int? = { SubtitleLanguagePreferences.matchRank($0, target: $1) }
+    ) -> [SubtitleLanguageGroup] {
         var groups: [String: [SubtitlePanelOption]] = [:]
         var order: [String] = []
         for option in options {
@@ -1883,55 +1890,23 @@ struct PlayerControls: View {
             }
             groups[option.language, default: []].append(option)
         }
-        let preferredLanguages = SubtitleLanguagePreferences.orderedFromDefaults()
-        let sortedLanguages = order.sorted { lhs, rhs in
-            let lhsRank = preferredLanguages.enumerated().compactMap { idx, target in
-                SubtitleLanguagePreferences.matchRank(lhs, target: target).map { (idx, $0) }
-            }.min(by: <)
-            let rhsRank = preferredLanguages.enumerated().compactMap { idx, target in
-                SubtitleLanguagePreferences.matchRank(rhs, target: target).map { (idx, $0) }
-            }.min(by: <)
-            switch (lhsRank, rhsRank) {
-            case let (left?, right?) where left != right:
-                return left < right
-            case (_?, nil):
-                return true
-            case (nil, _?):
-                return false
-            default:
-                break
-            }
-            return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
-        }
-
-        return sortedLanguages.map { lang in
+        return SubtitleLanguagePreferences.menuOrder(order, preferredLanguages: preferredLanguages, matchRank: matchRank).map { lang in
             SubtitleLanguageGroup(language: lang, options: groups[lang] ?? [])
         }
     }
 
     private var orderedAudioTracks: [AudioTrack] {
-        let preferred = SubtitleLanguagePreferences.preferredAudioLanguage(meta: viewModel.activeMeta)
-        return viewModel.audioTracks.enumerated().sorted { lhs, rhs in
-            let lhsRank = preferred.flatMap { audioTrackMatchRank(lhs.element, matches: $0) }
-            let rhsRank = preferred.flatMap { audioTrackMatchRank(rhs.element, matches: $0) }
-            switch (lhsRank, rhsRank) {
-            case let (left?, right?) where left != right:
-                return left < right
-            case (_?, nil):
-                return true
-            case (nil, _?):
-                return false
-            default:
-                break
-            }
+        Self.orderedAudioTracks(
+            viewModel.audioTracks,
+            preferredLanguage: SubtitleLanguagePreferences.preferredAudioLanguage(meta: viewModel.activeMeta),
+            matchRank: audioTrackMatchRank
+        )
+    }
 
-            let lhsLanguage = lhs.element.languageName.isEmpty ? lhs.element.name : lhs.element.languageName
-            let rhsLanguage = rhs.element.languageName.isEmpty ? rhs.element.name : rhs.element.languageName
-            let comparison = lhsLanguage.localizedCaseInsensitiveCompare(rhsLanguage)
-            if comparison != .orderedSame { return comparison == .orderedAscending }
-            return lhs.offset < rhs.offset
-        }
-        .map(\.element)
+    static func orderedAudioTracks(
+        _ tracks: [AudioTrack], preferredLanguage: String?, matchRank: (AudioTrack, String) -> Int?
+    ) -> [AudioTrack] {
+        SubtitleLanguagePreferences.audioMenuOrder(tracks, preferredLanguage: preferredLanguage, matchRank: matchRank)
     }
 
     private func audioTrack(_ track: AudioTrack, matches language: String) -> Bool {
@@ -1971,10 +1946,10 @@ struct PlayerControls: View {
     private var finiteTimelineBar: some View {
         PlayerTimelineBar(
             clock: viewModel.clock,
+            ticks: viewModel.clock.ticks(controlsVisible: isControlsLayerVisible),
             isTimelineFocused: isTimelineFocused,
             isScrubbing: viewModel.isScrubbing,
             isHoldingSeek: viewModel.isHoldingSeek,
-            pendingSeekDelta: viewModel.pendingSeekDelta,
             speedMultiplier: viewModel.seekSpeedMultiplier,
             seekStepSeconds: viewModel.seekStepSeconds,
             chapters: viewModel.chapters,
@@ -1986,9 +1961,9 @@ struct PlayerControls: View {
             // overlay never participates in controls layout or hit testing.
             SeekPreviewTimelineCard(
                 clock: viewModel.clock,
+                ticks: viewModel.clock.ticks(controlsVisible: isControlsLayerVisible),
                 isScrubbing: viewModel.isScrubbing,
                 isHoldingSeek: viewModel.isHoldingSeek,
-                pendingSeekDelta: viewModel.pendingSeekDelta,
                 image: ((viewModel.isHoldingSeek || viewModel.isScrubbing) && viewModel.isSeekPreviewEnabled) ? viewModel.scrubThumbnail : nil,
                 isStale: viewModel.scrubThumbnailIsStale,
                 naturalSize: viewModel.videoNaturalSize,
@@ -2025,7 +2000,6 @@ struct PlayerControls: View {
             handleMove(direction, from: .timeline)
         }
         .animation(.easeOut(duration: 0.14), value: focusedControl)
-        .animation(.easeOut(duration: 0.12), value: viewModel.pendingSeekDelta)
         .animation(.easeOut(duration: 0.16), value: viewModel.isScrubbing)
     }
 }
@@ -2074,6 +2048,12 @@ enum PlayerQuickMenuItem: Equatable {
     case row(PlayerQuickMenuRow)
     case separator(id: String)
     case sectionHeader(id: String, title: String, isCompactTop: Bool)
+
+    /// Whether the view built for `other` can show this item. Only a row has an in-place update.
+    func canReuseView(of other: PlayerQuickMenuItem) -> Bool {
+        if case .row(let row) = self, case .row(let otherRow) = other { return row.id == otherRow.id }
+        return self == other
+    }
 }
 
 struct PlayerQuickMenuContent: Equatable {
@@ -2597,10 +2577,17 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
         let isPageChange = snapshot.content.pageID != content.pageID
         let previousOffset = scrollView.contentOffset
         let preservedFocusID = lastFocusedRowID
+        let keepsRows = !isPageChange
+            && snapshot.content.items.elementsEqual(content.items) { $0.canReuseView(of: $1) }
+        let replacedViews = keepsRows ? [] : stack.arrangedSubviews
         content = snapshot.content
 
         let targetFocusID = isPageChange ? content.initialFocusID : (preservedFocusID ?? content.initialFocusID)
-        buildRows(resetScroll: isPageChange, preferredID: targetFocusID)
+        if keepsRows {
+            updateRows(preferredID: targetFocusID)
+        } else {
+            buildRows(resetScroll: isPageChange, preferredID: targetFocusID)
+        }
 
         superview?.layoutIfNeeded()
         layoutIfNeeded()
@@ -2609,10 +2596,21 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
             let maxOffsetY = max(0, scrollView.contentSize.height - scrollView.bounds.height)
             scrollView.contentOffset = CGPoint(x: 0, y: min(max(0, previousOffset.y), maxOffsetY))
         } else {
+            // An update that comes before the focus has moved must not look for a row of the old page.
+            lastFocusedRowID = nil
             scrollInitialFocusIntoViewIfNeeded()
         }
         updateScrollFadeMask()
 
+        // SwiftUI calls this inside its own update. Moving the focus there, or removing the row whose press opened the
+        // page (UIKit then cancels that press), has SwiftUI read the graph it is updating: both wait for the update's end.
+        DispatchQueue.main.async { [weak self] in
+            self?.focusPendingRow()
+            replacedViews.forEach { $0.removeFromSuperview() }
+        }
+    }
+
+    private func focusPendingRow() {
         setNeedsFocusUpdate()
         updateFocusIfNeeded()
         if let target = pendingFocus, let focusSystem = UIFocusSystem.focusSystem(for: self) {
@@ -2621,8 +2619,24 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
         }
     }
 
+    private func updateRows(preferredID: String?) {
+        headerLabel.text = content.header
+        let rows = content.items.compactMap { item -> PlayerQuickMenuRow? in
+            if case .row(let row) = item { return row }
+            return nil
+        }
+        for (button, row) in zip(rowButtons, rows) where button.row != row {
+            button.configure(with: row)
+        }
+        pendingFocus = resolveFocusRow(preferredID: preferredID)
+    }
+
+    /// The views it replaces are only hidden: `update` removes them.
     private func buildRows(resetScroll: Bool, preferredID: String?) {
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        stack.arrangedSubviews.forEach {
+            stack.removeArrangedSubview($0)
+            $0.isHidden = true
+        }
         rowButtons = []
         hasPinnedInitialFocus = false
         lastFocusedControl = nil
@@ -2635,8 +2649,8 @@ final class PlayerQuickMenuListView: UIView, UIScrollViewDelegate {
             switch item {
             case .row(let row):
                 let button = PlayerQuickMenuRowButton(row: row)
-                button.onTap = { [weak self] in
-                    guard let self, !row.isDisabled else { return }
+                button.onTap = { [weak self, weak button] in
+                    guard let self, let row = button?.row, !row.isDisabled else { return }
                     self.actions[row.id]?()
                     if row.closesMenu {
                         self.onRequestDismiss?()
@@ -2784,7 +2798,7 @@ final class PlayerQuickMenuPill: UIView {
 /// One menu row cloned from Rivulet's `CardTrackRowButton`, with flush left-margin
 /// alignment for icons, checkmarks, and titles.
 final class PlayerQuickMenuRowButton: UIControl {
-    let row: PlayerQuickMenuRow
+    private(set) var row: PlayerQuickMenuRow
     var onTap: (() -> Void)?
 
     let pill = PlayerQuickMenuPill()
@@ -2798,10 +2812,24 @@ final class PlayerQuickMenuRowButton: UIControl {
     ))
 
     var checkmarkView: UIImageView { leadingIconView }
+    private var rowConstraints: [NSLayoutConstraint] = []
 
     init(row: PlayerQuickMenuRow) {
         self.row = row
         super.init(frame: .zero)
+        isAccessibilityElement = true
+        addSubview(pill)
+        addSubview(contentContainer)
+        [leadingIconView, titleLabel, subtitleLabel, chevronView].forEach {
+            contentContainer.addSubview($0)
+            $0.translatesAutoresizingMaskIntoConstraints = false
+        }
+        contentContainer.translatesAutoresizingMaskIntoConstraints = false
+        configure(with: row)
+    }
+
+    func configure(with row: PlayerQuickMenuRow) {
+        self.row = row
         typealias M = PlayerQuickMenuListView.Metrics
 
         let hasSubtitle = !(row.subtitle?.isEmpty ?? true)
@@ -2838,16 +2866,7 @@ final class PlayerQuickMenuRowButton: UIControl {
 
         alpha = row.isDisabled ? 0.48 : 1.0
         accessibilityLabel = hasSubtitle ? "\(row.title), \(row.subtitle ?? "")" : row.title
-        isAccessibilityElement = true
         accessibilityTraits = row.isDisabled ? [.notEnabled] : (row.isSelected ? [.button, .selected] : [.button])
-
-        addSubview(pill)
-        addSubview(contentContainer)
-        [leadingIconView, titleLabel, subtitleLabel, chevronView].forEach {
-            contentContainer.addSubview($0)
-            $0.translatesAutoresizingMaskIntoConstraints = false
-        }
-        contentContainer.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLeadingX: CGFloat = hasLeadingGlyph
             ? M.leadingContentX + M.leadingGlyphWidth + M.leadingGlyphSpacing
@@ -2884,8 +2903,10 @@ final class PlayerQuickMenuRowButton: UIControl {
             constraints.append(titleLabel.centerYAnchor.constraint(equalTo: contentContainer.centerYAnchor))
         }
 
+        NSLayoutConstraint.deactivate(rowConstraints)
         NSLayoutConstraint.activate(constraints)
-        applyFocus(false)
+        rowConstraints = constraints
+        applyFocus(isFocused)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -2929,10 +2950,11 @@ final class PlayerQuickMenuRowButton: UIControl {
 }
 
 private struct SeekPreviewTimelineCard: View {
-    @ObservedObject var clock: PlaybackClock
+    let clock: PlaybackClock
+    @ObservedObject var ticks: PlaybackClock
     let isScrubbing: Bool
     var isHoldingSeek: Bool = false
-    let pendingSeekDelta: Double
+    private var pendingSeekDelta: Double { clock.pendingSeekDelta }
     let image: CGImage?
     var isStale: Bool = false
     var naturalSize: CGSize = CGSize(width: 16, height: 9)
@@ -2972,6 +2994,17 @@ private struct SeekPreviewTimelineCard: View {
 
 // MARK: - Isolated Timeline Bar
 
+extension PlaybackClock {
+    /// Never written.
+    private static let stopped = PlaybackClock()
+
+    /// The clock whose ticks evaluate a view of the controls again: this one while they show, one
+    /// that never ticks while they stay mounted at zero opacity.
+    func ticks(controlsVisible: Bool) -> PlaybackClock {
+        controlsVisible ? self : .stopped
+    }
+}
+
 enum PlayerFinishEstimate {
     static func date(now: Date, position: Double, duration: Double, speed: Double) -> Date? {
         guard position.isFinite, duration.isFinite, speed.isFinite,
@@ -2996,19 +3029,22 @@ enum PlayerFinishTimeVisibility {
 }
 
 private struct PlayerEstimatedFinishTime: View {
-    @ObservedObject var clock: PlaybackClock
+    let clock: PlaybackClock
+    /// `clock` while the controls show (`PlaybackClock.ticks(controlsVisible:)`).
+    @ObservedObject var ticks: PlaybackClock
     let playbackSpeed: Double
     let status: PlayerStatus
     let showsCurrentTime: Bool
     let showsFinishTime: Bool
     let isScrubbing: Bool
-    let pendingSeekDelta: Double
+    private var pendingSeekDelta: Double { clock.pendingSeekDelta }
 
     var body: some View {
         let showCurrent = PlayerCurrentTimeVisibility.shouldShow(status: status, enabled: showsCurrentTime)
         let showFinish = PlayerFinishTimeVisibility.shouldShow(status: status, enabled: showsFinishTime)
         if showCurrent || showFinish {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            // Hidden, its own ticker stops too: once a day stands for never.
+            TimelineView(.periodic(from: .now, by: ticks === clock ? 1 : 86_400)) { context in
                 let position = isScrubbing ? (clock.scrubTarget ?? clock.position) : clock.position + pendingSeekDelta
                 VStack(alignment: .trailing, spacing: 4) {
                     // The Apple TV's own wall clock, above the estimate, on the pause screen.
@@ -3037,6 +3073,8 @@ private struct PlayerEstimatedFinishTime: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
+            // Right at once when the controls show, not faded in from what it showed last.
+            .animation(nil, value: ticks === clock)
         }
     }
 }
@@ -3253,11 +3291,13 @@ struct PlayerLiveTimelineBar: View {
 }
 
 private struct PlayerTimelineBar: View {
-    @ObservedObject var clock: PlaybackClock
+    let clock: PlaybackClock
+    /// `clock` while the controls show (`PlaybackClock.ticks(controlsVisible:)`).
+    @ObservedObject var ticks: PlaybackClock
     let isTimelineFocused: Bool
     let isScrubbing: Bool
     var isHoldingSeek: Bool = false
-    let pendingSeekDelta: Double
+    private var pendingSeekDelta: Double { clock.pendingSeekDelta }
     var speedMultiplier: Int? = nil
     var seekStepSeconds: Int = PlayerSeekSettings.defaultStep
     /// Chapters of the file: marks on the track and the chapter's name by the time.
@@ -3271,7 +3311,8 @@ private struct PlayerTimelineBar: View {
 
     /// The name of the chapter at `seconds`, if the file has chapters.
     private func chapterName(at seconds: Double) -> String? {
-        guard let index = PlaybackChapters.index(at: seconds, in: chapters) else { return nil }
+        guard PlaybackChapters.showsChapterTitle(in: ProfileSettings.current),
+              let index = PlaybackChapters.index(at: seconds, in: chapters) else { return nil }
         return PlaybackChapters.displayName(chapters[index], index: index)
     }
 
@@ -3311,7 +3352,10 @@ private struct PlayerTimelineBar: View {
                 let originalProgress = CGFloat(min(max(clock.position / duration, 0), 1))
                 let originalX = min(max(w * originalProgress, 0), w)
                 let bottomOfTrack = geo.size.height / 2 + h / 2
-                let markers = PlaybackChapters.markers(chapters, duration: clock.duration)
+                // No chapter marks when that is off in Settings → Player Interface.
+                let markers = PlaybackChapters.showsChapters(in: ProfileSettings.current)
+                    ? PlaybackChapters.markers(chapters, duration: clock.duration)
+                    : []
                 // The opening and the ending, colored unless that is off in Settings → Player.
                 let segments = PlaybackChapters.showsSegmentsOnTimeline(in: ProfileSettings.current)
                     ? PlaybackChapters.timelineSegments(skipSegments, duration: clock.duration).map {
@@ -3434,6 +3478,9 @@ private struct PlayerTimelineBar: View {
                 .foregroundColor(.white.opacity(isTimelineFocused ? 0.82 : 0.54))
             }
         }
+        // At the position at once when the controls show, not moved there from where it stopped.
+        .animation(nil, value: ticks === clock)
+        .animation(.easeOut(duration: 0.12), value: pendingSeekDelta)
     }
 }
 
@@ -3582,6 +3629,7 @@ struct NextEpisodeOverlay: View {
     /// The series plays in shuffle: this is a random episode, not the following one.
     var isShuffled: Bool = false
     var isPlayableOverride: Bool? = nil
+    var seriesEpisodes: [NuvioVideo]? = nil
 
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
     @AppStorage(SettingsKey.blurUnwatchedEpisodes) private var blurUnwatchedEpisodes = false
@@ -3606,11 +3654,13 @@ struct NextEpisodeOverlay: View {
     }
 
     private var isPlayable: Bool {
-        isPlayableOverride ?? EpisodeReleasePolicy.hasAired(episode.released)
+        isPlayableOverride ?? EpisodeReleasePolicy.hasAired(episode.released, in: seriesEpisodes)
     }
 
     private var airDateText: String {
-        EpisodeReleasePolicy.airDateText(for: episode.released).map { "Airs \($0)" } ?? "Upcoming"
+        EpisodeReleasePolicy.airDateText(for: episode.released).map {
+            L10n.format("details_airs_date", fallback: "Airs %@", $0)
+        } ?? L10n.string("details_upcoming", fallback: "Upcoming")
     }
 
     var body: some View {
@@ -3732,10 +3782,13 @@ struct SkipSegmentOverlay: View {
                 Text(interval.label(targetsPostCredits: targetsPostCredits))
                     .font(.system(size: 26, weight: .bold))
                     .foregroundColor(isFocused ? .black : .white)
-                Text(detailText)
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundColor(isFocused ? .black.opacity(0.62) : .white.opacity(0.62))
-                    .contentTransition(.numericText())
+                // Where another season's opening ends in this one isn't known until it was heard.
+                if interval.provider != OpeningSound.unsureProvider {
+                    Text(detailText)
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundColor(isFocused ? .black.opacity(0.62) : .white.opacity(0.62))
+                        .contentTransition(.numericText())
+                }
             }
         }
         .padding(.leading, 14)
@@ -3885,6 +3938,67 @@ enum SubtitleLanguageDisplay {
     }
 }
 
+extension SubtitleLanguagePreferences {
+    /// The order both subtitle menus and the phone list languages in: the preferred ones first, in priority
+    /// order, then the others by name. Ranks are computed before the sort, once per language:
+    /// a rank reads the name against every preferred language.
+    static func menuOrder(
+        _ languages: [String],
+        preferredLanguages: [String],
+        matchRank: (String, String) -> Int?
+    ) -> [String] {
+        let ranked = languages.map { language in
+            (name: language, rank: preferredLanguages.enumerated().compactMap { idx, target in
+                matchRank(language, target).map { (idx, $0) }
+            }.min(by: <))
+        }
+        return ranked.sorted { lhs, rhs in
+            switch (lhs.rank, rhs.rank) {
+            case let (left?, right?) where left != right:
+                return left < right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+        }
+        .map(\.name)
+    }
+
+    /// The order both audio menus list tracks in: the preferred language first, then the others
+    /// by name, in the stream's own order within a language. Each track is ranked once, before the sort.
+    static func audioMenuOrder(
+        _ tracks: [AudioTrack],
+        preferredLanguage: String?,
+        matchRank: (AudioTrack, String) -> Int?
+    ) -> [AudioTrack] {
+        let ranked = tracks.enumerated().map { offset, track in
+            (track: track, offset: offset, rank: preferredLanguage.flatMap { matchRank(track, $0) })
+        }
+        return ranked.sorted { lhs, rhs in
+            switch (lhs.rank, rhs.rank) {
+            case let (left?, right?) where left != right:
+                return left < right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                break
+            }
+
+            let lhsLanguage = lhs.track.languageName.isEmpty ? lhs.track.name : lhs.track.languageName
+            let rhsLanguage = rhs.track.languageName.isEmpty ? rhs.track.name : rhs.track.languageName
+            let comparison = lhsLanguage.localizedCaseInsensitiveCompare(rhsLanguage)
+            if comparison != .orderedSame { return comparison == .orderedAscending }
+            return lhs.offset < rhs.offset
+        }
+        .map(\.track)
+    }
+}
+
 enum SubtitleMenuFormatter {
     static func sanitizeSubtitleLabel(_ raw: String?) -> String? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
@@ -3973,7 +4087,7 @@ enum SubtitleMenuFormatter {
 /// externals), then the stream's add-on subtitles. Add-on entries that mpv
 /// has already loaded read their selection state off the matching track.
 @MainActor
-private func subtitlePanelOptions(
+func subtitlePanelOptions(
     for viewModel: PlayerViewModel,
     slot: SubtitleSelectionSlot = .primary,
     includeGenerated: Bool = true
@@ -4036,13 +4150,49 @@ private func subtitlePanelOptions(
         ))
     }
 
-    return options
+    // Settings → Subtitles → Show Only Preferred Languages. The subtitle in
+    // use always stays listed. With no preferred language set (System), or
+    // none of them among the tracks, the whole list stays so a subtitle can
+    // still be picked.
+    guard ProfileSettings.current.object(forKey: SettingsKey.subtitleOnlyPreferredLanguages) as? Bool ?? false else {
+        return options
+    }
+    let preferredLanguages = SubtitleLanguagePreferences.orderedFromDefaults()
+    func isPreferred(_ option: SubtitlePanelOption) -> Bool {
+        preferredLanguages.contains { SubtitleLanguagePreferences.matches(option.language, target: $0) }
+    }
+    guard options.contains(where: isPreferred) else { return options }
+    return options.filter { $0.isSelected || isPreferred($0) }
+}
+
+extension PlayerViewModel {
+    /// Whether `subtitlePanelOptions` would list anything, without building the list. The body
+    /// asks on every pass; the list costs a locale lookup and a track search per add-on subtitle.
+    /// Every add-on subtitle is an option, and with none of them no track is filtered out.
+    var canPickSubtitles: Bool {
+        offersGeneratedSubtitles || !availableExternalSubtitles.isEmpty || subtitles.contains { $0.id != "off" }
+    }
+
+    func selectSubtitle(_ option: SubtitlePanelOption) {
+        switch option.kind {
+        case .track(let track): selectSubtitle(track)
+        case .external(let subtitle): selectExternalSubtitle(subtitle)
+        case .generatedEnglish: selectGeneratedSubtitle(slot: .primary)
+        }
+    }
 }
 
 struct PlayerSettingsPanel: View {
     @ObservedObject var viewModel: PlayerViewModel
     let didReportPlaybackStarted: Bool
     var onClose: () -> Void
+    /// The subtitle page's two readings, replaceable so that a test can count them.
+    var subtitleOptions: @MainActor (PlayerViewModel, SubtitleSelectionSlot) -> [SubtitlePanelOption] = {
+        subtitlePanelOptions(for: $0, slot: $1)
+    }
+    var orderedLanguages: @MainActor ([SubtitlePanelOption]) -> [(name: String, count: Int)] = {
+        PlayerSettingsPanel.languageGroups(in: $0)
+    }
 
     private enum Tab: String, CaseIterable, Hashable {
         case titles = "Titles"
@@ -4074,6 +4224,9 @@ struct PlayerSettingsPanel: View {
         case background
         case backgroundColor(String)
         case backgroundOpacityMinus, backgroundOpacityPlus
+        case shadow
+        case shadowOpacityMinus, shadowOpacityPlus
+        case shadowSizeMinus, shadowSizePlus
     }
 
     private enum AudioControl: Hashable {
@@ -4081,6 +4234,7 @@ struct PlayerSettingsPanel: View {
         case extOffsetMinus, extOffsetPlus
         case ampMinus, ampPlus
         case persist
+        case persistPerDevice
         case secondaryPick
         case secondaryResync
         case secondaryRemove
@@ -4101,6 +4255,7 @@ struct PlayerSettingsPanel: View {
         case seekPreview
         case loadingStatus
         case debugOverlay
+        case refused(PlaybackChapters.Kind)
         case aspect(String)
         case style(StyleControl)
         /// A font in the Font list: a built-in option's name, or "custom:" and an added family.
@@ -4245,6 +4400,12 @@ struct PlayerSettingsPanel: View {
                     DispatchQueue.main.async { focus = .gestureGallery }
                 }
             }
+        }
+        .onChange(of: viewModel.spokenPanel, initial: true) { _, panel in
+            guard let panel else { return }
+            viewModel.spokenPanel = nil
+            tab = panel == .audio ? .audio : panel == .speed ? .speed : .subtitles
+            focus = .tab(tab)
         }
         .onAppear {
             style = SubtitleStyle.current
@@ -4414,9 +4575,13 @@ struct PlayerSettingsPanel: View {
     // MARK: Subtitles page
 
     private var subtitlesPage: some View {
-        HStack(alignment: .top, spacing: 56) {
-            languagesColumn
-            subtitlesColumn
+        // Runs on every focus move and every player tick: both columns read one snapshot
+        // instead of each building the options and ordering their languages again.
+        let options = visibleOptions
+        let languages = orderedLanguages(options)
+        return HStack(alignment: .top, spacing: 56) {
+            languagesColumn(languages)
+            subtitlesColumn(options, language: resolvedLanguage(in: options, firstLanguage: languages.first?.name))
             if isPickingFont {
                 fontPickerColumn
             } else {
@@ -4427,7 +4592,7 @@ struct PlayerSettingsPanel: View {
     }
 
     private var allOptions: [SubtitlePanelOption] {
-        subtitlePanelOptions(for: viewModel, slot: subtitleSlot)
+        subtitleOptions(viewModel, subtitleSlot)
     }
 
     private var visibleOptions: [SubtitlePanelOption] {
@@ -4438,12 +4603,10 @@ struct PlayerSettingsPanel: View {
 
     /// Language groups for the left column: the user's preferred subtitle
     /// languages in saved priority order, then every other language alphabetically.
-    private var languages: [(name: String, count: Int)] {
-        languageGroups(in: visibleOptions)
-    }
-
-    private func languageGroups(
-        in options: [SubtitlePanelOption]
+    static func languageGroups(
+        in options: [SubtitlePanelOption],
+        preferredLanguages: [String] = SubtitleLanguagePreferences.orderedFromDefaults(),
+        matchRank: (String, String) -> Int? = { SubtitleLanguagePreferences.matchRank($0, target: $1) }
     ) -> [(name: String, count: Int)] {
         var order: [String] = []
         var counts: [String: Int] = [:]
@@ -4451,35 +4614,19 @@ struct PlayerSettingsPanel: View {
             if counts[option.language] == nil { order.append(option.language) }
             counts[option.language, default: 0] += 1
         }
-        let preferredLanguages = SubtitleLanguagePreferences.orderedFromDefaults()
-        return order
+        return SubtitleLanguagePreferences.menuOrder(order, preferredLanguages: preferredLanguages, matchRank: matchRank)
             .map { (name: $0, count: counts[$0] ?? 0) }
-            .sorted { lhs, rhs in
-                let lhsRank = preferredLanguages.enumerated().compactMap { idx, target in
-                    SubtitleLanguagePreferences.matchRank(lhs.name, target: target).map { (idx, $0) }
-                }.min(by: <)
-                let rhsRank = preferredLanguages.enumerated().compactMap { idx, target in
-                    SubtitleLanguagePreferences.matchRank(rhs.name, target: target).map { (idx, $0) }
-                }.min(by: <)
-                switch (lhsRank, rhsRank) {
-                case let (left?, right?) where left != right:
-                    return left < right
-                case (_?, nil):
-                    return true
-                case (nil, _?):
-                    return false
-                default:
-                    break
-                }
-                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-            }
     }
 
     private var effectiveLanguage: String? {
-        resolvedLanguage(in: visibleOptions)
+        let options = visibleOptions
+        return resolvedLanguage(in: options, firstLanguage: orderedLanguages(options).first?.name)
     }
 
-    private func resolvedLanguage(in options: [SubtitlePanelOption]) -> String? {
+    private func resolvedLanguage(
+        in options: [SubtitlePanelOption],
+        firstLanguage: @autoclosure () -> String?
+    ) -> String? {
         if let selectedLanguage, options.contains(where: { $0.language == selectedLanguage }) {
             return selectedLanguage
         }
@@ -4488,7 +4635,7 @@ struct PlayerSettingsPanel: View {
         }
         // This fallback is used only before the panel establishes its selected
         // language on appear. Preserve the built-in-first ordering.
-        return languageGroups(in: options).first?.name
+        return firstLanguage()
     }
 
     private var subtitlesAreOff: Bool {
@@ -4501,7 +4648,7 @@ struct PlayerSettingsPanel: View {
         }
     }
 
-    private var languagesColumn: some View {
+    private func languagesColumn(_ languages: [(name: String, count: Int)]) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             columnHeader("Languages")
             subtitleSlotPicker
@@ -4619,13 +4766,8 @@ struct PlayerSettingsPanel: View {
         .focusEffectDisabledIfAvailable()
     }
 
-    private var subtitlesColumn: some View {
-        // `effectiveLanguage` used to be evaluated once per option. Its getter
-        // rebuilds/sorts the language list, producing O(n²) work on every focus
-        // move and every player tick. Resolve one immutable snapshot instead.
-        let optionsSnapshot = visibleOptions
-        let language = resolvedLanguage(in: optionsSnapshot)
-        let options = optionsSnapshot.filter { $0.language == language }
+    private func subtitlesColumn(_ allOptions: [SubtitlePanelOption], language: String?) -> some View {
+        let options = allOptions.filter { $0.language == language }
         return VStack(alignment: .leading, spacing: 18) {
             columnHeader("Subtitles")
             if viewModel.isLoadingExternalSubtitles {
@@ -4759,7 +4901,7 @@ struct PlayerSettingsPanel: View {
                         let nextIndex = (currentIndex + 1) % presets.count
                         let nextPreset = presets[nextIndex]
                         SubtitleStylePresetStore.shared.applyPreset(nextPreset)
-                        style = nextPreset.style
+                        style = SubtitleStyle.current
                         viewModel.applySubtitleStyle()
                     }
 
@@ -4947,6 +5089,56 @@ struct PlayerSettingsPanel: View {
                     )
                     .opacity(style.backgroundEnabled ? 1 : 0.46)
                     .disabled(!style.backgroundEnabled)
+
+                    toggleRow(
+                        title: L10n.string("subtitle_shadow", fallback: "Drop shadow"),
+                        isOn: style.hasShadow,
+                        focusKey: .shadow
+                    ) {
+                        updateStyle { $0.shadowEnabled = !$0.hasShadow }
+                    }
+
+                    stepperRow(
+                        title: L10n.string("subtitle_shadow_opacity", fallback: "Shadow opacity"),
+                        value: "\(Int((style.resolvedShadowOpacity * 100).rounded()))%",
+                        minusKey: .shadowOpacityMinus,
+                        plusKey: .shadowOpacityPlus,
+                        onMinus: {
+                            updateStyle {
+                                let current = Int(($0.resolvedShadowOpacity * 100).rounded())
+                                $0.shadowOpacity = max(current - 5, 0)
+                            }
+                        },
+                        onPlus: {
+                            updateStyle {
+                                let current = Int(($0.resolvedShadowOpacity * 100).rounded())
+                                $0.shadowOpacity = min(current + 5, 100)
+                            }
+                        }
+                    )
+                    .opacity(style.hasShadow ? 1 : 0.46)
+                    .disabled(!style.hasShadow)
+
+                    stepperRow(
+                        title: L10n.string("subtitle_shadow_size", fallback: "Shadow size"),
+                        value: "\(style.resolvedShadowSize)",
+                        minusKey: .shadowSizeMinus,
+                        plusKey: .shadowSizePlus,
+                        onMinus: {
+                            updateStyle {
+                                let range = SubtitleStyleDefaults.shadowSizeRange
+                                $0.shadowSize = max($0.resolvedShadowSize - 1, range.lowerBound)
+                            }
+                        },
+                        onPlus: {
+                            updateStyle {
+                                let range = SubtitleStyleDefaults.shadowSizeRange
+                                $0.shadowSize = min($0.resolvedShadowSize + 1, range.upperBound)
+                            }
+                        }
+                    )
+                    .opacity(style.hasShadow ? 1 : 0.46)
+                    .disabled(!style.hasShadow)
                 }
                 .padding(.vertical, 6)
                 .padding(.bottom, 26)
@@ -5427,28 +5619,17 @@ struct PlayerSettingsPanel: View {
     /// alphabetically. Preserve the stream's original order within a language
     /// so commentary/Atmos/stereo variants do not jump around unexpectedly.
     private var orderedAudioTracks: [AudioTrack] {
-        let preferred = SubtitleLanguagePreferences.preferredAudioLanguage(meta: viewModel.activeMeta)
-        return viewModel.audioTracks.enumerated().sorted { lhs, rhs in
-            let lhsRank = preferred.flatMap { audioTrackMatchRank(lhs.element, matches: $0) }
-            let rhsRank = preferred.flatMap { audioTrackMatchRank(rhs.element, matches: $0) }
-            switch (lhsRank, rhsRank) {
-            case let (left?, right?) where left != right:
-                return left < right
-            case (_?, nil):
-                return true
-            case (nil, _?):
-                return false
-            default:
-                break
-            }
+        Self.orderedAudioTracks(
+            viewModel.audioTracks,
+            preferredLanguage: SubtitleLanguagePreferences.preferredAudioLanguage(meta: viewModel.activeMeta),
+            matchRank: audioTrackMatchRank
+        )
+    }
 
-            let lhsLanguage = lhs.element.languageName.isEmpty ? lhs.element.name : lhs.element.languageName
-            let rhsLanguage = rhs.element.languageName.isEmpty ? rhs.element.name : rhs.element.languageName
-            let comparison = lhsLanguage.localizedCaseInsensitiveCompare(rhsLanguage)
-            if comparison != .orderedSame { return comparison == .orderedAscending }
-            return lhs.offset < rhs.offset
-        }
-        .map(\.element)
+    static func orderedAudioTracks(
+        _ tracks: [AudioTrack], preferredLanguage: String?, matchRank: (AudioTrack, String) -> Int?
+    ) -> [AudioTrack] {
+        SubtitleLanguagePreferences.audioMenuOrder(tracks, preferredLanguage: preferredLanguage, matchRank: matchRank)
     }
 
     private func audioTrack(_ track: AudioTrack, matches language: String) -> Bool {
@@ -5564,6 +5745,14 @@ struct PlayerSettingsPanel: View {
                         focusKey: .audioControl(.persist)
                     ) {
                         viewModel.setAudioDelayPersistEnabled(!viewModel.isAudioDelayPersistEnabled)
+                    }
+
+                    toggleRow(
+                        title: L10n.string("player_remember_audio_delay_per_device", fallback: "Remember per audio device"),
+                        isOn: viewModel.isAudioDelayPerDeviceEnabled,
+                        focusKey: .audioControl(.persistPerDevice)
+                    ) {
+                        viewModel.setAudioDelayPerDeviceEnabled(!viewModel.isAudioDelayPerDeviceEnabled)
                     }
 
                     audioOutputSection
@@ -5713,6 +5902,9 @@ struct PlayerSettingsPanel: View {
                 columnHeader(L10n.string("player_options", fallback: "Options"))
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 12) {
+                        refuseRow(.opening, title: L10n.string("player_opening_does_not_fit", fallback: "Opening Doesn't Fit"))
+                        refuseRow(.ending, title: L10n.string("player_ending_does_not_fit", fallback: "Ending Doesn't Fit"))
+
                         toggleRow(
                             title: L10n.string("playback_show_loading_status", fallback: "Show loading status"),
                             isOn: viewModel.isShowLoadingStatusEnabled,
@@ -5744,6 +5936,14 @@ struct PlayerSettingsPanel: View {
             .frame(width: 420, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Only while the episode has such a time, or it was refused.
+    @ViewBuilder
+    private func refuseRow(_ kind: PlaybackChapters.Kind, title: String) -> some View {
+        if let isRefused = viewModel.isRefused(kind) {
+            simpleRow(title: title, isSelected: isRefused, focusKey: .refused(kind)) { viewModel.refuse(kind) }
+        }
     }
 
     // MARK: Gestures
@@ -6192,40 +6392,51 @@ private struct PlaybackLogsPage: View {
     @State private var exportURL: URL?
     @State private var exportQRImage: UIImage?
     @State private var exportMessage = ""
+    @State private var exportRequestID = UUID()
 
     private func startDiagnosticsExport() {
         exportServer.stop()
+        let requestID = UUID()
+        exportRequestID = requestID
         exportURL = nil
         exportQRImage = nil
         exportMessage = L10n.string("diagnostic_export_preparing", fallback: "Preparing local download…")
-        let report = PlaybackDiagnosticsSnapshotStore.shared.makeExportReport(timeline: nil)
-        guard let data = report.encoded() else {
-            exportMessage = L10n.string("diagnostic_export_prepare_failed", fallback: "The diagnostic report could not be prepared.")
-            return
-        }
-        exportServer.start(report: data) { state in
+        DispatchQueue.global(qos: .utility).async {
+            let report = PlaybackDiagnosticsSnapshotStore.shared.makeExportReport(timeline: nil)
+            let data = report.encoded()
             Task { @MainActor in
-                switch state {
-                case .starting:
-                    exportMessage = L10n.string("diagnostic_export_preparing", fallback: "Preparing local download…")
-                case .ready(let url):
-                    exportURL = url
-                    exportQRImage = QRCode.image(from: url.absoluteString)
-                    exportMessage = L10n.string("diagnostic_export_ready", fallback: "Scan on the same local network to download redacted JSON (credentials and tokens removed).")
-                case .failed:
-                    exportURL = nil
-                    exportQRImage = nil
-                    exportMessage = L10n.string("diagnostic_export_failed", fallback: "Local download could not start. Check the Apple TV network connection.")
-                case .stopped:
-                    exportURL = nil
-                    exportQRImage = nil
-                    exportMessage = ""
+                guard exportRequestID == requestID else { return }
+                guard let data else {
+                    exportMessage = L10n.string("diagnostic_export_prepare_failed", fallback: "The diagnostic report could not be prepared.")
+                    return
+                }
+                exportServer.start(report: data) { state in
+                    Task { @MainActor in
+                        guard exportRequestID == requestID else { return }
+                        switch state {
+                        case .starting:
+                            exportMessage = L10n.string("diagnostic_export_preparing", fallback: "Preparing local download…")
+                        case .ready(let url):
+                            exportURL = url
+                            exportQRImage = QRCode.image(from: url.absoluteString)
+                            exportMessage = L10n.string("diagnostic_export_ready", fallback: "Scan on the same local network to download redacted JSON (credentials and tokens removed).")
+                        case .failed:
+                            exportURL = nil
+                            exportQRImage = nil
+                            exportMessage = L10n.string("diagnostic_export_failed", fallback: "Local download could not start. Check the Apple TV network connection.")
+                        case .stopped:
+                            exportURL = nil
+                            exportQRImage = nil
+                            exportMessage = ""
+                        }
+                    }
                 }
             }
         }
     }
 
     private func stopDiagnosticsExport() {
+        exportRequestID = UUID()
         exportServer.stop()
         exportURL = nil
         exportQRImage = nil

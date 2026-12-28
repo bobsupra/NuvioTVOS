@@ -112,4 +112,59 @@ final class CatalogLoadMoreAddonInstanceTests: XCTestCase {
         let requests = try await nextPage(catalogId: "list-a", manifestURL: removed)
         XCTAssertEqual(requests, ["lists-a.invalid/token-a/catalog/movie/list-a/skip=20.json"])
     }
+
+    private func page(_ numbers: ClosedRange<Int>) -> Data {
+        let metas = numbers.map { #"{"id":"list-a-\#($0)","type":"movie","name":"Movie \#($0)"}"# }
+        return Data("{\"metas\":[\(metas.joined(separator: ","))]}".utf8)
+    }
+
+    /// `skip` is the number of items already received, not a multiple of 100:
+    /// Discover asked for `skip=100` after a 20-item page and never showed items 21 to 100.
+    @MainActor
+    func testDiscoverAsksForTheNextPageAfterTheItemsItReceived() async throws {
+        FixtureURLProtocol.replies["lists-a.invalid/token-a/catalog/movie/list-a.json"] = page(1...20)
+        FixtureURLProtocol.replies["lists-a.invalid/token-a/catalog/movie/list-a/skip=20.json"] = page(21...35)
+        FixtureURLProtocol.replies["lists-a.invalid/token-a/catalog/movie/list-a/skip=35.json"] = Data(#"{"metas":[]}"#.utf8)
+
+        let viewModel = DiscoverViewModel(repository: CinemetaCatalogRepository())
+        for _ in 0..<200 where viewModel.items.count < 20 { try await Task.sleep(nanoseconds: 10_000_000) }
+        for _ in 1...2 {
+            viewModel.loadMoreIfNeeded(currentItem: try XCTUnwrap(viewModel.items.last))
+            for _ in 0..<200 where viewModel.isLoadingMore { try await Task.sleep(nanoseconds: 10_000_000) }
+        }
+
+        let requests = FixtureURLProtocol.catalogRequests
+        XCTAssertEqual(requests.map { "\($0.host ?? "")\($0.path)" }, [
+            "lists-a.invalid/token-a/catalog/movie/list-a.json",
+            "lists-a.invalid/token-a/catalog/movie/list-a/skip=20.json",
+            "lists-a.invalid/token-a/catalog/movie/list-a/skip=35.json",
+        ])
+        XCTAssertEqual(viewModel.items.count, 35)
+        requests.forEach { AddonHTTPCache.discard($0) }
+    }
+
+    /// A title whose `id` is a number, or missing, failed the whole page and the row was missing.
+    private let pageWithMalformedTitles = Data(
+        #"{"metas":[{"id":"list-a-1","name":"One"},{"id":7,"name":"Bad"},{"name":"NoId"},{"id":"list-a-2","name":"Two"}]}"#.utf8
+    )
+
+    func testAPageDecodesItsValidTitlesWhenOthersAreMalformed() throws {
+        let page = try JSONDecoder().decode(CinemetaCatalogResponse.self, from: pageWithMalformedTitles)
+        XCTAssertEqual(page.metas.map(\.id), ["list-a-1", "list-a-2"])
+        XCTAssertEqual(page.metas.map(\.name), ["One", "Two"])
+        // An answer that is not a catalog page is still an error.
+        XCTAssertThrowsError(try JSONDecoder().decode(CinemetaCatalogResponse.self, from: Data("{}".utf8)))
+    }
+
+    func testARowLoadsItsValidTitlesWhenOthersAreMalformed() async throws {
+        FixtureURLProtocol.replies["lists-a.invalid/token-a/catalog/movie/list-a.json"] = pageWithMalformedTitles
+        defer { FixtureURLProtocol.catalogRequests.forEach { AddonHTTPCache.discard($0) } }
+
+        let page = try await CinemetaCatalogRepository().browseCatalog(
+            addonId: "com.lists", manifestURL: copyA,
+            contentType: "movie", catalogId: "list-a", skip: 0, genre: nil
+        )
+
+        XCTAssertEqual(page.items.map(\.id), ["list-a-1", "list-a-2"])
+    }
 }

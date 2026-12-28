@@ -322,6 +322,68 @@ final class UsenetNZBTests: XCTestCase {
         XCTAssertEqual(UsenetReleaseResolver.choose(single, mustInclude: "\\.mkv$", fileIdx: nil)?.name, "Movie.mp4")
     }
 
+    /// AIOStreams passes a pack's episode only as `behaviorHints.filename`: that file plays,
+    /// not the pack's largest episode.
+    func testNamedFilePicksTheEpisodeInAPack() throws {
+        let hinted = "[RH] Asobi ni Iku yo! - 01 [Dual Audio] [BDRip] [1080p].mkv"
+        var pack: [UsenetPlayableEntry] = []
+        for number in 1...12 {
+            let name = String(format: "Asobi/[RH] Asobi ni Iku yo! - %02d [Dual Audio] [BDRip] [1080p].mkv", number)
+            pack.append(UsenetPlayableEntry(name: name, source: .plain(number - 1), size: 1000 + number, order: number - 1))
+        }
+        let choose = UsenetReleaseResolver.choose
+        XCTAssertEqual(choose(pack, nil, nil, hinted)?.name, "Asobi/" + hinted)
+        XCTAssertEqual(choose(pack, nil, nil, hinted.uppercased())?.name, "Asobi/" + hinted)
+        // The name wins over an index, the add-on's own pattern over the name.
+        XCTAssertEqual(choose(pack, nil, 4, hinted)?.name, "Asobi/" + hinted)
+        XCTAssertEqual(choose(pack, "- 03 ", nil, hinted)?.name, pack[2].name)
+        // A name that isn't there (an obfuscated upload, a release title) changes nothing.
+        XCTAssertEqual(choose(pack, nil, nil, "a8f7c2.mkv")?.name, pack[11].name)
+        XCTAssertEqual(choose(pack, nil, 4, "Asobi.S01.1080p.BluRay")?.name, pack[4].name)
+        XCTAssertEqual(choose(pack, nil, nil, nil)?.name, pack[11].name)
+    }
+
+    func testNamedFileIsAVideoNameWithoutFolders() throws {
+        let name = UsenetReleaseResolver.videoName
+        XCTAssertEqual(name("Season 1/Show - 01.mkv"), "Show - 01.mkv")
+        XCTAssertEqual(name(#"Season 1\Show - 01.mkv"#), "Show - 01.mkv")
+        XCTAssertNil(name("Show.S01.1080p.BluRay.x264-GRP"))
+        XCTAssertNil(name("  "))
+        XCTAssertNil(name(nil))
+        // As a pattern: the video and the subtitles named like it, not the next episode.
+        let pattern = try XCTUnwrap(UsenetReleaseResolver.pattern(forFilename: "[RH] Show - 01 [1080p].mkv"))
+        let regex = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+        func fits(_ file: String) -> Bool { regex.firstMatch(in: file, range: NSRange(file.startIndex..., in: file)) != nil }
+        XCTAssertTrue(fits("[RH] Show - 01 [1080p].mkv"))
+        XCTAssertTrue(fits("[RH] Show - 01 [1080p].en.ass"))
+        XCTAssertFalse(fits("[RH] Show - 02 [1080p].mkv"))
+    }
+
+    func testUsenetStreamCarriesTheNamedFile() throws {
+        func spec(_ json: String) throws -> UsenetStreamSpec? {
+            try JSONDecoder().decode(StreamAddonStreamDTO.self, from: Data(json.utf8)).usenetSpec
+        }
+        let named = try XCTUnwrap(spec(#"""
+        {"nzbUrl": "https://indexer.example.com/get/1.nzb",
+         "behaviorHints": {"filename": "[kiki] Girls Band Cry - S01E08.mkv"}}
+        """#))
+        XCTAssertEqual(named.filename, "[kiki] Girls Band Cry - S01E08.mkv")
+        XCTAssertNil(named.fileMustInclude)
+        XCTAssertEqual(named.filePattern, NSRegularExpression.escapedPattern(for: "[kiki] Girls Band Cry - S01E08"))
+        // It survives the trip through the stream's URL.
+        XCTAssertEqual(UsenetStreamSpec(url: named.url), named)
+        // The add-on's own pattern still narrows first.
+        let explicit = try XCTUnwrap(spec(#"""
+        {"nzbUrl": "https://indexer.example.com/get/1.nzb", "fileMustInclude": "S01E08",
+         "behaviorHints": {"filename": "[kiki] Girls Band Cry - S01E08.mkv"}}
+        """#))
+        XCTAssertEqual(explicit.filePattern, "(?:S01E08)")
+        // A release title names no file.
+        XCTAssertNil(try XCTUnwrap(spec(#"""
+        {"nzbUrl": "https://indexer.example.com/get/1.nzb", "behaviorHints": {"filename": "Girls.Band.Cry.S01.1080p"}}
+        """#)).filename)
+    }
+
     func testJavaScriptStylePatterns() {
         let normalized = UsenetReleaseResolver.normalizedPattern
         XCTAssertEqual(normalized("/E05|- 05/i"), "E05|- 05")
@@ -892,6 +954,27 @@ final class UsenetSourceTests: XCTestCase {
         XCTAssertEqual(UsenetStreamSession.diskAheadSegments(partSize: part, budgetBytes: 2 << 30, memory: 107), 2396)
         // Never under the memory read-ahead.
         XCTAssertEqual(UsenetStreamSession.diskAheadSegments(partSize: part, budgetBytes: 50 << 20, memory: 107), 107)
+    }
+
+    /// Reading on at an even pace with the read-ahead full, as a player and a download do.
+    func testTheReadAheadStaysInMemoryUntilItsTurn() {
+        let ahead = 55, room = 91   // Balanced, articles of 700 KB
+        var memory: [Int] = [], asked: [Int: Int] = [:]
+        for playhead in 0..<400 {
+            for index in playhead...(playhead + ahead) where !memory.contains(index) {
+                asked[index, default: 0] += 1
+                memory.append(index)
+                while memory.count > room,
+                      let first = UsenetStreamSession.leastNeeded(memory, playhead: playhead, isKept: { $0 == index }) {
+                    memory.removeAll { $0 == first }
+                }
+            }
+            memory.removeAll { $0 == playhead }
+            memory.append(playhead)
+        }
+        XCTAssertEqual(asked.values.max(), 1, "an article was downloaded again")
+        XCTAssertEqual(UsenetStreamSession.leastNeeded([9, 3, 4], playhead: 4, isKept: { $0 == 3 }), 9, "nothing behind is left")
+        XCTAssertNil(UsenetStreamSession.leastNeeded([3], playhead: 4, isKept: { _ in true }))
     }
 
     func testDiskEvictionsDropTheFarthestBehindFirst() {

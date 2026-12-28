@@ -46,7 +46,7 @@ final class TopShelfContentProvider: TVTopShelfContentProvider {
                 completionHandler(Self.carousel(slots, configuration: configuration, ratings: ratings, trailers: trailers))
             }
         case .featuredCards:
-            let sections = TopShelfComposer.featuredSections(from: rows)
+            let sections = TopShelfComposer.featuredSections(from: rows, title: configuration.featuredLabel)
             let collections = sections.enumerated().map { index, row in
                 let collection = TVTopShelfItemCollection(items: row.entries.map {
                     Self.sectionedItem(for: $0, rowID: row.id, poster: index != 0, showsEpisodeLabels: configuration.showsEpisodeLabels)

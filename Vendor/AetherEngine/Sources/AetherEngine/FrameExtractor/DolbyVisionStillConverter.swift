@@ -159,16 +159,19 @@ enum DolbyVisionStillConverter {
     ]
 
     /// Returns an SDR sRGB CGImage for a DV P5/P10.0 frame, or nil when the frame lacks
-    /// AV_FRAME_DATA_DOVI_METADATA, is not 10-bit 4:2:0, or has zero dimensions.
+    /// AV_FRAME_DATA_DOVI_METADATA, is not 10-bit planar (`yuv420p10le`) or semi-planar
+    /// (`p010le`) 4:2:0, or has zero dimensions.
     static func makeImage(
         frame: UnsafeMutablePointer<AVFrame>,
         targetWidth: Int,
         sar: AVRational,
         isCancelled: () -> Bool = { false }
     ) -> CGImage? {
-        // Only the 10-bit planar 4:2:0 base layer is handled; anything else falls back.
+        // Both 10-bit planar 4:2:0 (software) and 10-bit semi-planar P010LE (VideoToolbox)
+        // are handled; anything else falls back.
         let fmt = AVPixelFormat(rawValue: frame.pointee.format)
-        guard fmt == AV_PIX_FMT_YUV420P10LE else { return nil }
+        let isP010 = fmt == AV_PIX_FMT_P010LE
+        guard fmt == AV_PIX_FMT_YUV420P10LE || isP010 else { return nil }
 
         guard let sd = av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA),
               let metaRaw = sd.pointee.data else { return nil }
@@ -183,7 +186,7 @@ enum DolbyVisionStillConverter {
 
         let bitDepth = Int(header.pointee.bl_bit_depth)
         let maxVal = Double((1 << bitDepth) - 1)
-        guard maxVal > 0 else { return nil }
+        guard maxVal > 0, !isP010 || bitDepth == 10 else { return nil }
 
         var colorMeta = color.pointee
         var nonlinear = [Double](repeating: 0, count: 9)  // ycc_to_rgb (before PQ)
@@ -212,27 +215,23 @@ enum DolbyVisionStillConverter {
         let curves = parseReshapeCurves(mapping: mapping, coefDenom: coefDenom, pivotScale: maxVal)
         let needsReshape = curves.count == 3 && !curves.allSatisfy { $0.isIdentity }
 
-        if ProcessInfo.processInfo.environment["AETHER_DV_DUMP"] != nil {
-            EngineLog.emit("[DVStill] srcPQ min=\(colorMeta.source_min_pq) max=\(colorMeta.source_max_pq) coefDenom=\(coefDenom) reshape=\(needsReshape)", category: .swPlayback)
-            EngineLog.emit("[DVStill] offset=\(offset) ycc2rgb=\(nonlinear)", category: .swPlayback)
-            for (i, c) in curves.enumerated() {
-                let nm = i == 0 ? "I" : (i == 1 ? "Ct" : "Cp")
-                EngineLog.emit("[DVStill] curve[\(nm)] pivots=\(c.pivots.map { String(format: "%.4f", $0) }) mmr=\(c.isMMR) poly=\(c.poly.map { $0.map { String(format: "%.5f", $0) } }) identity=\(c.isIdentity)", category: .swPlayback)
-            }
-        }
-
         let srcW = Int(frame.pointee.width)
         let srcH = Int(frame.pointee.height)
         guard srcW > 0, srcH > 0,
               let yPlane = frame.pointee.data.0,
-              let uPlane = frame.pointee.data.1,
-              let vPlane = frame.pointee.data.2 else { return nil }
+              let uPlane = frame.pointee.data.1 else { return nil }
+        let vPlane = frame.pointee.data.2
+        guard isP010 || vPlane != nil else { return nil }
+        let chromaW = (srcW + 1) / 2
         let yls = Int(frame.pointee.linesize.0) / 2
         let uls = Int(frame.pointee.linesize.1) / 2
-        let vls = Int(frame.pointee.linesize.2) / 2
+        let vls = isP010 ? 0 : Int(frame.pointee.linesize.2) / 2
+        guard yls >= srcW,
+              uls >= (isP010 ? chromaW * 2 : chromaW),
+              isP010 || vls >= chromaW else { return nil }
         let yp = UnsafeRawPointer(yPlane).assumingMemoryBound(to: UInt16.self)
         let up = UnsafeRawPointer(uPlane).assumingMemoryBound(to: UInt16.self)
-        let vp = UnsafeRawPointer(vPlane).assumingMemoryBound(to: UInt16.self)
+        let vp = vPlane.map { UnsafeRawPointer($0).assumingMemoryBound(to: UInt16.self) }
 
         let (dstW, dstH) = FrameDecodeContext.displayDimensions(
             srcW: srcW, srcH: srcH, sar: sar,
@@ -259,9 +258,20 @@ enum DolbyVisionStillConverter {
                     let sx = min(srcW - 1, ox * srcW / dstW)
                     let cx = sx / 2
                     // Base-layer signal (I, Ct, Cp) normalised to [0,1].
-                    let e0 = Double(yp[sy * yls + sx]) / maxVal
-                    let e1 = Double(up[cy * uls + cx]) / maxVal
-                    let e2 = Double(vp[cy * vls + cx]) / maxVal
+                    let e0: Double
+                    let e1: Double
+                    let e2: Double
+                    if isP010 {
+                        // P010LE stores 10-bit samples in the upper bits with interleaved U/V pairs.
+                        e0 = Double(yp[sy * yls + sx] >> 6) / maxVal
+                        let uvIndex = cy * uls + cx * 2
+                        e1 = Double(up[uvIndex] >> 6) / maxVal
+                        e2 = Double(up[uvIndex + 1] >> 6) / maxVal
+                    } else {
+                        e0 = Double(yp[sy * yls + sx]) / maxVal
+                        e1 = Double(up[cy * uls + cx]) / maxVal
+                        e2 = Double(vp![cy * vls + cx]) / maxVal
+                    }
                     // Reconstruct the mastered signal via the RPU reshaping curves (MMR uses the
                     // full encoded vector), then remove the neutral offset.
                     let m0 = needsReshape ? curves[0].map(e0, (e0, e1, e2)) : e0

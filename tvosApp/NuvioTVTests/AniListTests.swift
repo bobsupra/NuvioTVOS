@@ -889,6 +889,44 @@ final class AniListTests: XCTestCase {
         XCTAssertEqual(list.first?.media?.isFavourite, true)
     }
 
+    /// The favourites read when AniList answers `answer(page)` (nil: the request failed), with the pages asked.
+    private func favourites(_ answer: (Int) -> String?) async -> (ids: [Int], asked: [Int]) {
+        var asked: [Int] = []
+        let media = await AniListAccount.favourites { page in
+            asked.append(page)
+            return answer(page).map { Data($0.utf8) }
+        }
+        return (media.map(\.id), asked)
+    }
+
+    private func favouritesPage(_ id: Int, hasNextPage: Bool) -> String {
+        #"{"data":{"User":{"favourites":{"anime":{"pageInfo":{"hasNextPage":\#(hasNextPage)},"nodes":[{"id":\#(id)}]}}}}}"#
+    }
+
+    func testFavouritesAreReadPageAfterPage() async {
+        let read = await favourites { self.favouritesPage($0, hasNextPage: $0 < 3) }
+        XCTAssertEqual(read.ids, [1, 2, 3])
+        XCTAssertEqual(read.asked, [1, 2, 3])
+        XCTAssertTrue(AniListQueries.favourites.contains("pageInfo { hasNextPage }"), "without it AniList never says there is a next page")
+    }
+
+    func testFavouritesWithinOnePageCostOneRequest() async {
+        let read = await favourites { self.favouritesPage($0, hasNextPage: false) }
+        XCTAssertEqual(read.ids, [1])
+        XCTAssertEqual(read.asked, [1])
+    }
+
+    func testFavouritesKeepThePagesReadWhenALaterOneFails() async {
+        let read = await favourites { $0 == 1 ? self.favouritesPage(1, hasNextPage: true) : nil }
+        XCTAssertEqual(read.ids, [1])
+        XCTAssertEqual(read.asked, [1, 2])
+    }
+
+    func testFavouritesStopAtThePageCap() async {
+        let read = await favourites { self.favouritesPage($0, hasNextPage: true) }
+        XCTAssertEqual(read.asked, Array(1...AniListAccount.favouritePages))
+    }
+
     // MARK: Cinemeta anime on AniList
 
     func testAirDaysAreComparedAsDays() {
@@ -939,6 +977,12 @@ final class AniListTests: XCTestCase {
 
     /// Shaped like Fribb's mini file and anibridge's mappings (real ids and ranges).
     private func offlineSample() throws -> AniListOfflineMaps.Index {
+        let (fribb, anibridge) = offlineSampleFiles()
+        return try AniListOfflineMaps.build(fribb: Data(fribb.utf8), anibridge: Data(anibridge.utf8), now: Date(timeIntervalSince1970: 1_790_000_000))
+    }
+
+    /// The two files of `offlineSample()`, as GitHub serves them.
+    private func offlineSampleFiles() -> (fribb: String, anibridge: String) {
         let fribb = """
         [
           {"type":"TV","anidb_id":17449,"anilist_id":150672,"imdb_id":["tt21030032"],"kitsu_id":46170,"mal_id":52034,"themoviedb_id":{"tv":203737},"tvdb_id":421069,"season":{"tvdb":1,"tmdb":1}},
@@ -961,7 +1005,91 @@ final class AniListTests: XCTestCase {
           "anilist:177191": {"tmdb_movie:1287324":{"1-2":"1|2"},"imdb_movie:tt9584920":{"1-2":"1-2"}}
         }
         """
-        return try AniListOfflineMaps.build(fribb: Data(fribb.utf8), anibridge: Data(anibridge.utf8), now: Date(timeIntervalSince1970: 1_790_000_000))
+        return (fribb, anibridge)
+    }
+
+    /// Serves the two offline tables (by file name) and counts the requests.
+    private final class OfflineTablesStub: URLProtocol, @unchecked Sendable {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var files: [String: Data] = [:]
+        nonisolated(unsafe) private static var served = 0
+
+        static func serve(_ newFiles: [String: Data]) { lock.withLock { files = newFiles; served = 0 } }
+        static var requests: Int { lock.withLock { served } }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let url = request.url else { return }
+            let body = Self.lock.withLock { () -> Data? in
+                Self.served += 1
+                return Self.files[url.lastPathComponent]
+            }
+            let response = HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body ?? Data())
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {}
+    }
+
+    /// Usenet Direct searches by IMDb: a `kitsu:` title from the Kitsu add-on, with every anime
+    /// integration off, still gets the tables when a plugin is asked by it, and only then.
+    func testPluginsGetTheOfflineTablesWithEveryAnimeIntegrationOff() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("anilist-offline-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (fribb, anibridge) = offlineSampleFiles()
+        OfflineTablesStub.serve([
+            AniListOfflineMaps.fribbURL.lastPathComponent: Data(fribb.utf8),
+            AniListOfflineMaps.anibridgeURL.lastPathComponent: Data(anibridge.utf8),
+        ])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfflineTablesStub.self]
+        let maps = AniListOfflineMaps(directory: directory, session: URLSession(configuration: configuration), integrationsNeedTables: { false })
+
+        // Every integration off: a lookup downloads nothing.
+        let before = await maps.aniListID(kitsu: 47759)
+        XCTAssertNil(before)
+        XCTAssertEqual(OfflineTablesStub.requests, 0)
+
+        // A plugin's anime id: downloaded now and waited for.
+        await maps.prepareForPlugins(waitingUpTo: 10)
+        let after = await maps.aniListID(kitsu: 47759)
+        XCTAssertEqual(after, 166531)
+        let episode = await maps.seasonEpisode(aniListID: 166531, episode: 3)
+        XCTAssertEqual(episode, AniListOfflineMaps.SeasonEpisode(tvdb: 421069, season: 2, episode: 3))
+        XCTAssertEqual(OfflineTablesStub.requests, 2)
+
+        // Kept: the next plugin request doesn't download again.
+        await maps.prepareForPlugins(waitingUpTo: 10)
+        XCTAssertEqual(OfflineTablesStub.requests, 2)
+    }
+
+    /// Plugins get no conversion with Convert IDs for Other Add-ons off, and other ids stay theirs.
+    func testPluginsAreAskedByTheirOwnIDWhenNothingConvertsIt() async {
+        let store = ProfileSettings.current
+        let saved = store.object(forKey: SettingsKey.aniListOtherAddons)
+        let savedKitsu = store.object(forKey: SettingsKey.kitsuEnabled)
+        defer {
+            store.set(saved, forKey: SettingsKey.aniListOtherAddons)
+            store.set(savedKitsu, forKey: SettingsKey.kitsuEnabled)
+        }
+        store.set(false, forKey: SettingsKey.kitsuEnabled)
+        store.set(false, forKey: SettingsKey.aniListOtherAddons)
+        let off = await AniListStreamIds.pluginIMDbID(for: "kitsu:47759:3")
+        XCTAssertNil(off)
+
+        store.set(true, forKey: SettingsKey.aniListOtherAddons)
+        let notAnime = await AniListStreamIds.pluginIMDbID(for: "tt0944947:1:2")
+        XCTAssertNil(notAnime)
+        let plain = await StreamsRepository.pluginVideoId(for: "tt0944947:1:2")
+        XCTAssertEqual(plain, "tt0944947:1:2")
+        // No plugin on: an anime id isn't converted for nothing.
+        let noPlugins = await StreamsRepository.pluginVideoId(for: "kitsu:47759:3", hasPlugins: false)
+        XCTAssertEqual(noPlugins, "kitsu:47759:3")
     }
 
     func testTheOfflineIndexJoinsFribbAndAnibridge() throws {
@@ -1038,6 +1166,26 @@ final class AniListTests: XCTestCase {
         XCTAssertEqual(M.number(at: 15, in: runs), 17)
         XCTAssertEqual(M.number(at: 27, in: runs), 30)
         XCTAssertNil(M.number(at: 40, in: M.segments("1-13")!))
+    }
+
+    /// What sharing an opening says about the anime, whichever id its title came with.
+    func testAnAnimesNumbersElsewhereComeFromTheOfflineTables() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("anilist-offline-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var index = try offlineSample()
+        index.builtAt = Date()
+        try JSONEncoder().encode(index).write(to: directory.appendingPathComponent("index.json"))
+        let maps = AniListOfflineMaps(directory: directory)
+        let entry = await maps.entry(aniListID: 166531), malID = try XCTUnwrap(entry?.mal)
+
+        let ids = await OpeningContribution.animeIDs(malID: malID, episode: 3, tables: maps)
+        XCTAssertEqual(ids, [
+            "mal": "\(malID)", "anilist": "166531", "anidb": try XCTUnwrap(entry?.anidb.map(String.init)), "kitsu": "47759",
+            "imdb": "tt21030032", "tmdb": "203737", "tvdb": "421069", "tvdbSeason": "2", "tvdbEpisode": "3",
+        ])
+        let unknown = await OpeningContribution.animeIDs(malID: 999_999_999, episode: 1, tables: maps)
+        XCTAssertEqual(unknown, ["mal": "999999999"])
     }
 
     func testTheOfflineTablesAnswerFromTheCache() async throws {

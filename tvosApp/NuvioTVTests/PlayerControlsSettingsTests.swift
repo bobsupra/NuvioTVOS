@@ -33,6 +33,7 @@ private final class PlayerControlsTestEngine: PlaybackEngineControlling {
     var isPlayerEnded = false
     var isAtEndOfFile = false
     var hasCoherentTimeSample = false
+    var isConfirmedVODPlaylist = false
     var hasFirstFrameReadyForDisplay = false
     var durationMs: Int64 = 0
     var positionMs: Int64 = 0
@@ -170,6 +171,13 @@ final class PlayerAudioProcessingTests: XCTestCase {
         model.pollForTesting(using: controller)
         XCTAssertFalse(model.supportsAudioProcessing)
         XCTAssertEqual(controller.audioProcessingCalls.count, 1)
+    }
+
+    @MainActor
+    func testTransientAudioShapingCapabilityIsNarrowAndExcludesRemoteBypass() {
+        XCTAssertTrue(AetherPlaybackController.supportsAudioProcessing(route: .none, backendAvailable: false, shapingRebuildInFlight: true))
+        XCTAssertFalse(AetherPlaybackController.supportsAudioProcessing(route: .none, backendAvailable: false, shapingRebuildInFlight: false))
+        XCTAssertFalse(AetherPlaybackController.supportsAudioProcessing(route: .remoteBypass, backendAvailable: false, shapingRebuildInFlight: true))
     }
 }
 
@@ -365,6 +373,28 @@ final class ActionPlaybackSessionTests: XCTestCase {
     }
 
     @MainActor
+    func testConfirmedVODPlaylistClearsHeuristicLiveSportModeButNotExplicitChannel() throws {
+        let recapURL = try XCTUnwrap(URL(string: "https://cdn.example.test/recap/playlist.m3u8"))
+        let sportRecap = NuvioMeta(id: "sf:finished-match", name: "Full Match Replay", type: "sport")
+        let sportModel = makeModel(playbackMeta: sportRecap, playbackURL: recapURL, resumeFrom: nil)
+        defer { sportModel.shutdown() }
+        XCTAssertTrue(sportModel.isLiveStream)
+
+        let vodEngine = sample(duration: 5_400_000, position: 0)
+        vodEngine.hasCoherentTimeSample = true
+        vodEngine.isConfirmedVODPlaylist = true
+        sportModel.pollForTesting(using: vodEngine)
+        XCTAssertFalse(sportModel.isLiveStream, "A finished VOD HLS playlist must leave live mode for sports replays")
+
+        let channel = NuvioMeta(id: "channel:sports", name: "Sports TV", type: "channel")
+        let channelModel = makeModel(playbackMeta: channel, playbackURL: recapURL, resumeFrom: nil)
+        defer { channelModel.shutdown() }
+        XCTAssertTrue(channelModel.isLiveStream)
+        channelModel.pollForTesting(using: vodEngine)
+        XCTAssertTrue(channelModel.isLiveStream, "An explicit live channel must stay in live mode")
+    }
+
+    @MainActor
     func testShortActionPlaysAndEndsWithoutReplacementRecovery() async {
         let model = makeModel()
         defer { model.shutdown() }
@@ -530,6 +560,68 @@ final class PlayerControlsSettingsTests: XCTestCase {
         viewModel.applySubtitleStyle()
         XCTAssertEqual(viewModel.subtitleStyle.bottomOffset, -4)
         XCTAssertEqual(viewModel.subtitleStyle.subMarginY, 18)
+    }
+
+    @MainActor
+    func testSubtitleStyleDropShadowDefaultsPersistenceAndPresetPreservation() {
+        XCTAssertTrue(SubtitleStyleKey.all.contains(SubtitleStyleKey.shadowEnabled))
+        XCTAssertTrue(SubtitleStyleKey.all.contains(SubtitleStyleKey.shadowOpacity))
+        XCTAssertTrue(SubtitleStyleKey.all.contains(SubtitleStyleKey.shadowSize))
+
+        let defaultStyle = SubtitleStyle()
+        XCTAssertFalse(defaultStyle.hasShadow)
+        XCTAssertEqual(defaultStyle.resolvedShadowOpacity, 0.75, accuracy: 0.001)
+        XCTAssertEqual(defaultStyle.resolvedShadowSize, 2)
+        XCTAssertEqual(defaultStyle.subShadowColor, "#BF000000")
+
+        let clampedLow = SubtitleStyle(shadowOpacity: -10, shadowSize: 0)
+        XCTAssertEqual(clampedLow.resolvedShadowOpacity, 0.0, accuracy: 0.001)
+        XCTAssertEqual(clampedLow.resolvedShadowSize, SubtitleStyleDefaults.shadowSizeRange.lowerBound)
+
+        let clampedHigh = SubtitleStyle(shadowOpacity: 140, shadowSize: 20)
+        XCTAssertEqual(clampedHigh.resolvedShadowOpacity, 1.0, accuracy: 0.001)
+        XCTAssertEqual(clampedHigh.resolvedShadowSize, SubtitleStyleDefaults.shadowSizeRange.upperBound)
+
+        let defaults = ProfileSettings.current
+        let savedValues = Dictionary(uniqueKeysWithValues: SubtitleStyleKey.all.map { key in
+            (key, defaults.object(forKey: key))
+        })
+        defer {
+            for (key, value) in savedValues {
+                if let value {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+
+        var style = SubtitleStyle.current
+        style.shadowEnabled = true
+        style.shadowOpacity = 50
+        style.shadowSize = 5
+        style.applyToDefaults(defaults)
+
+        XCTAssertEqual(SubtitleStyle.current.hasShadow, true)
+        XCTAssertEqual(SubtitleStyle.current.shadowOpacity, 50)
+        XCTAssertEqual(SubtitleStyle.current.shadowSize, 5)
+        XCTAssertEqual(SubtitleStyle.current.subShadowColor, "#80000000")
+
+        let viewModel = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        ))
+        defer { viewModel.shutdown() }
+        viewModel.applySubtitleStyle()
+        XCTAssertTrue(viewModel.subtitleStyle.hasShadow)
+        XCTAssertEqual(viewModel.subtitleStyle.resolvedShadowOpacity, 0.5, accuracy: 0.001)
+        XCTAssertEqual(viewModel.subtitleStyle.resolvedShadowSize, 5)
+
+        SubtitleStylePresetStore.shared.applyPreset(.classic, defaults: defaults)
+        let afterPreset = SubtitleStyle.current
+        XCTAssertTrue(afterPreset.hasShadow)
+        XCTAssertEqual(afterPreset.shadowOpacity, 50)
+        XCTAssertEqual(afterPreset.shadowSize, 5)
     }
 
     func testSubtitleStyleFontAndPositionOptions() {
@@ -1188,6 +1280,32 @@ final class PlayerControlsSettingsTests: XCTestCase {
         controller.destroyPlayer()
     }
 
+    /// #859: the software route has no AVPlayer, so only the engine can publish its Now Playing card.
+    @MainActor
+    func testAetherLoadPublishesSoftwareNowPlayingExceptForLive() throws {
+        let controller = try XCTUnwrap(AetherPlaybackController())
+        defer { controller.destroyPlayer() }
+        let url = URL(fileURLWithPath: "/nonexistent/now-playing.mkv")
+        controller.load(PlaybackLoadRequest(videoURL: url), generation: 1)
+        XCTAssertTrue(controller.engine.ownsSoftwareNowPlaying)
+        controller.load(PlaybackLoadRequest(videoURL: url, isLiveStream: true), generation: 2)
+        XCTAssertFalse(controller.engine.ownsSoftwareNowPlaying)
+    }
+
+    /// The engine binds the shared remote commands with that card; this controller already answers them.
+    @MainActor
+    func testAetherLeavesRemoteCommandsToTheController() throws {
+        let controller = try XCTUnwrap(AetherPlaybackController())
+        defer { controller.destroyPlayer() }
+        let interceptor = try XCTUnwrap(controller.engine.nowPlayingCommandInterceptor)
+        let commands: [NowPlayingRemoteCommand] = [
+            .play, .pause, .togglePlayPause, .skip(seconds: 10), .skip(seconds: -10), .changePosition(to: 42)
+        ]
+        for command in commands {
+            XCTAssertTrue(interceptor(command), "\(command) would be performed twice")
+        }
+    }
+
     func testSiriSkipIntervalKeepsRequestedMagnitudeAndDirection() {
         guard case .skip(let forward)? = PlayerRemoteIntent.skipInterval(37.5, isForward: true),
               case .skip(let backward)? = PlayerRemoteIntent.skipInterval(37.5, isForward: false) else {
@@ -1195,6 +1313,14 @@ final class PlayerControlsSettingsTests: XCTestCase {
         }
         XCTAssertEqual(forward, 37.5)
         XCTAssertEqual(backward, -37.5)
+    }
+
+    func testSiriPauseIntentResolvesOnlyWhenHeldAtmosPauseMeansResume() {
+        XCTAssertEqual(PlayerRemoteIntent.pause.resolvingPauseAsPlay(true), .play)
+        XCTAssertEqual(PlayerRemoteIntent.pause.resolvingPauseAsPlay(false), .pause)
+        for intent: PlayerRemoteIntent in [.play, .toggle, .position(12), .skip(-10)] {
+            XCTAssertEqual(intent.resolvingPauseAsPlay(true), intent)
+        }
     }
 
     func testSiriSkipIntervalRejectsNegativeAndNonFiniteValues() {
@@ -3975,12 +4101,24 @@ final class ExternalPlayerTests: XCTestCase {
         XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened, defaults: defaults))
     }
 
-    /// With Nuvio Branding on, the built-in player shows the chosen Nuvio icon.
+    /// The built-in player shows the icon chosen under App Icon, whatever Nuvio Branding is.
     func testEveryNuvioAppIconHasABuiltInPlayerTile() {
         for icon in NuvioAppIcon.allCases {
             let name = ExternalPlayer.builtInIconAssetName(for: icon)
             XCTAssertNotNil(UIImage(named: name), name)
         }
+        XCTAssertEqual(ExternalPlayer.builtInIconAssetName(for: .classic), "player_nuvio")
+        XCTAssertEqual(ExternalPlayer.builtInIconAssetName(for: .liquidGlass), "player_nuvio_liquidglass")
+
+        let defaults = UserDefaults.standard
+        let saved = (defaults.object(forKey: NuvioBranding.key), defaults.object(forKey: NuvioBranding.appIconKey))
+        defer {
+            defaults.set(saved.0, forKey: NuvioBranding.key)
+            defaults.set(saved.1, forKey: NuvioBranding.appIconKey)
+        }
+        defaults.set(false, forKey: NuvioBranding.key)
+        defaults.set(NuvioAppIcon.emerald.rawValue, forKey: NuvioBranding.appIconKey)
+        XCTAssertEqual(ExternalPlayer.builtIn.iconAssetName, "player_nuvio_emerald")
     }
 
     func testSubtitleMenuFormatterExternalLabels() {
@@ -4539,6 +4677,104 @@ final class NextEpisodeAetherTransitionRegressionTests: XCTestCase {
         XCTAssertFalse(controller.audioTracks.isEmpty, "The next file must expose its local AAC track")
     }
 
+    func testFailedSourceSwitchGivesThePreviousStreamBack() async throws {
+        try await assertFailureGivesThePreviousStreamBack { model, _ in
+            model.selectSource(NuvioStream(url: "https://example.test/other.mkv", name: "Other", description: "", addonName: "Addon"))
+        }
+    }
+
+    func testFailedEpisodeSwitchGivesThePreviousStreamBack() async throws {
+        try await assertFailureGivesThePreviousStreamBack { model, next in model.selectEpisode(next) }
+    }
+
+    func testFailedNextEpisodeGivesThePreviousStreamBack() async throws {
+        try await assertFailureGivesThePreviousStreamBack { model, _ in XCTAssertTrue(model.advance()) }
+    }
+
+    func testFailedSourceSwitchInAWatchPartyStaysPaused() async throws {
+        try await assertFailureGivesThePreviousStreamBack(inWatchParty: true) { model, _ in
+            model.selectSource(NuvioStream(url: "https://example.test/other.mkv", name: "Other", description: "", addonName: "Addon"))
+        }
+    }
+
+    /// Plays a local file, makes a change that resolves to nothing, and waits for the state in which
+    /// the player screen drops its loading overlay and forwards Select and Play/Pause.
+    private func assertFailureGivesThePreviousStreamBack(
+        inWatchParty: Bool = false,
+        _ change: (PlayerViewModel, NuvioVideo) -> Void
+    ) async throws {
+        guard let controller = AetherPlaybackController() else {
+            throw XCTSkip("AetherEngine is unavailable in this test environment")
+        }
+        let identity = UUID().uuidString
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("nuvio-failed-switch-\(identity).mp4")
+        try XCTUnwrap(Data(base64Encoded: Self.oneMinuteH264Fixture, options: .ignoreUnknownCharacters)).write(to: file)
+        let model = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(
+            aetherController: controller,
+            engineSettingProvider: { "AetherEngine" }
+        ))
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            model.cancelStartupBenchmark()
+            model.shutdown()
+            window.isHidden = true
+            window.rootViewController = nil
+            try? FileManager.default.removeItem(at: file)
+        }
+        let current = NuvioVideo(id: "\(identity):1:1", title: "Episode 1", season: 1, episode: 1)
+        let next = NuvioVideo(id: "\(identity):1:2", title: "Episode 2", season: 1, episode: 2, released: "2024-01-01T00:00:00.000Z")
+        model.load(
+            url: file,
+            meta: NuvioMeta(id: identity, name: "Failed Switch Fixture", type: "series"),
+            subtitle: "S1 · E1",
+            resumeFrom: nil,
+            currentEpisode: current
+        )
+        model.configureNextEpisode(
+            episodes: [current, next],
+            current: current,
+            autoPlayEnabled: false,
+            autoPlayCountdownSeconds: 10,
+            resolver: { _, _ in nil }
+        )
+        model.resolvePlaybackStream = { _, _, _, _ in nil }
+        let started = await waitForPlayback(timeout: 20) { model.status == .playing && model.hasRenderedFirstFrame }
+        XCTAssertTrue(started, "The local file must play before the change")
+
+        if inWatchParty { try model.attachWatchPartyPlayerBridge(isCurrent: { true }) }
+        change(model, next)
+        XCTAssertFalse(isReadyForRemote(model, inWatchParty: inWatchParty), "The change must show its loading state first")
+
+        let isReady = await waitForPlayback(timeout: 5) { isReadyForRemote(model, inWatchParty: inWatchParty) }
+        XCTAssertTrue(isReady, "The loading overlay must go and the remote must answer, status=\(model.status)")
+        XCTAssertNotEqual(model.status, .ended, "An ended status can close the player")
+        guard !inWatchParty else {
+            XCTAssertEqual(controller.engine.state, .paused, "The room owns the transport")
+            return
+        }
+        let isPlaying = await waitForPlayback(timeout: 5) { model.status == .playing && controller.isTransportPlaying }
+        XCTAssertTrue(isPlaying, "The previous stream must run again, status=\(model.status)")
+        model.togglePlayPause()
+        XCTAssertEqual(model.status, .paused, "Play/Pause must answer")
+    }
+
+    private func isReadyForRemote(_ model: PlayerViewModel, inWatchParty: Bool) -> Bool {
+        PlayerStartupPresentationPolicy.shouldReportPlaybackStarted(
+            status: model.status,
+            hasRenderedFirstFrame: model.hasRenderedFirstFrame,
+            isLiveStream: model.isLiveStream,
+            isAwaitingStreamStart: model.isAwaitingStreamStart,
+            isSwitchingSource: model.isSwitchingSource,
+            isReloadingStream: model.isReloadingStream,
+            didDetectReplacementStream: model.didDetectReplacementStream,
+            isAdvancingEpisode: model.isAdvancingEpisode,
+            didReportPlaybackStarted: false,
+            isWatchPartyControlled: inWatchParty
+        )
+    }
+
     private func makeLocalFixture() throws -> Data {
         try XCTUnwrap(Data(base64Encoded: Self.localH264AACFixture, options: .ignoreUnknownCharacters))
     }
@@ -4564,6 +4800,25 @@ final class NextEpisodeAetherTransitionRegressionTests: XCTestCase {
     }
 
     // 1.2-second H.264/AAC tone fixture, embedded so the test needs no network or external media tool.
+    /// One black frame per second for a minute: the short clip below ends before a switch can fail.
+    private static let oneMinuteH264Fixture = """
+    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
+    """
+
     private static let localH264AACFixture = """
 AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAarbW9vdgAAAGxtdmhkAAAAAAAAAAAA
 AAAAAAAD6AAABLAAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAA
@@ -4807,6 +5062,136 @@ final class PlayerQuickMenuPanelTests: XCTestCase {
         XCTAssertEqual(backPopCount, 1)
     }
 
+    private func makeRows(_ count: Int, selected: Int) -> [PlayerQuickMenuRow] {
+        (0..<count).map { PlayerQuickMenuRow(id: "row-\($0)", title: "Track \($0)", isSelected: $0 == selected) }
+    }
+
+    func testSelectionChangeUpdatesTheRowsInPlace() {
+        let list = PlayerQuickMenuListView(snapshot: makeSnapshot(rows: makeRows(40, selected: 3)))
+        let before = list.rowButtons
+
+        list.update(with: makeSnapshot(rows: makeRows(40, selected: 27)))
+
+        XCTAssertEqual(list.rowButtons.count, 40)
+        XCTAssertEqual(zip(before, list.rowButtons).filter { $0 !== $1 }.count, 0, "rows built for one change")
+        XCTAssertEqual(list.rowButtons.filter { !$0.checkmarkView.isHidden }.map(\.row.id), ["row-27"])
+        XCTAssertEqual(list.rowButtons.filter { $0.accessibilityTraits.contains(.selected) }.map(\.row.id), ["row-27"])
+    }
+
+    func testRowUpdatedInPlaceLooksAndActsLikeANewOne() {
+        let plain = PlayerQuickMenuRow(id: "row", title: "Position")
+        let full = PlayerQuickMenuRow(
+            id: "row", title: "English", subtitle: "Ready", systemImage: "waveform", showsChevron: true, closesMenu: true
+        )
+        let disabled = PlayerQuickMenuRow(id: "row", title: "Sync", isDisabled: true)
+        var dismissals = 0
+        let list = PlayerQuickMenuListView(snapshot: makeSnapshot(rows: [plain]))
+        list.onRequestDismiss = { dismissals += 1 }
+        let button = list.rowButtons[0]
+
+        for (row, expectedDismissals) in [(full, 1), (disabled, 1), (plain, 1), (full, 2)] {
+            list.update(with: makeSnapshot(rows: [row]))
+            let freshList = PlayerQuickMenuListView(snapshot: makeSnapshot(rows: [row]))
+            for menu in [list, freshList] {
+                menu.frame = CGRect(x: 0, y: 0, width: PlayerQuickMenuListView.menuWidth, height: 200)
+                menu.setNeedsLayout() // no superview here passes the change on
+                menu.layoutIfNeeded()
+            }
+            let fresh = freshList.rowButtons[0]
+
+            XCTAssertTrue(list.rowButtons[0] === button)
+            XCTAssertEqual(button.bounds.size, CGSize(width: 408, height: row.subtitle == nil ? 64 : 84))
+            XCTAssertEqual(button.frame, fresh.frame)
+            XCTAssertEqual(button.titleLabel.frame, fresh.titleLabel.frame)
+            XCTAssertEqual(button.titleLabel.text, fresh.titleLabel.text)
+            XCTAssertEqual(button.subtitleLabel.text, fresh.subtitleLabel.text)
+            XCTAssertEqual(button.subtitleLabel.isHidden, fresh.subtitleLabel.isHidden)
+            XCTAssertEqual(button.leadingIconView.isHidden, fresh.leadingIconView.isHidden)
+            XCTAssertEqual(button.chevronView.isHidden, fresh.chevronView.isHidden)
+            XCTAssertEqual(button.alpha, fresh.alpha)
+            XCTAssertEqual(button.canBecomeFocused, fresh.canBecomeFocused)
+            XCTAssertEqual(button.accessibilityLabel, fresh.accessibilityLabel)
+            XCTAssertEqual(button.accessibilityTraits, fresh.accessibilityTraits)
+            button.onTap?()
+            XCTAssertEqual(dismissals, expectedDismissals)
+        }
+    }
+
+    @MainActor
+    func testFocusStaysThroughAChangeOnThePageAndGoesToTheFirstRowOfANewOne() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let container = try XCTUnwrap(window.rootViewController?.view)
+        let list = PlayerQuickMenuListView(snapshot: makeSnapshot(rows: makeRows(40, selected: 3)))
+        PlayerQuickMenuPanelView.present(
+            listView: list, in: container, triggerFrame: CGRect(x: 1620, y: 920, width: 70, height: 70), animated: false
+        )
+        await waitForFocus(on: list.rowButtons[3])
+        let before = list.rowButtons
+
+        // A change on the page leaves the focus where it is, on the same object, and still drawn focused.
+        var rows = makeRows(40, selected: 27)
+        rows[5] = PlayerQuickMenuRow(id: "row-5", title: "Track 5", subtitle: "Ready")
+        list.update(with: makeSnapshot(rows: rows))
+        XCTAssertEqual(before[5].bounds.height, 84)
+        await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+        XCTAssertTrue(before[3].isFocused)
+        XCTAssertEqual(before[3].titleLabel.textColor, .black)
+
+        // When the focused row can no longer hold it, the focus moves once the update is over.
+        rows[3] = PlayerQuickMenuRow(id: "row-3", title: "Track 3", isDisabled: true)
+        list.update(with: makeSnapshot(rows: rows))
+        XCTAssertTrue(before[3].isFocused, "focus moved inside the update")
+        await waitForFocus(on: before[27])
+
+        list.update(with: makeSnapshot(pageID: "speed.other", rows: makeRows(40, selected: -1)))
+        XCTAssertEqual(zip(before, list.rowButtons).filter { $0 === $1 }.count, 0)
+        await waitForFocus(on: list.rowButtons[0])
+    }
+
+    /// SwiftUI updates the menu inside its own graph update. A pressed row that leaves the window there has its press
+    /// cancelled, and a focus that moves there is reported: both make SwiftUI read the graph it is updating.
+    @MainActor
+    func testChangeOfPageKeepsTheOldRowsAndTheFocusUntilTheUpdateIsOver() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIViewController()
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let container = try XCTUnwrap(window.rootViewController?.view)
+        let list = PlayerQuickMenuListView(snapshot: makeSnapshot(rows: makeRows(4, selected: 3)))
+        let panel = PlayerQuickMenuPanelView.present(
+            listView: list, in: container, triggerFrame: CGRect(x: 1620, y: 920, width: 70, height: 70), animated: false
+        )
+        await waitForFocus(on: list.rowButtons[3])
+        let before = list.rowButtons
+
+        list.update(with: makeSnapshot(pageID: "speed.other", rows: makeRows(2, selected: -1), initialFocusID: "row-1"))
+        XCTAssertEqual(before.filter { $0.window == nil }.count, 0, "rows removed inside the update")
+        XCTAssertTrue(before[3].isFocused, "focus moved inside the update")
+        XCTAssertEqual(before.filter { !$0.isHidden }.count, 0, "old rows drawn over the new page")
+        XCTAssertEqual(
+            panel.bounds.height,
+            PlayerQuickMenuListView.Metrics.headerHeight + 2 * PlayerQuickMenuListView.Metrics.rowHeight + PlayerQuickMenuListView.Metrics.bottomInset,
+            accuracy: 0.5
+        )
+
+        // A second update before the focus has moved keeps the row the page opens on.
+        list.update(with: makeSnapshot(pageID: "speed.other", rows: makeRows(2, selected: 0), initialFocusID: "row-1"))
+        await waitForFocus(on: list.rowButtons[1])
+        XCTAssertEqual(before.filter { $0.superview != nil }.count, 0, "old rows left in the menu")
+    }
+
+    /// Lets the main queue turn until the row has the focus; bounded, so a regression fails instead of hanging.
+    @MainActor
+    private func waitForFocus(on row: PlayerQuickMenuRowButton, line: UInt = #line) async {
+        for _ in 0..<200 where !row.isFocused { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(row.isFocused, "\(row.row.id) never got the focus", line: line)
+    }
+
     func testQuickMenuSnapshotsBuildForSubtitlesAudioAndSpeedWithoutExclusivityViolation() {
         let model = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(
             engineSettingProvider: { "MPVKit" },
@@ -4837,6 +5222,38 @@ final class PlayerQuickMenuPanelTests: XCTestCase {
         XCTAssertFalse(audio.content.items.isEmpty)
         XCTAssertEqual(speed.content.items.count, PlaybackSpeed.allCases.count)
         XCTAssertEqual(engine.content.items.count, 2)
+    }
+
+    func testDialogueRowsStayOpenAndUpdateSelectionAcrossModes() throws {
+        var selected: EnhanceDialogueMode = .off
+        var dismissed = false
+        var backed = false
+        func snapshot() -> PlayerQuickMenuSnapshot {
+            let dialogue = PlayerControls.dialogueMenuItems(selectedMode: selected) { selected = $0 }
+            return PlayerQuickMenuSnapshot(
+                content: PlayerQuickMenuContent(pageID: "audio.dialogue", header: "Enhance Dialogue",
+                                                items: dialogue.items, canPopBack: true,
+                                                initialFocusID: "audio.dialogue.\(selected.rawValue)"),
+                actions: dialogue.actions
+            )
+        }
+        let list = PlayerQuickMenuListView(snapshot: snapshot())
+        list.onRequestDismiss = { dismissed = true }
+        list.onMenuBack = { backed = true }
+        for mode in [EnhanceDialogueMode.boost, .enhance, .off] {
+            let button = try XCTUnwrap(list.rowButtons.first { $0.row.id == "audio.dialogue.\(mode.rawValue)" })
+            let row = button.row
+            XCTAssertFalse(row.closesMenu)
+            button.onTap?()
+            XCTAssertEqual(selected, mode)
+            XCTAssertFalse(dismissed)
+            list.update(with: snapshot())
+            let refreshed = try XCTUnwrap(list.rowButtons.first { $0.row.id == "audio.dialogue.\(mode.rawValue)" })
+            XCTAssertTrue(refreshed.row.isSelected)
+            XCTAssertTrue(list.preferredFocusEnvironments.first === refreshed)
+        }
+        XCTAssertTrue(list.handleMenuPress())
+        XCTAssertTrue(backed)
     }
 
     @MainActor

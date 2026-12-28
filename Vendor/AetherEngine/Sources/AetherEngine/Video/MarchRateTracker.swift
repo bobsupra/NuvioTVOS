@@ -23,6 +23,27 @@ struct MarchRateTracker {
     /// Newest intervals a rate is read from. The median, so one stall does not read as a slow link.
     static let rateWindow = 8
     static let throughputWindow = 8
+    /// Default restart cost estimate (seconds) for the unmeasured byte-rate bootstrap.
+    static let bootstrapRestartCostEstimateSeconds: Double = 1.5
+
+    /// Estimates march duration in seconds when no segment-completion rate exists yet, using
+    /// the byte delta between the producer's current write position and the target segment over
+    /// the demuxer's measured byte throughput. Bytes the reader already holds ahead of its position
+    /// (`residentBytes`) cost no download, so only the rest is timed; nil when nothing is left to fetch.
+    static func bootstrapMarchSeconds(byteDelta: Int64, residentBytes: Int64 = 0,
+                                      measuredBytesPerSecond: Double) -> Double? {
+        let wireBytes = byteDelta - min(byteDelta, max(0, residentBytes))
+        guard wireBytes > 0, measuredBytesPerSecond.isFinite, measuredBytesPerSecond > 0 else { return nil }
+        return Double(wireBytes) / max(1.0, measuredBytesPerSecond)
+    }
+
+    enum BootstrapVerdict { case march, restart }
+
+    static func bootstrapVerdict(marchSeconds: Double, lastRestartCost: Double?)
+        -> (verdict: BootstrapVerdict, budget: Double) {
+        let budget = max(bootstrapRestartCostEstimateSeconds, lastRestartCost ?? 0)
+        return (marchSeconds > budget ? .restart : .march, budget)
+    }
 
     private(set) var run: [Sample] = []
     private(set) var previousRunRate: Double?

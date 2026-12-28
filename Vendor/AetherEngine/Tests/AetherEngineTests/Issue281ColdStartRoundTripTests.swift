@@ -269,17 +269,21 @@ struct Issue281ColdStartRoundTripTests {
         _ = read(reader, 1 * 1024 * 1024)
 
         reader.markOpenPhaseFinished()
+        #expect(reader.headSpanBytesForTesting > 0, "the open phase kept no head, so this test proves nothing")
 
         let farOffset = fileSize / 2
         #expect(reader.seek(offset: farOffset, whence: SEEK_SET) == farOffset)
         _ = read(reader, 64 * 1024)
-        let requestsAfterSeek = server.rangeRequestCount
+
+        // Checked on the head itself, not by counting requests: the seek's reconnect spills the
+        // window's complete 4 MB blocks to the detour cache. When a loaded runner lets the data
+        // connection pass 4 MB before the seek, that cache holds byte 4096 and the return below
+        // costs no request, head or no head (AE#1294).
+        #expect(reader.headSpanBytesForTesting == 0, "the head was still retained after the open phase ended")
 
         #expect(reader.seek(offset: 4096, whence: SEEK_SET) == 4096)
-        _ = read(reader, 32 * 1024)
-
-        #expect(server.rangeRequestCount > requestsAfterSeek,
-                "the head was still retained after the open phase ended")
+        #expect(read(reader, 32 * 1024) == 32 * 1024)
+        #expect(reader.headSpanBytesForTesting == 0, "a read after the open phase rebuilt the head")
     }
 
     /// Suffix ranges are not universally implemented. An origin that does not do them answers the
@@ -426,6 +430,25 @@ struct Issue281ColdStartRoundTripTests {
         #expect(AVIOReader.suffixRangeStart(
             response("bytes 9223372036854775708-9223372036854775807/*", length: 100),
             expectedLength: 100) == nil)
+    }
+
+    /// Review of PR #1271: a file shorter than the suffix comes back whole, and that is the tail it asked
+    /// for. Read as a refusal, it switched the prefetch off for the whole server.
+    @Test("a file shorter than the suffix is served whole, not declined")
+    func shortFileIsTheWholeTail() throws {
+        let url = URL(string: "http://example.invalid/theme.mp3")!
+        func response(_ contentRange: String) -> HTTPURLResponse {
+            HTTPURLResponse(url: url, statusCode: 206, httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Range": contentRange])!
+        }
+        let whole = AVIOReader.suffixRangeSpan(response("bytes 0-2999/3000"), requestedLength: 65_536)
+        #expect(whole?.start == 0)
+        #expect(whole?.length == 3000)
+        #expect(AVIOReader.suffixRangeStart(response("bytes 0-2999/3000"), expectedLength: 65_536) == 0)
+        // Only the whole file stands in for a longer suffix, never some other short region.
+        #expect(AVIOReader.suffixRangeSpan(response("bytes 100-2999/3000"), requestedLength: 65_536) == nil)
+        #expect(AVIOReader.suffixRangeSpan(response("bytes 0-2999/3000"), requestedLength: 2000) == nil)
+        #expect(AVIOReader.suffixRangeSpan(response("bytes 0-99999/100000"), requestedLength: 65_536) == nil)
     }
 
     /// The calibration the in-flight test above no longer carries, checked where it costs no socket

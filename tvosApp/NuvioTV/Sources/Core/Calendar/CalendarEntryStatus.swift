@@ -17,7 +17,7 @@ enum CalendarEntryRules {
         return airTime <= now
     }
 
-    /// Worth asking the add-ons about: out already, and not a cinema release.
+    /// Worth asking add-ons and plugins about: out already, and not a cinema release.
     static func checksAvailability(_ entry: CalendarEntry, today: CalendarDay, now: Date) -> Bool {
         entry.releaseKind != .theatrical && isReleased(entry, today: today, now: now)
     }
@@ -48,7 +48,7 @@ enum CalendarEntryRules {
     }
 }
 
-/// Watched state and add-on availability for the entries the day panel shows.
+/// Watched state and availability for the entries the day panel shows.
 ///
 /// Episodes are matched to the add-on's episode the way opening one does
 /// (number, then air date), from the title's metadata, which is loaded once
@@ -71,7 +71,8 @@ final class CalendarEntryStatusModel: ObservableObject {
 
     private let loadMeta: MetaLoader
     private let probe: StreamProbe
-    private let isWatched: WatchedLookup
+    /// Nil asks the watched store.
+    private let isWatched: WatchedLookup?
     /// How long the cursor rests on a day before the add-ons are asked.
     private let availabilityDelay: Duration
     private var metas: [String: NuvioMeta] = [:]
@@ -79,6 +80,8 @@ final class CalendarEntryStatusModel: ObservableObject {
     private var metaFailedAt: [String: Date] = [:]
     private var checkedAt: [String: Date] = [:]
     private var watchedEntries: [CalendarEntry] = []
+    private let player: FullScreenPlayback
+    private var watchedIsOutdated = false
     private var watchedTask: Task<Void, Never>?
     private var availabilityTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
@@ -88,31 +91,44 @@ final class CalendarEntryStatusModel: ObservableObject {
             try? await CinemetaCatalogRepository().getMetadata(id: id, type: type)
         },
         probe: @escaping StreamProbe = { type, videoId in
-            await StreamsRepository.hasAnyAddonStream(type: type, videoId: videoId)
+            await StreamsRepository.hasAnyStream(type: type, videoId: videoId)
         },
-        isWatched: @escaping WatchedLookup = CalendarEntryStatusModel.storeIsWatched,
+        isWatched: WatchedLookup? = nil,
+        player: FullScreenPlayback = .shared,
         availabilityDelay: Duration = .seconds(1)
     ) {
         self.loadMeta = loadMeta
         self.probe = probe
         self.isWatched = isWatched
+        self.player = player
         self.availabilityDelay = availabilityDelay
-        NotificationCenter.default.publisher(for: WatchedStore.changedNotification)
+        // An episode that ends is marked at every connected service, one change after another:
+        // worked out once, and when that was in the player, right after it closes.
+        NotificationCenter.default.publisher(for: WatchedStore.changedNotification).map { _ in true }
+            .merge(with: player.$isOpen.dropFirst().filter { !$0 })
+            .receive(on: DispatchQueue.main)
+            .handleEvents(receiveOutput: { [weak self] changed in
+                MainActor.assumeIsolated { if changed { self?.watchedIsOutdated = true } }
+            })
+            .debounce(for: .milliseconds(200), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in
-                Task { @MainActor in self?.recomputeWatched() }
+                Task { @MainActor in
+                    guard let self, self.watchedIsOutdated else { return }
+                    self.recomputeWatched()
+                }
             }
             .store(in: &cancellables)
     }
 
-    static func storeIsWatched(_ entry: CalendarEntry, _ meta: NuvioMeta?, _ video: NuvioVideo?) -> Bool {
+    static func isWatched(_ entry: CalendarEntry, _ meta: NuvioMeta?, _ video: NuvioVideo?, in snapshot: WatchedSnapshot) -> Bool {
         switch entry.kind {
         case .movie:
-            if let meta { return WatchedStore.contains(meta: meta) }
-            return WatchedStore.contains(metaId: entry.itemId, type: entry.itemType.isEmpty ? "movie" : entry.itemType)
+            if let meta { return snapshot.contains(meta: meta) }
+            return snapshot.contains(metaId: entry.itemId, type: entry.itemType.isEmpty ? "movie" : entry.itemType)
         case .series:
             guard let video else { return false }
-            if let meta { return WatchedStore.containsEpisode(meta: meta, season: video.season, episode: video.episode) }
-            return WatchedStore.containsEpisode(metaId: entry.itemId, season: video.season, episode: video.episode)
+            if let meta { return snapshot.containsEpisode(meta: meta, season: video.season, episode: video.episode) }
+            return snapshot.containsEpisode(metaId: entry.itemId, season: video.season, episode: video.episode)
         }
     }
 
@@ -137,6 +153,17 @@ final class CalendarEntryStatusModel: ObservableObject {
     }
 
     private func recomputeWatched() {
+        // Not while a video plays: nobody sees the marks then, and the main thread has to keep up.
+        watchedIsOutdated = player.isOpen
+        guard !player.isOpen else { return }
+        guard !watchedEntries.isEmpty else {
+            if !watched.isEmpty { watched = [:] }
+            return
+        }
+        // One snapshot for the whole month: getting it looks up every connected service.
+        let isWatched = self.isWatched ?? { [snapshot = WatchedStore.currentSnapshot()] entry, meta, video in
+            Self.isWatched(entry, meta, video, in: snapshot)
+        }
         var result: [String: Bool] = [:]
         for entry in watchedEntries {
             let meta = metas[entry.itemId]
@@ -149,7 +176,7 @@ final class CalendarEntryStatusModel: ObservableObject {
 
     // MARK: Availability
 
-    /// Asks the add-ons about the selected day's released entries once the
+    /// Asks add-ons and plugins about the selected day's released entries once the
     /// cursor has rested on it. Moving on cancels what hasn't finished.
     func checkAvailability(for entries: [CalendarEntry], today: CalendarDay, now: Date = Date()) {
         cancelAvailability()

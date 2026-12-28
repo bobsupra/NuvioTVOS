@@ -386,4 +386,29 @@ struct SubtitleForwardPrefetchAdvanceReachTests {
         engine.maximumSubtitleOffsetSeconds = 10
         #expect(engine.subtitleForwardPrefetchTask == nil)
     }
+
+    @Test("prefetch defers opening while startup software video awaits its first frame")
+    func softwareFirstFrameDeferralTruthTable() {
+        #expect(AetherEngine.shouldDeferSubtitlePrefetchOpen(
+            nativeRestartInFlight: false, softwareFramesEnqueued: 0,
+            softwareBackgroundAudioOnly: false, softwareWaitExpired: false, linkDefersOpen: false))
+        #expect(!AetherEngine.shouldDeferSubtitlePrefetchOpen(
+            nativeRestartInFlight: false, softwareFramesEnqueued: 1,
+            softwareBackgroundAudioOnly: false, softwareWaitExpired: false, linkDefersOpen: false))
+        #expect(!AetherEngine.shouldDeferSubtitlePrefetchOpen(
+            nativeRestartInFlight: false, softwareFramesEnqueued: 0,
+            softwareBackgroundAudioOnly: true, softwareWaitExpired: false, linkDefersOpen: false))
+        #expect(!AetherEngine.shouldDeferSubtitlePrefetchOpen(
+            nativeRestartInFlight: false, softwareFramesEnqueued: 0,
+            softwareBackgroundAudioOnly: false, softwareWaitExpired: true, linkDefersOpen: false))
+        #expect(!AetherEngine.shouldDeferSubtitlePrefetchOpen(
+            nativeRestartInFlight: false, softwareFramesEnqueued: nil,
+            softwareBackgroundAudioOnly: false, softwareWaitExpired: false, linkDefersOpen: false))
+        #expect(AetherEngine.shouldDeferSubtitlePrefetchOpen(
+            nativeRestartInFlight: true, softwareFramesEnqueued: 1,
+            softwareBackgroundAudioOnly: false, softwareWaitExpired: true, linkDefersOpen: false))
+        #expect(AetherEngine.shouldDeferSubtitlePrefetchOpen(
+            nativeRestartInFlight: false, softwareFramesEnqueued: 1,
+            softwareBackgroundAudioOnly: false, softwareWaitExpired: true, linkDefersOpen: true))
+    }
 }

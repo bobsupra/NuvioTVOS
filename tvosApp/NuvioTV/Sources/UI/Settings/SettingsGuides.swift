@@ -263,7 +263,8 @@ enum SettingsGuideParser {
 
 extension SettingsSearchIndex {
     /// The setting a guide's link names: `key` (`=Title` without a key), then `;name=value`
-    /// for the group, page, editor, focus and category where settings share the key.
+    /// for the group, grouped page (`leaf`), page, editor, focus and category where settings
+    /// share the key.
     func entry(forGuideLink target: String) -> SettingsSearchEntry? {
         let parts = target.components(separatedBy: ";")
         guard let key = parts.first, !key.isEmpty else { return nil }
@@ -275,6 +276,7 @@ extension SettingsSearchIndex {
             found = found.filter { entry in
                 switch name {
                 case "group": return Self.matches(value, key: entry.group, text: entry.groupText)
+                case "leaf": return (entry.leaf ?? "") == value
                 case "page": return entry.pages.map(\.rawValue).joined(separator: ">") == (value.removingPercentEncoding ?? value)
                 case "editor": return Self.matches(value, key: entry.editor?.title, text: entry.editor?.titleText)
                 case "focus": return Self.matches(value, key: entry.focus?.group, text: entry.focus?.groupText)

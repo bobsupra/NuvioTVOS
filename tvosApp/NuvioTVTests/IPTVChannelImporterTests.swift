@@ -37,6 +37,28 @@ final class IPTVChannelImporterTests: XCTestCase {
         XCTAssertTrue(try IPTVChannelImporter.channels(from: parsed, sourceID: " ", baseURL: nil).isEmpty)
     }
 
+    func testKeepsOnlyTheAddressOfALinkWithAHeaderSuffix() throws {
+        let input = """
+        #EXTM3U
+        #EXTINF:-1,Suffixed
+        http://h.test/b.m3u8|User-Agent=Foo&Referer=http://r.test/
+        #EXTINF:-1,Relative
+        live.m3u8?token=fixture|User-Agent=Foo
+        #EXTINF:-1,Plain
+        http://h.test/c.m3u8?a=1&b=2
+        #EXTINF:-1,Escaped
+        http://h.test/d.m3u8?k=a%7Cb
+        """
+        let parsed = try IPTVPlaylistParser(string: input).parse()
+        let channels = try IPTVChannelImporter.channels(from: parsed, sourceID: "source-1", baseURL: URL(string: "https://example.test/list.m3u"))
+        XCTAssertEqual(channels.map(\.streamURL.absoluteString), [
+            "http://h.test/b.m3u8",
+            "https://example.test/live.m3u8?token=fixture",
+            "http://h.test/c.m3u8?a=1&b=2",
+            "http://h.test/d.m3u8?k=a%7Cb"
+        ])
+    }
+
     func testProviderIdentitySurvivesCredentialAndMetadataChanges() throws {
         var first = IPTVPlaylistParser.Stream(title: "News", url: "https://example.test/live/user/old/42.ts", tvgLogo: nil, tvgID: nil, tvgName: nil, groupTitle: "Old")
         first.providerID = "42"

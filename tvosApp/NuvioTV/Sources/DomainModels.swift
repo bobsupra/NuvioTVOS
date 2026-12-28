@@ -16,6 +16,9 @@ public struct Profile: Equatable, Hashable, Identifiable {
     public var usesPrimaryPlugins: Bool
     public var profileBackgroundId: String?
     public var profileBackgroundUrl: String?
+    /// Chosen on other Nuvio clients. tvOS draws its own color and only
+    /// carries this one so a profile push hands it back unchanged.
+    public var avatarColorHex: String?
 
     public init(
         id: String,
@@ -26,7 +29,8 @@ public struct Profile: Equatable, Hashable, Identifiable {
         usesPrimaryAddons: Bool = false,
         usesPrimaryPlugins: Bool = false,
         profileBackgroundId: String? = nil,
-        profileBackgroundUrl: String? = nil
+        profileBackgroundUrl: String? = nil,
+        avatarColorHex: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -37,6 +41,7 @@ public struct Profile: Equatable, Hashable, Identifiable {
         self.usesPrimaryPlugins = usesPrimaryPlugins
         self.profileBackgroundId = profileBackgroundId
         self.profileBackgroundUrl = profileBackgroundUrl
+        self.avatarColorHex = avatarColorHex
     }
 }
 
@@ -165,7 +170,7 @@ public class ProfileManager {
                 var profile = profile
                 // A profile can be protected by the account-level PIN service
                 // even when this Apple TV has no locally cached PIN secret.
-                profile.isPinProtected = profile.isPinProtected || ProfilePinStore.hasPin(for: profile.id)
+                profile.isPinProtected = profile.isPinProtected || hasPin(id: profile.id)
                 return profile
             }
             if profiles != rawProfiles {
@@ -207,8 +212,8 @@ public class ProfileManager {
         return profile
     }
 
-    public func getActiveProfile() throws -> Profile? {
-        let profiles = (try? getProfiles()) ?? []
+    /// Takes the loaded list: reading it again would also ask each profile's PIN again.
+    public func getActiveProfile(in profiles: [Profile]) throws -> Profile? {
         if let id = UserDefaults.standard.string(forKey: Self.activePinKey),
            let activeProfile = profiles.first(where: { $0.id == id }) {
             return activeProfile
@@ -378,7 +383,8 @@ public class ProfileManager {
                 usesPrimaryAddons: profile.usesPrimaryAddons,
                 usesPrimaryPlugins: profile.usesPrimaryPlugins,
                 profileBackgroundId: profile.profileBackgroundId,
-                profileBackgroundUrl: profile.profileBackgroundUrl
+                profileBackgroundUrl: profile.profileBackgroundUrl,
+                avatarColorHex: profile.avatarColorHex
             )
         }
     }
@@ -526,6 +532,7 @@ struct StoredProfile: Codable {
     var usesPrimaryPlugins: Bool?
     var profileBackgroundId: String?
     var profileBackgroundUrl: String?
+    var avatarColorHex: String?
 
     init(from profile: Profile) {
         self.id = profile.id
@@ -537,6 +544,7 @@ struct StoredProfile: Codable {
         self.usesPrimaryPlugins = profile.usesPrimaryPlugins
         self.profileBackgroundId = profile.profileBackgroundId
         self.profileBackgroundUrl = profile.profileBackgroundUrl
+        self.avatarColorHex = profile.avatarColorHex
     }
 
     func toProfile() -> Profile {
@@ -549,7 +557,8 @@ struct StoredProfile: Codable {
             usesPrimaryAddons: usesPrimaryAddons ?? false,
             usesPrimaryPlugins: usesPrimaryPlugins ?? false,
             profileBackgroundId: profileBackgroundId,
-            profileBackgroundUrl: profileBackgroundUrl
+            profileBackgroundUrl: profileBackgroundUrl,
+            avatarColorHex: avatarColorHex
         )
     }
 }
@@ -592,6 +601,13 @@ typealias ProfileType = ProfileTypeStub
 
 // MARK: - ProfileViewModel
 
+/// The account's answer to a profile PIN. A check that gets no answer throws instead.
+public enum ProfilePinCheck: Equatable {
+    case unlocked
+    case incorrect
+    case locked(retryAfterSeconds: Int)
+}
+
 @MainActor
 public class ProfileViewModel: ObservableObject {
     /// Account-bound transient work must stop before settings/watch stores change scope.
@@ -630,7 +646,7 @@ public class ProfileViewModel: ObservableObject {
 
     private let profileManager: ProfileManager?
     private var profilesObserver: Any?
-    private var remotePinVerifier: ((String, String) async throws -> Bool)?
+    private var remotePinVerifier: ((String, String) async throws -> ProfilePinCheck)?
 
     public init(profileManager: ProfileManager? = nil) {
         if let manager = profileManager {
@@ -693,16 +709,20 @@ public class ProfileViewModel: ObservableObject {
 
         #if os(tvOS) && !targetEnvironment(simulator)
         // Physical tvOS containers typically deny writes to Application Support
-        // (NSCocoaErrorDomain Code=513 / EPERM). Keep using an existing
-        // Application Support store if present, otherwise probe Library/Nuvio
-        // and Caches first to avoid noisy launch failures.
+        // and Library/Nuvio (NSCocoaErrorDomain Code=513 / EPERM). Keep using
+        // an existing store if present, otherwise probe Caches first to avoid
+        // noisy launch failures.
         if let appSupportURL,
            fileManager.fileExists(atPath: appSupportURL.appendingPathComponent("profiles.json").path) {
             candidates.append(appSupportURL)
         }
-        candidates.append(libraryNuvioURL)
+        if fileManager.fileExists(atPath: libraryNuvioURL.appendingPathComponent("nuvio-profiles.json").path)
+            || fileManager.fileExists(atPath: libraryNuvioURL.appendingPathComponent("profiles.json").path) {
+            candidates.append(libraryNuvioURL)
+        }
         if let cachesURL { candidates.append(cachesURL) }
         candidates.append(homeCachesURL)
+        candidates.append(libraryNuvioURL)
         if let appSupportURL { candidates.append(appSupportURL) }
         candidates.append(homeAppSupportURL)
         if let documentsURL { candidates.append(documentsURL) }
@@ -762,7 +782,7 @@ public class ProfileViewModel: ObservableObject {
     }
 
     public func configureRemotePinVerifier(
-        _ verifier: @escaping (String, String) async throws -> Bool
+        _ verifier: @escaping (String, String) async throws -> ProfilePinCheck
     ) {
         remotePinVerifier = verifier
     }
@@ -829,7 +849,7 @@ public class ProfileViewModel: ObservableObject {
             return
         }
         do {
-            let profile = try manager.getActiveProfile()
+            let profile = try manager.getActiveProfile(in: profiles)
             // Scope watch history and settings to this profile before the UI reads them.
             prepareProfileContextChange(to: profile?.id)
             ProfileSettings.setActiveProfile(profile?.id, isPrimary: profile?.isAdmin)
@@ -1021,7 +1041,7 @@ public class ProfileViewModel: ObservableObject {
         }
 
         guard let remotePinVerifier else {
-            pinError = "PIN verification is unavailable. Check your connection and try again."
+            pinError = Self.pinVerifyFailedMessage
             return
         }
 
@@ -1030,25 +1050,40 @@ public class ProfileViewModel: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let unlocked = try await remotePinVerifier(id, pin)
+                let check = try await remotePinVerifier(id, pin)
                 self.isLoading = false
-                guard unlocked else {
-                    self.pinError = "Incorrect PIN"
-                    return
+                switch check {
+                case .unlocked:
+                    self.completeSwitch(id: id)
+                case .incorrect:
+                    self.pinError = Self.incorrectPinMessage
+                case .locked(let seconds):
+                    self.pinError = L10n.format(
+                        "profile_pin_locked",
+                        fallback: "Profile is locked. Try again in %1$ds.",
+                        seconds
+                    )
                 }
-                self.completeSwitch(id: id)
             } catch {
                 self.isLoading = false
-                self.pinError = "Couldn't verify the PIN. Check your connection and try again."
+                self.pinError = Self.pinVerifyFailedMessage
                 print("Failed to verify remote profile PIN: \(error.localizedDescription)")
             }
         }
     }
 
+    private static var incorrectPinMessage: String {
+        L10n.string("account_error_incorrect_pin", fallback: "Incorrect PIN.")
+    }
+
+    private static var pinVerifyFailedMessage: String {
+        L10n.string("error_network_offline_action", fallback: "Verify your network connection and try again.")
+    }
+
     private func switchProfile(id: String, pin: String?) {
         if profileManager?.hasPin(id: id) == true {
             guard let pin, !pin.isEmpty, verifyProfilePin(id: id, pin: pin) else {
-                pinError = "Incorrect PIN"
+                pinError = Self.incorrectPinMessage
                 return
             }
         }

@@ -6,16 +6,17 @@ Where: Settings › Layout & Discovery. How Home, the details page, search and C
 
 ![Settings › Layout › Home Layout › Layout](images/layout-discovery-home-layout-layout.jpg)
 
-- [Layout](setting:tvos_layout_layout) (default Modern; choices Modern, Grid View, Compact): Modern and Compact show catalogs as rows; Grid View shows each catalog as a poster grid.
-- [Grid Rows](setting:tvos_layout_grid_rows) (default 3, 1–10, Grid View only): rows of posters per catalog.
-- [Grid Items Per Row](setting:tvos_layout_grid_items_per_row) (default 7; 4–20, or See All to page through the whole catalog; Grid View only).
+- [Layout](setting:tvos_layout_layout) (default Default; choices Compact, Default, Poster Grid, TV App): Default and Compact show catalogs as rows under a hero that follows the focused title; Poster Grid opens on a slideshow hero and shows each catalog as a poster grid; TV App opens on a full-screen hero above one row per catalog, like the Apple TV app's Home.
+- [Page Appearance](setting:tvos_layout_tv_app_page) (default Light; choices Light, Dark, System; TV App only): the page under TV App's rows. Light is the Apple TV app's light page, Dark is Nuvio's own background, and System follows tvOS's appearance.
+- [Grid Rows](setting:tvos_layout_grid_rows) (default 3, 1–10, Poster Grid only): rows of posters per catalog.
+- [Grid Items Per Row](setting:tvos_layout_grid_items_per_row) (default 7; 4–20, or See All to page through the whole catalog; Poster Grid only).
 - [Hero Section](setting:tvos_layout_hero) (on): featured artwork above the rows. [Fullscreen Hero Backdrop](setting:layout_fullscreen_hero_backdrop) (on): the hero backdrop fills the screen.
 - [Hero Ratings](setting:tvos_layout_hero_ratings) (on): ratings in the hero, from the providers turned on in Rating Providers & Order (see the metadata guide).
 - [Ambient Mode](setting:layout_ambient_mode) (off): after a minute without the remote on Home, a slideshow of backdrops from your catalogs. The Apple TV screensaver still starts at its usual time.
 - [Continue Watching Labels](setting:tvos_layout_continue_labels) (default always): when episode, time-left and next-up labels appear on cards.
 - [Poster Labels](setting:tvos_layout_poster_labels) (off): titles under poster cards.
 - [Catalog Add-on Names](setting:tvos_layout_catalog_addon_names) (on): the add-on's name beside each catalog's title.
-- [Landscape Posters](setting:layout_landscape_posters) (off): landscape cards instead of portrait in the Modern layout.
+- [Landscape Posters](setting:layout_landscape_posters) (off): landscape cards instead of portrait in the Default layout.
 
 ## Focused Poster
 
@@ -25,17 +26,20 @@ Where: Settings › Layout & Discovery. How Home, the details page, search and C
 - [Backdrop Expand Delay](setting:tvos_settings_backdrop_expand_delay) (default 3 s, 0–10): how long before it grows.
 
 ## Continue Watching
-Selecting a Continue Watching card resumes it. Hold Select on the card for more: **Go to details** (the details page instead of the streams), **Play manually** (choose the stream), **Start from beginning**, **Remove**. There is no setting that makes a plain press open the details page.
+Selecting a Continue Watching card resumes it; an episode that has not aired yet opens its details page instead. [On Select](setting:layout_cw_click_action) changes what a press opens. Hold Select on the card for more: **Go to details** (the details page instead of the streams), **Play manually** (choose the stream), **Start from beginning**, **Remove**.
 
 ![Settings › Layout › Continue Watching › Continue Watching Row](images/layout-discovery-continue-watching-continue-watching-row.jpg)
 
 - [Continue Watching Row](setting:tvos_settings_continue_watching_row) (on): shows the row on Home.
 - [Landscape Cards](setting:layout_cw_landscape) (off): wide cards in the row.
 - [Sort Order](setting:layout_cw_sort_mode) (default Default; choices Default, Streaming Style, Separate Upcoming Row): Separate Upcoming Row moves episodes not out yet into a row of their own.
+- [On Select](setting:layout_cw_click_action) (default Details for Upcoming Only; choices Open Stream, Open Details, Details for Upcoming Only): what pressing a card opens. Open Stream resumes every card, an episode not out yet too; Open Details always opens the details page; Details for Upcoming Only opens it just for episodes not out yet and resumes the rest.
 - [Up Next From Furthest Episode](setting:tvos_layout_up_next_furthest) (on): the next episode after the furthest one watched. Turn it off for rewatches, to follow the most recently watched episode.
+- [Show Premieres in Continue Watching](setting:layout_show_premieres_in_cw) (on) shows the first episode (S1E1) of an unwatched series saved in your Library for seven days after release. With Show Unaired Next Up on, premieres also appear up to seven days early. Dismissing a premiere keeps the series in your Library.
 - [Show Unaired Next Up](setting:tvos_layout_show_unaired) (on): keeps upcoming episodes in the row with their air date.
-- [Episode Ratings](setting:tvos_layout_episode_ratings): an episode's own rating instead of the series' on in-progress and upcoming titles.
+- **Episode Ratings**: an episode's own rating instead of the series' on in-progress and upcoming titles.
 - [Blur Next Up Artwork](setting:settings_continue_watching_blur_next_up_title) (off): blurs thumbnails of episodes not started yet.
+- [Dissolve Removed Cards](setting:layout_dissolve_removed_cards) (off): a card dissolves into particles when removed from Continue Watching.
 Which service fills Continue Watching (Nuvio Sync, Trakt, Simkl, MDBList, WeTrakr) is chosen in Settings › Integrations › Continue Watching & Scrobbling (see the trackers guide).
 
 ## Cards on Home
@@ -56,13 +60,23 @@ Hold Select on a catalog card (not Continue Watching) for: **Go to details**, **
 
 - [Show Live TV on Home](setting:iptv_show_home_row;group=nav_live_tv) (on, only with Live TV set up): favourite and recent channels and portal VOD rows on Home.
 
+## Voice Search
+
+![Settings › Layout & Discovery › Voice Search › All Commands](images/layout-discovery-voice-search-all-commands.jpg)
+
+Press the remote's microphone button briefly, then hold it and speak English: a title, "play Shrek", "calendar", "subtitle settings". More in the Voice Control guide.
+- [All Commands](setting:tvos_voice_commands): find what you can say, by a word like "movie".
+- [Custom Commands](setting:tvos_voice_shortcuts): phrases of your own that open a catalog, a setting, a title or a screen.
+- [What You Can Say](setting:tvos_voice_mode): **Search and commands**, or **Search only**.
+- [Several Titles with One Name](setting:tvos_voice_same_name): **Best known** opens the most popular one, **Choose in Search** shows the results.
+
 ## Discovery
 
 ![Settings › Layout › Discovery › Search Style](images/layout-discovery-discovery-search-style.jpg)
 
 - [Search Style](setting:tvos_layout_search_style) (default Netflix; choices Netflix, Classic, Native, Grid): Netflix uses the tvOS keyboard with a title list beside the posters; Classic the system keyboard over a full-width grid; Native the one-row linear keyboard; Grid the side-by-side multi-row keyboard.
 - [Prefer Add-on Artwork in Search](setting:layout_prefer_addon_artwork_in_search) (on): keeps the add-ons' own artwork instead of Cinemeta or TMDB posters.
-- [Discover Entry](setting:tvos_layout_discover_entry) (default Search; choices Search, Off): where Discover appears.
+- [Discover Entry](setting:tvos_layout_discover_entry) (default Search; choices Search, Sidebar, Off): where Discover appears — inside Search, as its own Sidebar tab, or hidden.
 - [Hide Unreleased Content](setting:tvos_layout_hide_unreleased) (off): hides titles before their release date.
 - [Show Full Release Dates](setting:tvos_layout_full_dates) (on): exact dates where the metadata has them.
 
@@ -77,7 +91,7 @@ Hold Select on a catalog card (not Continue Watching) for: **Go to details**, **
 
 ![Settings › Layout › Details Sections › Reset](images/layout-discovery-details-sections-details-sections-reset.jpg)
 
-- [Details Sections](setting:tvos_settings_details_sections) (Manage): turn on or off and reorder the sections (Cast, More Like This, Episodes…). [Reset](setting:action_reset;group=tvos_settings_details_sections) restores the default order and visibility.
+- **Details Sections** (Manage): turn on or off and reorder the sections (Cast, More Like This, Episodes…). [Reset](setting:action_reset;group=tvos_settings_details_sections) restores the default order and visibility.
 
 ## Episode Spoilers
 
@@ -96,6 +110,7 @@ Where: Settings › Layout & Discovery › Home Catalogs (Manage). Every catalog
 - [Refresh All Catalogs](setting:settings_refresh_all_catalogs_now): reloads every catalog now.
 - [Auto-Refresh Catalogs](setting:settings_catalog_auto_refresh) (default 30 Minutes; choices Disabled, 15 Minutes, 30 Minutes, 1 Hour, Always): reloads catalogs after a while away when you come back to Home.
 - [Catalog Order](setting:tvos_settings_catalog_order_mode) (choices Custom Order, Addon Order): Addon Order follows each add-on's own order; Custom Order keeps your arrangement.
+- [Show Add-on Catalogs](setting:home_addon_catalogs_visible) (on): off leaves your add-ons' catalog rows out of Home. Continue Watching, your media server rows and your collections stay, and the catalogs' own settings in this list are kept.
 - "No rows recorded yet" or "No catalogs recorded yet": open Home once so Nuvio sees the catalogs.
 
 ## Collections

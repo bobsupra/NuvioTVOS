@@ -12,6 +12,8 @@ import SwiftUI
 struct SurpriseMeView: View {
     @ObservedObject var homeStore: TVHomeStore
     let isActive: Bool
+    var isCovered: Bool = false
+    var detailsClosedGeneration: UInt = 0
     let onOpenDetails: (NuvioMeta) -> Void
 
     @AppStorage(SettingsKey.amoled) private var amoled = false
@@ -40,17 +42,28 @@ struct SurpriseMeView: View {
 
     private enum FocusTarget: Hashable { case surprise, open, another }
     @FocusState private var focus: FocusTarget?
+    @State private var returnFocus: FocusTarget?
+    @State private var lastFocus: FocusTarget?
+    @State private var restoreGeneration: Int = 0
+    @State private var didLandRestoredFocus = false
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea()
-
+        Group {
             if let pick {
-                backdrop(for: pick)
                 details(for: pick)
             } else {
                 landing
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        .background {
+            ZStack {
+                Color.nuvioBackground(amoled: amoled, body: bodyColor)
+                if let pick {
+                    backdrop(for: pick)
+                }
+            }
+            .ignoresSafeArea()
         }
         .task(id: isActive) {
             guard isActive else { return }
@@ -73,6 +86,36 @@ struct SurpriseMeView: View {
         }
         .onChange(of: useTMDB) { _, _ in syncPool() }
         .onChange(of: contentRaw) { _, _ in syncPool() }
+        .onChange(of: focus) { _, newValue in
+            guard isActive, !isCovered, let newValue else { return }
+            lastFocus = newValue
+            if newValue == resolvedReturnFocus {
+                didLandRestoredFocus = true
+            }
+        }
+        .onChange(of: isCovered) { wasCovered, covered in
+            guard isActive else { return }
+            if covered && !wasCovered {
+                restoreGeneration &+= 1
+                didLandRestoredFocus = false
+                if returnFocus == nil {
+                    returnFocus = focus ?? lastFocus
+                }
+            } else if !covered && wasCovered {
+                restorePendingFocus()
+            }
+        }
+        .onChange(of: detailsClosedGeneration) { _, _ in
+            guard isActive, !isCovered else { return }
+            restorePendingFocus(immediate: true)
+        }
+        .onChange(of: isActive) { _, active in
+            if !active {
+                restoreGeneration &+= 1
+                returnFocus = nil
+                didLandRestoredFocus = false
+            }
+        }
     }
 
     private var poolKey: SurpriseMeCandidatePool.Key {
@@ -112,15 +155,23 @@ struct SurpriseMeView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 900)
             Button {
-                Task { await roll(); if pick != nil { focus = .open } }
-            } label: {
-                if isThinking {
-                    Label(L10n.string("surprise_me_thinking", fallback: "Thinking…"), systemImage: "sparkles")
-                } else {
-                    Label(L10n.string("nav_surprise_me", fallback: "Surprise Me"), systemImage: "sparkles")
+                guard !isThinking else { return }
+                Task {
+                    await roll()
+                    if pick != nil {
+                        DispatchQueue.main.async { focus = .open }
+                    }
                 }
+            } label: {
+                Group {
+                    if isThinking {
+                        Label(L10n.string("surprise_me_thinking", fallback: "Thinking…"), systemImage: "sparkles")
+                    } else {
+                        Label(L10n.string("nav_surprise_me", fallback: "Surprise Me"), systemImage: "sparkles")
+                    }
+                }
+                .opacity(isThinking ? 0.7 : 1)
             }
-            .disabled(isThinking)
             .focused($focus, equals: .surprise)
             if didLoad, noMovieFound {
                 Text(L10n.string("surprise_me_empty", fallback: "Nothing unwatched found yet. Add catalogs or turn on TMDB."))
@@ -155,16 +206,16 @@ struct SurpriseMeView: View {
 
     private func backdrop(for meta: NuvioMeta) -> some View {
         ZStack {
-            if let raw = TVHomeView.preferredBackdropURL(for: meta), let url = URL(string: raw) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        Color.clear
-                    }
+            if let raw = TVHomeView.preferredBackdropURL(for: meta) {
+                GeometryReader { proxy in
+                    CrossfadingBackdrop(
+                        url: raw,
+                        placeholder: .clear
+                    )
+                    .equatable()
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
                 }
-                .id(meta.id)
-                .transition(.opacity)
             }
             LinearGradient(
                 colors: [.black.opacity(0.85), .black.opacity(0.35), .clear],
@@ -173,8 +224,7 @@ struct SurpriseMeView: View {
             )
             LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .center, endPoint: .bottom)
         }
-        .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.5), value: meta.id)
+        .allowsHitTesting(false)
     }
 
     private func details(for meta: NuvioMeta) -> some View {
@@ -204,6 +254,7 @@ struct SurpriseMeView: View {
             HStack(spacing: 24) {
                 Button {
                     remember(meta, .liked)
+                    returnFocus = focus ?? .open
                     onOpenDetails(meta)
                 } label: {
                     Label(L10n.string("surprise_me_open", fallback: "View"), systemImage: "play.fill")
@@ -211,6 +262,7 @@ struct SurpriseMeView: View {
                 .focused($focus, equals: .open)
 
                 Button {
+                    guard !isThinking else { return }
                     // Skipping counts only if they didn't open it first.
                     if feedback.verdict(for: meta) != .liked { remember(meta, .skipped) }
                     Task { await roll() }
@@ -221,8 +273,8 @@ struct SurpriseMeView: View {
                             : L10n.string("surprise_me_another", fallback: "Another one"),
                         systemImage: "dice"
                     )
+                    .opacity(isThinking ? 0.7 : 1)
                 }
-                .disabled(isThinking)
                 .focused($focus, equals: .another)
             }
             .padding(.top, 12)
@@ -332,6 +384,46 @@ struct SurpriseMeView: View {
     private func remember(_ meta: NuvioMeta, _ verdict: SurpriseMeFeedbackEntry.Verdict) {
         feedback.record(meta, verdict)
         feedback.save()
+    }
+
+    private var resolvedReturnFocus: FocusTarget? {
+        guard let target = returnFocus else { return nil }
+        if pick == nil { return .surprise }
+        return target == .surprise ? .open : target
+    }
+
+    private func restorePendingFocus(immediate: Bool = false) {
+        guard isActive, !isCovered, let target = resolvedReturnFocus else { return }
+        let generation = restoreGeneration
+        if immediate {
+            if !didLandRestoredFocus || focus == nil {
+                DispatchQueue.main.async {
+                    guard isActive, !isCovered, restoreGeneration == generation,
+                          !didLandRestoredFocus || focus == nil else { return }
+                    focus = target
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                if restoreGeneration == generation {
+                    returnFocus = nil
+                    didLandRestoredFocus = false
+                }
+            }
+            return
+        }
+        for delay in [0.0, 0.12, 0.35] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard isActive, !isCovered, restoreGeneration == generation,
+                      !didLandRestoredFocus else { return }
+                focus = target
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+            if restoreGeneration == generation {
+                returnFocus = nil
+                didLandRestoredFocus = false
+            }
+        }
     }
 
     private func show(_ meta: NuvioMeta, reason: String?) {

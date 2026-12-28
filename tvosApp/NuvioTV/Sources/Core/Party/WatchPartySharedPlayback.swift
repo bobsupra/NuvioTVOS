@@ -27,27 +27,32 @@ enum WatchPartyResponseHeadersAdapter {
         var effectiveHeaders = stream.headers
 
         // Normalize response header keys to ensure case-insensitive matching for Set-Cookie
+        // and skip blank values so malformed headers never pollute HTTPCookieStorage.
         var normalizedResponseHeaders: [String: String] = [:]
         for (key, value) in stream.responseHeaders {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
             if key.caseInsensitiveCompare("Set-Cookie") == .orderedSame {
-                normalizedResponseHeaders["Set-Cookie"] = value
+                normalizedResponseHeaders["Set-Cookie"] = trimmed
             } else {
-                normalizedResponseHeaders[key] = value
+                normalizedResponseHeaders[key] = trimmed
             }
         }
 
-        // Extract and register cookies
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: normalizedResponseHeaders, for: targetURL)
-        if !cookies.isEmpty {
-            for cookie in cookies {
-                HTTPCookieStorage.shared.setCookie(cookie)
-            }
-            let cookieRequestHeaders = HTTPCookie.requestHeaderFields(with: cookies)
-            for (headerName, headerValue) in cookieRequestHeaders {
-                if let existing = effectiveHeaders[headerName], !existing.isEmpty {
-                    effectiveHeaders[headerName] = "\(existing); \(headerValue)"
-                } else {
-                    effectiveHeaders[headerName] = headerValue
+        // Extract and register cookies only when Set-Cookie is actually present.
+        if let setCookie = normalizedResponseHeaders["Set-Cookie"], !setCookie.isEmpty {
+            let cookies = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": setCookie], for: targetURL)
+            if !cookies.isEmpty {
+                for cookie in cookies {
+                    HTTPCookieStorage.shared.setCookie(cookie)
+                }
+                let cookieRequestHeaders = HTTPCookie.requestHeaderFields(with: cookies)
+                for (headerName, headerValue) in cookieRequestHeaders {
+                    if let existing = effectiveHeaders[headerName], !existing.isEmpty {
+                        effectiveHeaders[headerName] = "\(existing); \(headerValue)"
+                    } else {
+                        effectiveHeaders[headerName] = headerValue
+                    }
                 }
             }
         }

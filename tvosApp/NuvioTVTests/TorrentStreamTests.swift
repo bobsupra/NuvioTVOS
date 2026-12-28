@@ -154,6 +154,15 @@ final class TorrentStreamTests: XCTestCase {
         XCTAssertTrue(stream.isTorrentStream)
     }
 
+    func testMagnetKeepsTrackersWithAQuery() throws {
+        let tracker = "https://tracker.example/announce?key=1&user=2"
+        let magnet = TorrentSession.buildMagnetURI(infoHash: String(repeating: "A", count: 40), trackers: [tracker])
+        let items = try XCTUnwrap(URLComponents(string: magnet)?.queryItems)
+        XCTAssertEqual(items.first?.value, "urn:btih:" + String(repeating: "a", count: 40))
+        XCTAssertEqual(items.dropFirst().first?.value, tracker)
+        XCTAssertTrue(items.dropFirst().allSatisfy { $0.name == "tr" })
+    }
+
     func testSwarmStatsFormatting() {
         var stats = SwarmStats()
         stats.downloadRate = 500
@@ -507,7 +516,7 @@ final class TorrentStreamTests: XCTestCase {
         let secondaryID = planner.registerReader(rangeStart: secondaryStart, rangeEnd: secondaryEnd)
         let diff2 = planner.reconcile(hasPiece: { _ in false })
         XCTAssertEqual(planner.primaryReaderID, primaryID)
-        XCTAssertTrue(diff2.clearedPriorities.isEmpty, "Secondary reader must not clear primary pieces to 0")
+        XCTAssertTrue(diff2.clearedPriorities.isEmpty, "Secondary reader must not clear primary pieces")
         XCTAssertTrue(diff2.clearedDeadlines.isEmpty, "Secondary reader must not clear primary deadlines")
         XCTAssertTrue(diff2.updatedPriorities.contains(TorrentPiecePriorityUpdate(piece: 115, priority: 6)))
         XCTAssertTrue(diff2.updatedDeadlines.contains(TorrentPieceDeadlineUpdate(piece: 115, deadlineMs: 600)))
@@ -525,7 +534,8 @@ final class TorrentStreamTests: XCTestCase {
         // Unregistering secondary clears only uncompleted secondary pieces; completed and primary pieces remain intact.
         planner.unregisterReader(secondaryID)
         let diff4 = planner.reconcile(hasPiece: { piece in piece == 116 })
-        XCTAssertFalse(diff4.clearedPriorities.contains(116), "Completed pieces must not be reset to priority 0")
+        XCTAssertFalse(diff4.clearedPriorities.contains(116), "Completed pieces must not be reset")
+        XCTAssertGreaterThan(TorrentPiecePriorityPlanner.backgroundPriority, 0, "What a skip leaves behind must still come")
         XCTAssertTrue(diff4.clearedPriorities.contains(117))
         XCTAssertFalse(diff4.clearedPriorities.contains(172))
         XCTAssertEqual(planner.appliedSchedule[172]?.priority, 7)
@@ -553,6 +563,7 @@ final class TorrentStreamTests: XCTestCase {
         let tailReader = planner.registerReader(rangeStart: fileLength - 4 * 1024 * 1024, rangeEnd: fileLength - 1)
         _ = planner.reconcile(hasPiece: { _ in false })
         XCTAssertEqual(planner.primaryReaderID, reader1)
+        XCTAssertEqual(planner.appliedSchedule[planner.lastPiece - 1]?.deadlineMs, 0, "The player waits for it")
 
         // A newer open-ended non-tail reader (true seek) moves primary while reader1 remains active as secondary.
         let reader2 = planner.registerReader(rangeStart: 500 * 1024 * 1024, rangeEnd: fileLength - 1)
@@ -569,6 +580,60 @@ final class TorrentStreamTests: XCTestCase {
         _ = planner.reconcile(hasPiece: { _ in false })
         XCTAssertEqual(planner.appliedSchedule[250]?.priority, 7)
         XCTAssertNil(planner.appliedSchedule[10])
+    }
+
+    func testPiecePriorityPlannerStartsWithTheBeginningAndTheIndex() {
+        let pieceLength: Int64 = 16 * 1024 * 1024
+        let fileLength: Int64 = 960 * 1024 * 1024
+        var planner = TorrentPiecePriorityPlanner(fileOffset: 0, fileLength: fileLength, pieceLength: pieceLength)
+        let last = planner.lastPiece
+        var here: Set<Int> = []
+        func urgent() -> [Int] { planner.appliedSchedule.filter { $0.value.deadlineMs != nil }.keys.sorted() }
+
+        // The engine takes at once from all pieces with a deadline: only the two a picture needs have one.
+        let start = planner.registerReader(rangeStart: 0, rangeEnd: fileLength - 1)
+        _ = planner.reconcile(hasPiece: here.contains)
+        XCTAssertEqual(urgent(), [0, last])
+        XCTAssertEqual(planner.appliedSchedule.filter { $0.value.priority > 5 }.keys.sorted(), [0, last])
+        XCTAssertEqual(planner.appliedSchedule[1]?.priority, 5)
+
+        here = [0]
+        planner.unregisterReader(start)
+        let index = planner.registerReader(rangeStart: fileLength - 1000, rangeEnd: fileLength - 1)
+        _ = planner.reconcile(hasPiece: here.contains)
+        XCTAssertEqual(urgent(), [last])
+
+        // With both here the film goes on from where the player is.
+        here = [0, last]
+        planner.unregisterReader(index)
+        let film = planner.registerReader(rangeStart: pieceLength, rangeEnd: fileLength - 1)
+        _ = planner.reconcile(hasPiece: here.contains)
+        XCTAssertEqual(urgent(), [1])
+        XCTAssertEqual(planner.appliedSchedule[2]?.priority, 6)
+        XCTAssertEqual(planner.appliedSchedule[4]?.priority, 5)
+
+        // Near the end of an episode it isn't the whole rest at once either.
+        planner.unregisterReader(film)
+        _ = planner.registerReader(rangeStart: pieceLength * 50, rangeEnd: fileLength - 1)
+        _ = planner.reconcile(hasPiece: here.contains)
+        XCTAssertEqual(urgent(), [50])
+        XCTAssertEqual(planner.appliedSchedule[58]?.priority, 5)
+    }
+
+    func testPiecePriorityPlannerSendsThePriorityAgainWhenADeadlineGoes() {
+        let pieceLength: Int64 = 1024 * 1024
+        let fileLength: Int64 = 1_000 * pieceLength
+        var planner = TorrentPiecePriorityPlanner(fileOffset: 0, fileLength: fileLength, pieceLength: pieceLength)
+        planner.headAndTailPrimingActive = false
+        let film = planner.registerReader(rangeStart: 100 * pieceLength, rangeEnd: fileLength - 1)
+        _ = planner.reconcile(hasPiece: { _ in false })
+        XCTAssertEqual(planner.appliedSchedule[108]?.deadlineMs, 640)
+
+        planner.unregisterReader(film)
+        _ = planner.registerReader(rangeStart: 95 * pieceLength, rangeEnd: fileLength - 1)
+        let diff = planner.reconcile(hasPiece: { _ in false })
+        XCTAssertTrue(diff.clearedDeadlines.contains(108))
+        XCTAssertTrue(diff.updatedPriorities.contains(TorrentPiecePriorityUpdate(piece: 108, priority: 5)))
     }
 
     func testMPVStartupResyncTimeoutBudgetExtendsActiveTorrentAndTimesOutNonTorrentOrDeadSwarm() {

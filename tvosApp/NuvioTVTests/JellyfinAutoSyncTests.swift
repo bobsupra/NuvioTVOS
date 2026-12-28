@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import NuvioTV
@@ -426,6 +427,97 @@ final class JellyfinAutoSyncTests: XCTestCase {
             Set(JellyfinLibraryIndex.shared.titles().filter { $0.serverID == serverID }.map(\.name)),
             Set(["New One", "New Two"])
         )
+    }
+
+    /// A sync gives up when the profile changes while it runs. Automatic syncs
+    /// skip a server that is syncing and the Sync button is disabled for it, so
+    /// the abandoned sync must not leave the server in that state.
+    func testASyncAbandonedByAProfileSwitchLeavesTheServerReadyToSync() async throws {
+        let manager = JellyfinSessionManager.shared
+        let server = connectedServer()
+        let otherProfileID = "jellyfin-test-\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(otherProfileID)") }
+
+        // The switch lands while the first page is being fetched.
+        JellyfinAutoSyncMockProtocol.requestHandler = { request in
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    ProfileSettings.setActiveProfile(otherProfileID, isPrimary: false)
+                    JellyfinServerStore.shared.reload()
+                }
+            }
+            return Self.moviePage(for: request)
+        }
+        manager.sync(server)
+        // `syncState(for:)` hides another profile's sync, so read the stored state.
+        for _ in 0..<100 {
+            if ProfileSettings.activeProfileID == otherProfileID, manager.syncStates[server.id] == .idle { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(ProfileSettings.activeProfileID, otherProfileID, "The sync should have run before giving up")
+
+        ProfileSettings.setActiveProfile(testProfileID, isPrimary: false)
+        JellyfinServerStore.shared.reload()
+        XCTAssertEqual(manager.syncState(for: server.id), .idle)
+
+        JellyfinAutoSyncMockProtocol.requestHandler = { Self.moviePage(for: $0) }
+        manager.autoSyncConnectedServers()
+        try await waitUntilDone(server.id)
+        XCTAssertEqual(JellyfinLibraryIndex.shared.titles().filter { $0.serverID == server.id }.map(\.name), ["Movie"])
+    }
+
+    func testACancelledSyncLeavesTheStateToWhatCancelledIt() async throws {
+        let manager = JellyfinSessionManager.shared
+        let server = connectedServer()
+        JellyfinAutoSyncMockProtocol.requestHandler = { Self.moviePage(for: $0) }
+
+        manager.sync(server)
+        manager.sync(server)
+        var states: [JellyfinSyncState?] = []
+        let recording = manager.$syncStates.sink { states.append($0[server.id]) }
+        try await waitUntilDone(server.id)
+        recording.cancel()
+        XCTAssertFalse(states.contains(.idle), "The replaced sync should not end the new one")
+
+        manager.sync(server)
+        await manager.disconnect(server)
+        // Queued behind the cancelled sync's task, so that one has ended.
+        await Task { @MainActor in }.value
+        XCTAssertEqual(manager.syncState(for: server.id), .idle)
+    }
+
+    private func connectedServer() -> JellyfinServerConfig {
+        let server = JellyfinServerConfig(
+            id: "switch-\(UUID().uuidString)",
+            displayName: "Server",
+            baseURLString: baseURL.absoluteString,
+            userId: "user-1",
+            selectedLibraryIDs: ["lib-1"]
+        )
+        JellyfinServerStore.shared.upsert(server)
+        let client = JellyfinClient(baseURL: baseURL, accessToken: "token-1", session: session)
+        JellyfinSessionManager.shared.setClientForTesting(client, forServerID: server.id)
+        JellyfinSessionManager.shared.setConnectionStateForTesting(
+            .connected(libraries: [JellyfinLibrary(id: "lib-1", name: "Movies", collectionType: "movies")]),
+            forServerID: server.id
+        )
+        return server
+    }
+
+    private func waitUntilDone(_ serverID: String) async throws {
+        for _ in 0..<100 {
+            if case .done = JellyfinSessionManager.shared.syncState(for: serverID) { return }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTFail("Expected a finished sync, got \(JellyfinSessionManager.shared.syncState(for: serverID))")
+    }
+
+    private nonisolated static func moviePage(for request: URLRequest) -> (HTTPURLResponse, Data) {
+        let isFirstPage = request.url!.query?.contains("StartIndex=0") == true
+        let body = isFirstPage
+            ? #"{"Items":[{"Id":"m1","Name":"Movie","Type":"Movie"}],"TotalRecordCount":1}"#
+            : #"{"Items":[],"TotalRecordCount":1}"#
+        return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
     }
 
     private func movieItem(id: String, name: String) -> JellyfinMediaItem {

@@ -2,6 +2,8 @@
 
 Where: Settings › Integrations › Metadata Providers › Anime Integrations. Anime catalogs, search, details and ratings straight from AniList, MyAnimeList (MAL) or Kitsu, your lists from those sites on Home, and episodes you watch written back to them. Each service is opened from Services. Their answers are kept for a while (rows 6 hours, airing titles an hour, finished ones a week).
 
+- Episodes (work with AniList, MyAnimeList and Kitsu off): [Filler Episode Tags](setting:settings_anime_filler_tags) (on; shows a Filler badge on anime filler episodes in Details and the player, read from MyAnimeList via Tenrai), [Skip Filler Episodes](setting:settings_anime_skip_filler) (off; automatically skips anime filler episodes when advancing to the next episode or shuffling), [Recap Episode Tags](setting:settings_anime_recap_tags) (on; shows a Recap badge on anime recap episodes in Details and the player), [Skip Recap Episodes](setting:settings_anime_skip_recap) (off; automatically skips anime recap episodes when advancing to the next episode or shuffling).
+
 ## AniList
 
 ![Settings › Integrations › Anime Integrations › AniList › Enable AniList](images/integrations-anime-integrations-anilist-anilist-enable-anilist.jpg)
@@ -16,7 +18,7 @@ Where: Settings › Integrations › Metadata Providers › Anime Integrations. 
 
 ![Settings › Integrations › Anime Integrations › Kitsu › Account › Log In](images/integrations-anime-integrations-kitsu-account-log-in.jpg)
 
-- Account: log in with [Client ID](setting:settings_anilist_client_id;group=settings_anilist_section_account) (create a client at anilist.co › Settings › Developer with the **Redirect URL** shown) and [Log In](setting:settings_kitsu_log_in), from this Apple TV or **From Your Phone** (on the same Wi-Fi), or [Or Paste the Token](setting:settings_anilist_token_paste) from a client whose Redirect URL is https://anilist.co/api/v2/oauth/pin. Then: **Write Watched Episodes** (on; after an episode is watched to the end or marked, progress only goes forward), [Also Anime from Cinemeta](setting:settings_anilist_scrobble_cinemeta) (on; anime watched from Cinemeta are written too, found on AniList by their TMDB/IMDb id and air date, never by name), ["+" in Details Adds as](setting:settings_mal_plus_status) (Planning, Watching or Nothing), [AniList Button in Details](setting:settings_anilist_details_button) (on; your list status beside Play: change it, score, favourite or remove).
+- Account: log in with [Client ID](setting:settings_anilist_client_id;group=) (create a client at anilist.co › Settings › Developer with the **Redirect URL** shown) and [Log In](setting:settings_anilist_log_in), from this Apple TV or **From Your Phone** (on the same Wi-Fi), or [Or Paste the Token](setting:settings_anilist_token_paste) from a client whose Redirect URL is https://anilist.co/api/v2/oauth/pin. Then: [Write Watched Episodes](setting:settings_anilist_scrobble;group=) (on; after an episode is watched to the end or marked, progress only goes forward), [Also Anime from Cinemeta](setting:settings_anilist_scrobble_cinemeta) (on; anime watched from Cinemeta are written too, found on AniList by their TMDB/IMDb id and air date, never by name), ["+" in Details Adds as](setting:settings_anilist_plus_status) (Planning, Watching or Nothing), [AniList Button in Details](setting:settings_anilist_details_button) (on; your list status beside Play: change it, score, favourite or remove).
 - Status: [AniList](setting:settings_anilist_status), [Home Rows](setting:settings_anilist_status_home), [Search](setting:settings_anilist_status_search), [Reviews](setting:settings_anilist_status_reviews), [Your List](setting:settings_anilist_status_account), [Test Connection](setting:settings_anilist_test;group=settings_anilist_section_status;page=animeIntegrations%3EaniList) show the last answers; [Clear Saved Answers](setting:settings_anilist_clear_cache;group=settings_anilist_section_cache) asks AniList again for everything.
 
 ## MyAnimeList
@@ -53,7 +55,7 @@ The same show can reach you in several ways, each with its own id:
 
 ![Settings › Integrations › Metadata Providers › TMDB](images/integrations-metadata-providers-tmdb.jpg)
 
-- [TMDB](setting:settings_tmdb_title) (`tmdb:ID`) and other add-ons' own ids.
+- **TMDB** (`tmdb:ID`) and other add-ons' own ids.
 A card in Search and on Home carries a small mark of the site it's from. [Find on AniList](setting:settings_anilist_find_in_menu), [Find on MyAnimeList](setting:settings_mal_find_in_menu) and [Find on Kitsu](setting:settings_kitsu_find_in_menu) (hold Select on a card) open a Cinemeta or TMDB anime as the AniList or MAL title it maps to (a series by its first season, the whole show with One Title), an AniList title as its MAL one and the other way round. It only offers titles the offline tables know; nothing is looked up by name.
 
 ## How add-ons are asked (ids)
@@ -67,6 +69,8 @@ An AniList (or MAL, or Kitsu) episode is asked as, best first:
 2. `tt…:season:episode`: IMDb with Cinemeta's numbering, the one most Stremio add-ons go by.
 3. `tmdb:ID:season:episode`: TMDB with TheTVDB's numbering.
 Each add-on gets the first of these it accepts. A MyAnimeList title is asked through the AniList entry its MAL entry maps to, then that entry's converted ids.
+
+**Plugins** (Settings › Integrations › Plugins) take only IMDb and TMDB ids, so they are asked by the `tt…:season:episode` id. That holds also for a `kitsu:`, `mal:` or `anilist:` title from another add-on (the Kitsu add-on's catalogs) whose integration is off: Nuvio then downloads the offline tables for the plugins alone. This is mainly for Usenet Direct, which searches Usenet indexers by IMDb id. With Convert IDs for Other Add-ons off, plugins get the title's own id.
 
 The other way, a **Cinemeta anime episode** (`tt…:season:episode`) is also asked from add-ons that only take anime ids, as `anilist:`, `kitsu:`, `mal:` or `anidb:` with that entry's own episode number. So anime-only add-ons give streams for Cinemeta anime too.
 
@@ -101,7 +105,7 @@ AniList, MAL and Kitsu keep every season (and often every cour) as a separate en
 Progress is kept per choice, so switching later shows the other view's progress.
 
 ## Anime in the calendar
-The calendar can show anime straight from AniList's broadcast schedule at the exact time (Anime from AniList, Premieres from Planning), and Add to calendar has **Anime today** and **Anime this season**. See the calendar guide.
+The calendar can show anime straight from AniList's broadcast schedule at the exact time (Anime from AniList, Premieres from Planning), and **Add to calendar** › **Anime** lists what airs today and this season. See the calendar guide.
 
 ## Common tasks
 - Anime rows from AniList on Home: Enable AniList, then choose rows in AniList Catalogs and order them in Home Catalogs.

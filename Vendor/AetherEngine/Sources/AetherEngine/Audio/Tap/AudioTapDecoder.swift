@@ -72,6 +72,7 @@ final class AudioTapDecoder: @unchecked Sendable {
             avcodec_free_context(&codecContext)
             throw TapDecoderError.openFailed
         }
+        ctx.pointee.pkt_timebase = stream.pointee.time_base
     }
 
     func decode(packet: UnsafeMutablePointer<AVPacket>) -> [AudioTapChunk] {
@@ -91,6 +92,16 @@ final class AudioTapDecoder: @unchecked Sendable {
         var chunks = receiveAll(ctx)
         if let tail = emitPending(force: true) { chunks.append(tail) }
         return chunks
+    }
+
+    /// The next packet comes from somewhere else in the source.
+    func flush() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let codecContext { avcodec_flush_buffers(codecContext) }
+        pending.removeAll()
+        anchorPTS = nil
+        samplesSinceAnchor = 0
     }
 
     func close() {
@@ -202,8 +213,9 @@ final class AudioTapDecoder: @unchecked Sendable {
         // change; swr_convert dereferences it (#452).
         guard configuredInput.framePlanesArePresent(f) else { return }
 
-        let framePTS: Double? = f.pointee.pts != Int64.min && timeBase.den > 0
-            ? Double(f.pointee.pts) * Double(timeBase.num) / Double(timeBase.den)
+        let rawPTS = f.pointee.pts != Int64.min ? f.pointee.pts : f.pointee.best_effort_timestamp
+        let framePTS: Double? = rawPTS != Int64.min && timeBase.den > 0
+            ? Double(rawPTS) * Double(timeBase.num) / Double(timeBase.den)
             : nil
         let runningPTS = anchorPTS.map { $0 + Double(samplesSinceAnchor) / AudioTapDefaults.sampleRate }
         if anchorPTS == nil || (framePTS != nil && runningPTS != nil && abs(framePTS! - runningPTS!) > 0.25) {

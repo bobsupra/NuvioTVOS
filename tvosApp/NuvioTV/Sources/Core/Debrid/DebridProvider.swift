@@ -99,6 +99,17 @@ enum DebridResult: Equatable {
     case error
     /// Provider rate limit reached (HTTP 429) — caller should pause and avoid hammering remaining candidates.
     case rateLimited
+
+    /// What the source picker tells the viewer; nil for a source that plays.
+    var failureMessage: String? {
+        switch self {
+        case .success: return nil
+        case .missingApiKey: return L10n.string("debrid_missing_api_key", fallback: "Add a Debrid API key in Settings.")
+        case .stale: return DownloadLink.Problem.notCached.text
+        case .error: return DownloadLink.Problem.debridFailed.text
+        case .rateLimited: return DownloadLink.Problem.debridBusy.text
+        }
+    }
 }
 
 /// A single debrid backend (Real-Debrid, Premiumize, …).

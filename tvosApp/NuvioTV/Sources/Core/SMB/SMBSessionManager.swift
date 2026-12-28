@@ -151,6 +151,10 @@ final class SMBSessionManager: ObservableObject {
         }
     }
 
+    func setBrowserForTesting(_ browser: SMBBrowser, forServerID serverID: String) {
+        browsers[serverID] = browser
+    }
+
     /// "Test connection": only meaningful once connected — round-trips an
     /// SMB2 Echo so a silently dropped session shows as failed rather than
     /// stale "Connected" state.
@@ -174,6 +178,7 @@ final class SMBSessionManager: ObservableObject {
     /// same server.
     func scan(_ server: SMBServerConfig) {
         guard let browser = browsers[server.id] else { return }
+        let profileID = ProfileSettings.activeProfileID ?? "default"
         scanTasks[server.id]?.cancel()
         scanStates[server.id] = .scanning(found: 0, currentPath: "")
 
@@ -192,6 +197,13 @@ final class SMBSessionManager: ObservableObject {
 
                 let resolution = await SMBLibraryResolver.resolve(scanResult.files, serverID: server.id)
                 try Task.checkCancellation()
+                // The index and the server list now belong to another profile:
+                // the result would be saved there. Left as scanning, the server
+                // would be skipped by the automatic scan back on its profile.
+                guard (ProfileSettings.activeProfileID ?? "default") == profileID else {
+                    scanStates[server.id] = .idle
+                    return
+                }
 
                 SMBLibraryIndex.shared.replace(titles: resolution.titles, forServerID: server.id)
 

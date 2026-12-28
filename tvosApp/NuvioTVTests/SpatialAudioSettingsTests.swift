@@ -20,20 +20,20 @@ final class SpatialAudioSettingsTests: XCTestCase {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.trueHDSpatialAudioLayout))
     }
 
-    func testDefaultsTo916OnSupportedOSAndCanBeDisabled() {
+    func testDefaultsTo714OnSupportedOSAndCanBeDisabled() {
         let name = "SpatialAudioSettingsTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
 
         XCTAssertTrue(SpatialAudioSettings.defaultEnabled)
         XCTAssertTrue(SpatialAudioSettings.isEnabled(defaults: defaults))
-        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l916))
+        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l714))
         // A preference synced from a newer Apple TV must not activate spatial rendering on an older OS.
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: false), .off)
         defaults.set(false, forKey: SettingsKey.trueHDSpatialAudio)
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .off)
         defaults.set(true, forKey: SettingsKey.trueHDSpatialAudio)
-        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l916))
+        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l714))
     }
 
     func testSpeakerLayoutSelectionAndInvalidFallback() {
@@ -49,11 +49,11 @@ final class SpatialAudioSettingsTests: XCTestCase {
         }
 
         defaults.set("invalid", forKey: SettingsKey.trueHDSpatialAudioLayout)
-        XCTAssertEqual(SpatialAudioSettings.layout(defaults: defaults), .l916)
-        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l916))
+        XCTAssertEqual(SpatialAudioSettings.layout(defaults: defaults), .l714)
+        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l714))
 
         defaults.set(false, forKey: SettingsKey.trueHDSpatialAudio)
-        defaults.set(SpatialSpeakerLayout.l714.rawValue, forKey: SettingsKey.trueHDSpatialAudioLayout)
+        defaults.set(SpatialSpeakerLayout.l916.rawValue, forKey: SettingsKey.trueHDSpatialAudioLayout)
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .off)
     }
 
@@ -70,14 +70,14 @@ final class SpatialAudioSettingsTests: XCTestCase {
 
         ProfileSettings.setActiveProfile(firstID, isPrimary: false)
         ProfileSettings.current.set(true, forKey: SettingsKey.trueHDSpatialAudio)
-        XCTAssertEqual(SpatialAudioSettings.rendering(supportsAPAC: true), .render(.l916))
+        XCTAssertEqual(SpatialAudioSettings.rendering(supportsAPAC: true), .render(.l714))
 
         ProfileSettings.setActiveProfile(secondID, isPrimary: false)
         ProfileSettings.current.set(false, forKey: SettingsKey.trueHDSpatialAudio)
         XCTAssertEqual(SpatialAudioSettings.rendering(supportsAPAC: true), .off)
 
         ProfileSettings.setActiveProfile(firstID, isPrimary: false)
-        XCTAssertEqual(SpatialAudioSettings.rendering(supportsAPAC: true), .render(.l916))
+        XCTAssertEqual(SpatialAudioSettings.rendering(supportsAPAC: true), .render(.l714))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.trueHDSpatialAudio))
     }
 
@@ -211,6 +211,122 @@ final class SpatialAudioSettingsTests: XCTestCase {
         XCTAssertEqual(ewaSharp, "EWA Lanczos Sharp · 1280×720 → 3840×2160")
     }
 
+    func testBitstreamPassthroughProgressiveDeinterlaceAndFastVODStartOptions() {
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.hdmiBitstreamPassthrough))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.hdmiBitstreamDTSHDHighBitRate))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.progressiveDeinterlacing))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.fastVODStart))
+
+        // HDMI bitstream passthrough presets & codec sets
+        let off = AetherPlaybackController.resolvedBitstreamPassthrough(choice: nil)
+        XCTAssertFalse(off.standard)
+        XCTAssertFalse(off.lossless)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "off").standard, false)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "compressed").standard, true)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "compressed").lossless, false)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "dtshd").standard, true)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "dtshd").lossless, true)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "truehd").standard, true)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "truehd").lossless, true)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "lossless").standard, true)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "lossless").lossless, true)
+
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthroughCodecs(choice: "off"), [])
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedBitstreamPassthroughCodecs(choice: "compressed"),
+            [.ac3, .eac3, .dts]
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedBitstreamPassthroughCodecs(choice: "dtshd"),
+            [.ac3, .eac3, .dts, .dtsHD]
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedBitstreamPassthroughCodecs(choice: "truehd"),
+            [.ac3, .eac3, .dts, .trueHD]
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedBitstreamPassthroughCodecs(choice: "lossless"),
+            [.ac3, .eac3, .dts, .dtsHD, .trueHD]
+        )
+
+        // DTS-HD HBR (8-channel 192 kHz) only activates when full Lossless (.dtsHD + .trueHD) is enabled and storedValue is true
+        XCTAssertFalse(AetherPlaybackController.resolvedBitstreamDTSHDHighBitRate(
+            codecs: [.ac3, .eac3, .dts, .dtsHD],
+            storedValue: true
+        ))
+        XCTAssertFalse(AetherPlaybackController.resolvedBitstreamDTSHDHighBitRate(
+            codecs: [.ac3, .eac3, .dts, .trueHD],
+            storedValue: true
+        ))
+        XCTAssertFalse(AetherPlaybackController.resolvedBitstreamDTSHDHighBitRate(
+            codecs: [.ac3, .eac3, .dts, .dtsHD, .trueHD],
+            storedValue: nil
+        ))
+        XCTAssertTrue(AetherPlaybackController.resolvedBitstreamDTSHDHighBitRate(
+            codecs: [.ac3, .eac3, .dts, .dtsHD, .trueHD],
+            storedValue: true
+        ))
+
+        // Progressive-aware deinterlacing defaults on and can be toggled off
+        XCTAssertTrue(AetherPlaybackController.isProgressiveDeinterlacingEnabled(storedValue: nil))
+        XCTAssertTrue(AetherPlaybackController.isProgressiveDeinterlacingEnabled(storedValue: true))
+        XCTAssertFalse(AetherPlaybackController.isProgressiveDeinterlacingEnabled(storedValue: false))
+
+        // Fast VOD start & seeking options
+        XCTAssertTrue(AetherPlaybackController.isFastVODStartEnabled(storedValue: nil))
+        let vodFast = AetherPlaybackController.resolvedFastVODStartOptions(
+            enabled: true, isLive: false, sequentialOrigin: false
+        )
+        XCTAssertEqual(vodFast.sourceTailPrefetchBytes, 512 * 1024)
+        XCTAssertTrue(vodFast.boundsResumedHeadFetch)
+        XCTAssertEqual(vodFast.vodSegmentDuration, 2.0)
+        XCTAssertTrue(vodFast.vodStartsPromptly)
+
+        let vodSequential = AetherPlaybackController.resolvedFastVODStartOptions(
+            enabled: true, isLive: false, sequentialOrigin: true
+        )
+        XCTAssertNil(vodSequential.sourceTailPrefetchBytes)
+        XCTAssertTrue(vodSequential.boundsResumedHeadFetch)
+        XCTAssertEqual(vodSequential.vodSegmentDuration, 2.0)
+        XCTAssertTrue(vodSequential.vodStartsPromptly)
+
+        let liveDisabled = AetherPlaybackController.resolvedFastVODStartOptions(
+            enabled: true, isLive: true, sequentialOrigin: false
+        )
+        XCTAssertNil(liveDisabled.sourceTailPrefetchBytes)
+        XCTAssertFalse(liveDisabled.boundsResumedHeadFetch)
+        XCTAssertNil(liveDisabled.vodSegmentDuration)
+        XCTAssertFalse(liveDisabled.vodStartsPromptly)
+
+        let vodTurnedOff = AetherPlaybackController.resolvedFastVODStartOptions(
+            enabled: false, isLive: false, sequentialOrigin: false
+        )
+        XCTAssertNil(vodTurnedOff.sourceTailPrefetchBytes)
+        XCTAssertFalse(vodTurnedOff.boundsResumedHeadFetch)
+        XCTAssertNil(vodTurnedOff.vodSegmentDuration)
+        XCTAssertFalse(vodTurnedOff.vodStartsPromptly)
+
+        // Debug HUD & Scene Info should surface IEC 61937 bitstream passthrough and specific stream-copy pipelines.
+        XCTAssertEqual(
+            AetherPlaybackController.audioDeliveryDescription(
+                .streamCopy,
+                decoder: "EAC3 → receiver (IEC 61937, 48 kHz)"
+            ),
+            "EAC3 → receiver (IEC 61937, 48 kHz)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.audioDeliveryDescription(
+                .streamCopy,
+                decoder: "Stream-copy (EAC3+JOC Atmos)"
+            ),
+            "Stream-copy (EAC3+JOC Atmos)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.audioDeliveryDescription(.streamCopy, decoder: nil),
+            "Stream-copy (fMP4 bitstream preserved)"
+        )
+    }
+
     func testBinauralAudioSettingModesAndAudioShapingPrecedence() {
         XCTAssertEqual(AetherPlaybackController.defaultBinauralMode, "off")
         XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: nil, isHeadphoneRoute: true))
@@ -256,7 +372,8 @@ final class SpatialAudioSettingsTests: XCTestCase {
             loudnessPreset: nil,
             preserveSubwooferBassInStereo: true,
             binauralMode: "headphones",
-            isHeadphoneRoute: false
+            isHeadphoneRoute: false,
+            isStereoRoute: true
         )
         XCTAssertFalse(hdmiBinauralHeadphones.binaural)
         XCTAssertEqual(hdmiBinauralHeadphones.maxChannels, 2)
@@ -269,13 +386,160 @@ final class SpatialAudioSettingsTests: XCTestCase {
             loudnessPreset: "night",
             preserveSubwooferBassInStereo: true,
             binauralMode: "headphones",
-            isHeadphoneRoute: true
+            isHeadphoneRoute: true,
+            isStereoRoute: true
         )
         XCTAssertTrue(activeBinaural.binaural)
         XCTAssertNil(activeBinaural.maxChannels)
         XCTAssertNil(activeBinaural.lfeMixDB)
         XCTAssertEqual(activeBinaural.dialogueGainDB, 3.0)
         XCTAssertEqual(activeBinaural.loudnessTargetLUFS, -20.0)
+    }
+
+    func testPreserveSubwooferBassFoldsOnlyOnStereoRoutes() {
+        func shaping(preserveBass: Bool, isStereoRoute: Bool, dialogue: EnhanceDialogueMode = .off) -> AudioShaping {
+            AetherPlaybackController.resolvedAudioShaping(
+                dialogue: dialogue,
+                reduceLoud: false,
+                loudnessNormalizer: false,
+                loudnessPreset: nil,
+                preserveSubwooferBassInStereo: preserveBass,
+                binauralMode: "off",
+                isHeadphoneRoute: false,
+                isStereoRoute: isStereoRoute
+            )
+        }
+
+        let stereo = shaping(preserveBass: true, isStereoRoute: true)
+        XCTAssertEqual(stereo.maxChannels, 2)
+        XCTAssertEqual(stereo.lfeMixDB, 0.0)
+
+        // #970: inactive shaping is what keeps E-AC-3 Atmos stream-copied to a receiver.
+        let multichannel = shaping(preserveBass: true, isStereoRoute: false)
+        XCTAssertEqual(multichannel, AudioShaping())
+        XCTAssertFalse(multichannel.isActive)
+
+        // The other processing still applies there, without the channel cap.
+        let dialogueOnMultichannel = shaping(preserveBass: true, isStereoRoute: false, dialogue: .enhance)
+        XCTAssertEqual(dialogueOnMultichannel, AudioShaping(dialogueGainDB: 3.0))
+
+        XCTAssertEqual(shaping(preserveBass: false, isStereoRoute: true), AudioShaping())
+    }
+
+    func testStereoRouteReadsTheMaximumChannelCount() {
+        XCTAssertTrue(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 1, isSpatialAudioEnabled: false))
+        XCTAssertTrue(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 2, isSpatialAudioEnabled: false))
+        XCTAssertFalse(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 6, isSpatialAudioEnabled: false))
+        XCTAssertFalse(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 8, isSpatialAudioEnabled: false))
+        XCTAssertFalse(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 32, isSpatialAudioEnabled: false))
+        XCTAssertFalse(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 2, isSpatialAudioEnabled: true))
+        // Unknown: leave the sound alone.
+        XCTAssertFalse(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 0, isSpatialAudioEnabled: false))
+    }
+
+    func testRouteChangesReapplyShapingWhenBassPreservationIsOn() {
+        XCTAssertTrue(AetherPlaybackController.audioShapingDependsOnRoute(binauralMode: "off", preserveSubwooferBassInStereo: true))
+        XCTAssertTrue(AetherPlaybackController.audioShapingDependsOnRoute(binauralMode: "headphones", preserveSubwooferBassInStereo: false))
+        XCTAssertFalse(AetherPlaybackController.audioShapingDependsOnRoute(binauralMode: "off", preserveSubwooferBassInStereo: false))
+        XCTAssertFalse(AetherPlaybackController.audioShapingDependsOnRoute(binauralMode: "always", preserveSubwooferBassInStereo: false))
+    }
+
+    func testAudioOutputTelemetrySurfacesChannelsShapingAndStereoFoldWarning() {
+        let flacUnshaped = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 8,
+            delivery: .bridged,
+            pipeline: "TRUEHD → FLAC bridge",
+            shaping: AudioShaping(),
+            shapingState: .off,
+            route: "TV Speakers · 0 changes"
+        )
+        XCTAssertEqual(flacUnshaped.outputFormat, "Surround (7.1ch)")
+        XCTAssertNil(flacUnshaped.shapingDetail)
+        XCTAssertFalse(flacUnshaped.stereoFoldedWarning)
+
+        let eac3Bridge = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 8,
+            delivery: .bridged,
+            pipeline: "TRUEHD → EAC3 bridge",
+            shaping: AudioShaping(),
+            shapingState: .off,
+            route: "TV Speakers · 0 changes"
+        )
+        XCTAssertEqual(eac3Bridge.outputFormat, "Surround (5.1ch)")
+        XCTAssertNil(eac3Bridge.shapingDetail)
+        XCTAssertFalse(eac3Bridge.stereoFoldedWarning)
+
+        let dialogueShaped = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 6,
+            delivery: .bridged,
+            pipeline: "AC3 → FLAC bridge (shaped)",
+            shaping: AudioShaping(dialogueGainDB: 3.0, compressor: .night),
+            shapingState: .applied,
+            route: "TV Speakers · 0 changes"
+        )
+        XCTAssertEqual(dialogueShaped.outputFormat, "Surround (5.1ch)")
+        XCTAssertEqual(dialogueShaped.shapingDetail, "Dialogue +3 dB · Night mode")
+        XCTAssertFalse(dialogueShaped.stereoFoldedWarning)
+
+        let stereoFoldHDMI = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 8,
+            delivery: .bridged,
+            pipeline: "TRUEHD → FLAC bridge (shaped)",
+            shaping: AudioShaping(maxChannels: 2, lfeMixDB: 0.0),
+            shapingState: .applied,
+            route: "TV Speakers · 0 changes"
+        )
+        XCTAssertEqual(stereoFoldHDMI.outputFormat, "Stereo (2.0ch) · folded from 8ch")
+        XCTAssertEqual(stereoFoldHDMI.shapingDetail, "Stereo + LFE fold")
+        XCTAssertTrue(stereoFoldHDMI.stereoFoldedWarning)
+
+        let binauralHeadphones = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 8,
+            delivery: .bridged,
+            pipeline: "TRUEHD Atmos → APAC 9.1.6 (shaped)",
+            shaping: AudioShaping(binaural: true),
+            shapingState: .applied,
+            route: "Headphones · 0 changes"
+        )
+        XCTAssertEqual(binauralHeadphones.outputFormat, "Stereo (2.0ch binaural)")
+        XCTAssertEqual(binauralHeadphones.shapingDetail, "Binaural")
+        XCTAssertFalse(binauralHeadphones.stereoFoldedWarning)
+
+        let spatialBed = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 8,
+            delivery: .bridged,
+            pipeline: "TrueHD Atmos → APAC 9.1.6",
+            shaping: AudioShaping(),
+            shapingState: .off,
+            route: "HDMI · 0 changes"
+        )
+        XCTAssertEqual(spatialBed.outputFormat, "9.1.6 Atmos bed")
+        XCTAssertNil(spatialBed.shapingDetail)
+        XCTAssertFalse(spatialBed.stereoFoldedWarning)
+
+        let unavailableShaping = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 6,
+            delivery: .playerManaged,
+            pipeline: nil,
+            shaping: AudioShaping(maxChannels: 2, lfeMixDB: 0.0),
+            shapingState: .unavailable,
+            route: "TV Speakers · 0 changes"
+        )
+        XCTAssertEqual(unavailableShaping.outputFormat, "Surround (5.1ch)")
+        XCTAssertEqual(unavailableShaping.shapingDetail, "Unavailable (bypassed)")
+        XCTAssertFalse(unavailableShaping.stereoFoldedWarning)
+
+        let dropped = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 6,
+            delivery: .droppedNoPipeline,
+            pipeline: nil,
+            shaping: AudioShaping(dialogueGainDB: 3.0),
+            shapingState: .off,
+            route: "TV Speakers · 0 changes"
+        )
+        XCTAssertNil(dropped.outputFormat)
+        XCTAssertNil(dropped.shapingDetail)
+        XCTAssertFalse(dropped.stereoFoldedWarning)
     }
 
     func testHDR10ToneMappingTargetPeakOptionsAndSummary() {
@@ -610,5 +874,51 @@ final class SpatialAudioSettingsTests: XCTestCase {
             ),
             "Fold Off · External Audio"
         )
+    }
+
+    @MainActor
+    func testAetherPlaybackControllerDeactivatesAudioSessionOnStop() throws {
+        let controller = try XCTUnwrap(AetherPlaybackController(engine: try AetherEngine()))
+        XCTAssertTrue(controller.engine.deactivatesAudioSessionOnStop)
+    }
+
+    func testDecodeDTSXAndLineArtSettingsResolution() {
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.hdmiBitstreamDecodeDTSX))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.upscaleLineArtMode))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.upscaleLineArtSize))
+
+        XCTAssertFalse(AetherPlaybackController.resolvedBitstreamDecodeDTSX(codecs: [], storedValue: true))
+        XCTAssertFalse(AetherPlaybackController.resolvedBitstreamDecodeDTSX(codecs: BitstreamCodec.compressed, storedValue: nil))
+        XCTAssertTrue(AetherPlaybackController.resolvedBitstreamDecodeDTSX(codecs: BitstreamCodec.compressed, storedValue: true))
+        XCTAssertTrue(AetherPlaybackController.resolvedBitstreamDecodeDTSX(codecs: BitstreamCodec.compressed.union([.dtsHD]), storedValue: true))
+
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedLineArtSettings(modeChoice: nil, sizeChoice: nil),
+            LineArtSettings(mode: .restore, size: .small)
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedLineArtSettings(modeChoice: "restoreSoft", sizeChoice: "medium"),
+            LineArtSettings(mode: .restoreSoft, size: .medium)
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedLineArtSettings(modeChoice: "denoise", sizeChoice: "large"),
+            LineArtSettings(mode: .denoise, size: .large)
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedLineArtSettings(modeChoice: "upscaleOnly", sizeChoice: "invalid"),
+            LineArtSettings(mode: .upscaleOnly, size: .small)
+        )
+
+        let swPathSummary = AetherPlaybackController.formatUpscaleSummary(
+            scaler: .lanczos,
+            ewaLanczos: nil,
+            mlScale: nil,
+            sourceSize: CGSize(width: 1920, height: 1080),
+            targetSize: CGSize(width: 3840, height: 2160),
+            degraded: false,
+            disabledReason: nil,
+            holdsSoftwarePath: true
+        )
+        XCTAssertEqual(swPathSummary, "Lanczos-3 · 1920×1080 → 3840×2160 · SW Path")
     }
 }

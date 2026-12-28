@@ -7,6 +7,20 @@ import AetherEngine
 enum PlayerSubtitleLayoutMetrics {
     // Adds a little more clearance above the controls than the InSight tab gap.
     static let controlsVisibleLiftPoints: CGFloat = 272
+
+    /// Whether a placed text line moves up with the bottom lines while the controls show:
+    /// only one aligned to the bottom (`\an1`–`\an3`, or none) without a `\pos` anchor.
+    static func liftsWithBottomLines(_ placement: SubtitleTextPlacement) -> Bool {
+        guard placement.position == nil else { return false }
+        let alignment = (1...9).contains(placement.alignment ?? 2) ? (placement.alignment ?? 2) : 2
+        return alignment <= 3
+    }
+
+    /// Whether a picture subtitle (its normalized rect, y from the top) moves up with the
+    /// bottom lines: one centred in the lower half of the picture.
+    static func liftsWithBottomLines(_ imageRect: CGRect) -> Bool {
+        imageRect.midY >= 0.5
+    }
 }
 
 /// Host-rendered subtitle layer for Aether sessions.
@@ -20,6 +34,8 @@ struct PlayerSubtitleOverlay: View {
     let style: SubtitleStyle
     var secondaryPosition: DualSubtitlePosition = .auto
     let controlsVisible: Bool
+    /// Settings → Subtitles → Strip SDH Subtitles.
+    private let stripsSDH = ProfileSettings.current.object(forKey: SettingsKey.subtitleStripSDH) as? Bool ?? false
 
     private var textSize: CGFloat {
         min(max(CGFloat(style.textSize) / 100 * 55, 2), 125)
@@ -35,6 +51,15 @@ struct PlayerSubtitleOverlay: View {
     private var isTopAligned: Bool { style.verticalAlignment.caseInsensitiveCompare("Top") == .orderedSame }
     private var controlsVisibleOffset: CGFloat {
         controlsVisible && !isTopAligned ? -PlayerSubtitleLayoutMetrics.controlsVisibleLiftPoints : 0
+    }
+    /// A placed line lifts with the bottom ones only when it sits at the bottom by its `\an`;
+    /// a line at the top or in the middle, or placed with `\pos` (a sign), stays, as libass does.
+    private func liftOffset(for placement: SubtitleTextPlacement) -> CGFloat {
+        PlayerSubtitleLayoutMetrics.liftsWithBottomLines(placement) ? controlsVisibleOffset : 0
+    }
+    /// A picture subtitle lifts when it is in the lower half of the picture.
+    private func liftOffset(for image: SubtitleImage) -> CGFloat {
+        PlayerSubtitleLayoutMetrics.liftsWithBottomLines(image.position) ? controlsVisibleOffset : 0
     }
     private var verticalOffset: CGFloat { CGFloat(style.subMarginY) }
     private var horizontalMargin: CGFloat { CGFloat(min(max(style.horizontalMargin, 0), 200)) }
@@ -53,7 +78,9 @@ struct PlayerSubtitleOverlay: View {
         playback.secondaryAppliesDelay ? playback.sourceTime - subtitleDelaySeconds : playback.sourceTime
     }
 
+    /// None while libass draws the channel (`drawsPrimaryCues`): its cues are the ASS events.
     private var activeCues: [SubtitleCue] {
+        guard playback.drawsPrimaryCues else { return [] }
         let time = primaryEvaluationTime
         return playback.cues.filter { cue in
             time >= cue.startTime && time <= cue.endTime
@@ -61,6 +88,7 @@ struct PlayerSubtitleOverlay: View {
     }
 
     private var secondaryActiveCues: [SubtitleCue] {
+        guard playback.drawsSecondaryCues else { return [] }
         let time = secondaryEvaluationTime
         return playback.secondaryCues.filter { cue in
             time >= cue.startTime && time <= cue.endTime
@@ -129,17 +157,20 @@ struct PlayerSubtitleOverlay: View {
             let secondaryPlainTextIsTop = resolvedSecondary == .top
 
             ZStack {
-                // Bottom-lifted group: bitmaps, ASS renderers, placed cues, and bottom-aligned text.
+                // Lines at the bottom lift over the player controls; lines at the top stay, or
+                // they would go off the picture (`liftOffset`, and libass's line position).
                 ZStack {
                     ForEach(activeBitmapCues) { cue in
                         if case .image(let image) = cue.body {
                             bitmapCue(image, videoRect: videoRect)
+                                .offset(y: liftOffset(for: image))
                         }
                     }
 
                     ForEach(secondaryActiveBitmapCues) { cue in
                         if case .image(let image) = cue.body {
                             bitmapCue(image, videoRect: videoRect)
+                                .offset(y: liftOffset(for: image))
                         }
                     }
 
@@ -147,7 +178,10 @@ struct PlayerSubtitleOverlay: View {
                         ASSRenderedSubtitles(
                             renderer: renderer,
                             reloadSignal: playback.assReloadSignal,
-                            onCanvasSizeChanged: playback.onASSCanvasSizeChanged
+                            onCanvasSizeChanged: playback.onASSCanvasSizeChanged,
+                            presentationDrive: playback.assPresentationDrive,
+                            bottomLift: -controlsVisibleOffset,
+                            onBottomLiftChanged: playback.onASSBottomLiftChanged
                         )
                         .id(ObjectIdentifier(renderer))
                         .frame(width: videoRect.width, height: videoRect.height)
@@ -156,8 +190,9 @@ struct PlayerSubtitleOverlay: View {
                         VStack(spacing: 10) {
                             ForEach(activeTextCues) { cue in
                                 if let raw = cue.text,
-                                   let plain = ASSPlainTextFallback.text(from: raw) {
-                                    outlinedText(plain, alignment: .center)
+                                   let plain = ASSPlainTextFallback.text(from: raw),
+                                   let shown = stripsSDH ? SubtitleSDHFilter.stripped(plain) : plain {
+                                    outlinedText(shown, alignment: .center)
                                 }
                             }
                         }
@@ -172,6 +207,7 @@ struct PlayerSubtitleOverlay: View {
                                 ? verticalOffset + max(geo.size.height - verticalOffset, 1) / 2
                                 : max(geo.size.height - verticalOffset, 1) / 2
                         )
+                        .offset(y: controlsVisibleOffset)
                     } else {
                         ForEach(placedTextCues) { cue in
                             if let placement = cue.placement {
@@ -184,6 +220,7 @@ struct PlayerSubtitleOverlay: View {
                                 }
                                 .frame(width: videoRect.width, height: videoRect.height)
                                 .position(x: videoRect.midX, y: videoRect.midY)
+                                .offset(y: liftOffset(for: placement))
                             }
                         }
 
@@ -224,13 +261,17 @@ struct PlayerSubtitleOverlay: View {
                                 ? verticalOffset + max(geo.size.height - verticalOffset, 1) / 2
                                 : max(geo.size.height - verticalOffset, 1) / 2
                         )
+                        .offset(y: controlsVisibleOffset)
                     }
 
                     if let secondaryRenderer = playback.secondaryASSRenderer {
                         ASSRenderedSubtitles(
                             renderer: secondaryRenderer,
                             reloadSignal: playback.secondaryASSReloadSignal,
-                            onCanvasSizeChanged: playback.onSecondaryASSCanvasSizeChanged
+                            onCanvasSizeChanged: playback.onSecondaryASSCanvasSizeChanged,
+                            presentationDrive: playback.secondaryASSPresentationDrive,
+                            bottomLift: -controlsVisibleOffset,
+                            onBottomLiftChanged: playback.onSecondaryASSBottomLiftChanged
                         )
                         .id(ObjectIdentifier(secondaryRenderer))
                         .frame(width: videoRect.width, height: videoRect.height)
@@ -248,6 +289,7 @@ struct PlayerSubtitleOverlay: View {
                                     }
                                     .frame(width: videoRect.width, height: videoRect.height)
                                     .position(x: videoRect.midX, y: videoRect.midY)
+                                    .offset(y: liftOffset(for: placement))
                                 }
                             }
                         }
@@ -265,10 +307,10 @@ struct PlayerSubtitleOverlay: View {
                                     x: videoRect.midX,
                                     y: max(geo.size.height - verticalOffset, 1) / 2
                                 )
+                                .offset(y: controlsVisibleOffset)
                         }
                     }
                 }
-                .offset(y: controlsVisibleOffset)
                 .animation(.easeInOut(duration: 0.22), value: controlsVisible)
 
                 // Top-pinned secondary plain text stays anchored to the top regardless of controls.
@@ -310,14 +352,29 @@ struct PlayerSubtitleOverlay: View {
         switch cue.body {
         case .text(let string):
             // A translation is written in reading order, so only the file's own text is put back.
-            let translated = translation.translatedText(for: cue)
-            outlinedText(translated ?? string, alignment: alignment,
-                         preFlipped: translated == nil && cuesArePreFlipped)
+            if let translated = translation.translatedText(for: cue) {
+                outlinedText(translated, alignment: alignment)
+            } else if !stripsSDH {
+                outlinedText(string, alignment: alignment, preFlipped: cuesArePreFlipped)
+            } else if let shown = SubtitleSDHFilter.stripped(string) {
+                // A cue that was only a description draws nothing.
+                outlinedText(shown, alignment: alignment, preFlipped: cuesArePreFlipped)
+            }
         case .richText(let runs):
             if let translated = translation.translatedText(for: cue) {
                 outlinedText(translated, alignment: alignment)
-            } else {
+            } else if !stripsSDH {
                 outlinedRichText(runs, alignment: alignment, preFlipped: cuesArePreFlipped)
+            } else {
+                // A styled cue with nothing to remove keeps its styling. One
+                // that loses a description is drawn as plain text.
+                let whole = runs.map(\.text).joined()
+                let shown = SubtitleSDHFilter.stripped(whole)
+                if shown == whole {
+                    outlinedRichText(runs, alignment: alignment, preFlipped: cuesArePreFlipped)
+                } else if let shown {
+                    outlinedText(shown, alignment: alignment, preFlipped: cuesArePreFlipped)
+                }
             }
         case .image:
             EmptyView()
@@ -333,9 +390,24 @@ struct PlayerSubtitleOverlay: View {
         switch cue.body {
         case .text(let string):
             let plain = playback.isSecondaryASSActive ? (ASSPlainTextFallback.text(from: string) ?? string) : string
-            outlinedText(plain, alignment: alignment, preFlipped: secondaryCuesArePreFlipped, scale: scale)
+            // A cue that was only a description draws nothing.
+            if let shown = stripsSDH ? SubtitleSDHFilter.stripped(plain) : plain {
+                outlinedText(shown, alignment: alignment, preFlipped: secondaryCuesArePreFlipped, scale: scale)
+            }
         case .richText(let runs):
-            outlinedRichText(runs, alignment: alignment, preFlipped: secondaryCuesArePreFlipped, scale: scale)
+            if !stripsSDH {
+                outlinedRichText(runs, alignment: alignment, preFlipped: secondaryCuesArePreFlipped, scale: scale)
+            } else {
+                // As in textBody: a styled cue with nothing to remove keeps
+                // its styling, and one that loses a description is plain text.
+                let whole = runs.map(\.text).joined()
+                let shown = SubtitleSDHFilter.stripped(whole)
+                if shown == whole {
+                    outlinedRichText(runs, alignment: alignment, preFlipped: secondaryCuesArePreFlipped, scale: scale)
+                } else if let shown {
+                    outlinedText(shown, alignment: alignment, preFlipped: secondaryCuesArePreFlipped, scale: scale)
+                }
+            }
         case .image:
             EmptyView()
         }
@@ -451,6 +523,39 @@ struct PlayerSubtitleOverlay: View {
                 return CGRect(x: (container.width - w) / 2, y: (container.height - h) / 2, width: w, height: h)
             }
         }
+    }
+}
+
+/// Settings → Subtitles → Strip SDH Subtitles, for text the app draws
+/// itself (AetherEngine's text subtitles). MPVKit uses mpv's own filter.
+enum SubtitleSDHFilter {
+    private static let bracketed = try! NSRegularExpression(pattern: #"\[[^\]]*\]"#)
+    private static let parenthesised = try! NSRegularExpression(pattern: #"\([^)]*\)"#)
+    /// A speaker label in capitals at the start of a line ("MAN:", "- DR. LEE:"). A clock
+    /// time ("AT 10:30") is not one.
+    private static let speakerLabel = try! NSRegularExpression(
+        // At least two capital letters and at most three words, so "I:" and
+        // a shouted sentence that happens to hold a colon are left alone.
+        pattern: #"^(\s*-?\s*)(?=[^:\n]*[A-Z][^:\n]*[A-Z])[A-Z0-9.'#&-]{1,20}(?: [A-Z0-9.'#&-]{1,20}){0,2}:(?!\d)[ \t]*"#,
+        options: [.anchorsMatchLines]
+    )
+
+    /// The text without sound descriptions and speaker labels, or nil when
+    /// nothing is left of it.
+    static func stripped(_ text: String) -> String? {
+        var result = text
+        for (expression, template) in [(bracketed, ""), (parenthesised, ""), (speakerLabel, "$1")] {
+            result = expression.stringByReplacingMatches(
+                in: result, range: NSRange(result.startIndex..., in: result), withTemplate: template
+            )
+        }
+        guard result != text else { return text }
+        let lines = result.components(separatedBy: "\n")
+            .map { $0.replacingOccurrences(of: #"[ \t]{2,}"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces) }
+            // A line left with only a dash or music notes had nothing but a description.
+            .filter { !$0.trimmingCharacters(in: CharacterSet(charactersIn: "-\u{2013}\u{2014}♪♫ ")).isEmpty }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 }
 
@@ -619,7 +724,7 @@ private struct SubtitleBackgroundModifier: ViewModifier {
                 .background(
                     Color(hex: style.backgroundColorHex)
                         .opacity(Double(min(max(style.backgroundOpacity, 0), 100)) / 100),
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: style.resolvedBackgroundRadius, style: .continuous)
                 )
         } else {
             content
@@ -627,9 +732,32 @@ private struct SubtitleBackgroundModifier: ViewModifier {
     }
 }
 
+/// Subtitle Style → Drop shadow: black, at the shadow's opacity times the
+/// text's, offset down and to the right by its size and softened by it.
+private struct SubtitleShadowModifier: ViewModifier {
+    let style: SubtitleStyle
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if style.hasShadow {
+            let size = CGFloat(style.resolvedShadowSize)
+            content.shadow(
+                color: .black.opacity(style.resolvedShadowOpacity * Double(min(max(style.textOpacity, 0), 100)) / 100),
+                radius: size,
+                x: size,
+                y: size
+            )
+        } else {
+            content
+        }
+    }
+}
+
 private extension View {
+    /// The text's drop shadow, then the backdrop behind both.
     func subtitleBackground(style: SubtitleStyle) -> some View {
-        modifier(SubtitleBackgroundModifier(style: style))
+        modifier(SubtitleShadowModifier(style: style))
+            .modifier(SubtitleBackgroundModifier(style: style))
     }
 }
 

@@ -273,11 +273,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// sessions. Torn down by `stop()` identically to the main demuxer (markClosed + detached close).
     var sideAudioDemuxer: Demuxer?
 
-    /// Packed-audio companion (Apple HLS packed audio: raw ADTS AAC + ID3 PRIV program-clock anchor).
+    /// Packed-audio companion (Apple HLS packed audio: raw ADTS AAC, AC-3 or E-AC-3 + ID3 PRIV program-clock anchor).
     /// `startPts` is the PRIV timestamp rescaled into the side stream's time base; the fallback duration is
-    /// one AAC frame. Both threaded onto the producer for synthesized side-audio timestamps. nil for TS / muxed.
+    /// one codec frame. Both threaded onto the producer for synthesized side-audio timestamps. nil for TS / muxed.
     private var packedSideAudioStartPts: Int64?
     private var packedSideAudioFallbackDurationPts: Int64 = 0
+    private var packedSideAudioSampleRate: Int32 = 0
 
     /// Stream index actually muxed (post override-validation and stream-copy/bridge cascade), or -1
     /// for video-only. For demuxed-audio sessions indexes the SIDE demuxer. Set once in `start()`;
@@ -510,7 +511,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// #112 rework: build an overlay decoder for any embedded subtitle stream (text or
     /// bitmap), seeded exactly like the tap routes. The drainer owns the returned decoder.
     func makeOverlayDecoder(streamIndex: Int32) -> EmbeddedSubtitleDecoder? {
-        guard let dem = demuxer else { return nil }
+        guard let dem = demuxer else {
+            SubtitleDecoderOpenLog.note(stream: streamIndex, codec: nil, reason: "noSessionDemuxer")
+            return nil
+        }
         let w = savedVideoConfig.map { Int32($0.codecpar.pointee.width) } ?? 1920
         let h = savedVideoConfig.map { Int32($0.codecpar.pointee.height) } ?? 1080
         let pq = savedVideoConfig?.codecpar.pointee.color_trc == AVCOL_TRC_SMPTE2084
@@ -523,6 +527,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
                                     sourceIsPQ: pq,
                                     preserveASSMarkup: preserveASSMarkupForSubtitleTap,
                                     teletextPage: teletextPageForSubtitleTap)
+        }
+        if made == nil {
+            SubtitleDecoderOpenLog.note(stream: streamIndex, codec: nil, reason: "noStreamAtIndex")
         }
         return made ?? nil
     }
@@ -822,7 +829,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// nothing to conclude from an empty buffer. The serial is what keeps an OLD answer for the same
     /// index (a segment served once, seeked back to, and requested again) from answering for a
     /// request still in flight.
-    private var segmentDeliveryByIndex: [Int: (serial: Int, delivered: Bool, audioLeadIn: Double?)] = [:]
+    private var segmentDeliveryByIndex: [Int: (
+        serial: Int, delivered: Bool, heldStartOffset: Double?, openingSyncSeconds: Double?)] = [:]
     private var segmentDeliverySerial = 0
     /// AE#418 round 3: the placement this session last published an axis for, so the prediction can be
     /// checked against where AVPlayer actually put those bytes.
@@ -832,6 +840,20 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// reading a question about ONE segment: asked of the whole plan, "does this run open on a playlist
     /// position" is a coincidence 31 boundaries wide.
     private var firstDeliveredIndexSinceSeek: Int?
+
+    /// The axis read where the last seek landed, once AVPlayer's own ranges told it. Guarded by `anchorShiftLock`.
+    private var measuredLandingAxis: Double?
+
+    /// How much later than the playlist says AVPlayer puts a segment it jumps to, negative, and the segment
+    /// that opened the run it plays. Guarded by `anchorShiftLock`.
+    private var measuredBase: Double = 0
+    private var runOpeningIndex: Int?
+
+    /// What that could be instead after a jump. Guarded by `anchorShiftLock`.
+    private var otherBases: [Double] = []
+    /// The landing that made AVPlayer open a new timeline (AE#534). A later seek inside that timeline keeps
+    /// it, because the reading may not have come round yet. A placement or a published reading ends it.
+    private var rebuiltLandingSeconds: Double?
     /// The last index a fetch declared. A cold fetch reaches the provider BEFORE the producer has
     /// opened its gate, so the placement can precede the offset it is worth; this is what lets the
     /// gate publish for a placement that already happened.
@@ -1064,7 +1086,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     private let silentBridgeSurfaceLock = NSLock()
     private var silentBridgeFailureSurfaced = false
     /// Session-long FLAC bridge for codecs illegal in fMP4. Engine-owned (not producer-owned) so
-    /// encoder state survives producer restarts; `startSegment()` rebases PTS on each restart.
+    /// its configuration survives producer restarts; `startSegment()` reopens the encoder and rebases
+    /// PTS on each restart (AE#1265).
     var audioBridge: (any AudioTranscodingBridge)?
     var segmentPlan: [Segment] = []
 
@@ -1107,6 +1130,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// session builds. Set before `start()`.
     var servesSegmentsProgressively = true
 
+    /// Enabled only by an autostarting, prompt-start VOD load that uses progressive delivery.
+    /// Eligible sessions may hand AVPlayer the playlist after one finalized segment and defer any
+    /// required second-segment wait until the host has mounted its item.
+    var adaptivelyPrimesVODStartup = false
+
     /// AE#1095: the host's load options when it asked for `retainsSessionCacheAfterStop`, already
     /// stripped of what only labels a load. nil leaves parking out of this session entirely. Set
     /// before `start()`.
@@ -1122,6 +1150,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// AE#1095: this session's first segments came from a parked session, so its first producer
     /// may position the demuxer on its own thread instead of inside `prepare()`.
     private var adoptedParkedSegments = false
+    /// AE#1319: how far the keyframe of the adopted start segment presents past its advertised start. AVPlayer
+    /// puts the keyframe at that start on a timeline that opens there, which is what the item's first
+    /// placement does, so that placement alone is worth it. Not in `epochAxisByIndex`: played into from the
+    /// segment before, in this session or in one that adopts it again, the same segment adds nothing.
+    /// Under `anchorShiftLock`.
+    private var adoptedStartLead: (index: Int, seconds: Double)?
     /// The slot this session parks into and adopts from. Tests give each session a store of its
     /// own, so a parallel suite's session start cannot discard what they parked.
     var parkingStore: ParkedSegmentSessionStore = .shared
@@ -1546,6 +1580,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         liveJoinProfile: LiveJoinProfile = .standard,
         sourceOpenPolicy: SourceOpenPolicy = .init(),
         detourBlockBudgetSeconds: TimeInterval? = nil,
+        sourceTailPrefetchBytes: Int? = nil,
         untaggedVideoColor: UntaggedVideoColor = .standard,
         decryption: ClearKeyDecryption? = nil,
         diagnosticContext: SourceNetworkDiagnostics.Context? = nil,
@@ -1576,6 +1611,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         heldSourceConnection: Bool = false,
         declaredDurationSeconds: Double? = nil,
         forwardBufferSegments: Int? = nil,
+        vodSegmentDuration: Double? = nil,
         sessionCacheByteBudget: Int? = nil,
         sessionCacheHardLimitBytes: Int? = nil,
         sessionCacheFreeReserveBytes: Int = 0,
@@ -1603,6 +1639,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .skippingAttachments()
             .withSourceOpenPolicy(sourceOpenPolicy)
             .withDetourBlockCap(detourBlockBudgetSeconds)
+            .withTailPrefetchBytes(sourceTailPrefetchBytes)
             .withUntaggedVideoColor(untaggedVideoColor)
             .withDecryption(decryption)
             .withDiagnosticContext(diagnosticContext)
@@ -1616,6 +1653,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .skippingAttachments()
             .withSourceOpenPolicy(sourceOpenPolicy)
             .withDetourBlockCap(detourBlockBudgetSeconds)
+            .withTailPrefetchBytes(sourceTailPrefetchBytes)
             .withUntaggedVideoColor(untaggedVideoColor)
             .withDecryption(decryption)
             .withDiagnosticContext(diagnosticContext)
@@ -1678,6 +1716,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.companionAudioReader = companionAudioReader
         self.externalAudioSource = externalAudioSource
         self.liveSourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
+        self.requestedForwardBufferSegments = forwardBufferSegments
+        self.requestedVODCut = isLiveSession ? .standard : VODSegmentCut(requestedSeconds: vodSegmentDuration)
         self.forwardWindowSegments = Self.clampedForwardWindow(forwardBufferSegments)
         self.requestedSessionCacheBudgetBytes = sessionCacheByteBudget.map { max(0, $0) }
         self.sessionCacheHardLimitBytes = sessionCacheHardLimitBytes
@@ -1688,7 +1728,24 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// (`HLSSegmentProducer.bufferAheadSegments`) and the cache's forward window
     /// (`SegmentCache.forwardWindow`); the two MUST stay identical (a drift is exactly what stalls
     /// AVPlayer, see `SegmentCache`). From `LoadOptions.forwardBufferSegments`; nil -> historical 10.
-    let forwardWindowSegments: Int
+    ///
+    /// Sized again in `start()` once the plan is cut, before the cache and the first producer exist:
+    /// a plan finer than the engine's own needs more segments for the same seconds. Guarded by
+    /// `restartLock` (the status getter reads it from the host's thread).
+    private(set) var forwardWindowSegments: Int
+    /// How far behind the playhead the cache keeps segments whatever the budget says. Sized with
+    /// `forwardWindowSegments`, for the same reason.
+    private(set) var backwardWindowSegments = SegmentCache.defaultBackwardWindow
+    /// `KeyframeStillLadder.iFrameWindowSegments`, sized with the windows above: two minutes either way
+    /// whatever the cut. Guarded by `restartLock`.
+    private var iFrameWindowSegments = KeyframeStillLadder.iFrameWindowSegments
+    private let requestedForwardBufferSegments: Int?
+
+    /// `LoadOptions.vodSegmentDuration` for this session, resolved once. Live never follows it.
+    let requestedVODCut: VODSegmentCut
+    /// The cut `segmentPlan` was really made with: `requestedVODCut` for a keyframe-aligned plan, the
+    /// engine's own for every other. Written in `start()` before the first producer is built.
+    private(set) var plannedVODCut: VODSegmentCut = .standard
 
     /// Session retention budget resolved in `start()`; also bounds the producer's race-ahead on disk
     /// (#207, see `PrefetchDiskBudget`). Live resolves the same budget, so the DVR history the
@@ -1707,6 +1764,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     public var onSessionCacheStatusChanged: (@Sendable (SessionCacheStatus) -> Void)?
     /// #687: this session's entry in the process-wide ledger, released on `stop()`.
     private var retentionClaim: RetentionClaims.Claim?
+    /// Shared source bytes: links the session's byte store disk tier to `cache`'s folder
+    /// and budget; detached in `stop()` before `cache.close()` deletes the directory.
+    private var storeDiskLink: SourceByteStoreDiskLink?
 
     /// Clamp for `forwardWindowSegments`: below 4 the window would undercut AVPlayer's own ~5-7-segment
     /// prefetch and starve it (see `LiveWindowSizing.minSafeSegments`). The 2700 ceiling (~3 h at 4 s
@@ -1714,8 +1774,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// feature film, so a host's "buffer without limit" option can pass `Int.max` (#207). The disk cost
     /// is bounded in bytes rather than segments, by the session retention budget the producer parks on
     /// (`PrefetchDiskBudget`, `sessionRetentionBudgetBytes`). nil keeps the historical default of 10.
-    static func clampedForwardWindow(_ requested: Int?) -> Int {
-        min(max(requested ?? 10, 4), 2700)
+    ///
+    /// `scale` is `VODSegmentCut.windowScale`: the default and the ceiling are lengths of time written in
+    /// 4 s segments, so a finer plan multiplies both. A count the host gave is taken as it is.
+    static func clampedForwardWindow(_ requested: Int?, scale: Double = 1) -> Int {
+        let ceiling = scaledSegments(2700, by: scale)
+        return min(max(requested ?? scaledSegments(10, by: scale), 4), ceiling)
+    }
+
+    /// A segment count sized for the engine's own cut, as a count of segments `scale` times finer.
+    static func scaledSegments(_ count: Int, by scale: Double) -> Int {
+        guard scale.isFinite, scale > 1 else { return count }
+        return Int((Double(count) * scale).rounded(.up))
     }
 
     /// When true, `start()` skips the VOD duration guard / cue prewarm / precomputed plan and
@@ -1728,6 +1798,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
     private let liveStartupSingleSegmentMinimumSeconds: TimeInterval?
     /// `LoadOptions.liveEdgeCushionSeconds`, validated.
     private let liveEdgeCushionSeconds: Double?
+    /// AE#1304: test-only. A test that drives a stall at the edge step by step lifts the two clocks
+    /// that turn a quiet source into an outage: the window close (4.5 s of silence at 3 s segments)
+    /// and the producer's give-up (35 s without a cut). A loaded runner can leave the test task
+    /// unscheduled past either, and the stall under test then became a swap or a dead session.
+    @TaskLocal static var liveStallClocksLiftedForTesting = false
+    /// Read at init because `prepare()` runs detached, where a task-local no longer reaches.
+    private let liveStallClocksLifted = HLSVideoEngine.liveStallClocksLiftedForTesting
     /// `LoadOptions.recordingLookbackSeconds` (AE#1257). Every live producer keeps its own ring.
     private let recordingLookbackSeconds: Double
 
@@ -1800,8 +1877,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             throw HLSVideoEngineError.openFailed(reason: Self.companionWithoutAudioReason)
         }
         // Packed audio: anchor synthesized side-audio clock on the ID3 PRIV program-clock timestamp
-        // rescaled into the side stream's own time base (raw "aac" demuxer: 1/28224000).
-        if formatHint == "aac" {
+        // rescaled into the side stream's own time base (raw "aac" demuxer: 1/28224000, the AC-3 ones 1/90000).
+        if PackedAudioCodec(rawValue: formatHint) != nil {
             guard let offset90k = (companion as? LiveIngestSourceInfo)?.packedAudioTimestampOffset90k else {
                 side.close()
                 throw HLSVideoEngineError.openFailed(
@@ -1994,7 +2071,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// `.livePlayback` for live sessions and `.playback` for VOD, unless the caller set
     /// `LoadOptions.probesize` / `maxAnalyzeDuration`. Read in the `+LiveReopen` extension, so it
     /// cannot be file-private.
-    let openProfile: DemuxerOpenProfile
+    private(set) var openProfile: DemuxerOpenProfile
+
+    /// Installed before start, like requestHeaders. Companion audio has its own byte offsets.
+    func installSourceByteStore(_ store: SourceByteStore?) {
+        openProfile.sourceByteStore = store
+    }
+
     /// Open profile for `openCompanionAudio`: `.liveHLSAudioIngest` when backed by `HLSLiveIngestReader`
     /// (with caller overrides preserved), matching `openProfile` otherwise.
     let companionOpenProfile: DemuxerOpenProfile
@@ -2011,8 +2094,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .withDiscImageHint(openProfile.discImageHint)
             .withSourceOpenPolicy(openProfile.sourceOpenPolicy)
             .withDetourBlockCap(openProfile.avioDetourBlockCap)
+            .withTailPrefetchBytes(openProfile.avioTailPrefetchBytes)
             .withUntaggedVideoColor(openProfile.untaggedVideoColor)
             .withDecryption(openProfile.decryption)
+            // A restart at a keyframe inside delivered bytes reads them from the session's store.
+            .withSourceByteStore(openProfile.sourceByteStore)
             .withDiagnosticContext(openProfile.diagnosticContext)
             .withSequentialOrigin(sequentialOrigin, declaredDuration: declaredDurationSeconds)
             .withHeldSourceConnection(heldSourceConnection)
@@ -2088,8 +2174,138 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let videoRange: HLSVideoRange
         let dvVariant: DVVariant
         let convertP7ToProfile81: Bool
+        let producerStartedAtUptime: TimeInterval
     }
     private var preparedServe: PreparedServe?
+
+    struct AdaptiveStartupSegmentWait: Sendable {
+        let cache: SegmentCache
+        let index: Int
+        let deadlineUptime: TimeInterval
+    }
+
+    enum AdaptiveStartupDecisionReason: String, Equatable {
+        case safeAfterFirstSegment
+        case insufficientPlayableBuffer
+        case slowFirstSegment
+        case bridgedAudio
+        case videoTranscode
+        case invalidTiming
+    }
+
+    struct AdaptiveStartupDecision: Equatable {
+        let reason: AdaptiveStartupDecisionReason
+        let playableSeconds: Double
+        let productionRate: Double?
+
+        var mayStartAfterFirstSegment: Bool { reason == .safeAfterFirstSegment }
+    }
+
+    /// Published by detached `serve()` and consumed once after the host mounts the item.
+    /// Access is guarded by `restartLock`; clearing it at stop prevents a stale session retaining
+    /// its cache while another load is in flight.
+    private var deferredAdaptiveStartupWait: AdaptiveStartupSegmentWait?
+
+    func publishAdaptiveStartupWait(_ wait: AdaptiveStartupSegmentWait, sessionEpoch epoch: UInt64) {
+        restartLock.lock()
+        if !stopRequested, sessionEpoch == epoch {
+            deferredAdaptiveStartupWait = wait
+        }
+        restartLock.unlock()
+    }
+
+    func takeAdaptiveStartupWait() -> AdaptiveStartupSegmentWait? {
+        restartLock.lock()
+        defer { restartLock.unlock() }
+        let wait = deferredAdaptiveStartupWait
+        deferredAdaptiveStartupWait = nil
+        return wait
+    }
+
+    static func adaptiveVODStartupDecision(
+        segmentStartSeconds: Double,
+        segmentDurationSeconds: Double,
+        initialStartSeconds: Double?,
+        productionElapsedSeconds: Double,
+        audioDelivery: AudioDelivery,
+        hasVideoTranscode: Bool
+    ) -> AdaptiveStartupDecision {
+        let segmentEnd = segmentStartSeconds + segmentDurationSeconds
+        let requestedStart = initialStartSeconds ?? 0
+        let playableSeconds = segmentEnd - max(segmentStartSeconds, requestedStart)
+        let productionRate: Double? = productionElapsedSeconds.isFinite && productionElapsedSeconds > 0
+            ? segmentDurationSeconds / productionElapsedSeconds
+            : nil
+
+        guard segmentStartSeconds.isFinite, segmentDurationSeconds.isFinite, segmentDurationSeconds > 0,
+              segmentEnd.isFinite, requestedStart.isFinite, playableSeconds.isFinite,
+              productionRate?.isFinite == true else {
+            return AdaptiveStartupDecision(reason: .invalidTiming, playableSeconds: playableSeconds,
+                                            productionRate: productionRate)
+        }
+        guard playableSeconds >= 2.0 else {
+            return AdaptiveStartupDecision(reason: .insufficientPlayableBuffer, playableSeconds: playableSeconds,
+                                            productionRate: productionRate)
+        }
+        guard let productionRate, productionRate >= 1.5 else {
+            return AdaptiveStartupDecision(reason: .slowFirstSegment, playableSeconds: playableSeconds,
+                                            productionRate: productionRate)
+        }
+        guard audioDelivery == .streamCopy || audioDelivery == .noAudioInSource else {
+            return AdaptiveStartupDecision(reason: .bridgedAudio, playableSeconds: playableSeconds,
+                                            productionRate: productionRate)
+        }
+        guard !hasVideoTranscode else {
+            return AdaptiveStartupDecision(reason: .videoTranscode, playableSeconds: playableSeconds,
+                                            productionRate: productionRate)
+        }
+        return AdaptiveStartupDecision(reason: .safeAfterFirstSegment, playableSeconds: playableSeconds,
+                                        productionRate: productionRate)
+    }
+
+    static func shouldWaitForAdaptiveStartupSecondSegment(
+        decision: AdaptiveStartupDecision,
+        hasNextSegment: Bool
+    ) -> Bool {
+        !decision.mayStartAfterFirstSegment && hasNextSegment
+    }
+
+    /// First-segment prime for the opt-in adaptive path. Its one monotonic deadline is also carried
+    /// to the post-mount second-segment guard, so host setup cannot add another full timeout.
+    @discardableResult
+    static func primeAdaptiveVODStartupSegment(
+        cache: SegmentCache,
+        index: Int,
+        totalPlanned: Int,
+        timeout: TimeInterval
+    ) -> (succeeded: Bool, deadlineUptime: TimeInterval) {
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        let deadline = startedAt + max(0, timeout)
+        guard index >= 0, index < totalPlanned else { return (false, deadline) }
+        cache.declareTarget(index)
+
+        let initRemaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+        guard cache.awaitInit(timeout: initRemaining) else {
+            EngineLog.emit(
+                "[HLSVideoEngine] adaptive VOD startup timed out awaiting init.mp4 within \(timeout)s",
+                category: .session)
+            return (false, deadline)
+        }
+
+        let segmentRemaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+        guard cache.awaitSegment(index: index, timeout: segmentRemaining) else {
+            EngineLog.emit(
+                "[HLSVideoEngine] adaptive VOD startup timed out awaiting seg\(index) within shared \(timeout)s deadline",
+                category: .session)
+            return (false, deadline)
+        }
+        return (true, deadline)
+    }
+
+    static func awaitAdaptiveStartupSegment(_ wait: AdaptiveStartupSegmentWait) -> Bool {
+        let remaining = max(0, wait.deadlineUptime - ProcessInfo.processInfo.systemUptime)
+        return wait.cache.awaitSegment(index: wait.index, timeout: remaining)
+    }
 
     /// The panel-independent half of `start()`; `serve(panelIsInHDRMode:)` finishes it.
     public func prepare() throws {
@@ -2409,8 +2625,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 plan = Self.buildKeyframeSegmentPlan(
                     keyframes: keyframes,
                     videoTimeBase: videoTimeBase,
-                    sourceDurationSeconds: durationSeconds
+                    sourceDurationSeconds: durationSeconds,
+                    targetSeconds: requestedVODCut.targetSeconds
                 )
+                plannedVODCut = requestedVODCut
                 planBoundariesClaimRandomAccess = true
                 keyframeBytePositions = Dictionary(keyframeEntries.map { ($0.pts, $0.pos) },
                                                    uniquingKeysWith: { first, _ in first })
@@ -2629,13 +2847,59 @@ public final class HLSVideoEngine: @unchecked Sendable {
             videoExtradataOverride = nil
         }
 
+        // Fold degenerate sub-frame segments and resolve the initial producer anchor BEFORE step 6
+        // so a resume start (`initialProducerBaseIndex > 0`) can skip the redundant seek back to 0.
+        // The windows are sized on the plan as cut: a folded tail is a keyframe-cluster leftover, and
+        // on a short source it would shrink the scale (`VODSegmentDurationTests`).
+        let windowScale = plannedVODCut.windowScale(plan: plan)
+        (plan, planKeyframeReachTicks) = Self.finalizedPlan(
+            plan, minDurationSeconds: plannedVODCut.shortSegmentFloorSeconds,
+            keyframeAdvance: planKeyframeAdvanceTicks, keyframes: Array(keyframeBytePositions.keys))
+        self.segmentPlan = plan
+        if !keyframeBytePositions.isEmpty {
+            sourcePeakBitrate = Self.peakSegmentBitrate(plan: plan, keyframeBytePositions: keyframeBytePositions)
+            EngineLog.emit(
+                "[HLSVideoEngine] peak segment bitrate: "
+                + (sourcePeakBitrate.map { "\($0) bps (source average \(sourceBitrate) bps)" }
+                   ?? "not measurable from the index byte positions"),
+                category: .session
+            )
+        }
+
+        // #93 residual: anchor the FIRST producer at the session's start position instead of seg0.
+        // A resume start otherwise produces seg0 (torn down and discarded seconds later when
+        // AVPlayer's initial seek fetches the resume segment), restarts, and the fetch/restart race
+        // can 404 the item into a host reload (device: double spinner). The baseIndex > 0 anchor is
+        // the battle-tested restart path (gate at plan[base].startPts, tfdt continuity per 4.9.1).
+        if !isLiveSession, let startSeconds = initialStartSeconds, startSeconds > 0 {
+            // A sequential origin cannot honour a resume anchor: the first producer would read
+            // from byte 0 (the only addressable offset) while labelling those bytes segment
+            // idx > 0, and the append playlist (which requires reports contiguous from 0)
+            // would drop every one of them and serve an empty asset. Produce from 0 and say so;
+            // seeking into an archive means re-requesting it with a shifted start timestamp.
+            if sequentialOriginPinsProducerToZero {
+                EngineLog.emit(
+                    "[HLSVideoEngine] sequential origin ignores startPosition="
+                    + "\(String(format: "%.2f", startSeconds))s: only byte 0 is addressable, "
+                    + "producing from the beginning",
+                    category: .session
+                )
+            } else {
+                initialProducerBaseIndex = segmentIndexForPlaylistTime(startSeconds)
+                EngineLog.emit(
+                    "[HLSVideoEngine] initial producer anchored at idx=\(initialProducerBaseIndex) "
+                    + "(startPosition=\(String(format: "%.2f", startSeconds))s)",
+                    category: .session
+                )
+            }
+        }
+
         // 6. Reset demuxer cursor to 0 (the cue prewarm moved it to the index). Skipped for live
-        //    (no prewarm, forward-only feed), and for a forward-only VOD source: the prewarm did not
-        //    run there, so the cursor never left the head, and a seek on a pb that cannot rewind
-        //    drops the probe's buffered packets and leaves matroskadec resyncing from wherever the
-        //    stream has got to (a remote MKV lost its first second, on the software path 30 s).
+        //    (no prewarm, forward-only feed), for a forward-only VOD source, and for a resume start
+        //    (`initialProducerBaseIndex > 0`) where step 8 (or the audio verdict) seeks directly to
+        //    the resume anchor and no head-packet scan below needs byte 0.
         if !isLiveSession {
-            if dem.isSourceSeekable { dem.seek(to: 0) }
+            if dem.isSourceSeekable, initialProducerBaseIndex == 0 { dem.seek(to: 0) }
             dem.endIndexPass()      // AE#585: the next read that lands outside a span is playback's
             // The prewarm left the streaming connection at the index, so playback's first miss past the
             // retained head was a 4 MB detour block, which on a one-request origin waited its full
@@ -2657,7 +2921,23 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .volumeAvailableCapacityForImportantUsage
         #endif
         let availableBytes = measuredAvailableBytes.map { $0 + Int64(parkedCandidate?.totalBytes ?? 0) }
-        let capRelaxed = Self.retentionCapRelaxed(forwardWindowSegments: forwardWindowSegments)
+        // `windowScale` came from the cut plan above. Read by the cache below and by every producer,
+        // which have to agree (see `forwardWindowSegments`).
+        restartLock.lock()
+        forwardWindowSegments = Self.clampedForwardWindow(requestedForwardBufferSegments, scale: windowScale)
+        backwardWindowSegments = Self.scaledSegments(SegmentCache.defaultBackwardWindow, by: windowScale)
+        iFrameWindowSegments = Self.scaledSegments(KeyframeStillLadder.iFrameWindowSegments, by: windowScale)
+        restartLock.unlock()
+        let minAheadSegments = Self.scaledSegments(PrefetchDiskBudget.minAheadSegments, by: windowScale)
+        if plannedVODCut != .standard {
+            EngineLog.emit(
+                "[HLSVideoEngine] VOD cut target \(String(format: "%.2f", plannedVODCut.targetSeconds))s: "
+                + "\(plan.count) segments, window -\(backwardWindowSegments)/+\(forwardWindowSegments)",
+                category: .session
+            )
+        }
+        let capRelaxed = Self.retentionCapRelaxed(
+            forwardWindowSegments: Int((Double(forwardWindowSegments) / windowScale).rounded(.up)))
         // Size the custom byte ceiling against capacity left by other running sessions.
         var resolvedBudget: SessionCacheBudgetResolution?
         let claim = RetentionClaims.shared.claim(volumeAvailableBytes: availableBytes) { remaining in
@@ -2671,20 +2951,36 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let budget = resolvedBudget ?? Self.resolveSessionCacheBudget(
             requestedBytes: nil, volumeAvailableBytes: availableBytes, capRelaxed: capRelaxed)
         let retentionBudget = claim.bytes
+        let storeDiskLink = SourceByteStoreDiskLink.Slot()
         let segmentCache = SegmentCache(
             forwardWindow: forwardWindowSegments,
+            backwardWindow: backwardWindowSegments,
+            minAheadSegments: minAheadSegments,
             retentionBudgetBytes: retentionBudget,
             hardDiskLimitBytes: isLiveSession ? nil : sessionCacheHardLimitBytes,
             freeDiskReserveBytes: sessionCacheFreeReserveBytes,
             nativeLiveDVRPolicy: isLiveSession ? nativeLiveDVRPolicy : nil,
-            onResidentSetChanged: { [weak self] in self?.noteResidentSetChanged() }
+            onResidentSetChanged: { [weak self] in
+                storeDiskLink.value?.refresh()
+                self?.noteResidentSetChanged()
+            }
         )
-        claim.track { [weak segmentCache] in segmentCache?.totalBytes ?? 0 }
+        // Shared source bytes: the store's disk tier lives in this cache's folder, on what
+        // the segments leave of the retention budget. Not for live: its window moves.
+        // Only the segment writer participates in hard admission and free-space checks.
+        // Keep source bytes in memory when either protection is requested.
+        if !isLiveSession, sessionCacheHardLimitBytes == nil, sessionCacheFreeReserveBytes == 0,
+           let byteStore = openProfile.sourceByteStore, byteStore.isEnabled {
+            storeDiskLink.value = SourceByteStoreDiskLink(store: byteStore, cache: segmentCache,
+                                                          budgetBytes: retentionBudget)
+        }
+        claim.track { [weak segmentCache] in (segmentCache?.totalBytes ?? 0) + (storeDiskLink.value?.diskBytes ?? 0) }
         restartLock.lock()
         self.retentionBudgetBytes = retentionBudget
         self.sessionCacheVolumeSafetyLimitBytes = budget.volumeSafetyLimitBytes
         self.sessionCacheBaseEffectiveBytes = min(retentionBudget, budget.baseEffectiveBytes)
         self.retentionClaim = claim
+        self.storeDiskLink = storeDiskLink.value
         self.cache = segmentCache
         restartLock.unlock()
         onSessionCacheStatusChanged?(sessionCacheStatus())
@@ -2829,50 +3125,6 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.savedVideoConfig = videoConfig
         let aperture = Self.declaredCleanAperture(for: videoConfig)
         declaredCleanApertureBox.withLock { $0 = aperture }
-        // Fold degenerate sub-frame segments (keyframe clusters make buildKeyframeSegmentPlan emit
-        // ~40 ms segments the producer cannot cut, wedging the near-EOF resume; the plan and producer
-        // share these boundaries, so the merge fixes both at once).
-        (plan, planKeyframeReachTicks) = Self.finalizedPlan(
-            plan, minDurationSeconds: Self.minSegmentDurationSeconds,
-            keyframeAdvance: planKeyframeAdvanceTicks, keyframes: Array(keyframeBytePositions.keys))
-        self.segmentPlan = plan
-        if !keyframeBytePositions.isEmpty {
-            sourcePeakBitrate = Self.peakSegmentBitrate(plan: plan, keyframeBytePositions: keyframeBytePositions)
-            EngineLog.emit(
-                "[HLSVideoEngine] peak segment bitrate: "
-                + (sourcePeakBitrate.map { "\($0) bps (source average \(sourceBitrate) bps)" }
-                   ?? "not measurable from the index byte positions"),
-                category: .session
-            )
-        }
-
-        // #93 residual: anchor the FIRST producer at the session's start position instead of seg0.
-        // A resume start otherwise produces seg0 (torn down and discarded seconds later when
-        // AVPlayer's initial seek fetches the resume segment), restarts, and the fetch/restart race
-        // can 404 the item into a host reload (device: double spinner). The baseIndex > 0 anchor is
-        // the battle-tested restart path (gate at plan[base].startPts, tfdt continuity per 4.9.1).
-        if !isLiveSession, let startSeconds = initialStartSeconds, startSeconds > 0 {
-            // A sequential origin cannot honour a resume anchor: the first producer would read
-            // from byte 0 (the only addressable offset) while labelling those bytes segment
-            // idx > 0, and the append playlist - which requires reports contiguous from 0 -
-            // would drop every one of them and serve an empty asset. Produce from 0 and say so;
-            // seeking into an archive means re-requesting it with a shifted start timestamp.
-            if sequentialOriginPinsProducerToZero {
-                EngineLog.emit(
-                    "[HLSVideoEngine] sequential origin ignores startPosition="
-                    + "\(String(format: "%.2f", startSeconds))s: only byte 0 is addressable, "
-                    + "producing from the beginning",
-                    category: .session
-                )
-            } else {
-                initialProducerBaseIndex = segmentIndexForPlaylistTime(startSeconds)
-                EngineLog.emit(
-                    "[HLSVideoEngine] initial producer anchored at idx=\(initialProducerBaseIndex) "
-                    + "(startPosition=\(String(format: "%.2f", startSeconds))s)",
-                    category: .session
-                )
-            }
-        }
         adoptParkedSegmentsIfPlanMatches(plan: plan, cache: segmentCache)
         // AE#1127: after the adoption, which replaces the store's contents wholesale.
         subtitlePacketStore.seedHeaderEvents(from: dem.subtitleTrackInfos())
@@ -2893,8 +3145,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.videoFallbackDurationPts = videoFallbackDuration
 
         // 6a-pre. Open a side demuxer for demuxed-audio live HLS ingest (separate rendition
-        //     playlist). Companion classifies its first segment to select "mpegts" vs "aac"
-        //     format hint.
+        //     playlist). Companion classifies its first segment to select the
+        //     format hint ("mpegts", "mp4", or the packed codec).
         //
         //     The rendition wins over audio muxed into the variant: a STREAM-INF that names an AUDIO
         //     group with a URI plays that rendition (RFC 8216 4.3.4.1.1), and AVPlayer does the same.
@@ -3173,12 +3425,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
         }
 
-        // 6a-post. Packed side audio: one AAC frame in the side stream's TB. Computed after the
+        // 6a-post. Packed side audio: one codec frame in the side stream's TB. Computed after the
         //     codec repair above so frame_size/sample_rate are fully filled in.
         if packedSideAudioStartPts != nil, audioStreamIndex >= 0,
            let sideStream = audioDem.stream(at: audioStreamIndex) {
             let acp = sideStream.pointee.codecpar.pointee
-            let samples = acp.frame_size > 0 ? Int64(acp.frame_size) : 1024
+            let packedCodec: PackedAudioCodec = switch acp.codec_id {
+            case AV_CODEC_ID_AC3: .ac3
+            case AV_CODEC_ID_EAC3: .eac3
+            default: .aac
+            }
+            let samples = acp.frame_size > 0 ? Int64(acp.frame_size) : packedCodec.samplesPerFrame
+            packedSideAudioSampleRate = acp.sample_rate
             let rate = acp.sample_rate > 0 ? Int64(acp.sample_rate) : 48000
             let tb = sideStream.pointee.time_base
             packedSideAudioFallbackDurationPts = (tb.num > 0 && tb.den > 0)
@@ -3319,7 +3577,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let manifestCodecs = audioHLSCodecs.map { "\(primaryCodecs),\($0)" } ?? primaryCodecs
         // AE#418: a segment AVPlayer places is what moves the axis it reads.
         var segmentPlacedHandler: (@Sendable (Int) -> Void)?
-        var segmentServedHandler: (@Sendable (Int, Bool, Double?) -> Void)?
+        var segmentServedHandler: (@Sendable (Int, Bool, Double?, Double?) -> Void)?
         if !isLiveSession {
             segmentPlacedHandler = { [weak self] idx in
                 guard let self else { return }
@@ -3327,8 +3585,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
             // AE#418 round 7: a placement is a request that was ANSWERED, and an empty buffer says
             // nothing while the answer is outstanding.
-            segmentServedHandler = { [weak self] idx, delivered, audioLeadIn in
-                self?.recordSegmentDelivery(index: idx, delivered: delivered, audioLeadIn: audioLeadIn)
+            segmentServedHandler = { [weak self] idx, delivered, heldStartOffset, openingSyncSeconds in
+                self?.recordSegmentDelivery(index: idx, delivered: delivered, heldStartOffset: heldStartOffset,
+                                            openingSyncSeconds: openingSyncSeconds)
             }
         }
         let providerSessionEpoch = sessionEpochSnapshot()
@@ -3407,6 +3666,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
             sourceBytesFetched: isLiveSession ? nil : { [weak self] in
                 self?.demuxerBytesFetched ?? 0
             },
+            sourceBytesPerSecond: isLiveSession ? nil : { [weak self] in
+                self?.demuxerMeasuredBytesPerSecond ?? 0
+            },
+            sourceResidentBytesAhead: isLiveSession ? nil : { [weak self] in
+                self?.demuxerResidentBytesAhead ?? 0
+            },
+            keyframeBytePositions: keyframeBytePositions,
             // #93 residual: the first producer may be anchored at the resume segment; without this
             // the cold-start rule (an empty-cache index below lastRestartIndex, or more than 2 past it)
             // restarts it immediately.
@@ -3421,7 +3687,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             nativeSubtitleWholeProgram: nativeSubtitleWholeProgram,
             currentShiftSeconds: { [weak self] in (self?.playlistShiftSeconds ?? 0) + (self?.subtitleStreamStartSeconds ?? 0) },
             segmentPlacedHandler: segmentPlacedHandler,
-            segmentServedHandler: segmentServedHandler
+            segmentServedHandler: segmentServedHandler,
+            outageCloseSuppressed: liveStallClocksLifted
         )
         restartLock.lock()
         let providerInstallAllowed = !stopRequested && sessionEpoch == prepareEpoch
@@ -3495,6 +3762,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
         restartLock.lock()
         let pumpStartAllowed = !stopRequested && sessionEpoch == prepareEpoch
+        let producerStartedAtUptime = ProcessInfo.processInfo.systemUptime
         if pumpStartAllowed { prod.start() }
         restartLock.unlock()
         guard pumpStartAllowed else {
@@ -3505,7 +3773,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             codecpar: codecpar, demuxer: dem, plan: plan, segmentCache: segmentCache, server: srv,
             provider: prov, frameRate: frameRate, servedAudioLanguage: servedAudioLanguage,
             servedAudioIsAtmosStreamCopy: servedAudioIsAtmosStreamCopy, videoRange: videoRange,
-            dvVariant: dvVariant, convertP7ToProfile81: convertP7ToProfile81)
+            dvVariant: dvVariant, convertP7ToProfile81: convertP7ToProfile81,
+            producerStartedAtUptime: producerStartedAtUptime)
     }
 
     /// Choose the playlist AVPlayer is handed, once the panel can answer for itself.
@@ -3540,7 +3809,44 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // early chunked headers, time out the readiness gate at 3s, and issue duplicate socket requests.
         // Priming here (inside the detached background task that runs start()) ensures init.mp4 and seg{N}
         // are already on disk; AVPlayer then receives them in <1ms via send200File with no slow-serve stall.
-        if !isLiveSession, initialProducerBaseIndex > 0, !sequentialOriginPinsProducerToZero {
+        if adaptivelyPrimesVODStartup, !isLiveSession, !sequentialOriginPinsProducerToZero,
+           initialProducerBaseIndex >= 0, initialProducerBaseIndex < plan.count {
+            let timeout = initialProducerBaseIndex > 0 ? 10.0 : 5.0
+            let priming = Self.primeAdaptiveVODStartupSegment(
+                cache: segmentCache,
+                index: initialProducerBaseIndex,
+                totalPlanned: plan.count,
+                timeout: timeout)
+            if priming.succeeded {
+                let segment = plan[initialProducerBaseIndex]
+                let elapsed = ProcessInfo.processInfo.systemUptime - prepared.producerStartedAtUptime
+                let decision = Self.adaptiveVODStartupDecision(
+                    segmentStartSeconds: segment.startSeconds,
+                    segmentDurationSeconds: segment.durationSeconds,
+                    initialStartSeconds: initialStartSeconds,
+                    productionElapsedSeconds: elapsed,
+                    audioDelivery: audioDelivery,
+                    hasVideoTranscode: videoTranscodeCodec != nil)
+                let hasNextSegment = initialProducerBaseIndex + 1 < plan.count
+                let waitsForSecond = Self.shouldWaitForAdaptiveStartupSecondSegment(
+                    decision: decision, hasNextSegment: hasNextSegment)
+                let rate = decision.productionRate.map { String(format: "%.2f", $0) + "x" } ?? "unknown"
+                let action = waitsForSecond ? "guard seg\(initialProducerBaseIndex + 1) after mount"
+                    : "mount after seg\(initialProducerBaseIndex)"
+                EngineLog.emit(
+                    "[HLSVideoEngine] adaptive VOD startup: \(action) reason=\(decision.reason.rawValue) "
+                    + "playable=\(String(format: "%.2f", decision.playableSeconds))s "
+                    + "pace=\(rate) audio=\(audioDelivery.rawValue) videoTranscode=\(videoTranscodeCodec != nil)",
+                    category: .session)
+                if waitsForSecond {
+                    let wait = AdaptiveStartupSegmentWait(
+                        cache: segmentCache,
+                        index: initialProducerBaseIndex + 1,
+                        deadlineUptime: priming.deadlineUptime)
+                    publishAdaptiveStartupWait(wait, sessionEpoch: serveEpoch)
+                }
+            }
+        } else if !isLiveSession, initialProducerBaseIndex > 0, !sequentialOriginPinsProducerToZero {
             primeInitialSegments(
                 startIndex: initialProducerBaseIndex,
                 count: 2,
@@ -4093,7 +4399,14 @@ hasIFrameRendition: Bool = false,
     var demuxerBytesFetched: Int64 {
         (subsystemSnapshot().demuxer?.avioBytesFetched ?? 0) + retiredTotals().demuxerBytes
     }
+    var sourceByteSize: Int64? { subsystemSnapshot().demuxer?.statedByteSize }
     public var segmentCacheCount: Int { subsystemSnapshot().cache?.count ?? 0 }
+    var demuxerMeasuredBytesPerSecond: Double {
+        subsystemSnapshot().demuxer?.measuredBytesPerSecond ?? 0
+    }
+    var demuxerResidentBytesAhead: Int64 {
+        subsystemSnapshot().demuxer?.residentBytesAhead ?? 0
+    }
     var segmentCacheTotalBytes: Int { subsystemSnapshot().cache?.totalBytes ?? 0 }
     /// On-disk segment bytes (freshly stat-ed). Used by `aetherctl live --report-cache-bytes`.
     var segmentCacheDiskBytes: Int64 { subsystemSnapshot().cache?.diskBytes() ?? 0 }
@@ -4203,6 +4516,8 @@ hasIFrameRendition: Bool = false,
         let cache = self.cache
         let budget = sessionCacheBaseEffectiveBytes
         let safetyLimit = sessionCacheVolumeSafetyLimitBytes
+        let forwardWindow = forwardWindowSegments
+        let backwardWindow = backwardWindowSegments
         restartLock.unlock()
         if let cache {
             return cache.status(
@@ -4219,8 +4534,8 @@ hasIFrameRendition: Bool = false,
             volumeSafetyLimitBytes: safetyLimit,
             baseEffectiveBudgetBytes: budget, playbackSafeFloorBytes: 0,
             effectiveBudgetBytes: budget, currentResidentBytes: 0,
-            currentForwardBytes: 0, forwardWindowSegments: forwardWindowSegments,
-            backwardWindowSegments: SegmentCache.defaultBackwardWindow,
+            currentForwardBytes: 0, forwardWindowSegments: forwardWindow,
+            backwardWindowSegments: backwardWindow,
             producerParked: false, evictionCount: 0,
             hardWindowFloorExceeded: false, cleanupReason: nil, cleanupResult: .notRun,
             lastFailure: nil
@@ -4281,6 +4596,19 @@ hasIFrameRendition: Bool = false,
         return prov?.sealedLiveTargetDurationSeconds
     }
 
+    /// The cushion the served HOLD-BACK is built from: the host's, or the deeper one of a source that
+    /// delivers in bursts. Nil when neither raises it.
+    func servedLiveEdgeCushionSeconds() -> Double? {
+        restartLock.lock()
+        let prov = provider
+        restartLock.unlock()
+        return prov?.liveEdgeCushionSeconds
+    }
+
+    /// A resident segment a scrub still can decode from. Resolving it reads nothing, so an extractor
+    /// LRU hit costs no I/O; `makeReader()` maps the segment file rather than reading it into the heap
+    /// (audit SEG-2). SegmentCache only ever replaces or unlinks a segment file, never rewrites it in
+    /// place, so a mapping stays valid for as long as the reader holds it.
     struct ScrubThumbnailSource: Sendable {
         let segmentIndex: Int
         let startSeconds: Double
@@ -4318,6 +4646,45 @@ hasIFrameRendition: Bool = false,
         return ScrubThumbnailSource(segmentIndex: seg.index, startSeconds: seg.startSeconds, durationSeconds: seg.durationSeconds,
                                     carriedOffset: carried, identity: identity,
                                     initData: initData, segmentURL: seg.fileURL)
+    }
+
+    // MARK: - Audio tap
+
+    /// A stored segment for the audio tap, with what its timestamps are away from the source's.
+    ///
+    /// That is the shift the segment was WRITTEN with, not `playlistShiftSeconds`. The published shift says
+    /// where AVPlayer shows the newest placement: a gate that opened 24 s below its boundary publishes
+    /// -24 s while its bytes carry 0 (AE#418), and a segment of an earlier producer carries that one's.
+    /// Live has one shift for the whole timeline and keeps it. A sequential origin's `sourceTime` is the item
+    /// axis (#368), whatever its segments were written with.
+    func audioTapSegment(at index: Int, in cache: SegmentCache) -> LoopbackAudioReader.Segment? {
+        guard let stored = cache.peekWithAxis(index: index) else { return nil }
+        guard !isLiveSession, !sequentialOrigin, let axis = stored.axis else {
+            return .init(data: stored.data, shiftSeconds: playlistShiftSeconds)
+        }
+        return .init(data: stored.data, shiftSeconds: Double(axis.videoShiftPts) * sourceVideoTbSeconds)
+    }
+
+    /// AVPlayer's position on the axis of the segments' timestamps, which is where the tap reads. The two
+    /// are the same until a gate opens below its boundary and AVPlayer shows its run that much later.
+    /// `index` is the segment the plan has at `itemSeconds`.
+    ///
+    /// A sequential origin never restarts its producer, so it has no such run, and its shift changes inside
+    /// a segment (#368). Live has no placement either.
+    func audioTapPlayhead(itemSeconds: Double, shownBy index: Int, axis: PresentationAxisMap) -> Double {
+        guard !isLiveSession, !sequentialOrigin,
+              let source = axis.sourceSeconds(forItemSeconds: itemSeconds) else { return itemSeconds }
+        anchorShiftLock.lock()
+        let carried = epochAxisByIndex.carried(at: index)
+        anchorShiftLock.unlock()
+        return carried.map { source - $0 } ?? itemSeconds
+    }
+
+    /// The first segment of the run the plan has at `index`: nothing the picture there shows is before it.
+    func audioTapRunStart(shownBy index: Int) -> Int? {
+        anchorShiftLock.lock()
+        defer { anchorShiftLock.unlock() }
+        return epochAxisByIndex.start(at: index)
     }
 
     struct CompositorPreviewFile: Sendable {
@@ -4532,6 +4899,7 @@ hasIFrameRendition: Bool = false,
         if prefetching, case .jpeg = iFrameRendition?.format { buildsJPEG = true } else { buildsJPEG = false }
         let plan = segmentPlan
         let segmentCache = cache
+        let iFrameWindow = iFrameWindowSegments
         restartLock.unlock()
         guard eligible, let last = plan.last else { return }
 
@@ -4539,7 +4907,7 @@ hasIFrameRendition: Bool = false,
         // for it.
         let resident = prefetching ? [] : segmentCache?.residentIndexRanges() ?? []
         let starts = plan.map(\.startSeconds)
-        let window = prefetching ? KeyframeStillLadder.iFrameWindowSegments : 0
+        let window = prefetching ? iFrameWindow : 0
         guard let index = KeyframeStillLadder.nextRung(
             segmentStarts: starts, totalSeconds: last.startSeconds + last.durationSeconds,
             playheadSeconds: playhead, fineWindowSegments: window, isCached: { skipped.contains($0) },
@@ -4670,7 +5038,7 @@ hasIFrameRendition: Bool = false,
             let made = (rendition, builder)
             stillLadderSource = made
             EngineLog.emit("[StillLadder] reading through the I-frame rendition (segments=\(plan.count), "
-                           + "window=\(KeyframeStillLadder.iFrameWindowSegments), format=\(rendition.format.logName))",
+                           + "window=\(iFrameWindowSegments), format=\(rendition.format.logName))",
                            category: .session)
             return made
         }
@@ -4752,6 +5120,7 @@ hasIFrameRendition: Bool = false,
         let currentProducer = producer
         let currentCache = cache
         let currentProvider = provider
+        deferredAdaptiveStartupWait = nil
         restartLock.unlock()
         dem?.markClosed()
         currentProducer?.stop()
@@ -4782,6 +5151,8 @@ hasIFrameRendition: Bool = false,
         vodAutomaticRestartBudget.resetForSession()
         retentionClaim?.release()
         retentionClaim = nil
+        let diskLink = storeDiskLink
+        storeDiskLink = nil
         let p = producer
         producer = nil
         liveRecoveryProducer = nil
@@ -4789,6 +5160,7 @@ hasIFrameRendition: Bool = false,
         server = nil
         let c = cache
         cache = nil
+        deferredAdaptiveStartupWait = nil
         let cacheStatusCallback = onSessionCacheStatusChanged
         let cacheRequestedBudget = requestedSessionCacheBudgetBytes.map { max(0, $0) }
         let cacheEffectiveBudget = sessionCacheBaseEffectiveBytes
@@ -4848,6 +5220,9 @@ hasIFrameRendition: Bool = false,
         }
 
         p?.stop()
+        // A post-mount startup guard may be waiting on this cache. Wake it before detached teardown
+        // joins the producer, so stop never makes the load wait out the remaining startup deadline.
+        c?.cancelWaiters()
 
         // Wake LL-HLS blocking-reload waiters; without this they sleep out their full 18-30 s timeout.
         prov?.cancelWaiters()
@@ -4859,6 +5234,10 @@ hasIFrameRendition: Bool = false,
         d?.markClosed()
         sd?.markClosed()
         preopened?.markClosed()
+        // Shared source bytes: detach the disk tier before detached cleanup closes the
+        // segment cache and deletes its session folder, so its resident-set callback cannot clobber
+        // a replacement session's allowance and no disk reads or spills touch the deleted directory.
+        diskLink?.detach()
 
         // Detached cleanup: producer waitForFinish must precede demuxer/cache/server close
         // (pump accesses them during unwind). ownedParams released last (pump read them).
@@ -4977,6 +5356,7 @@ hasIFrameRendition: Bool = false,
             size: Int(cfg.codecpar.pointee.extradata_size))
         let url = sourceURL, headers = sourceHTTPHeaders, headerStore = requestHeaders
         let decryption = openProfile.decryption
+        let byteStore = openProfile.sourceByteStore
         let reader = IFrameSideReader(
             open: { dem in
                 if let custom {
@@ -4985,7 +5365,10 @@ hasIFrameRendition: Bool = false,
                 } else {
                     try dem.open(url: url, extraHeaders: headers,
                                  profile: DemuxerOpenProfile.iFrameSideDemuxer.withRequestHeaders(headerStore)
-                                    .withDecryption(decryption),
+                                    .withDecryption(decryption)
+                                    // Shared source bytes: keyframes the session holds are
+                                    // store hits, and fetched ones are there for the pump.
+                                    .withSourceByteStore(byteStore),
                                  isLive: false)
                 }
             },
@@ -5114,7 +5497,9 @@ hasIFrameRendition: Bool = false,
             sideAudioTimelineShiftSeconds: sideAudioTimelineShiftSeconds,
             cache: cache,
             baseIndex: baseIndex,
-            targetSegmentDurationSeconds: liveCutTargetSeconds,
+            // VOD takes its cuts from the plan; this only turns the pump's relaxed lead into segments,
+            // so a finer plan has to say how fine it is.
+            targetSegmentDurationSeconds: min(liveCutTargetSeconds, plannedVODCut.targetSeconds),
             videoFallbackDurationPts: videoFallbackDurationPts,
             audioFallbackDurationPts: audioFallbackDurationPts,
             restartTargetVideoPts: videoTarget,
@@ -5135,6 +5520,7 @@ hasIFrameRendition: Bool = false,
             foldsSequentialTimeline: sequentialOriginPinsProducerToZero,
             packedSideAudioStartPts: packedSideAudioStartPts,
             packedSideAudioFallbackDurationPts: packedSideAudioFallbackDurationPts,
+            packedSideAudioSampleRate: packedSideAudioSampleRate,
             bufferAheadSegments: forwardWindowSegments,
             prefetchDiskBudgetBytes: retentionBudgetBytes,
             // AE#222: nil until a pump proved this source cuts its first segment before any audio packet
@@ -5165,6 +5551,7 @@ hasIFrameRendition: Bool = false,
         prod.playedMediaLedger = playedMediaLedger
         prod.jocObjectsProbe = jocObjectsProbe
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
+        if liveStallClocksLifted { prod.sourceStarvationTimeoutSeconds = 600 }
         prod.onFirstHDR10PlusDetected = { [weak self] in
             guard let self else { return }
             if self.usesPreferredHDR10BaseLayerRoute {
@@ -5228,6 +5615,8 @@ hasIFrameRendition: Bool = false,
         prod.nativeVideoFrameTimeObserverProvider = { [weak self] in
             self?.nativeVideoFrameTimeObserverSnapshot()
         }
+        prod.keepsSegmentFrameTimes = parkingKey != nil   // AE#1319
+        prod.reportsResidentFrameTimes = adoptedParkedSegments
         prod.videoPacketTapProvider = { [weak self] in
             self?.videoPacketTapSnapshot()
         }
@@ -5356,17 +5745,25 @@ hasIFrameRendition: Bool = false,
         }
     }
 
-    /// AE#1211: how late the segment last served at `index` starts its audio against its picture, 0
-    /// when none was served there. Kept for every segment, not only an epoch's first: a run AVPlayer
+    /// AE#1211: where a run opening on the segment last served at `index` reads as held from, against
+    /// that segment's keyframe (`SegmentLineage.heldStartOffsetSeconds`), 0 when none was served. Kept for every segment, not only an epoch's first: a run AVPlayer
     /// rebuilds at a segment cut inside a running epoch opens on audio routed by its own timestamp,
     /// up to one packet past the boundary. Taken when the bytes were served, so it describes what
     /// AVPlayer holds even if the cache re-adopts or evicts that index before the reading.
-    private func audioLeadIn(atSegment index: Int) -> Double {
+    private func heldStartOffset(atSegment index: Int) -> Double {
         anchorShiftLock.lock()
-        let leadIn = segmentDeliveryByIndex[index]?.audioLeadIn
+        let offset = segmentDeliveryByIndex[index]?.heldStartOffset
         anchorShiftLock.unlock()
-        guard let leadIn, leadIn.isFinite else { return 0 }
-        return max(0, leadIn)
+        guard let offset, offset.isFinite else { return 0 }
+        return offset
+    }
+
+    /// AE#1319: how far a segment's opening keyframe presents past its advertised start. A Matroska plan is
+    /// cut on presentation times, so there it is only the frame grid's rounding, which counts as nothing.
+    static func keyframeLead(openingSyncSeconds: Double?, advertisedStart: Double) -> Double {
+        guard let openingSyncSeconds else { return 0 }
+        let lead = openingSyncSeconds - advertisedStart
+        return lead.isFinite && abs(lead) > axisRepublishEpsilonSeconds ? lead : 0
     }
 
     /// AE#418 round 2: AVPlayer put the segment at `index` into its timeline, so whatever that
@@ -5391,11 +5788,24 @@ hasIFrameRendition: Bool = false,
         // AE#448: the table answers "is this an epoch's FIRST segment", not "is it worth anything".
         // Every other index is cut on its own boundary inside a run that already carries an axis, and
         // has nothing to say about where that run begins.
-        let epoch = epochAxisByIndex.opening(at: index)
+        var epoch = epochAxisByIndex.opening(at: index)
+        if let lead = adoptedStartLead {
+            adoptedStartLead = nil
+            if lead.index == index, let opened = epoch {
+                epoch = EpochAxis(presented: opened.presented + lead.seconds, carried: opened.carried,
+                                  isRecut: opened.isRecut)
+            }
+        }
         // AE#418 round 8: how far below its axis the last measured placement landed. Zero until one
         // has been read back, which is what makes an item's first placement compose onto the axis.
         let displacement = lastPlacementDisplacement
         let offset = placementOffsetSeconds
+        // The landing's own segment is placed before it is delivered. When that is an adopted start, its entry
+        // holds no lead, and the landing reading still has to add it.
+        if let epoch, epoch.gateBackoffSeconds != 0
+            || (firstDeliveredIndexSinceSeek.map { $0 != index } ?? false) {
+            rebuiltLandingSeconds = nil
+        }
         anchorShiftLock.unlock()
         guard let epoch else { return }
         restartLock.lock()
@@ -5562,15 +5972,146 @@ hasIFrameRendition: Bool = false,
         return abs(shift) < axisSnapsBelowSeconds ? 0 : shift
     }
 
+    /// The host seeks out of AVPlayer's buffer. A run that opened below its boundary is late by that much
+    /// (AE#418), and AVPlayer takes it along only once it holds a second segment of the run: with the first one
+    /// alone it still puts the next segment where the playlist has it. Measured against the picture: a run held
+    /// from 40.0 to 64.0, all of it one segment 20 s late, did not take the 20 s along; held to 72.0 it did.
+    ///
+    /// Returns what is left behind, negative, and composes the next placement without it.
+    func leaveRun(loaded: [(Double, Double)], playhead: Double) -> Double {
+        guard !isLiveSession, !sequentialOrigin else { return 0 }
+        anchorShiftLock.lock()
+        let offset = placementOffsetSeconds
+        let base = lastPublishedPlacement?.assumedBase ?? measuredBase
+        let opening = lastPublishedPlacement?.index ?? runOpeningIndex
+        otherBases = [offset, base, 0]
+        anchorShiftLock.unlock()
+        guard abs(offset - base) >= Self.axisSnapsBelowSeconds, let end = opening.flatMap(plannedSpan)?.end else { return 0 }
+        let held = loaded.first { $0.0 <= playhead && playhead <= $0.1 }?.1 ?? 0
+        let isTakenAlong = held > end - offset + Self.placementSeamToleranceSeconds
+        anchorShiftLock.lock()
+        measuredBase = isTakenAlong ? offset : base
+        anchorShiftLock.unlock()
+        return isTakenAlong ? 0 : offset - base
+    }
+
+    /// From the landing on the next placement composes without what `leaveRun` left behind.
+    func composeWithout(_ displacement: Double, landingItemSeconds: Double) {
+        anchorShiftLock.lock()
+        let offset = placementOffsetSeconds - displacement
+        lastPublishedPlacement = nil
+        anchorShiftLock.unlock()
+        publishPlaylistShift(playlistShiftSeconds - displacement, seamItemSeconds: landingItemSeconds, offset: offset)
+    }
+
+    /// What a landing outside AVPlayer's buffer should be read through when its segment is still stored: what
+    /// that was written with, not what an earlier run had there.
+    func axisOfAStoredLanding(at itemSeconds: Double) -> Double? {
+        guard !isLiveSession, !sequentialOrigin else { return nil }
+        anchorShiftLock.lock()
+        let base = measuredBase
+        anchorShiftLock.unlock()
+        let index = segmentIndexForPlaylistTime(itemSeconds + base)
+        anchorShiftLock.lock()
+        defer { anchorShiftLock.unlock() }
+        return epochAxisByIndex.sourceAxis(at: index).map { $0 + base }
+    }
+
+    /// The axis the run holding a landing has, read off AVPlayer's ranges since the seek. Nil until they tell it.
+    func landingAxis(landingItemSeconds: Double, ranges: [(Double, Double)]) -> Double? {
+        guard !isLiveSession, !sequentialOrigin else { return nil }
+        anchorShiftLock.lock()
+        let measured = measuredLandingAxis
+        let isPending = lastPublishedPlacement != nil
+        let opening = firstDeliveredIndexSinceSeek
+        let written = opening.flatMap { epochAxisByIndex.sourceAxis(at: $0) }
+        let carried = opening.flatMap { epochAxisByIndex.carried(at: $0) }
+        let bases = [Self.placementBase(offset: placementOffsetSeconds, displacement: lastPlacementDisplacement), measuredBase] + otherBases
+        anchorShiftLock.unlock()
+        if let measured { return measured }
+        guard !isPending, let opening, let written, let span = plannedSpan(at: opening),
+              let base = Self.landingBase(landing: landingItemSeconds, ranges: ranges, opening: span, bases: bases)
+        else { return nil }
+        let axis = base + written
+        anchorShiftLock.lock()
+        measuredLandingAxis = axis
+        measuredBase = base
+        runOpeningIndex = opening
+        anchorShiftLock.unlock()
+        if abs(axis - playlistShiftSeconds) >= Self.axisSnapsBelowSeconds {
+            publishPlaylistShift(axis, seamItemSeconds: min(landingItemSeconds, span.start - base), offset: axis - (carried ?? 0))
+        }
+        return axis
+    }
+
+    /// A placement on another base than the one it was composed on, or whose run opens at the landing itself and
+    /// so says nothing by where it opens (AE#1247): after a jump out of a displaced run there are few it can be.
+    func measurePlacementHoldingLanding(landingItemSeconds: Double, ranges: [(Double, Double)], itemClock: Double) {
+        anchorShiftLock.lock()
+        let placement = lastPublishedPlacement
+        let opening = firstDeliveredIndexSinceSeek
+        let others = otherBases
+        anchorShiftLock.unlock()
+        guard !isLiveSession, let placement, placement.index == opening, let span = plannedSpan(at: placement.index),
+              let base = Self.landingBase(
+                landing: landingItemSeconds, ranges: ranges, opening: span, bases: [placement.assumedBase] + others),
+              abs(base - placement.assumedBase) >= Self.axisSnapsBelowSeconds
+        else { return }
+        reconcileAxisWithObservedPlacement(
+            observedItemStart: placement.advertisedStart - base + heldStartOffset(atSegment: placement.index),
+            itemClock: itemClock, source: .rebuiltTimeline)
+    }
+
+    private func plannedSpan(at index: Int) -> (start: Double, end: Double)? {
+        restartLock.lock()
+        defer { restartLock.unlock() }
+        guard index >= 0, index < segmentPlan.count else { return nil }
+        let start = segmentPlan[index].startSeconds
+        return (start, start + segmentPlan[index].durationSeconds)
+    }
+
+    /// Which of `bases` the timeline under a landing carries, by where the landing's opening segment sits.
+    static func landingBase(
+        landing: Double, ranges: [(Double, Double)], opening: (start: Double, end: Double), bases: [Double]
+    ) -> Double? {
+        guard let start = ranges.first(where: { $0.0 <= landing && landing <= $0.1 })?.0 else { return nil }
+        if runOpensAtSeekLanding(start, seekLanding: landing, exemptSeam: nil) {
+            return baseHoldingLanding(landing, opening: opening, bases: bases)
+        }
+        return bases.map { (base: $0, off: abs(start - (opening.start - $0))) }
+            .filter { $0.off <= placementSeamToleranceSeconds }.min { $0.off < $1.off }?.base
+    }
+
+    /// The one base that puts the opening segment over the landing. Nil when a clearly different one does too.
+    static func baseHoldingLanding(_ landing: Double, opening: (start: Double, end: Double), bases: [Double]) -> Double? {
+        func holds(_ base: Double, margin: Double) -> Bool {
+            landing >= opening.start - base - margin && landing < opening.end - base + margin
+        }
+        guard let base = bases.first(where: { holds($0, margin: 0) }) else { return nil }
+        let isOnlyOne = bases.allSatisfy {
+            abs($0 - base) < axisSnapsBelowSeconds || !holds($0, margin: placementSeamToleranceSeconds)
+        }
+        return isOnlyOne && bases.contains { abs($0 - base) >= axisSnapsBelowSeconds } ? base : nil
+    }
+
     /// AE#418 round 2: the host seeked and the axis was small enough for AVPlayer to throw away.
     /// Publishing zero from the landing forward is what keeps the clock over the picture; the seam
     /// leaves everything below the landing on the axis its bytes were placed with.
-    func snapAxisAfterSeek(landingItemSeconds: Double, landingIsPlaced: Bool) {
+    /// `landingRange` is the run that holds the landing when it is placed.
+    func snapAxisAfterSeek(landingItemSeconds: Double, landingIsPlaced: Bool,
+                           landingRange: (Double, Double)? = nil) {
         guard !isLiveSession else { return }
         // AE#481: the landing reading asks about the segment that opens the run it lands in, so the
         // record starts empty at every seek. A stale one would describe the run before this seek.
         anchorShiftLock.lock()
-        firstDeliveredIndexSinceSeek = nil
+        measuredLandingAxis = nil
+        let staysInRebuiltRun = landingIsPlaced && rebuiltLandingSeconds.map { landing in
+            landingRange.map { landing >= $0.0 && landing <= $0.1 } ?? false
+        } ?? false
+        if !staysInRebuiltRun {
+            firstDeliveredIndexSinceSeek = nil
+            rebuiltLandingSeconds = landingIsPlaced ? nil : landingItemSeconds
+        }
         anchorShiftLock.unlock()
         let current = playlistShiftSeconds
         let snapped = Self.axisShiftAfterSeek(current, landingIsPlaced: landingIsPlaced)
@@ -5643,18 +6184,36 @@ hasIFrameRendition: Bool = false,
         worth: Double,
         assumedBase: Double,
         standingAxis: Double,
-        openingAudioLeadIn: Double = 0
+        openingHeldStartOffset: Double = 0,
+        rebuiltWithLead: Bool = false,
+        openingSegmentEnd: Double? = nil
     ) -> (axis: Double, runStart: Double)? {
         guard let held = ranges.first(where: {
             $0.0.isFinite && $0.1.isFinite && $0.0 <= landingItemSeconds && landingItemSeconds <= $0.1
         }) else { return nil }
+        // AE#1247 again, on a landing that rebuilt the timeline. Close behind a segment's start
+        // AVPlayer never fills the run in below the target, so the exact position cannot be read. It is not
+        // needed: the segment that holds the target opened the timeline, keyframe on its own position, and
+        // a base below `axisSnapsBelowSeconds` did not survive the rebuild.
+        let intoSegment = landingItemSeconds - openingSegmentStart
+        if rebuiltWithLead, abs(assumedBase) < axisSnapsBelowSeconds,
+           intoSegment >= min(0, openingHeldStartOffset), intoSegment <= placementSeamToleranceSeconds,
+           runOpensAtSeekLanding(held.0, seekLanding: landingItemSeconds, exemptSeam: nil) {
+            return abs(worth - standingAxis) > axisRepublishEpsilonSeconds ? (worth, openingSegmentStart) : nil
+        }
         // AE#1247: a run that opens at the landing is the seek itself, not the segment's position.
         // The sampler reads again once AVPlayer has filled it in below.
         guard !runOpensAtSeekLanding(
-            held.0, seekLanding: landingItemSeconds, exemptSeam: nil) else { return nil }
-        // AE#1211: where the picture of the run begins, which is the held start less the time its
-        // opening segment's audio starts late.
-        let holding = (held.0 - openingAudioLeadIn, held.1)
+            held.0, seekLanding: landingItemSeconds, exemptSeam: nil) else {
+            // Unless only a rebuilt timeline puts the opening segment over the target.
+            guard let openingSegmentEnd,
+                  baseHoldingLanding(landingItemSeconds, opening: (openingSegmentStart, openingSegmentEnd),
+                                     bases: [assumedBase, 0]) == 0 else { return nil }
+            return abs(worth - standingAxis) > axisRepublishEpsilonSeconds ? (worth, openingSegmentStart) : nil
+        }
+        // AE#1211: where the keyframe of the run's opening segment sits, which is the held start less
+        // that segment's offset between the two.
+        let holding = (held.0 - openingHeldStartOffset, held.1)
         let predicted = seamItemSeconds(advertisedStart: openingSegmentStart, currentShift: assumedBase)
         // Round 7's two admissible answers, asked at a landing instead of at a placement: a run opens
         // where the timeline this session knows would put this segment, or at the segment's own
@@ -5664,6 +6223,13 @@ hasIFrameRendition: Bool = false,
         // publishes on a coincidence: the plan has 31 boundaries over 120 s and the tolerance is half a
         // second, and measured on the #418 chain that read a 0.000 axis into a timeline carrying
         // -27.875 s (`capErr` +0.092 to -27.883 in one tick). One segment can be asked; the plan cannot.
+        //
+        // A keyframe's lead is a fraction of a second, so on a timeline that carried no displacement the
+        // two answers are one position and the first half refuses. A landing that left the buffer needs no
+        // telling apart: AVPlayer rebuilt, and the run opens with the keyframe on the segment's position.
+        if rebuiltWithLead, abs(holding.0 - openingSegmentStart) <= rebuiltOpeningToleranceSeconds {
+            return abs(worth - standingAxis) > axisRepublishEpsilonSeconds ? (worth, holding.0) : nil
+        }
         guard abs(holding.0 - predicted) > placementSeamToleranceSeconds,
               abs(holding.0 - openingSegmentStart) <= placementSeamToleranceSeconds else { return nil }
         let base = measuredPlacementBase(
@@ -5672,6 +6238,10 @@ hasIFrameRendition: Bool = false,
         guard abs(axis - standingAxis) > axisRepublishEpsilonSeconds else { return nil }
         return (axis, holding.0)
     }
+
+    /// Under half a frame at 24 fps. The held start less the segment's own offset lands on the advertised
+    /// start to a time base tick (measured: 57.999 against 58.166 with an offset of 0.167).
+    static let rebuiltOpeningToleranceSeconds = 0.02
 
     /// AE#481: read the axis where a seek landed and publish it when the timeline disagrees with the
     /// composition it inherited. Returns whether anything was published.
@@ -5683,6 +6253,8 @@ hasIFrameRendition: Bool = false,
         let displacement = lastPlacementDisplacement
         let standingOffset = placementOffsetSeconds
         let opening = firstDeliveredIndexSinceSeek
+        let rebuiltLanding = rebuiltLandingSeconds
+        let openingSync = opening.flatMap { segmentDeliveryByIndex[$0]?.openingSyncSeconds }
         anchorShiftLock.unlock()
         // A placement awaiting measurement has the more specific reading (round 7) and measures the
         // same ranges; two writers on one axis would race, and the placement knows what it composed.
@@ -5696,28 +6268,45 @@ hasIFrameRendition: Bool = false,
         restartLock.lock()
         let advertisedStart = opening >= 0 && opening < segmentPlan.count
             ? segmentPlan[opening].startSeconds : nil
+        let advertisedEnd = advertisedStart.map { $0 + segmentPlan[opening].durationSeconds }
         restartLock.unlock()
         guard let advertisedStart else { return false }
+        // AE#1319: an epoch's opening has its keyframe's lead in its worth. A segment cut inside one does not,
+        // and neither does the adopted start, which the table holds with no backoff.
+        let lead = epochs.opening(at: opening)?.gateBackoffSeconds ?? 0 == 0
+            ? Self.keyframeLead(openingSyncSeconds: openingSync, advertisedStart: advertisedStart) : 0
         let standing = playlistShiftSeconds
+        let landing = rebuiltLanding ?? landingItemSeconds
         guard let reading = Self.landingAxisReading(
-            landingItemSeconds: landingItemSeconds, ranges: ranges,
-            openingSegmentStart: advertisedStart, worth: openingSourceShift,
+            landingItemSeconds: landing, ranges: ranges,
+            openingSegmentStart: advertisedStart, worth: openingSourceShift + lead,
             assumedBase: Self.placementBase(offset: standingOffset, displacement: displacement),
             standingAxis: standing,
-            openingAudioLeadIn: audioLeadIn(atSegment: opening))
+            openingHeldStartOffset: heldStartOffset(atSegment: opening),
+            rebuiltWithLead: rebuiltLanding != nil && lead != 0,
+            openingSegmentEnd: advertisedEnd)
         else { return false }
+        let reportedStart = ranges.first { $0.0 <= landing && landing <= $0.1 }?.0 ?? reading.runStart
         EngineLog.emit(
             "[HLSVideoEngine] #481 the run holding the landing at item "
-            + "\(String(format: "%.3f", landingItemSeconds))s opens at "
-            + "\(String(format: "%.3f", reading.runStart))s, which is seg\(opening)'s own playlist "
+            + "\(String(format: "%.3f", landingItemSeconds))s (AVPlayer holds it from "
+            + "\(String(format: "%.3f", reportedStart))s) opens with seg\(opening) at its own playlist "
             + "position \(String(format: "%.3f", advertisedStart))s, so it carries "
             + "\(String(format: "%.3f", reading.axis))s and not the "
             + "\(String(format: "%.3f", standing))s this session was mapping with",
             category: .session
         )
         let carried: Double = epochs.carried(at: opening) ?? 0
+        // The lead is where the keyframe sits in its own segment. AVPlayer's timeline is not displaced by it,
+        // so the next placement must not compose onto it.
+        anchorShiftLock.lock()
+        rebuiltLandingSeconds = nil
+        measuredLandingAxis = reading.axis
+        measuredBase = reading.axis - openingSourceShift - lead
+        runOpeningIndex = opening
+        anchorShiftLock.unlock()
         publishPlaylistShift(
-            reading.axis, seamItemSeconds: reading.runStart, offset: reading.axis - carried)
+            reading.axis, seamItemSeconds: reading.runStart, offset: reading.axis - carried - lead)
         return true
     }
 
@@ -5763,11 +6352,15 @@ hasIFrameRendition: Bool = false,
     /// audio packet presents after its first video frame has its run reported that much late while
     /// the picture sits exactly on the seam. Read as a displacement, 57 ms of FLAC lead-in put the
     /// clock 57 ms behind the picture for the rest of the stretch and taught the next composition the
-    /// same distance. The lead-in comes off before the subtraction.
+    /// same distance. AE#1319: an open GOP's leading pictures are the same defect with the other sign.
+    /// A segment cut inside an epoch holds them, they present before the keyframe the playlist
+    /// advertises, and AVPlayer reports the run from there. Measured on a 24 fps HEVC clip with four
+    /// B-frames: held from 4.000 against an advertised 4.167, published as an axis of +0.167 the
+    /// picture did not have. `heldStartOffset` carries both and comes off before the subtraction.
     static func measuredPlacementBase(
-        advertisedStart: Double, observedItemStart: Double, audioLeadIn: Double = 0
+        advertisedStart: Double, observedItemStart: Double, heldStartOffset: Double = 0
     ) -> Double {
-        return advertisedStart - (observedItemStart - audioLeadIn)
+        return advertisedStart - (observedItemStart - heldStartOffset)
     }
 
     /// AE#418 round 7: the run AVPlayer opened for THIS placement, identified by where it begins.
@@ -5892,11 +6485,11 @@ hasIFrameRendition: Bool = false,
     /// 0.290 s, at which point the same check refused every reading for the rest of the session.
     static func placementReading(
         advertisedStart: Double, worth: Double, assumedBase: Double, observedItemStart: Double,
-        audioLeadIn: Double = 0
+        heldStartOffset: Double = 0
     ) -> PlacementReading? {
         let base = measuredPlacementBase(
             advertisedStart: advertisedStart, observedItemStart: observedItemStart,
-            audioLeadIn: audioLeadIn)
+            heldStartOffset: heldStartOffset)
         guard base.isFinite else { return nil }
         return PlacementReading(
             base: base, axis: base + worth, seam: advertisedStart - base, residual: base - assumedBase)
@@ -5935,7 +6528,7 @@ hasIFrameRendition: Bool = false,
         lastPublishedPlacement = nil
         anchorShiftLock.unlock()
         guard let placement else { return }
-        let audioLeadIn = audioLeadIn(atSegment: placement.index)
+        let heldStartOffset = heldStartOffset(atSegment: placement.index)
         // PR #533 round 2: one worth, whichever timeline this was read off. A placement's bytes map
         // item time onto the source with the normalization they carry plus what their gate backed
         // off, and that is true of the run AVPlayer opened for them and of one it rebuilt; what the
@@ -5944,8 +6537,13 @@ hasIFrameRendition: Bool = false,
         guard let reading = Self.placementReading(
                 advertisedStart: placement.advertisedStart, worth: placement.worth,
                 assumedBase: placement.assumedBase, observedItemStart: observedItemStart,
-                audioLeadIn: audioLeadIn)
+                heldStartOffset: heldStartOffset)
         else { return }
+        anchorShiftLock.lock()
+        if firstDeliveredIndexSinceSeek == placement.index { measuredLandingAxis = reading.axis }
+        measuredBase = reading.base
+        runOpeningIndex = placement.index
+        anchorShiftLock.unlock()
         // Round 7: only the run this placement opened says anything about where a placement sits. A
         // timeline AVPlayer rebuilt puts the segment on a base that is a statement about the rebuild,
         // and round 6 let exactly those readings set the parameter (the reporter's 2.00x, and a 21 s
@@ -5964,14 +6562,15 @@ hasIFrameRendition: Bool = false,
         // measures the same base and arrives at a different axis, and asking the residual would call
         // that a confirmation and publish nothing.
         let composedAxis = placement.assumedBase + placement.worth
-        let leadInClause = audioLeadIn > 0
-            ? " (audio from \(String(format: "%.3f", audioLeadIn))s after the picture)" : ""
+        let heldStartClause = heldStartOffset == 0 ? ""
+            : " (\(String(format: "%.3f", abs(heldStartOffset)))s "
+                + "\(heldStartOffset > 0 ? "after" : "before") its keyframe)"
         guard abs(reading.axis - composedAxis) > Self.axisRepublishEpsilonSeconds else {
             // Said out loud, because a check that only speaks when it disagrees cannot be told from one
             // that never ran. This is the line that says the axis is measured on this session.
             EngineLog.emit(
                 "[HLSVideoEngine] #418 seg\(placement.index) placement confirmed: AVPlayer holds it "
-                + "from item \(String(format: "%.3f", observedItemStart))s\(leadInClause), base "
+                + "from item \(String(format: "%.3f", observedItemStart))s\(heldStartClause), base "
                 + "\(String(format: "%.3f", reading.base))s as published; \(teaching.clause)",
                 category: .session
             )
@@ -5980,7 +6579,7 @@ hasIFrameRendition: Bool = false,
         EngineLog.emit(
             "[HLSVideoEngine] #418 seg\(placement.index) placed on base \(String(format: "%.3f", reading.base))s, "
             + "not \(String(format: "%.3f", placement.assumedBase))s (AVPlayer holds it from item "
-            + "\(String(format: "%.3f", observedItemStart))s\(leadInClause), clock \(String(format: "%.3f", itemClock))s, "
+            + "\(String(format: "%.3f", observedItemStart))s\(heldStartClause), clock \(String(format: "%.3f", itemClock))s, "
             + "residual \(String(format: "%+.3f", reading.residual))s): axis "
             + "\(String(format: "%.3f", composedAxis))s -> "
             + "\(String(format: "%.3f", reading.axis))s; \(teaching.clause)",
@@ -6107,7 +6706,8 @@ hasIFrameRendition: Bool = false,
     /// AE#418 round 7: what the local server made of the request this placement was counted from. A
     /// placement is a request that was ANSWERED, and a buffer that holds nothing says nothing while
     /// the answer is still outstanding.
-    func recordSegmentDelivery(index: Int, delivered: Bool, audioLeadIn: Double? = nil) {
+    func recordSegmentDelivery(index: Int, delivered: Bool, heldStartOffset: Double? = nil,
+                               openingSyncSeconds: Double? = nil) {
         guard !isLiveSession else { return }
         anchorShiftLock.lock()
         segmentDeliverySerial += 1
@@ -6116,7 +6716,7 @@ hasIFrameRendition: Bool = false,
             // checked within seconds of its own request.
             segmentDeliveryByIndex = segmentDeliveryByIndex.filter { abs($0.key - index) <= 64 }
         }
-        segmentDeliveryByIndex[index] = (segmentDeliverySerial, delivered, audioLeadIn)
+        segmentDeliveryByIndex[index] = (segmentDeliverySerial, delivered, heldStartOffset, openingSyncSeconds)
         if delivered, firstDeliveredIndexSinceSeek == nil { firstDeliveredIndexSinceSeek = index }
         anchorShiftLock.unlock()
     }
@@ -6143,10 +6743,10 @@ hasIFrameRendition: Bool = false,
         let placement = lastPublishedPlacement
         anchorShiftLock.unlock()
         guard let placement else { return nil }
-        // AE#1211: the run opens where both tracks have samples, which is this much past the seam.
-        let leadIn = audioLeadIn(atSegment: placement.index)
-        return (placement.advertisedStart - placement.assumedBase + leadIn,
-                placement.advertisedStart + leadIn)
+        // AE#1211: the run opens where both tracks have samples, which is this far from the seam.
+        let offset = heldStartOffset(atSegment: placement.index)
+        return (placement.advertisedStart - placement.assumedBase + offset,
+                placement.advertisedStart + offset)
     }
 
     /// Whether a placement is waiting to be measured. Nothing to verify means nothing to sample for.
@@ -6830,9 +7430,12 @@ hasIFrameRendition: Bool = false,
         var oldPumpExited = true
         if let old {
             old.stop()
+            dem.interruptActiveRead()
             oldPumpExited = old.waitForFinish(timeout: 5.0)
+            if oldPumpExited { dem.clearReadInterrupt() }
             stopWaitMs = msSince(restartStart)
         }
+        var demAborted = false
         if !oldPumpExited || demuxerSuspectDead {
             // #79: the old pump is wedged in a blocking network read on the SHARED demuxer; stop() can't
             // unblock a socket read, so waitForFinish timed out. Reusing this demuxer makes the new
@@ -6854,7 +7457,10 @@ hasIFrameRendition: Bool = false,
                 let abortedFirst = Self.abortsWedgedReadBeforeReopen(
                     oldPumpExited: oldPumpExited,
                     originSerial: OriginRequestBudget.shared.requiresSerialRequests(sourceURL))
-                if abortedFirst { dem.markClosed() }
+                if abortedFirst {
+                    dem.markClosed()
+                    demAborted = true
+                }
                 do {
                     // .restartReopen: bounded find_stream_info budget; the FULL playback budget was
                     // the bulk of a 44 s wedge-reopen over WAN (#93 residual). The pass itself must
@@ -6896,6 +7502,9 @@ hasIFrameRendition: Bool = false,
                     category: .session
                 )
             }
+        }
+        if !oldPumpExited, activeDem === dem, !demAborted {
+            dem.clearReadInterrupt()
         }
 
         // Seek to the exact video-stream plan timestamp with the target as the lower bound. A
@@ -7011,7 +7620,7 @@ hasIFrameRendition: Bool = false,
 
 extension HLSVideoEngine {
     /// Puts the demuxer where the first producer starts: no-op at segment 0. Seeks on the video
-    /// stream's exact plan timestamp and forbids an earlier landing. A global time seek can choose
+    /// stream's exact plan timestamp and forbids an earlier landing where the index allows it. A global time seek can choose
     /// the previous sync point in a multi-stream MP4, leaving the producer to scan a whole GOP over
     /// the origin before writing anything (#191).
     func seekToInitialProducerStart(_ dem: Demuxer) {
@@ -7028,11 +7637,15 @@ extension HLSVideoEngine {
         let tb = savedVideoConfig?.timeBase ?? AVRational(num: 1, den: 1000)
         let transcodes = savedVideoConfig?.transcoder != nil
         return { dem in
-            if transcodes, dem.seek(toKeyframeBefore: targetPts, streamIndex: streamIndex, timeBase: tb) { return }
+            if transcodes, dem.seek(toKeyframeBefore: targetPts, streamIndex: streamIndex, timeBase: tb) {
+                dem.notePlaybackRepositioned()
+                return
+            }
             // Disc plans use folded multi-clip timestamps that are not valid raw seek targets.
             if dem.isDiscSource || !dem.seek(to: targetPts, streamIndex: streamIndex) {
                 dem.seek(to: Double(targetPts) * Double(tb.num) / Double(tb.den))
             }
+            dem.notePlaybackRepositioned()
         }
     }
 }
@@ -7142,8 +7755,18 @@ extension HLSVideoEngine {
         // The epochs that cut the adopted segments say where AVPlayer places them (AE#418); the
         // producer at the frontier records its own epoch there and drops nothing below it.
         var axis = parked.epochAxis.keeping(below: frontier)
-        if frontier > start { axis.markAdoptedStart(at: start) }
+        var startLead = 0.0
+        if frontier > start {
+            // An opening a producer recorded has the lead in its worth already. The mark an earlier
+            // adoption left here has not, and shows as one with no backoff.
+            if axis.opening(at: start)?.gateBackoffSeconds ?? 0 == 0 {
+                startLead = Self.keyframeLead(openingSyncSeconds: segmentCache.openingSyncSeconds(start),
+                                              advertisedStart: plan[start].startSeconds)
+            }
+            axis.markAdoptedStart(at: start)
+        }
         anchorShiftLock.lock()
+        adoptedStartLead = (start, startLead)
         epochAxisByIndex = axis
         anchorShiftLock.unlock()
         setPlaylistShiftSeconds(parked.playlistShiftSeconds)

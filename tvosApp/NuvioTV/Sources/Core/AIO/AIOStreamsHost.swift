@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import Security
+import UIKit
 import os
 
 /// The original AIOStreams running inside Nuvio on Apple TV, in Node.js 24
@@ -157,7 +158,7 @@ final class AIOStreamsHost: ObservableObject {
     /// The heap limit the running Node.js got.
     @Published private(set) var appliedNodeMemoryLimit: Int?
 
-    private var stateTimer: Timer?
+    private(set) var stateTimer: Timer?
     /// From Nuvio opening to Node.js being started.
     private var launchOffset: TimeInterval?
     /// When Nuvio saw AIOStreams answering, after Node.js was started.
@@ -193,7 +194,9 @@ final class AIOStreamsHost: ObservableObject {
     /// Nuvio's memory in the log while AIOStreams runs (`MemoryLog`).
     private var memoryTimer: DispatchSourceTimer?
 
-    private init() {
+    init(phase: Phase = .stopped, runKind: RunKind? = nil) {
+        self.phase = phase
+        self.runKind = runKind
         autoStart = UserDefaults.standard.bool(forKey: Self.autoStartKey)
         addonEnabled = UserDefaults.standard.object(forKey: Self.addonKey) as? Bool ?? true
         detailedLog = UserDefaults.standard.bool(forKey: Self.detailedLogKey)
@@ -202,12 +205,15 @@ final class AIOStreamsHost: ObservableObject {
         source = UserDefaults.standard.string(forKey: Self.sourceKey) ?? Self.defaultSource
         packageVersion = UserDefaults.standard.string(forKey: Self.versionKey) ?? ""
         usePreviousAtNextStart = UserDefaults.standard.bool(forKey: Self.usePreviousKey)
+        previousVersion = Self.installedPreviousVersion(in: Self.versionsHome)
         animeRequest = Self.animeRequestSetting
         let limit = UserDefaults.standard.integer(forKey: Self.nodeMemoryLimitKey)
         nodeMemoryLimit = Self.nodeMemoryLimitChoices.contains(limit) ? limit : 0
         hasBackup = Self.loadBackup() != nil
         syncToAccount = AIOSettingsSync.syncChoice() ?? false
         loadPreviousRun()
+        // Built after launch, it missed Nuvio becoming active.
+        Self.isOnScreen = UIApplication.shared.applicationState == .active
         let center = NotificationCenter.default
         _ = center.addObserver(forName: Notification.Name("UIApplicationDidReceiveMemoryWarningNotification"), object: nil, queue: nil) { _ in
             Self.note("memory warning · \(Self.memoryDescription())")
@@ -595,7 +601,7 @@ final class AIOStreamsHost: ObservableObject {
         guard eligible else {
             setupRenewalTimer?.invalidate()
             setupRenewalTimer = nil
-            setupPairingToken = nil
+            if setupPairingToken != nil { setupPairingToken = nil }
             queueConfigurationSetupClose()
             return
         }
@@ -670,7 +676,33 @@ final class AIOStreamsHost: ObservableObject {
             .appendingPathComponent("AIOStreams-versions", isDirectory: true)
     }
 
+    /// The previous version (its tag) as versions.json has it, when that version is fully
+    /// installed. `refreshVersions()` asks AIOStreams, so only while it runs; this is for
+    /// when it can't start, which is when "Use the previous version" matters most.
+    nonisolated static func installedPreviousVersion(in home: URL?) -> String? {
+        guard let home,
+              let data = try? Data(contentsOf: home.appendingPathComponent("versions.json")),
+              let versions = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let previous = versions["previous"] as? String, !previous.isEmpty,
+              FileManager.default.fileExists(
+                  atPath: home.appendingPathComponent(previous).appendingPathComponent(".nuvio-complete").path
+              ) else { return nil }
+        let labels = versions["labels"] as? [String: Any]
+        let tag = (labels?[previous] as? [String: Any])?["tag"] as? String
+        return tag.flatMap { $0.isEmpty ? nil : $0 } ?? previous
+    }
+
     // MARK: - Start
+
+    /// At launch: the host is only built when AIOStreams starts with Nuvio.
+    /// Otherwise its first use builds it (Settings, an account pull).
+    static func startWithNuvioIfWanted(
+        defaults: UserDefaults = .standard,
+        start: @MainActor () -> Void = { AIOStreamsHost.shared.startIfWanted() }
+    ) {
+        guard defaults.bool(forKey: autoStartKey) else { return }
+        start()
+    }
 
     func startIfWanted() {
         guard autoStart else { return }
@@ -879,8 +911,10 @@ final class AIOStreamsHost: ObservableObject {
 
     // MARK: - State
 
-    private func readState(_ file: URL, backupFile: URL?) {
-        appMemoryMB = Self.appFootprintMB()
+    /// Every few seconds for as long as AIOStreams runs. `@Published` redraws its views even
+    /// for an equal value, so only a change is assigned.
+    func readState(_ file: URL, backupFile: URL?, footprintMB: Int? = AIOStreamsHost.appFootprintMB()) {
+        if appMemoryMB != footprintMB { appMemoryMB = footprintMB }
         if let backupFile { takeBackup(from: backupFile) }
         guard let data = try? Data(contentsOf: file),
               let state = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
@@ -890,17 +924,23 @@ final class AIOStreamsHost: ObservableObject {
             case ("running", .starting): phase = .running
             case ("not answering", .starting): phase = .notAnswering
             case ("failed", _), ("stopped", _):
-                phase = .unavailable("AIOStreams stopped: \(state["error"] as? String ?? "see the log") — restart Nuvio to try again")
+                let stopped = Phase.unavailable("AIOStreams stopped: \(state["error"] as? String ?? "see the log") — restart Nuvio to try again")
+                if phase != stopped {
+                    phase = stopped
+                    // The bootstrap may have changed versions since launch; AIOStreams can't be asked now.
+                    previousVersion = Self.installedPreviousVersion(in: Self.versionsHome)
+                }
             default: break
             }
         }
-        installProgress = state["status"] as? String == "installing" ? state["installing"] as? String : nil
+        let progress = state["status"] as? String == "installing" ? state["installing"] as? String : nil
+        if installProgress != progress { installProgress = progress }
         if let version = state["version"] as? String, !version.isEmpty, version != packageVersion {
             packageVersion = version
             UserDefaults.standard.set(version, forKey: Self.versionKey)
         }
-        if let seconds = state["startupSeconds"] as? Double { startupSeconds = seconds }
-        if let rss = state["rssMB"] as? Int { nodeMemoryMB = rss }
+        if let seconds = state["startupSeconds"] as? Double, startupSeconds != seconds { startupSeconds = seconds }
+        if let rss = state["rssMB"] as? Int, nodeMemoryMB != rss { nodeMemoryMB = rss }
         if phase == .running, wasStarting, let startDate {
             noticedSeconds = Date().timeIntervalSince(startDate)
             Self.note(String(format: "Nuvio saw AIOStreams answering %.2f s after starting Node.js", noticedSeconds ?? 0))
@@ -956,7 +996,7 @@ final class AIOStreamsHost: ObservableObject {
     }
 
     /// Main thread only.
-    private nonisolated(unsafe) static var isOnScreen = false
+    private(set) nonisolated(unsafe) static var isOnScreen = false
 
     /// Nuvio on screen (active) or not, for the run record: written once this
     /// run started Node.js (before, the record is the previous run's).
@@ -988,8 +1028,9 @@ final class AIOStreamsHost: ObservableObject {
                 ?? "\(held) data refreshes held until after the start")
         }
         guard !parts.isEmpty else { return }
-        startupProfile = (launchOffset == nil ? "Start, seconds after Node.js started: " : "Start, seconds after Nuvio opened: ")
+        let profile = (launchOffset == nil ? "Start, seconds after Node.js started: " : "Start, seconds after Nuvio opened: ")
             + parts.joined(separator: " · ")
+        if startupProfile != profile { startupProfile = profile }
     }
 
     /// When this app process started (Nuvio opened), from the kernel.

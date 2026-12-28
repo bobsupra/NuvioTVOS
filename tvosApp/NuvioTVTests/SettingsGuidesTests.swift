@@ -147,7 +147,7 @@ final class SettingsGuidesTests: XCTestCase {
                  "category": "Integrations", "pages": [], "editor": ["title": "usenet_edit_server", "titleText": "Edit Server"]],
                 ["kind": "text", "title": "smb_username", "titleText": "Username", "group": "smb_authentication", "groupText": "Authentication",
                  "category": "Integrations", "pages": [], "editor": ["title": "smb_edit_server", "titleText": "Edit SMB Server"]],
-                ["kind": "action", "titleText": "Templates", "groupText": "Collections", "category": "Layout & Discovery", "pages": ["collections"]],
+                ["kind": "action", "titleText": "Templates", "groupText": "Collections", "category": "Layout & Discovery", "pages": []],
             ],
             "pages": [:], "excluded": [],
         ])
@@ -155,6 +155,18 @@ final class SettingsGuidesTests: XCTestCase {
         XCTAssertEqual(index.entry(forGuideLink: "smb_username;group=smb_authentication;page=;editor=smb_edit_server")?.editor?.titleText, "Edit SMB Server")
         XCTAssertEqual(index.entry(forGuideLink: "=Templates;group==Collections")?.titleText, "Templates")
         XCTAssertNil(index.entry(forGuideLink: "smb_username;editor=jellyfin_edit_server"))
+    }
+
+    /// Each tracker's account page has its own Sync Now and Disconnect, with the same keys and
+    /// group: a link names the page (`;leaf=`) to reach the right one.
+    func testEachTrackersAccountPageHasItsOwnSettings() throws {
+        let index = try XCTUnwrap(SettingsSearchIndex.load(from: Bundle(for: SettingsSearchNavigator.self)))
+        for leaf in [SettingsLeaf.traktManage, .simklManage, .mdbManage, .wetrakrManage] {
+            for key in ["tvos_settings_sync_now", "debrid_disconnect"] {
+                XCTAssertEqual(index.entry(forGuideLink: "\(key);leaf=\(leaf.rawValue)")?.settingsLeaf, leaf,
+                               "\(key) on \(leaf.rawValue)")
+            }
+        }
     }
 
     // MARK: Files

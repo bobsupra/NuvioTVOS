@@ -720,6 +720,12 @@ COMMON_FLAGS=(
     --enable-parser=mpegaudio --enable-parser=mpeg4video
     --enable-parser=mpegvideo --enable-parser=opus --enable-parser=vorbis
     --enable-parser=vp8 --enable-parser=vp9 --enable-parser=av1
+    # rmdec requests timestamp parsing for RealVideo. Without rv34, B pictures
+    # can carry the following reference picture's time plus 1-3 ms. Matroska
+    # RV30/RV40 goes through it too (PARSE_HEADERS still takes parser->pts);
+    # the slice clock is in ms, so only the default 1 ms TimestampScale is exact,
+    # same as stock FFmpeg.
+    --enable-parser=rv34
     # dca parser coalesces a DTS core frame and the following DTS-HD extension
     # substream (EXSS) into one packet. Without it, the MPEG-TS demuxer hands the
     # decoder the core (0x7FFE8001) and the EXSS (0x64582025) as SEPARATE packets,
@@ -755,6 +761,10 @@ COMMON_FLAGS=(
     # libavformat's hlsenc.c verbatim, byte-identical to
     # `ffmpeg -f hls -hls_segment_type fmp4`.
     --enable-muxer=mp4 --enable-muxer=mov --enable-muxer=hls
+    # spdif wraps AC-3, E-AC-3, DTS (core and DTS-HD) and TrueHD (as Dolby MAT)
+    # into IEC 61937 bursts, so AetherEngine can hand an HDMI receiver the
+    # undecoded stream disguised as two-channel PCM (bitstream passthrough).
+    --enable-muxer=spdif
     # FLAC encoder kept for stereo / lossless paths and CLI tools.
     --enable-encoder=flac
     # EAC3 encoder for the multichannel bridge. AVPlayer decodes FLAC
@@ -1588,14 +1598,33 @@ patch_ffmpeg_bwdif_videotoolbox_speed() {
     }
 }
 
+patch_ffmpeg_bwdif_videotoolbox_luma_pairs() {
+    # AetherEngine #1193 round two, on top of patch_ffmpeg_bwdif_videotoolbox_speed. Every bwdif
+    # tap is in the sample's own column, so a one-channel plane of even width is read and written
+    # through two-channel views at half width and runs two samples per thread; luma was bound by
+    # its texture loads. deint_uv_8 and deint_uv_10 fix the NV12 and P010 layouts at compile time.
+    # Output unchanged; GPU time per 1080i NV12 field 0.189 to 0.131 ms on an M1 Max. Goes upstream
+    # together with the speed patch once FFmpeg PR 26276 is merged.
+    local P="${SCRIPT_DIR}/patches/bwdif-videotoolbox-luma-pairs.patch"
+    if grep -q "deint_uv_8" "${FFMPEG_SRC}/libavfilter/metal/vf_bwdif_videotoolbox.metal"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: bwdif_videotoolbox two luma samples per thread (AetherEngine #1193)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: bwdif_videotoolbox luma pairs patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
 patch_ffmpeg_bwdecomb_videotoolbox() {
-    # AetherEngine #1230, on top of patch_ffmpeg_bwdif_videotoolbox_speed. Adds bwdecomb and
+    # AetherEngine #1230, on top of patch_ffmpeg_bwdif_videotoolbox_luma_pairs. Adds bwdecomb and
     # bwdecomb_videotoolbox, which are bwdif plus a per-block check that weaves a block's own two
     # fields back together where they come from one picture (30p shows and progressive series sent
     # as fields, film with offset field pairs). Every other block keeps bwdif's output. The GPU
-    # filter loads bwdif_videotoolbox's metallib, looks up its deint / deint_uv kernels by name and
-    # carries a copy of bwdif's deintParams struct. A change to either in the bwdif patches has to
-    # be made here too, and only the equality check in Tests/bwdecomb-videotoolbox/ catches it.
+    # filter includes bwdif_videotoolbox's shader for its interpolation, and with psf=0 looks up
+    # that filter's deint / deint_uv(_8/_10) kernels by name; it also carries a copy of bwdif's deintParams
+    # struct. A change to either in the bwdif patches has to be made here too, and only the
+    # equality check in Tests/bwdecomb-videotoolbox/ catches the host-side half.
     # The kernels sum with simd_sum, so the filter runs only on Apple7 (A14+) and Mac2 GPUs.
     local P="${SCRIPT_DIR}/patches/bwdecomb-videotoolbox.patch"
     if [[ -f "${FFMPEG_SRC}/libavfilter/vf_bwdecomb_videotoolbox.m" ]]; then
@@ -1723,6 +1752,7 @@ patch_ffmpeg_mpegts_dovi_descriptor
 patch_ffmpeg_mov_lazy_frag_index
 patch_ffmpeg_bwdif_videotoolbox
 patch_ffmpeg_bwdif_videotoolbox_speed
+patch_ffmpeg_bwdif_videotoolbox_luma_pairs
 patch_ffmpeg_bwdecomb_videotoolbox
 patch_ffmpeg_vc1_frame_threads
 patch_ffmpeg_ivtc_videotoolbox

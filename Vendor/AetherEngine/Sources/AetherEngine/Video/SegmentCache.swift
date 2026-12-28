@@ -47,6 +47,9 @@ final class SegmentCache: @unchecked Sendable {
     private let onResidentSetChanged: (@Sendable () -> Void)?
 
     private let forwardWindow: Int
+    /// `PrefetchDiskBudget.minAheadSegments`, in this session's segments: a finer VOD cut
+    /// (`LoadOptions.vodSegmentDuration`) needs more of them for the same seconds.
+    private let minAheadSegments: Int
     /// 20 covers Continuous-Audio handover refetches (~7-10 segments backward); smaller values
     /// cascaded into restart chains that reset the FLAC bridge PTS and caused audible glitches.
     private let backwardWindow: Int
@@ -60,6 +63,8 @@ final class SegmentCache: @unchecked Sendable {
     let hardDiskLimitBytes: Int?
     let freeDiskReserveBytes: Int
     private var stagingReservations: [URL: Int] = [:]
+    /// Running sum of `stagingReservations.values` so admission checks stay O(1).
+    private var stagingReservedTotalBytes: Int = 0
     private var hardDiskWaiters = 0
     private var hardDiskRejectedWrites = 0
     private let nativeLiveDVRPolicy: LiveDVRRetentionPolicy?
@@ -139,6 +144,9 @@ final class SegmentCache: @unchecked Sendable {
     private var diskAdmissionMissTarget: Int?
 
     let sessionDir: URL
+    /// Precomputed path prefixes for O(1) sessionDir containment checks without per-write URL standardization.
+    private let rawSessionDirPrefix: String
+    private let standardizedSessionDirPath: String
 
     /// AE#451: the `SessionDirectoryLiveness` marker held for as long as this cache lives. -1 means
     /// unheld (open or flock failed); such a session is swept by age like before AE#451.
@@ -201,9 +209,13 @@ final class SegmentCache: @unchecked Sendable {
         }
     }
 
-    /// A write that failed because the volume is full: `NSFileWriteOutOfSpaceError` from Foundation,
-    /// `ENOSPC` from POSIX, or either one underneath a wrapping error.
+    /// A write that failed because the volume is full: `NSFileWriteOutOfSpaceError` from
+    /// Foundation, `ENOSPC` from POSIX, `MP4SegmentMuxer.MuxerError.openStagingFileFailed`,
+    /// or any of them underneath a wrapping error.
     static func isOutOfSpace(_ error: Error) -> Bool {
+        if case MP4SegmentMuxer.MuxerError.openStagingFileFailed(let code) = error {
+            return code == ENOSPC
+        }
         let ns = error as NSError
         if ns.domain == NSCocoaErrorDomain, ns.code == NSFileWriteOutOfSpaceError { return true }
         if ns.domain == NSPOSIXErrorDomain, ns.code == Int(ENOSPC) { return true }
@@ -215,6 +227,7 @@ final class SegmentCache: @unchecked Sendable {
     init(
         forwardWindow: Int = 10,
         backwardWindow: Int = SegmentCache.defaultBackwardWindow,
+        minAheadSegments: Int = PrefetchDiskBudget.minAheadSegments,
         retentionBudgetBytes: Int = 0,
         hardDiskLimitBytes: Int? = nil,
         freeDiskReserveBytes: Int = 0,
@@ -227,6 +240,7 @@ final class SegmentCache: @unchecked Sendable {
     ) {
         self.forwardWindow = forwardWindow
         self.backwardWindow = backwardWindow
+        self.minAheadSegments = minAheadSegments
         self.retentionBudgetBytes = retentionBudgetBytes
         self.hardDiskLimitBytes = hardDiskLimitBytes.map { max(1, $0) }
         self.freeDiskReserveBytes = max(0, freeDiskReserveBytes)
@@ -239,6 +253,9 @@ final class SegmentCache: @unchecked Sendable {
         // aether-segments/ prefix lets sweepStaleSessionDirs() find sibling dirs from crashed sessions.
         let baseDir = baseDirectory ?? Self.defaultBaseDirectory
         self.sessionDir = baseDir.appendingPathComponent(sessionID, isDirectory: true)
+        let rawPath = self.sessionDir.path
+        self.rawSessionDirPrefix = rawPath.hasSuffix("/") ? rawPath : (rawPath + "/")
+        self.standardizedSessionDirPath = self.sessionDir.standardizedFileURL.path
         do {
             try FileManager.default.createDirectory(at: sessionDir,
                                                     withIntermediateDirectories: true,
@@ -416,7 +433,7 @@ final class SegmentCache: @unchecked Sendable {
             }
         }
         condition.lock()
-        stagingReservations.removeValue(forKey: fileURL)
+        removeStagingReservationLocked(for: fileURL)
         // store racing close() must not resurrect bookkeeping; entry would point into deleted sessionDir.
         guard !closed else {
             condition.unlock()
@@ -484,7 +501,7 @@ final class SegmentCache: @unchecked Sendable {
         condition.lock()
         // Sealed or not, this staging file is no longer being written; a failed rename deleted it, so
         // its reservation goes too, and the muxer no longer remembers the path (audit SEG-204).
-        stagingReservations.removeValue(forKey: stagingPath)
+        removeStagingReservationLocked(for: stagingPath)
         if inProgress[index] == stagingPath {
             inProgress.removeValue(forKey: index)
             stagingProgress &+= 1
@@ -641,6 +658,14 @@ final class SegmentCache: @unchecked Sendable {
         return (moved.count, adoptedBytes)
     }
 
+    /// AE#1319: the frame times kept with the resident segments, in index order.
+    func residentFrameTimes() -> [(index: Int, times: SegmentFrameTimes)] {
+        condition.lock()
+        defer { condition.unlock() }
+        return lineages.compactMap { index, lineage in lineage.frameTimes.map { (index, $0) } }
+            .sorted { $0.0 < $1.0 }
+    }
+
     /// Where the first producer of a session that adopts parked segments starts: the first index at or
     /// after `start` that neither holds a segment nor is a hole the old pumps folded over. Never past
     /// the last segment, so a fully parked title still has a producer that reaches the end.
@@ -676,7 +701,7 @@ final class SegmentCache: @unchecked Sendable {
         initSegment = nil
         initVersions.removeAll(keepingCapacity: false)
         inProgress.removeAll(keepingCapacity: false)
-        stagingReservations.removeAll(keepingCapacity: false)
+        clearStagingReservationsLocked()
         sealedFromStaging.removeAll(keepingCapacity: false)
         sealedStagingOrder.removeAll(keepingCapacity: false)
         _totalBytes = 0
@@ -768,17 +793,69 @@ final class SegmentCache: @unchecked Sendable {
         volumeProbeLock.unlock()
     }
 
+    /// Fast-path check for free volume reserve while `condition` is held: never performs filesystem
+    /// I/O. Returns true iff a fresh cached volume probe has room for `freeDiskReserveBytes + bytes`
+    /// and deducts `bytes` from the cached headroom; returns false to fall back to the unlocked probe.
+    private func tryAdmitCachedFreeVolume(bytes: Int) -> Bool {
+        guard reusesVolumeCapacity else { return false }
+        let (required, overflow) = Int64(freeDiskReserveBytes).addingReportingOverflow(Int64(bytes))
+        guard !overflow else { return false }
+        let now = DispatchTime.now()
+        volumeProbeLock.lock()
+        defer { volumeProbeLock.unlock() }
+        guard var probe = volumeProbe,
+              Double(now.uptimeNanoseconds &- probe.at.uptimeNanoseconds) / 1e9 < Self.volumeCapacityReuseSeconds
+        else { return false }
+        let availableBeforeWrite = probe.free - probe.admittedSince
+        guard availableBeforeWrite >= required else { return false }
+        probe.admittedSince += Int64(bytes)
+        volumeProbe = probe
+        return true
+    }
+
+    /// Fast containment check that avoids per-write `standardizedFileURL` allocations on the normal
+    /// staging path while falling back to canonical path comparison for symlinks or foreign paths.
+    private func isPathDirectlyInSessionDir(_ path: URL) -> Bool {
+        let rawPath = path.path
+        if rawPath.hasPrefix(rawSessionDirPrefix) {
+            let remainder = rawPath.dropFirst(rawSessionDirPrefix.count)
+            if !remainder.isEmpty && !remainder.contains("/") && remainder != "." && remainder != ".." {
+                return true
+            }
+        }
+        return path.deletingLastPathComponent().standardizedFileURL.path == standardizedSessionDirPath
+    }
+
+    /// Must be called with condition held.
+    private func addStagingReservationLocked(_ bytes: Int, for path: URL) {
+        stagingReservations[path, default: 0] += bytes
+        stagingReservedTotalBytes += bytes
+    }
+
+    /// Must be called with condition held.
+    private func removeStagingReservationLocked(for path: URL) {
+        if let removed = stagingReservations.removeValue(forKey: path) {
+            stagingReservedTotalBytes -= removed
+        }
+    }
+
+    /// Must be called with condition held.
+    private func clearStagingReservationsLocked() {
+        stagingReservations.removeAll(keepingCapacity: false)
+        stagingReservedTotalBytes = 0
+    }
+
     func stagingWriteAdmission(path: URL, bytes: Int, waitForConsumer: Bool = false,
                                shouldStop: () -> Bool = { false }) -> SegmentWriteAdmission {
         guard !shouldStop() else { return .cancelled }
         guard hardDiskLimitBytes != nil || freeDiskReserveBytes > 0 else { return .admitted }
-        guard bytes >= 0, path.deletingLastPathComponent().standardizedFileURL == sessionDir.standardizedFileURL
+        guard bytes >= 0, isPathDirectlyInSessionDir(path)
         else { return .invalidRequest }
         let limit = hardDiskLimitBytes ?? Int.max
         while !shouldStop() {
             condition.lock()
             guard !closed else { condition.unlock(); return .cancelled }
-            let staged = stagingReservations.values.reduce(0, +)
+            let staged = stagingReservedTotalBytes
             let own = stagingReservations[path] ?? 0
             guard bytes <= limit, own <= limit - bytes else {
                 hardDiskRejectedWrites += 1
@@ -788,6 +865,13 @@ final class SegmentCache: @unchecked Sendable {
             let need = max(0, _totalBytes + staged - (limit - bytes))
             let doomed = evictHardDiskHistoryLocked(bytesNeeded: need)
             let hasRoom = _totalBytes + staged <= limit - bytes
+            if hasRoom && (freeDiskReserveBytes == 0 || tryAdmitCachedFreeVolume(bytes: bytes)) {
+                addStagingReservationLocked(bytes, for: path)
+                condition.unlock()
+                for url in doomed { try? FileManager.default.removeItem(at: url) }
+                if !doomed.isEmpty { onResidentSetChanged?() }
+                return .admitted
+            }
             condition.unlock()
             for url in doomed { try? FileManager.default.removeItem(at: url) }
             if !doomed.isEmpty { onResidentSetChanged?() }
@@ -811,9 +895,9 @@ final class SegmentCache: @unchecked Sendable {
                     }
                 }
                 condition.lock()
-                let stillFits = !closed && _totalBytes + stagingReservations.values.reduce(0, +) <= limit - bytes
+                let stillFits = !closed && _totalBytes + stagingReservedTotalBytes <= limit - bytes
                 if stillFits {
-                    stagingReservations[path, default: 0] += bytes
+                    addStagingReservationLocked(bytes, for: path)
                     condition.unlock()
                     return .admitted
                 }
@@ -842,7 +926,7 @@ final class SegmentCache: @unchecked Sendable {
 
     func discardStagingReservation(path: URL) {
         condition.lock()
-        stagingReservations.removeValue(forKey: path)
+        removeStagingReservationLocked(for: path)
         condition.broadcast()
         condition.unlock()
     }
@@ -853,7 +937,7 @@ final class SegmentCache: @unchecked Sendable {
     private func evictHardDiskHistoryLocked(bytesNeeded: Int) -> [URL] {
         guard bytesNeeded > 0 else { return [] }
         let lower = max(0, min(currentTargetIndex, fetchFront))
-        let upper = max(currentTargetIndex, fetchFront) + max(forwardWindow, PrefetchDiskBudget.minAheadSegments)
+        let upper = max(currentTargetIndex, fetchFront) + max(forwardWindow, minAheadSegments)
         let history = entries.keys.filter { $0 < lower || $0 > upper }.sorted {
             abs($0 - currentTargetIndex) > abs($1 - currentTargetIndex)
         }
@@ -943,6 +1027,17 @@ final class SegmentCache: @unchecked Sendable {
     func peek(index: Int) -> Data? {
         guard let url = peekURL(index: index) else { return nil }
         return readOrDrop(index: index, url: url)
+    }
+
+    /// `peek`, with the axis those very bytes were written on (nil when their producer stated none). Taken
+    /// together: a producer restarted at `index` replaces both.
+    func peekWithAxis(index: Int) -> (data: Data, axis: SegmentLineage.Axis?)? {
+        condition.lock()
+        let url = entries[index]
+        let axis = lineages[index]?.axis
+        condition.unlock()
+        guard let url, let data = readOrDrop(index: index, url: url) else { return nil }
+        return (data, axis)
     }
 
     /// AE#451: the bookkeeping is not the file, and this is where the bookkeeping is redeemed.
@@ -1292,7 +1387,7 @@ final class SegmentCache: @unchecked Sendable {
             cleanupResult: _lastCleanupResult,
             lastFailure: _lastFailure,
             hardLimitBytes: hardDiskLimitBytes,
-            stagingBytes: stagingReservations.values.reduce(0, +),
+            stagingBytes: stagingReservedTotalBytes,
             freeDiskReserveBytes: freeDiskReserveBytes,
             rejectedDiskWrites: hardDiskRejectedWrites,
             diskAdmissionWaiting: hardDiskWaiters > 0
@@ -1313,13 +1408,20 @@ final class SegmentCache: @unchecked Sendable {
         return foldCounts[index] ?? 0
     }
 
-    /// AE#1211: the audio lead-in of the segment stored at `index`, nil when none is stored or its
-    /// producer stated no lineage (live, or an unresolved time base).
-    func audioLeadIn(_ index: Int) -> Double? {
+    /// The held-start offset of the segment stored at `index` (`SegmentLineage.heldStartOffsetSeconds`),
+    /// nil when none is stored or its producer stated no lineage (live, or an unresolved time base).
+    func heldStartOffset(_ index: Int) -> Double? {
         condition.lock()
         defer { condition.unlock() }
         guard entries[index] != nil else { return nil }
-        return lineages[index]?.audioLeadInSeconds
+        return lineages[index]?.heldStartOffsetSeconds
+    }
+
+    /// `SegmentLineage.openingSyncSeconds` of the segment stored at `index`.
+    func openingSyncSeconds(_ index: Int) -> Double? {
+        condition.lock()
+        defer { condition.unlock() }
+        return entries[index] == nil ? nil : lineages[index]?.openingSyncSeconds
     }
 
     /// AE#412: what the stored segment at `index` offers a cold arrival, or nil when nothing was
@@ -1499,14 +1601,15 @@ final class SegmentCache: @unchecked Sendable {
     ///
     /// A segment written on another axis, or one that opened its epoch (a gate that opened below its
     /// boundary and dropped the leading pictures before its keyframe), is not what this producer
-    /// would write there. Neither is a segment of unknown lineage.
+    /// would write there. Neither is a segment whose frame-grid slot a restart may pick differently
+    /// (AE#1273), nor one of unknown lineage.
     func keepableResidentRun(from index: Int, axis: SegmentLineage.Axis,
                              through limit: Int = .max) -> KeepableRun? {
         condition.lock()
         defer { condition.unlock() }
         func qualifies(_ k: Int) -> Bool {
             guard let lineage = lineages[k] else { return false }
-            return !lineage.opensEpoch && lineage.axis == axis
+            return !lineage.opensEpoch && !lineage.gridContested && lineage.axis == axis
         }
         guard entries[index] != nil, qualifies(index) else { return nil }
         var k = index + 1
@@ -1610,7 +1713,8 @@ final class SegmentCache: @unchecked Sendable {
         PrefetchDiskBudget.shouldPark(forwardBytes: currentForwardBytes(),
                                       budgetBytes: budgetBytes,
                                       head: head,
-                                      consumerTarget: currentTargetIndex)
+                                      consumerTarget: currentTargetIndex,
+                                      minAheadSegments: minAheadSegments)
     }
 
     /// Must be called with condition held.
@@ -1938,10 +2042,21 @@ struct SegmentLineage: Equatable, Sendable {
     /// The producer's first segment. Its gate may have opened below the boundary, and its leading
     /// pictures before the keyframe were dropped, so it is not what continuous production writes.
     let opensEpoch: Bool
-    /// AE#1211: how far after its first video frame this segment's first audio sample presents, never
-    /// negative, the host's audio delay included. AVPlayer reports a run as held from where both
-    /// tracks have samples, so a run that opens on this segment reads that much late in
-    /// `loadedTimeRanges`. Kept here so it travels with the bytes it describes: re-adopted, parked
-    /// and restored, and evicted with them. Not part of what makes two segments one run.
-    var audioLeadInSeconds: Double = 0
+    /// AE#1273: the frame grid's band reached to within two source ticks of half a slot from its slot, where
+    /// a producer restarted at this segment may take the neighbouring slot. Not what another producer would write there.
+    var gridContested = false
+    /// Where `loadedTimeRanges` starts for a run that opens on this segment, against the keyframe the
+    /// segment opens with, the host's audio delay included. AVPlayer reports a run as held from where
+    /// both tracks have samples: after the keyframe when the audio starts late (AE#1211), before it when
+    /// an open GOP's leading pictures and the audio start earlier (AE#1319). Kept here so it travels
+    /// with the bytes it describes: re-adopted, parked and restored, and evicted with them. Not part of
+    /// what makes two segments one run.
+    var heldStartOffsetSeconds: Double = 0
+    /// AE#1319: where the keyframe this segment opens with presents, in item seconds, nil when it opens
+    /// on none. Past the advertised start on a plan cut on decode times (every container but Matroska),
+    /// and AVPlayer puts the keyframe AT that start, so a run opening here shows that much more source.
+    var openingSyncSeconds: Double?
+    /// AE#1319: the frame times this segment was reported with, for the session that adopts it after a
+    /// park. nil unless the session can park. Not part of what makes two segments one run.
+    var frameTimes: SegmentFrameTimes?
 }

@@ -54,6 +54,9 @@ A live channel has its own buttons: **Previous Channel** and **Next Channel** (z
 ### Catch-up
 Programmes that already aired can be watched again when the provider keeps an archive: Xtream Codes channels with tv_archive, and M3U channels with catchup attributes (catchup, catchup-days, catchup-source, tvg-rec). How many days back depends on the provider (7 when the playlist doesn't say). Open the **TV guide**, choose a past programme and **Watch Catch-Up**. "Catch-up replay is unavailable for this program" means the provider doesn't keep that one.
 
+### Record
+In the **TV guide**, hold Select on a program that is on or comes later and choose **Record**. It's saved in Downloads, also with Nuvio closed. What can be recorded and what can't is in the guide Downloads and recordings.
+
 ### The TV guide (EPG)
 The guide is loaded for 6 hours back and 48 hours ahead and refreshed by itself before it runs out (at most every 30 minutes; after a failed load it waits 2, 5, 15, 30, then 60 minutes). Channels are matched to the guide by EPG ID, by name with **Match EPG by name**, and backups' IDs count too.
 
@@ -64,10 +67,10 @@ Watch up to 4 channels at once. Hold Select on a channel and **Add to Multiview*
 - Back asks whether to exit Multiview.
 
 ## Sports Hub
-Live and upcoming games with scores, matched to your channels, so you can find where a game is on. Leagues: NFL, NBA, NHL, MLB, MLS, Premier League, Champions League (UCL), LaLiga, Serie A, Bundesliga, UFC and F1 (scores from ESPN).
+Live and upcoming games with scores, matched to your channels, so you can find where a game is on. Leagues: NFL, NBA, NHL, MLB, MLS, Premier League, Champions League (UCL), LaLiga, Serie A, Bundesliga, Süper Lig, Saudi Pro League, UFC, Boxing, F1, and PDC Darts.
 - **Live Games**, **Upcoming Games**, **On Your Sports Channels Now**; **Live Only** narrows it down.
 - A game shows the channel it's on in your sources; **Play** opens it, **Find channel** searches your channels. Team stats and play-by-play appear once the game is underway.
-- Live TV › Settings › **Sports Hub**: turn off the sports you don't watch and rank your favourites (**Reset sports order** puts them back).
+- **Customize** (inside Sports Hub): turn off the sports you don't watch and rank your favourites (**Reset sports order** puts them back). You can also add your own **TheSportsDB v2 API key** here to enable live scores for PDC Darts.
 - "No matched channel in your Live TV sources": the broadcaster is known, but none of your channels has that name.
 
 ## Problems

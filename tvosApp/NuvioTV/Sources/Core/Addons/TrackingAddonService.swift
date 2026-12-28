@@ -30,6 +30,17 @@ enum TrackingAddonService {
     /// Kept on this Apple TV only: consent is not synced to other devices.
     static let approvedManifestsKey = "nuvio.tv.trackingAddons.approvedManifestURLs"
 
+    /// Per-profile list of manifest URLs with periodic playback heartbeats enabled.
+    /// Kept on this Apple TV only alongside `approvedManifestsKey`.
+    static let playbackHeartbeatManifestsKey = "nuvio.tv.trackingAddons.playbackHeartbeatManifestURLs"
+
+    /// Interval between periodic playback state heartbeats while enabled.
+    static let playbackHeartbeatInterval: TimeInterval = 30
+
+    /// Posted whenever tracking add-on consent, heartbeat settings, or installed
+    /// add-on enabled states change so active playback reporters can react immediately.
+    static let configurationDidChangeNotification = Notification.Name("nuvio.tv.trackingAddons.configurationDidChange")
+
     /// Stremio splits long `videoId` lists into events of up to 100 videos.
     static let maxVideoIdsPerEvent = 100
 
@@ -44,13 +55,39 @@ enum TrackingAddonService {
     }
 
     static func setApproved(_ approved: Bool, manifestURL: URL, in defaults: UserDefaults = ProfileSettings.current) {
-        var urls = approvedManifestURLs(in: defaults)
+        let previous = approvedManifestURLs(in: defaults)
+        var urls = previous
         if approved {
             urls.insert(manifestURL.absoluteString)
         } else {
             urls.remove(manifestURL.absoluteString)
         }
+        guard urls != previous else { return }
         defaults.set(urls.sorted(), forKey: approvedManifestsKey)
+        NotificationCenter.default.post(name: configurationDidChangeNotification, object: nil)
+    }
+
+    // MARK: - Playback Heartbeat
+
+    static func playbackHeartbeatManifestURLs(in defaults: UserDefaults = ProfileSettings.current) -> Set<String> {
+        Set(defaults.stringArray(forKey: playbackHeartbeatManifestsKey) ?? [])
+    }
+
+    static func isPlaybackHeartbeatEnabled(_ manifestURL: URL, in defaults: UserDefaults = ProfileSettings.current) -> Bool {
+        playbackHeartbeatManifestURLs(in: defaults).contains(manifestURL.absoluteString)
+    }
+
+    static func setPlaybackHeartbeatEnabled(_ enabled: Bool, manifestURL: URL, in defaults: UserDefaults = ProfileSettings.current) {
+        let previous = playbackHeartbeatManifestURLs(in: defaults)
+        var urls = previous
+        if enabled {
+            urls.insert(manifestURL.absoluteString)
+        } else {
+            urls.remove(manifestURL.absoluteString)
+        }
+        guard urls != previous else { return }
+        defaults.set(urls.sorted(), forKey: playbackHeartbeatManifestsKey)
+        NotificationCenter.default.post(name: configurationDidChangeNotification, object: nil)
     }
 
     // MARK: - URLs
@@ -111,12 +148,19 @@ enum TrackingAddonService {
         type: String,
         videoId: String,
         currentTime: TimeInterval,
-        duration: TimeInterval
+        duration: TimeInterval,
+        isHeartbeat: Bool = false
     ) {
+        if isHeartbeat, action == .stop { return }
         guard currentTime.isFinite, duration.isFinite, duration > 0 else { return }
         let currentMs = Int64((max(0, currentTime) * 1000).rounded())
         let durationMs = Int64((duration * 1000).rounded())
-        dispatch(resource: "player", type: type, id: videoId) { manifestURL in
+        dispatch(
+            resource: "player",
+            type: type,
+            id: videoId,
+            requiresPlaybackHeartbeat: isHeartbeat
+        ) { manifestURL in
             TrackingAddonService.playerURL(
                 manifestURL: manifestURL,
                 type: type,
@@ -175,19 +219,29 @@ enum TrackingAddonService {
         type: String,
         id: String,
         profileID requestedProfileID: String?? = nil,
+        requiresPlaybackHeartbeat: Bool = false,
         urls: @escaping @Sendable (URL) -> [URL]
     ) {
-        let (profileID, manifestURLs) = eventTargets(profileID: requestedProfileID)
+        let (profileID, manifestURLs) = requiresPlaybackHeartbeat
+            ? heartbeatTargets(profileID: requestedProfileID)
+            : eventTargets(profileID: requestedProfileID)
         guard !manifestURLs.isEmpty else { return }
+        let defaults = ProfileSettings.store(for: profileID)
         for manifestURL in manifestURLs {
-            eventQueue.enqueue(key: manifestURL.absoluteString) {
+            let work: @Sendable () async -> Void = {
                 await deliver(
                     to: manifestURL,
                     resource: resource, type: type, id: id,
-                    defaults: ProfileSettings.store(for: profileID),
+                    defaults: defaults,
+                    requiresPlaybackHeartbeat: requiresPlaybackHeartbeat,
                     urls: urls,
                     send: { request in _ = try? await TrackingAddonService.session.data(for: request) }
                 )
+            }
+            if requiresPlaybackHeartbeat {
+                eventQueue.enqueueIfIdle(key: manifestURL.absoluteString, work)
+            } else {
+                eventQueue.enqueue(key: manifestURL.absoluteString, work)
             }
         }
     }
@@ -205,11 +259,31 @@ enum TrackingAddonService {
         return (profileID, manifestURLs)
     }
 
+    /// Subset of `eventTargets` with Playback Heartbeat enabled.
+    static func heartbeatTargets(profileID requestedProfileID: String?? = nil) -> (profileID: String?, manifestURLs: [URL]) {
+        let (profileID, approvedURLs) = eventTargets(profileID: requestedProfileID)
+        guard !approvedURLs.isEmpty else { return (profileID, []) }
+        let defaults = requestedProfileID == nil ? ProfileSettings.current : ProfileSettings.store(for: profileID)
+        let enabled = playbackHeartbeatManifestURLs(in: defaults)
+        guard !enabled.isEmpty else { return (profileID, []) }
+        return (profileID, approvedURLs.filter { enabled.contains($0.absoluteString) })
+    }
+
+    static func hasPlaybackHeartbeatTargets(profileID requestedProfileID: String?? = nil) -> Bool {
+        !heartbeatTargets(profileID: requestedProfileID).manifestURLs.isEmpty
+    }
+
     /// Whether `manifestURL` may still receive events for the profile whose
     /// settings are `defaults`: approved, and installed and enabled.
     static func mayReceiveEvents(_ manifestURL: URL, in defaults: UserDefaults) -> Bool {
         isApproved(manifestURL, in: defaults)
             && CinemetaCatalogRepository.configuredStreamAddonManifestURLs(in: defaults).contains(manifestURL)
+    }
+
+    /// Whether `manifestURL` may receive periodic playback heartbeats for `defaults`.
+    static func mayReceiveHeartbeat(_ manifestURL: URL, in defaults: UserDefaults) -> Bool {
+        mayReceiveEvents(manifestURL, in: defaults)
+            && isPlaybackHeartbeatEnabled(manifestURL, in: defaults)
     }
 
     /// One queued event for one add-on, checked again when it runs.
@@ -219,17 +293,23 @@ enum TrackingAddonService {
         type: String,
         id: String,
         defaults: UserDefaults,
+        requiresPlaybackHeartbeat: Bool = false,
         urls: @Sendable (URL) -> [URL],
         send: @Sendable (URLRequest) async -> Void,
         manifest: @Sendable (URL) async -> TrackingAddonManifest? = { await TrackingAddonService.manifest(for: $0) }
     ) async {
-        guard mayReceiveEvents(manifestURL, in: defaults),
+        func isEligible() -> Bool {
+            requiresPlaybackHeartbeat
+                ? mayReceiveHeartbeat(manifestURL, in: defaults)
+                : mayReceiveEvents(manifestURL, in: defaults)
+        }
+        guard isEligible(),
               let manifest = await manifest(manifestURL),
               manifest.supports(resource, type: type, id: id) else { return }
         for url in urls(manifestURL) {
-            // Turned off, disabled or uninstalled while its manifest was
-            // loading or an earlier request to it was still running.
-            guard mayReceiveEvents(manifestURL, in: defaults) else { return }
+            // Turned off, disabled, uninstalled, or heartbeat disabled while its
+            // manifest was loading or an earlier request to it was still running.
+            guard isEligible() else { return }
             var request = URLRequest(url: url)
             request.timeoutInterval = 10
             await send(request)
@@ -330,7 +410,8 @@ struct TrackingAddonManifest: Decodable, Equatable {
 
 /// Turns the player's state changes into Stremio player events: `start` when
 /// playback starts or resumes, `pause`, `stop` when the player closes or the
-/// video changes, and the current state again after a seek.
+/// video changes, the current state again after a seek, and optional periodic
+/// heartbeats while enabled for at least one approved add-on.
 @MainActor
 final class TrackingAddonPlaybackReporter {
     struct Item: Equatable {
@@ -339,27 +420,145 @@ final class TrackingAddonPlaybackReporter {
     }
 
     typealias Send = (TrackingAddonService.PlayerAction, Item, TimeInterval, TimeInterval) -> Void
+    typealias Scheduler = @MainActor (_ interval: TimeInterval, _ fire: @escaping @MainActor () -> Void) -> (() -> Void)
+
+    private final class HeartbeatLifecycle: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelHeartbeat: (() -> Void)?
+        private var configObserver: NSObjectProtocol?
+
+        var isScheduled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelHeartbeat != nil
+        }
+
+        func setCancel(_ cancel: (() -> Void)?) {
+            lock.lock()
+            let previous = cancelHeartbeat
+            cancelHeartbeat = cancel
+            lock.unlock()
+            previous?()
+        }
+
+        func setObserver(_ observer: NSObjectProtocol?) {
+            lock.lock()
+            let previous = configObserver
+            configObserver = observer
+            lock.unlock()
+            if let previous {
+                NotificationCenter.default.removeObserver(previous)
+            }
+        }
+
+        func cancelAll() {
+            setCancel(nil)
+            setObserver(nil)
+        }
+
+        deinit {
+            cancelAll()
+        }
+    }
 
     private let send: Send
+    private let sendHeartbeat: Send
+    private let heartbeatInterval: TimeInterval
+    private let hasHeartbeatTargets: () -> Bool
+    private let scheduleHeartbeat: Scheduler
+    private let lifecycle = HeartbeatLifecycle()
+
     private var item: Item?
     private var lastAction: TrackingAddonService.PlayerAction?
     private var lastTime: TimeInterval = 0
     private var lastDuration: TimeInterval = 0
+    private var isForegroundActive = true
+    private var didPauseForBackground = false
     /// Events that happened before the duration was known (players often report
     /// playing before it), in order, for `pendingItem`. Sent once it is known.
     private var pending: [TrackingAddonService.PlayerAction] = []
     private var pendingItem: Item?
 
-    init(send: @escaping Send = { action, item, currentTime, duration in
-        TrackingAddonService.sendPlayerEvent(
-            action,
-            type: item.type,
-            videoId: item.videoId,
-            currentTime: currentTime,
-            duration: duration
+    convenience init(send: @escaping Send) {
+        self.init(
+            heartbeatInterval: TrackingAddonService.playbackHeartbeatInterval,
+            hasHeartbeatTargets: { false },
+            send: send,
+            sendHeartbeat: send,
+            schedule: TrackingAddonPlaybackReporter.defaultScheduler,
+            observeConfigurationChanges: false
         )
-    }) {
+    }
+
+    init(
+        heartbeatInterval: TimeInterval = TrackingAddonService.playbackHeartbeatInterval,
+        hasHeartbeatTargets: @escaping () -> Bool = { TrackingAddonService.hasPlaybackHeartbeatTargets() },
+        send: @escaping Send = { action, item, currentTime, duration in
+            TrackingAddonService.sendPlayerEvent(
+                action,
+                type: item.type,
+                videoId: item.videoId,
+                currentTime: currentTime,
+                duration: duration,
+                isHeartbeat: false
+            )
+        },
+        sendHeartbeat: @escaping Send = { action, item, currentTime, duration in
+            TrackingAddonService.sendPlayerEvent(
+                action,
+                type: item.type,
+                videoId: item.videoId,
+                currentTime: currentTime,
+                duration: duration,
+                isHeartbeat: true
+            )
+        },
+        schedule: @escaping Scheduler = TrackingAddonPlaybackReporter.defaultScheduler,
+        observeConfigurationChanges: Bool = true
+    ) {
+        self.heartbeatInterval = heartbeatInterval
+        self.hasHeartbeatTargets = hasHeartbeatTargets
         self.send = send
+        self.sendHeartbeat = sendHeartbeat
+        self.scheduleHeartbeat = schedule
+        if observeConfigurationChanges {
+            let observer = NotificationCenter.default.addObserver(
+                forName: TrackingAddonService.configurationDidChangeNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        self?.syncHeartbeatTimer()
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        self?.syncHeartbeatTimer()
+                    }
+                }
+            }
+            lifecycle.setObserver(observer)
+        }
+    }
+
+    deinit {
+        lifecycle.cancelAll()
+    }
+
+    static func defaultScheduler(interval: TimeInterval, fire: @escaping @MainActor () -> Void) -> (() -> Void) {
+        let task = Task { @MainActor in
+            let nanoseconds = UInt64(max(interval, 0.1) * 1_000_000_000)
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(nanoseconds: nanoseconds)
+                } catch {
+                    break
+                }
+                guard !Task.isCancelled else { break }
+                fire()
+            }
+        }
+        return { task.cancel() }
     }
 
     /// Reports `start` or `pause`. Repeats of the current state are dropped.
@@ -384,12 +583,14 @@ final class TrackingAddonPlaybackReporter {
         }
         guard self.item != item || lastAction != action else {
             remember(currentTime, duration)
+            ensureHeartbeatTimer()
             return
         }
         self.item = item
         lastAction = action
         remember(currentTime, duration)
         send(action, item, currentTime, duration)
+        restartHeartbeatTimer()
     }
 
     /// A seek re-sends the current state with the new position.
@@ -401,16 +602,63 @@ final class TrackingAddonPlaybackReporter {
               currentTime.isFinite, duration.isFinite, duration > 0 else { return }
         remember(currentTime, duration)
         send(lastAction, item, currentTime, duration)
+        restartHeartbeatTimer()
     }
 
     /// The player now knows the duration of `item` (the one playing): send
     /// what waited for that item, in order. What waited for another item is
-    /// dropped, since its duration was never known. Called on every time
-    /// update, so it does nothing when nothing waits.
+    /// dropped, since its duration was never known. Also refreshes the stored
+    /// position for the active reported item so periodic heartbeats stay current.
     func durationAvailable(item: Item?, currentTime: TimeInterval, duration: TimeInterval) {
-        guard !pending.isEmpty, currentTime.isFinite, duration.isFinite, duration > 0 else { return }
-        guard let item else { dropPending(); return }
-        releasePending(for: item, currentTime: currentTime, duration: duration)
+        guard currentTime.isFinite, duration.isFinite, duration > 0 else { return }
+        if !pending.isEmpty {
+            guard let item else { dropPending(); return }
+            releasePending(for: item, currentTime: currentTime, duration: duration)
+            return
+        }
+        if let item, self.item == item, let lastAction, lastAction != .stop {
+            remember(currentTime, duration)
+        }
+    }
+
+    /// Suspends heartbeat scheduling while the app is backgrounded (unless PiP
+    /// keeps playback active). Returning to foreground after a background pause
+    /// sends one immediate state update to recover external trackers and resumes
+    /// the periodic cadence.
+    func setForegroundActive(_ isActive: Bool) {
+        guard isForegroundActive != isActive else { return }
+        isForegroundActive = isActive
+        if !isActive {
+            if canSendHeartbeatForCurrentState {
+                didPauseForBackground = true
+            }
+            cancelHeartbeat()
+            return
+        }
+        let shouldRecover = didPauseForBackground
+        didPauseForBackground = false
+        guard canSendHeartbeatForCurrentState, hasHeartbeatTargets() else {
+            cancelHeartbeat()
+            return
+        }
+        if shouldRecover {
+            fireHeartbeat()
+        }
+        restartHeartbeatTimer()
+    }
+
+    /// Cancels any scheduled heartbeat without emitting a `stop` event.
+    func cancelHeartbeat() {
+        lifecycle.setCancel(nil)
+    }
+
+    /// Re-evaluates whether the heartbeat timer should run after settings change.
+    func syncHeartbeatTimer() {
+        guard canScheduleHeartbeat else {
+            cancelHeartbeat()
+            return
+        }
+        ensureHeartbeatTimer()
     }
 
     /// Player closed, video changed or ended: stops the item events were sent
@@ -420,6 +668,8 @@ final class TrackingAddonPlaybackReporter {
     /// nil means they belong to the reported item. They are applied only to an
     /// item they belong to, so another item's position never reaches it.
     func stop(timingFor timingItem: Item? = nil, currentTime: TimeInterval? = nil, duration: TimeInterval? = nil) {
+        didPauseForBackground = false
+        cancelHeartbeat()
         let hasTiming = currentTime.map(\.isFinite) == true && duration.map { $0.isFinite && $0 > 0 } == true
         func timingBelongs(to candidate: Item?) -> Bool {
             guard let candidate else { return false }
@@ -429,6 +679,7 @@ final class TrackingAddonPlaybackReporter {
             if hasTiming, timingBelongs(to: pendingItem), let currentTime, let duration {
                 // Known by now: what waited goes out first, then the stop.
                 flushPending(currentTime: currentTime, duration: duration)
+                cancelHeartbeat()
             } else {
                 // Closed before its duration was known (or with another item's
                 // timing): nothing of it was sent, so nothing is stopped for it.
@@ -442,6 +693,58 @@ final class TrackingAddonPlaybackReporter {
         }
         self.lastAction = .stop
         send(.stop, reported, lastTime, lastDuration)
+    }
+
+    private var canSendHeartbeatForCurrentState: Bool {
+        guard item != nil, let lastAction, lastAction != .stop else { return false }
+        return lastTime.isFinite && lastDuration.isFinite && lastDuration > 0
+    }
+
+    private var canScheduleHeartbeat: Bool {
+        isForegroundActive && heartbeatInterval > 0 && canSendHeartbeatForCurrentState && hasHeartbeatTargets()
+    }
+
+    private func ensureHeartbeatTimer() {
+        guard canScheduleHeartbeat else {
+            cancelHeartbeat()
+            return
+        }
+        guard !lifecycle.isScheduled else { return }
+        scheduleNewHeartbeatTimer()
+    }
+
+    private func restartHeartbeatTimer() {
+        guard canScheduleHeartbeat else {
+            cancelHeartbeat()
+            return
+        }
+        scheduleNewHeartbeatTimer()
+    }
+
+    private func scheduleNewHeartbeatTimer() {
+        lifecycle.setCancel(nil)
+        let cancel = scheduleHeartbeat(heartbeatInterval) { [weak self] in
+            self?.fireHeartbeat()
+        }
+        lifecycle.setCancel(cancel)
+    }
+
+    private func fireHeartbeat() {
+        guard isForegroundActive,
+              let item,
+              let lastAction,
+              lastAction != .stop,
+              lastTime.isFinite,
+              lastDuration.isFinite,
+              lastDuration > 0 else {
+            cancelHeartbeat()
+            return
+        }
+        guard hasHeartbeatTargets() else {
+            cancelHeartbeat()
+            return
+        }
+        sendHeartbeat(lastAction, item, lastTime, lastDuration)
     }
 
     private func remember(_ currentTime: TimeInterval, _ duration: TimeInterval) {
@@ -493,19 +796,50 @@ final class TrackingAddonPlaybackReporter {
 /// synchronous, so the order is the order of the calls, not of whichever task
 /// the system happens to start first.
 final class TrackingEventQueue: @unchecked Sendable {
+    private struct Entry {
+        let id: UInt64
+        let task: Task<Void, Never>
+    }
+
     private let lock = NSLock()
-    private var tails: [String: Task<Void, Never>] = [:]
+    private var nextID: UInt64 = 0
+    private var tails: [String: Entry] = [:]
 
     @discardableResult
     func enqueue(key: String, _ work: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
         lock.lock()
         defer { lock.unlock() }
-        let previous = tails[key]
-        let task = Task.detached(priority: .utility) {
+        return enqueueLocked(key: key, work)
+    }
+
+    /// Enqueues `work` only when `key` has no pending or running work,
+    /// preventing overlapping or backlogged periodic heartbeats.
+    @discardableResult
+    func enqueueIfIdle(key: String, _ work: @escaping @Sendable () async -> Void) -> Task<Void, Never>? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard tails[key] == nil else { return nil }
+        return enqueueLocked(key: key, work)
+    }
+
+    private func enqueueLocked(key: String, _ work: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
+        let previous = tails[key]?.task
+        nextID &+= 1
+        let id = nextID
+        let task = Task.detached(priority: .utility) { [weak self] in
             await previous?.value
             await work()
+            self?.finish(key: key, id: id)
         }
-        tails[key] = task
+        tails[key] = Entry(id: id, task: task)
         return task
+    }
+
+    private func finish(key: String, id: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        if tails[key]?.id == id {
+            tails.removeValue(forKey: key)
+        }
     }
 }

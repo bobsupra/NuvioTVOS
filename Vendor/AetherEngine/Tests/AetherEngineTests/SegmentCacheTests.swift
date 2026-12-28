@@ -388,5 +388,118 @@ struct ColdVODStartupPrimingTests {
         #expect(finished.wait(timeout: .now() + 0.5) == .success)
         #expect(result.value == false)
     }
+
+    @Test("Adaptive startup mounts after seg0, then waits for seg1 after mount")
+    func adaptivePrimeMountsAfterFirstAndGuardsSecond() {
+        let cache = makeCache()
+        defer { cache.close() }
+        cache.setInit(Data([0x01]))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) {
+            cache.store(index: 0, data: Data([0x10]))
+        }
+
+        let priming = HLSVideoEngine.primeAdaptiveVODStartupSegment(
+            cache: cache, index: 0, totalPlanned: 4, timeout: 2.0)
+        #expect(priming.succeeded)
+        #expect(cache.peekURL(index: 0) != nil)
+        #expect(cache.peekURL(index: 1) == nil)
+
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) {
+            cache.store(index: 1, data: Data([0x11]))
+        }
+        let wait = HLSVideoEngine.AdaptiveStartupSegmentWait(
+            cache: cache, index: 1, deadlineUptime: priming.deadlineUptime)
+        #expect(HLSVideoEngine.awaitAdaptiveStartupSegment(wait))
+    }
+
+    @Test("Adaptive second-segment wait releases on cache cancellation or close")
+    func adaptiveWaitReleasesOnCancelOrClose() {
+        let cancelled = makeCache()
+        cancelled.setInit(Data([0x01]))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) {
+            cancelled.cancelWaiters()
+        }
+        let cancelWait = HLSVideoEngine.AdaptiveStartupSegmentWait(
+            cache: cancelled, index: 1, deadlineUptime: ProcessInfo.processInfo.systemUptime + 5.0)
+        let cancelStartedAt = ProcessInfo.processInfo.systemUptime
+        #expect(!HLSVideoEngine.awaitAdaptiveStartupSegment(cancelWait))
+        #expect(ProcessInfo.processInfo.systemUptime - cancelStartedAt < 0.5)
+        cancelled.close()
+
+        let closed = makeCache()
+        closed.setInit(Data([0x01]))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { closed.close() }
+        let closeWait = HLSVideoEngine.AdaptiveStartupSegmentWait(
+            cache: closed, index: 1, deadlineUptime: ProcessInfo.processInfo.systemUptime + 5.0)
+        let closeStartedAt = ProcessInfo.processInfo.systemUptime
+        #expect(!HLSVideoEngine.awaitAdaptiveStartupSegment(closeWait))
+        #expect(ProcessInfo.processInfo.systemUptime - closeStartedAt < 0.5)
+    }
+
+    @Test("Adaptive second-segment deadline is not extended")
+    func adaptiveWaitUsesRemainingMonotonicDeadline() {
+        let cache = makeCache()
+        defer { cache.close() }
+        let wait = HLSVideoEngine.AdaptiveStartupSegmentWait(
+            cache: cache, index: 1, deadlineUptime: ProcessInfo.processInfo.systemUptime + 0.1)
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        #expect(!HLSVideoEngine.awaitAdaptiveStartupSegment(wait))
+        #expect(ProcessInfo.processInfo.systemUptime - startedAt < 0.5)
+    }
+
+    @Test("Adaptive decision requires buffer, fast production, and copy audio")
+    func adaptiveDecisionSafetyGates() {
+        func decision(
+            start: Double = 0,
+            duration: Double = 10,
+            resume: Double? = nil,
+            elapsed: Double = 4,
+            audio: AudioDelivery = .streamCopy,
+            videoTranscode: Bool = false
+        ) -> HLSVideoEngine.AdaptiveStartupDecision {
+            HLSVideoEngine.adaptiveVODStartupDecision(
+                segmentStartSeconds: start,
+                segmentDurationSeconds: duration,
+                initialStartSeconds: resume,
+                productionElapsedSeconds: elapsed,
+                audioDelivery: audio,
+                hasVideoTranscode: videoTranscode)
+        }
+
+        let fast = decision()
+        #expect(fast.reason == .safeAfterFirstSegment)
+        #expect(fast.productionRate == 2.5)
+        #expect(!HLSVideoEngine.shouldWaitForAdaptiveStartupSecondSegment(
+            decision: fast, hasNextSegment: true))
+        #expect(HLSVideoEngine.shouldWaitForAdaptiveStartupSecondSegment(
+            decision: decision(elapsed: 7), hasNextSegment: true))
+        #expect(decision(audio: .bridged).reason == .bridgedAudio)
+        #expect(decision(resume: 8.01).reason == .insufficientPlayableBuffer)
+        #expect(decision(start: 3598.053, duration: 2.752, resume: 3600.567,
+                         elapsed: 1, audio: .bridged).reason == .insufficientPlayableBuffer)
+        let exactlyTwoSeconds = decision(duration: 6, resume: 4, elapsed: 4)
+        #expect(exactlyTwoSeconds.playableSeconds == 2)
+        #expect(exactlyTwoSeconds.reason == .safeAfterFirstSegment)
+        #expect(!HLSVideoEngine.shouldWaitForAdaptiveStartupSecondSegment(
+            decision: decision(elapsed: 7), hasNextSegment: false))
+        #expect(decision(videoTranscode: true).reason == .videoTranscode)
+    }
+
+    @Test("Adaptive startup wait is consumed once and cleared by stop")
+    func adaptiveWaitIsSingleUseAndClearedOnStop() {
+        let session = HLSVideoEngine(url: URL(fileURLWithPath: "/unused/adaptive-startup.mkv"))
+        let cache = makeCache()
+        defer { cache.close() }
+        let epoch = session.sessionEpochSnapshot()
+        let wait = HLSVideoEngine.AdaptiveStartupSegmentWait(
+            cache: cache, index: 2, deadlineUptime: ProcessInfo.processInfo.systemUptime + 5.0)
+        session.publishAdaptiveStartupWait(wait, sessionEpoch: epoch)
+        #expect(session.takeAdaptiveStartupWait()?.index == 2)
+        #expect(session.takeAdaptiveStartupWait() == nil)
+
+        session.publishAdaptiveStartupWait(wait, sessionEpoch: epoch)
+        session.stop()
+        #expect(session.takeAdaptiveStartupWait() == nil)
+    }
 }
 

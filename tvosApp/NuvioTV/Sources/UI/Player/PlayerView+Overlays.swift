@@ -171,9 +171,10 @@ extension PlayerView {
                 onDismiss: onRemoteBack,
                 focusEnabled: loadingOverlayFocusEnabled,
                 onSelect: { revealControlsAndFocusSettings() },
-                onMove: handleLoadingOverlayMove
+                onMove: handleLoadingOverlayMove,
+                spinnerOnly: !showLoadingOverlay
             )
-            .id(viewModel.startupBenchmarkToken)
+            // No `.id` per start: the copy it replaces never finishes fading out, and stays under the film.
             .transition(.opacity)
         case .bufferingSpinner:
             ProgressView()

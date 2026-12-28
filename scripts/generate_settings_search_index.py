@@ -17,6 +17,11 @@ What it reads, from the source alone:
 - for a switch bound to `@AppStorage(SettingsKey...)` with a literal default, its key and
   default, so results can show it On or Off. A switch can be flipped from the results only
   when nothing in its view reacts to it (`.onChange`) and nothing else enables it;
+- the grouped Settings page (`SettingsLeaf`) and section the row is placed on, from the
+  `.settingsLeaf` tag on the row or the `.settingsPlaces` tag on its group, from
+  `SettingsPageOnly(leaf:)` on a view drawn on one page only, or from the page that draws the
+  row's view whole (`if leaf == .addons` in `SettingsView.groupedPane`). A row on a page
+  Settings opens takes the page and section of what opens that page;
 - the settings of an editor opened for one item (a server, a collection; `EDITORS` below):
   a search lands on the row that adds one (or on the list) and says to open one.
 
@@ -52,12 +57,10 @@ CATEGORIES = {
 # Pages a search can open: (view that presents it, its presenting flag) -> page id.
 # The page id must be a case of `SettingsSearchPage`, and the presenter must carry
 # `.settingsSearchPage(.<id>, isPresented: $<flag>)`. Pages left out (sign-in flows,
-# one server's or one plugin's editor) aren't searched.
+# one server's or one plugin's editor) aren't searched. Former sheets that grouped Settings
+# draws as pages of their own, such as Add-ons, are found on those pages instead.
 PAGES = {
     ("AppearanceSettingsView", "showingCustomPosterSettings"): "customPosters",
-    ("LayoutDiscoverySettingsView", "showingHomeCatalogOrderSettings"): "homeCatalogOrder",
-    ("LayoutDiscoverySettingsView", "showingCollectionsSettings"): "collections",
-    ("LayoutDiscoverySettingsView", "showingDetailsSectionsSettings"): "detailsSections",
     ("LayoutDiscoverySettingsView", "showingStreamListEditor"): "streamList",
     ("StreamListStyleEditor", "showingBadgeManager"): "streamBadges",
     ("IntegrationSettingsView", "showingTraktSettings"): "trakt",
@@ -70,19 +73,11 @@ PAGES = {
     ("AnimeIntegrationsSheet", "showingMAL"): "mal",
     ("AnimeIntegrationsSheet", "showingKitsu"): "kitsu",
     ("IntegrationSettingsView", "showingMdbListOptions"): "mdbList",
-    ("IntegrationSettingsView", "showingAISubtitleOptions"): "aiSubtitles",
-    ("IntegrationSettingsView", "showingSurpriseMeOptions"): "surpriseMe",
     ("IntegrationSettingsView", "showingSettingsAssistant"): "settingsAssistant",
-    ("IntegrationSettingsView", "showingAddonsSettings"): "addons",
-    ("IntegrationSettingsView", "showingPluginsSettings"): "plugins",
-    ("PlaybackSettingsView", "showingPlayerButtonSettings"): "playerButtons",
-    ("PlaybackSettingsView", "showingInSightSectionsSettings"): "inSightSections",
-    ("PlaybackSettingsView", "showingAudioVideoProcessingSettings"): "audioVideoProcessing",
     ("SubtitleStyleEditor", "showingCustomFonts"): "customFonts",
     ("SubtitleStyleEditor", "showingPresetsSheet"): "subtitlePresets",
     ("AboutSettingsView", "showingSideloadUpdates"): "sideloadUpdates",
-    ("AIOStreamsHostSummaryCard", "showingSheet"): "aioStreams",
-    ("PluginsSettingsSection", "showingWebSetup"): "pluginWebSetup",
+    ("UsenetSettingsSection", "showingUsenetSettings"): "usenetSettings",
 }
 
 # Editors of one item (a server, a collection, a badge group), opened from a list: their
@@ -99,7 +94,6 @@ EDITORS = {
 
 # Titles of pages opened from a card of their own rather than a settings row.
 PAGE_TITLES = {
-    "aioStreams": (None, "AIOStreams"),
     "trakt": (None, "Trakt"),
     "simkl": (None, "Simkl"),
     "mdbListAccount": (None, "MDBList"),
@@ -118,21 +112,39 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_account_icloud_sync": ["backup", "restore"],
     # Appearance
     "appearance_amoled_mode": ["oled", "dark mode", "theme", "pure black"],
+    # AutoSubSync / Audio Sync
+    "tvos_settings_subtitle_autosync": ["autosync", "subtitle sync", "auto sub sync", "timing", "delay", "mkv", "mp4"],
+    "tvos_settings_subtitle_autosync_tolerance": ["autosync", "subtitle sync", "threshold", "timing", "ms"],
+    "tvos_settings_subtitle_autosync_audio_fallback": ["audio sync", "autosync", "subtitle sync", "fallback", "aether", "alternatives", "waveform"],
     "appearance_amoled_surfaces_mode": ["oled", "dark mode", "theme"],
     "tvos_appearance_app_background": ["theme", "dark mode", "wallpaper"],
     "tvos_appearance_focus_outline": ["accent", "highlight", "border"],
     "appearance_language": ["locale", "translation", "translations"],
     "appearance_font": ["typeface", "typography"],
     "settings_top_navigation": ["tabs", "tab bar", "menu"],
+    "phone_remote": ["remote control", "iphone", "android", "telefon", "ovladač"],
+    "phone_remote_qr": ["qr", "iphone", "android", "connect", "telefon"],
+    "phone_remote_forget": ["reset", "disconnect", "remove phone", "new code", "telefon"],
+    "nav_downloads": ["offline", "downloading", "download to", "save to", "record tv", "dvr", "pvr", "webdav", "free space", "stahování", "stažené", "nahrávání", "nahrávky"],
     "settings_nuvio_rail": ["rail", "dock", "navigation"],
+    "settings_desktop_layout": ["desktop", "grouped", "groups", "pages", "flat", "classic", "categories", "settings layout"],
     "tvos_settings_custom_poster_url": ["rpdb", "top posters", "pictorium", "artwork"],
-    "tvos_settings_nuvio_branding": ["app icon", "launch screen", "splash", "logo"],
+    "tvos_settings_nuvio_branding": ["launch screen", "splash", "logo"],
+    "tvos_settings_seasonal_effects": ["christmas", "santa", "hat", "snow", "holiday", "winter", "festive"],
+    "tvos_settings_app_icon": ["liquid glass", "arctic blue", "emerald", "rose gold", "copper", "graphite", "nuviotvos", "home screen icon"],
     "tvos_settings_double_back_to_exit": ["quit", "exit app", "confirm exit"],
     # Layout & Discovery
-    "tvos_layout_layout": ["home screen", "grid view", "modern", "compact"],
+    "tvos_layout_layout": ["home screen", "poster grid", "default", "grid view", "modern", "compact", "tv app", "apple tv"],
     "tvos_layout_hero": ["banner", "featured"],
     "layout_ambient_mode": ["screensaver", "idle", "slideshow"],
+    # Voice Search
+    "tvos_voice": ["voice control", "voice commands", "talk", "hlasové ovládání", "hlasové povely", "mikrofon"],
+    "tvos_voice_commands": ["voice control", "siri", "microphone", "dictation", "speak", "talk", "phrases", "hlasové ovládání", "hlasové povely", "mikrofon"],
+    "tvos_voice_shortcuts": ["voice control", "siri", "microphone", "speak", "talk", "shortcuts", "hlasové ovládání", "vlastní povely", "mikrofon"],
+    "tvos_voice_mode": ["voice control", "siri", "microphone", "dictation", "speak", "talk", "hlasové ovládání", "mikrofon"],
+    "tvos_voice_same_name": ["voice control", "siri", "hlasové ovládání"],
     "tvos_layout_search_style": ["keyboard", "netflix", "classic", "native", "grid"],
+    "tvos_layout_discover_entry": ["discover", "sidebar", "tab", "navigation", "search", "catalogs", "browse"],
     "tvos_settings_topshelf_group": ["apple tv home", "dock", "shelf"],
     "tvos_settings_topshelf_enabled": ["top shelf", "apple tv home", "dock", "shelf"],
     "tmdb_collections_title": ["folders", "groups", "import", "export"],
@@ -140,14 +152,20 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_settings_nuvio_badges": ["hdr", "4k", "quality"],
     "tvos_settings_details_parental_guide": ["age rating", "content warning", "advisory", "kids"],
     "tvos_settings_episode_spoilers": ["blur", "unwatched"],
+    "layout_show_premieres_in_cw": ["series premiere", "pilot", "first episode", "s1e1", "new series", "library", "next up", "cw"],
+    "layout_dissolve_removed_cards": ["particles", "animation", "remove animation", "perish"],
+    "home_addon_catalogs_visible": ["hide addons", "hide add-ons", "local only", "libraries only", "only my libraries", "addon catalogs"],
     # Integrations
     ("jellyfin_add_server", "jellyfin_group_title"): ["jellyfin", "media server", "self-hosted"],
     ("jellyfin_add_server", "emby_group_title"): ["emby", "media server", "self-hosted"],
     "jellyfin_add_server": ["jellyfin", "emby", "media server", "self-hosted"],
+    ("jellyfin_show_on_home", "jellyfin_group_title"): ["jellyfin", "home row", "hide row"],
+    ("jellyfin_show_on_home", "emby_group_title"): ["emby", "home row", "hide row"],
     "smb_group_title": ["samba", "cifs", "network share", "lan"],
     "smb_add_server": ["smb", "samba", "cifs", "nas", "network share", "lan"],
     "usenet_group_title": ["nzb", "newsgroups", "sabnzbd", "nzbget"],
     "usenet_add_server": ["usenet", "nzb", "newsgroups", "sabnzbd", "nzbget"],
+    "usenet_more_settings": ["usenet", "nzb", "newsgroups", "buffering", "speed limit", "fallback", "cache"],
     "usenet_disk_read_ahead_title": ["usenet", "nzb", "cache", "buffer"],
     "usenet_disk_read_ahead_size_title": ["usenet", "nzb", "cache"],
     "usenet_disk_read_ahead_custom_title": ["usenet", "nzb", "cache"],
@@ -164,22 +182,35 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "settings_ai_subtitles_title": ["translate", "translation", "gemini", "openrouter", "llm"],
     "settings_ai_subtitles_action_title": ["translate", "translation", "gemini", "openrouter", "llm"],
     "settings_anime_integrations": ["anilist", "mal", "myanimelist", "kitsu"],
+    "settings_anime_filler_tags": ["filler", "canon", "badge", "tag", "anime", "episodes"],
+    "settings_anime_skip_filler": ["skip filler", "filler", "auto skip", "canon", "anime", "next episode"],
+    "settings_anime_recap_tags": ["recap", "summary", "badge", "tag", "anime", "episodes"],
+    "settings_anime_skip_recap": ["skip recap", "recap", "auto skip", "summary", "anime", "next episode"],
+    "tvos_settings_tracking_addon_playback_heartbeat": ["playback heartbeat", "heartbeat", "tracking", "reelsignal", "keepalive", "resend", "30s"],
     "settings_mal_enable": ["mal", "anime"],
     "settings_tmdb_title": ["themoviedb", "metadata", "api key"],
     "settings_mdblist_ratings_title": ["imdb", "rotten tomatoes", "metacritic", "letterboxd", "trakt", "scores"],
     "nav_surprise_me": ["recommendations", "discover", "random", "for you"],
+    "surprise_me_ai_provider": ["gemini", "deepseek", "openrouter", "aimlapi", "ai/ml", "ai/ml api", "llm"],
     "settings_assistant_guides_in_search": ["guides", "how-to", "help", "tutorial", "offline"],
     # Playback
+    "player_show_downloads": ["download progress", "recording progress", "pause screen", "průběh stahování"],
     "tvos_settings_player_engine": ["aether", "aetherengine", "mpv", "mpvkit", "avplayer", "decoder", "video player"],
     "tvos_settings_external_player": ["infuse", "vlc", "outplayer", "senplayer"],
     "tvos_settings_frame_rate_matching": ["fps", "hz", "24p", "refresh rate", "judder", "afr", "match content"],
-    "tvos_settings_audio_video_processing": ["hdr", "tone mapping", "loudness", "binaural", "atmos", "dts", "earc"],
+    "tvos_settings_audio_video_processing": ["hdr", "tone mapping", "loudness", "binaural", "atmos", "dts", "earc", "bitstream", "passthrough", "deinterlace"],
     "tvos_settings_truehd_spatial_audio": ["truehd", "atmos", "dtsx", "dts", "surround", "lpcm", "earc", "5.1", "7.1"],
+    "tvos_settings_hdmi_bitstream_passthrough": ["spdif", "iec 61937", "iec61937", "bitstream", "passthrough", "ac3", "eac3", "dts", "dts-hd", "truehd", "sonos", "q990c", "denon", "sony", "avr", "receiver", "soundbar", "navigation clicks", "static"],
+    "tvos_settings_hdmi_bitstream_dtshd_hbr": ["dts", "dts-hd", "dtsx", "dts:x", "hbr", "high bit rate", "8-channel", "192 khz", "bitstream", "passthrough", "samsung", "q990", "q990c", "q990d", "q990f", "denon", "sony"],
+    "tvos_settings_hdmi_bitstream_decode_dtsx": ["dts", "dts:x", "dtsx", "decode", "stereo", "fallback", "core", "denon", "x1700h", "sony", "str-dh790", "dropout", "bitstream", "passthrough"],
     "tvos_settings_binaural_audio": ["airpods", "bluetooth", "hrtf", "headphones"],
     "tvos_settings_loudness_normalizer": ["volume", "night mode", "reduce loud sounds", "lufs", "ebu"],
     "tvos_settings_hdr10_tone_mapping": ["hdr", "nits", "brightness", "bt2390"],
     "tvos_settings_upscale_scaler": ["anime4k", "metalfx", "lanczos", "4k", "sharpen"],
     "tvos_settings_upscale_ewa_lanczos": ["ewa", "lanczos", "4-tap", "radial", "upscaling", "sharpen", "aliasing", "stair stepping"],
+    "tvos_settings_upscale_lineart_mode": ["anime4k", "anime", "line art", "mode a", "mode b", "mode c", "restore", "denoise", "upscale only"],
+    "tvos_settings_upscale_lineart_size": ["anime4k", "anime", "line art", "network size", "small", "medium", "large", "gpu"],
+    "tvos_settings_progressive_deinterlacing": ["decomb", "bwdecomb", "bwdif", "1080i", "480i", "iptv", "interlaced", "weave", "deinterlace"],
     "tvos_settings_sw_path_hw_decode": ["videotoolbox", "hwdec", "hevc", "h264", "av1"],
     "tvos_settings_ass_ssa_override": ["libass", "styled subtitles", "anime subtitles"],
     "tvos_settings_generated_subtitles": ["speech", "speech to text", "stt", "whisper", "transcribe", "auto captions", "aetherengine"],
@@ -190,8 +221,15 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_playback_player_buttons": ["transport controls", "osd", "pip", "picture in picture", "speed"],
     "tvos_settings_chapters_skip": ["skip intro", "skip credits", "introdb", "aniskip"],
     "auto_skip_intro": ["skip intro", "introdb", "aniskip"],
+    "tvos_settings_opening_ahead": ["skip intro", "skip opening", "skip ending", "second connection", "find ahead", "dopředu", "druhé spojení"],
+    "tvos_settings_opening_by_sound": ["skip intro", "skip opening", "skip ending", "fingerprint", "animethemes", "shazam", "podle zvuku", "znělka"],
     "auto_skip_movie_credits": ["skip credits"],
     "tvos_settings_auto_play_next_episode": ["binge", "up next"],
+    "tvos_settings_still_watching_prompt": ["binge", "idle", "sleep", "auto pause", "countdown"],
+    "settings_essential_mode_title": ["simple", "basic", "advanced", "beginner", "minimal", "mode"],
+    "experience_mode_switch_to_advanced": ["essential", "advanced", "full", "restore", "mode", "show all"],
+    "settings_phone_setup_title": ["qr", "backup", "export", "import", "json", "phone", "addons", "template", "templates", "debrid template", "stream template"],
+    "usenet_auto_fallback_title": ["fallback", "retry", "next nzb", "missing", "backup"],
     "player_show_finish_time": ["ends at", "end time", "finish time"],
     "player_show_parental_guide": ["tmdb", "imdb", "parental rating", "parental guide", "content warning", "advisory", "age rating"],
     "tvos_playback_preferred_subtitle": ["captions", "cc"],
@@ -199,12 +237,14 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_playback_prioritize_secondary_audio_language": ["dub", "secondary language", "secondary source"],
     "tvos_settings_simkl_upgrade_oauth2": ["simkl", "oauth", "oauth2", "v1", "migrate", "token"],
     "tvos_settings_buffer_profile": ["cache", "network", "preload", "stutter"],
+    "tvos_settings_fast_vod_start": ["vod", "quick start", "fast start", "seek", "cues", "mkv", "prefetch", "segment", "aetherengine"],
     # Subtitle Style
     "subtitle_style_presets": ["closed captions", "cc", "apple tv"],
     "subtitle_custom_fonts": ["ttf", "otf", "ttc", "typeface"],
     "tvos_settings_text_size": ["font size", "subtitle size", "caption size"],
     # Advanced & About
     "tvos_settings_playback_debug_overlay": ["stats", "hud", "nerd stats", "bitrate", "codec", "telemetry", "runway"],
+    "release_update_details": ["changelog", "release notes", "what's new"],
     "settings_clear_cache": ["storage", "reset cache"],
     "sideload_updates_title": ["ota", "ipa", "sideload", "atvloadly"],
     "atvloadly": ["ota", "ipa", "sideload", "update"],
@@ -216,6 +256,10 @@ SUBTITLE_OVERRIDES: dict[str, tuple[str, str]] = {
     "tvos_settings_generated_subtitles": (
         "tvos_settings_generated_subtitles_subtitle",
         "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (~230 MB–630 MB download on first use, AetherEngine only).",
+    ),
+    "tvos_settings_tracking_addon_playback_heartbeat": (
+        "tvos_settings_tracking_addon_playback_heartbeat_subtitle",
+        "Resend playback state every 30 seconds for an add-on so external trackers can recover after restarting",
     ),
 }
 
@@ -231,6 +275,7 @@ ROWS = {
     "SettingsTextFieldRow": "text",
     "SettingsNativeTextFieldRow": "text",
     "SettingsActionRow": "action",
+    "SettingsGroupPageRow": "action",
     "SettingsFeatureSummaryCard": "feature",
     "SettingsAppIconRow": "option",
     "SubtitleColorRow": "option",
@@ -384,6 +429,80 @@ def calls_of(masked: str, names: set[str], lo: int = 0, hi: int | None = None, m
     return found
 
 
+# A section is a literal, nil, or a `static let` of the view (`Self.section`).
+SECTION = r'(nil|' + STRING + r'|Self\.[A-Za-z0-9_]+)'
+LEAF_TAG = re.compile(r'\(\s*\.([A-Za-z0-9_]+)\s*,\s*section:\s*' + SECTION + r'\s*\)')
+PLACE = re.compile(r'SettingsPlace\(\s*\.([A-Za-z0-9_]+)\s*,\s*' + SECTION + r'\s*\)')
+PAGE_ONLY = re.compile(r'\(\s*SettingsPageOnly\(\s*leaf:\s*\.([A-Za-z0-9_]+)\s*\)\s*\)')
+
+
+def match_open(masked: str, close: int) -> int:
+    """The bracket that opens the one at `close`, found going backwards; -1 if none."""
+    openers = {")": "(", "]": "[", "}": "{"}
+    expected = []
+    for k in range(close, -1, -1):
+        ch = masked[k]
+        if ch in openers:
+            expected.append(openers[ch])
+        elif ch in "([{":
+            if not expected or expected[-1] != ch:
+                return -1
+            expected.pop()
+            if not expected:
+                return k
+    return -1
+
+
+def tagged_views(source: str, masked: str, structs: dict[str, Struct]) -> list[tuple[int, int, list[tuple[str, str | None]]]]:
+    """Views a `.settingsLeaf`, `.settingsPlaces` or `.modifier(SettingsPageOnly(leaf:))`
+    places in grouped Settings: (start, end, [(`SettingsLeaf` case, section)]). The view is a
+    row, a group or any other view the modifier chain ends on."""
+    views = []
+    for m in re.finditer(r'\.(settingsLeaf|settingsPlaces|modifier)\(', masked):
+        open_ = m.end() - 1
+        text = source[open_: match_close(masked, open_) + 1]
+        if m.group(1) == "modifier":
+            page = PAGE_ONLY.match(text)
+            places = [(page.group(1), None)] if page else []
+        else:
+            found = [LEAF_TAG.match(text)] if m.group(1) == "settingsLeaf" else list(PLACE.finditer(text))
+            places = []
+            for x in filter(None, found):
+                section = x.group(2)
+                if section.startswith("Self."):
+                    owner = innermost(structs, m.start())
+                    value = owner and re.search(r'\bstatic let ' + section[5:] + r'\s*=\s*(' + STRING + ')',
+                                                source[owner.body[0]: owner.body[1]])
+                    if not value:
+                        continue
+                    section = value.group(1)
+                places.append((x.group(1), None if section == "nil" else unquote(section)))
+        # Back along the modifier chain to the start of the view it modifies.
+        k, start = m.start() - 1, None
+        while k >= 0:
+            while k >= 0 and masked[k] in " \t\n":
+                k -= 1
+            if k >= 0 and masked[k] in ")]}":
+                k = match_open(masked, k) - 1
+                continue
+            j = k
+            while j >= 0 and (masked[j].isalnum() or masked[j] == "_"):
+                j -= 1
+            if j == k:
+                break
+            p = j
+            while p >= 0 and masked[p] in " \t\n":
+                p -= 1
+            if p >= 0 and masked[p] == ".":
+                k = p - 1
+                continue
+            start = j + 1
+            break
+        if places and start is not None:
+            views.append((start, m.start(), places))
+    return views
+
+
 @dataclass
 class Struct:
     name: str
@@ -410,6 +529,62 @@ def innermost(structs: dict[str, Struct], pos: int) -> Struct | None:
         if a < pos < b and (best is None or a > best.body[0]):
             best = s
     return best
+
+
+def whole_page_views(masked: str, structs: dict[str, Struct]) -> list[tuple[int, int, str]]:
+    """Pages grouped Settings fills with one view drawn whole, as `if leaf == .addons {
+    AddonsSettingsSection(...) }` in `SettingsView.groupedPane`: (start, end, page) of each
+    branch."""
+    view = structs.get("SettingsView")
+    pane = view and re.compile(r'\bvar groupedPane: some View \{').search(masked, *view.body)
+    if not pane:
+        return []
+    lo, hi = pane.end() - 1, match_close(masked, pane.end() - 1)
+    branches = []
+    for m in re.compile(r'\bif leaf == \.([A-Za-z0-9_]+)\s*\{').finditer(masked, lo, hi):
+        brace = m.end() - 1
+        branches.append((brace, match_close(masked, brace), m.group(1)))
+    return branches
+
+
+def page_categories(source: str, masked: str) -> dict[str, str]:
+    """The category of each grouped Settings page (`SettingsLeaf`): the first of the category
+    views it draws (`sources`), or, for a page that draws none, that of the page it's listed on
+    (`children`, `children(in:)`)."""
+    def body(pattern: str, within: tuple | None = None) -> tuple | None:
+        m = re.compile(pattern, re.M).search(masked, *(within or (0, len(masked))))
+        return (m.end() - 1, match_close(masked, m.end() - 1)) if m else None
+
+    def cases(braces: tuple | None) -> list[tuple[list[str], list[str]]]:
+        """`case .a, .b: return [.c, .d]` in a switch: ([a, b], [c, d])."""
+        if braces is None:
+            return []
+        dots = re.compile(r'\.([A-Za-z0-9_]+)')
+        return [(dots.findall(pattern), dots.findall(items)) for pattern, items in
+                re.findall(r'\bcase ([^:\n]+):\s*return \[([^\]\n]*)\]', source[braces[0]: braces[1]])]
+
+    enum = body(r'^enum SettingsCategory\b[^{\n]*\{')
+    titles = dict(re.findall(r'\bcase ([A-Za-z0-9_]+) = (' + STRING + ')', source[enum[0]: enum[1]])) if enum else {}
+    leaf = body(r'^enum SettingsLeaf\b[^{\n]*\{')
+    if leaf is None:
+        return {}
+    sources = {page: items for pages, items in cases(body(r'\bvar sources: \[SettingsCategory\] \{', leaf))
+               for page in pages}
+    above: dict[str, str] = {}
+    for pages, items in cases(body(r'\bvar children: \[SettingsLeaf\] \{', leaf)) + \
+            cases(body(r'\bfunc children\(in section: String\?\) -> \[SettingsLeaf\] \{', leaf)):
+        for child in items:
+            above.setdefault(child, pages[0])
+
+    def category(page: str, seen: frozenset = frozenset()) -> str | None:
+        if sources.get(page):
+            first = sources[page][0]
+            return unquote(titles[first]) if first in titles else None
+        if page in above and page not in seen:
+            return category(above[page], seen | {page})
+        return None
+
+    return {page: found for page in set(sources) | set(above) if (found := category(page))}
 
 
 def settings_keys(source: str) -> dict[str, str]:
@@ -473,6 +648,13 @@ def build(source: str) -> dict:
 
     # Where each view lives: (category, [page ids]), shortest path wins.
     location: dict[str, tuple[str, list[str]]] = {name: (cat, []) for name, cat in CATEGORIES.items()}
+    # A view a grouped Settings page draws whole lives on that page, in the page's category.
+    whole_pages = whole_page_views(masked, structs)
+    categories = page_categories(source, masked)
+    for lo, hi, page in whole_pages:
+        for c in calls_of(masked, names, lo, hi):
+            if page in categories:
+                location.setdefault(c.name, (categories[page], []))
     changed = True
     while changed:
         changed = False
@@ -511,6 +693,31 @@ def build(source: str) -> dict:
 
     entries, excluded, seen = [], [], set()
     groups = calls_of(masked, {GROUP})
+    tagged = tagged_views(source, masked, structs) + [(lo, hi, [(page, None)]) for lo, hi, page in whole_pages]
+    # Rows a view draws only while it's a sheet (`if !asPage`), never on its page.
+    sheet_only = [(m.end() - 1, match_close(masked, m.end() - 1)) for m in re.finditer(r'\bif !asPage\s*\{', masked)]
+    # Where each view is drawn in another one, not presented: (where it's called, that view).
+    drawn_in: dict[str, list[tuple[int, Struct]]] = {}
+    for c in calls_of(masked, names):
+        owner = innermost(structs, c.start)
+        if owner is None or owner.name == c.name:
+            continue
+        if not any(p[0] == owner.name and p[2][0] < c.start < p[2][1] for p in presentations):
+            drawn_in.setdefault(c.name, []).append((c.start, owner))
+
+    def place_at(pos: int, owner: Struct, seen: frozenset = frozenset()) -> tuple[str, str | None] | None:
+        """The page section of the innermost tagged view around `pos` in `owner`'s view, or, with
+        nothing tagged around it there, of where `owner` itself is drawn."""
+        around = [t for t in tagged if t[0] <= pos <= t[1] and innermost(structs, t[0]) is owner]
+        if around:
+            return max(around)[2][0]
+        for site, user in drawn_in.get(owner.name, []):
+            if user.name not in seen:
+                place = place_at(site, user, seen | {owner.name})
+                if place:
+                    return place
+        return None
+
     def add_row(c, kind, title, subtitle, group_title, owner, where, text):
         entry = {
             "kind": kind,
@@ -522,6 +729,7 @@ def build(source: str) -> dict:
             entry["subtitle"], entry["subtitleText"] = subtitle
         if group_title:
             entry["group"], entry["groupText"] = group_title
+        entry["_place"] = place_at(c.start, owner)
         if owner.name in editor_of:
             name = EDITORS[editor_of[owner.name]]["name"]
             entry["editor"] = {"title": name[0], "titleText": name[1]}
@@ -551,8 +759,10 @@ def build(source: str) -> dict:
                     and not re.search(r'\boptionLabels?:', text):
                 entry["valueKey"], entry["valueDefault"] = key, unquote(default)
 
+        # The grouped page too: each tracker's account page draws the same rows, Sync Now and
+        # Disconnect among them, which differ only by the page they are on.
         ident = (entry["title"] or entry["titleText"], entry.get("group"), tuple(entry["pages"]), entry["category"],
-                 entry.get("editor", {}).get("title"))
+                 entry.get("editor", {}).get("title"), entry["_place"])
         if ident in seen:
             return
         seen.add(ident)
@@ -569,7 +779,7 @@ def build(source: str) -> dict:
             continue
         owner = innermost(structs, c.start)
         where = location.get(owner.name) if owner else None
-        if where is None or title[0] in IGNORED_TITLES:
+        if where is None or title[0] in IGNORED_TITLES or any(a < c.start < b for a, b in sheet_only):
             if title[0]:
                 excluded.append(title[0])
             continue
@@ -615,6 +825,7 @@ def build(source: str) -> dict:
             name = EDITORS[editor_of[owner.name]]["name"]
             entry["editor"] = {"title": name[0], "titleText": name[1]}
             entry["_opener"] = EDITORS[editor_of[owner.name]]["opener"]
+        entry["_place"] = place_at(g.start, owner)
         keywords = (
             KEYWORDS.get((title[0] or title[1], group_title[0] or group_title[1]))
             if group_title else None
@@ -627,7 +838,7 @@ def build(source: str) -> dict:
             entries.append(entry)
 
     # An editor's settings land on the row that adds an item, where there is one: once for
-    # each such row (a section shown twice has two).
+    # each such row (a section shown twice has two). They take that row's page and section.
     listed = []
     for entry in entries:
         opener = entry.pop("_opener", None)
@@ -636,8 +847,30 @@ def build(source: str) -> dict:
         if not found:
             listed.append(entry)
         for row in found:
-            listed.append(dict(entry, focus={k: row[k] for k in ("title", "titleText", "group", "groupText") if k in row}))
+            listed.append(dict(entry, _place=row.get("_place"),
+                               focus={k: row[k] for k in ("title", "titleText", "group", "groupText") if k in row}))
     entries[:] = listed
+
+    # The page section of what opens each page (a row or a card that sets its flag): a row on
+    # that page is reached from there.
+    opener_places: dict[str, tuple[str, str | None]] = {}
+    for (presenter, flag), page in PAGES.items():
+        view = structs.get(presenter)
+        if view is None:
+            continue
+        for m in re.finditer(r'\b' + flag + r'\s*=\s*true\b', masked[view.body[0]: view.body[1]]):
+            place = place_at(view.body[0] + m.start(), view)
+            if place:
+                opener_places.setdefault(page, place)
+                break
+    for entry in entries:
+        place = entry.pop("_place")
+        if entry["pages"]:
+            place = opener_places.get(entry["pages"][0])
+        if place:
+            entry["leaf"] = place[0]
+            if place[1] is not None:
+                entry["section"] = place[1]
 
     missing_presenters = [f"{p}.{flag} -> {page}" for (p, flag), page in PAGES.items()
                           if not re.search(r'\.settingsSearchPage\(\s*\.' + page + r'\s*,\s*isPresented:\s*\$' + flag + r'\b', source)]

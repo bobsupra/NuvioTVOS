@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import Testing
+import AetherLibavutil
 @testable import AetherEngine
 
 /// Cache-backed stills are the one extraction path allowed to ask for VideoToolbox: native
@@ -71,15 +72,29 @@ struct FrameDecodeContextHardwareTests {
         #expect(context.hardwareDecoderName == "none")
     }
 
-    /// Audit BIT-102: a cache-backed still went through VideoToolbox for every title, including Dolby
-    /// Vision Profile 5 / 10.0 whose planes are IPT-PQ-C2. VideoToolbox's P010 output skips the DV
-    /// converter, which only takes `yuv420p10le`, so those thumbnails carried the #103 cast again.
-    @Test("a no-base-layer Dolby Vision record never takes the hardware path")
-    func noBaseLayerStaysOnSoftware() {
+    /// Audit BIT-102 + 4K DV5 hardware stills: a no-base-layer Dolby Vision record stays on software
+    /// unless reshaping is built in and the VUI declares full range (`AVCOL_RANGE_JPEG`).
+    @Test("a no-base-layer Dolby Vision record only takes hardware with reshaping and full-range VUI")
+    func noBaseLayerHardwareGate() {
         #expect(FrameDecodeContext.stillUsesHardware(allows: true, disabled: false, dvNoBaseLayer: false))
         #expect(!FrameDecodeContext.stillUsesHardware(allows: true, disabled: false, dvNoBaseLayer: true))
+        #expect(FrameDecodeContext.stillUsesHardware(
+            allows: true, disabled: false, dvNoBaseLayer: true, dvHardwareAllowed: true))
+        #expect(!FrameDecodeContext.stillUsesHardware(
+            allows: true, disabled: true, dvNoBaseLayer: true, dvHardwareAllowed: true))
+        #expect(!FrameDecodeContext.stillUsesHardware(
+            allows: false, disabled: false, dvNoBaseLayer: true, dvHardwareAllowed: true))
         #expect(!FrameDecodeContext.stillUsesHardware(allows: true, disabled: true, dvNoBaseLayer: false))
         #expect(!FrameDecodeContext.stillUsesHardware(allows: false, disabled: false, dvNoBaseLayer: false))
+
+        #expect(FrameDecodeContext.dvNoBaseLayerAllowsHardware(
+            colorRange: AVCOL_RANGE_JPEG, reshapingBuiltIn: true))
+        #expect(!FrameDecodeContext.dvNoBaseLayerAllowsHardware(
+            colorRange: AVCOL_RANGE_MPEG, reshapingBuiltIn: true))
+        #expect(!FrameDecodeContext.dvNoBaseLayerAllowsHardware(
+            colorRange: AVCOL_RANGE_UNSPECIFIED, reshapingBuiltIn: true))
+        #expect(!FrameDecodeContext.dvNoBaseLayerAllowsHardware(
+            colorRange: AVCOL_RANGE_JPEG, reshapingBuiltIn: false))
     }
 
     @Test("accurate previews decode past the keyframe and match downscaled snapshots")
@@ -126,7 +141,7 @@ struct FrameDecodeContextHardwareTests {
     /// Eight 32x32 MPEG-4 Part 2 frames at 4 fps; only the first is a keyframe.
     /// ffmpeg -f lavfi -i testsrc2=size=32x32:rate=4:duration=2 -c:v mpeg4 -g 100
     ///   -sc_threshold 1000000000 -q:v 12 -pix_fmt yuv420p -movflags +faststart preview.mp4
-    private static let previewFixtureBase64 = """
+    static let previewFixtureBase64 = """
         AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAA3Ntb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAH0AABAAABAAAA
         AAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC
         AAACnnRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAH0AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAA

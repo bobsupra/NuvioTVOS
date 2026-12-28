@@ -16,6 +16,7 @@ final class TorrentEngineManager: ObservableObject {
     private(set) var activeStreamURL: URL?
     private(set) var activeIdentity: TorrentStreamIdentity?
     private var statsTimer: AnyCancellable?
+    private var isReadingStats = false
     private var startGeneration = 0
 
     private nonisolated static let historyLock = NSLock()
@@ -101,6 +102,7 @@ final class TorrentEngineManager: ObservableObject {
 
         currentInfoHash = requestedIdentity.infoHash
         isStreaming = true
+        await DownloadManager.shared.makeWay(for: .torrent)
         activeStats = SwarmStats()
         activeDiagnostics = nil
         startupStage = "Initializing torrent engine..."
@@ -172,15 +174,15 @@ final class TorrentEngineManager: ObservableObject {
         statsTimer = Timer.publish(every: 1.0, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
-                guard let self else { return }
+                // A busy engine may answer later than the next second.
+                guard let self, !self.isReadingStats else { return }
+                self.isReadingStats = true
                 Task {
-                    let stats = await session.currentStats()
-                    let diags = await session.currentDiagnostics()
-                    await MainActor.run {
-                        guard self.activeSession === session else { return }
-                        self.activeStats = stats
-                        self.activeDiagnostics = diags
-                    }
+                    let swarm = await session.currentSwarm()
+                    self.isReadingStats = false
+                    guard self.activeSession === session else { return }
+                    self.activeStats = swarm.stats
+                    self.activeDiagnostics = swarm.diagnostics
                 }
             }
     }

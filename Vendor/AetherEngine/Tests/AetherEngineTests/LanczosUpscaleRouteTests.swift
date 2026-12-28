@@ -1,6 +1,7 @@
 import Testing
 import CoreGraphics
 import Foundation
+import AetherLibavcodec
 @testable import AetherEngine
 
 /// `LoadOptions.upscalesFullHDVideo` and `UpscaleScaler.lanczos`: which sources the 1080p option takes,
@@ -11,14 +12,14 @@ struct LanczosUpscaleRouteTests {
     private func decide(
         lowRes: Bool = false, fullHD: Bool = true, scaler: UpscaleScaler = .automatic,
         source: SourceGeometry = SourceGeometry(width: 1920, height: 1080, sarNum: 1, sarDen: 1),
-        sdr: Bool = true, dv: Bool = false, eightBit: Bool = true, tenBit: Bool = false, metalFX: Bool = true,
-        display: CGSize = CGSize(width: 3840, height: 2160), airPlay: Bool = false
+        sdr: Bool = true, dv: Bool = false, eightBit: Bool = true, tenBit: Bool = false,
+        display: CGSize = CGSize(width: 3840, height: 2160), airPlay: Bool = false, atmos: Bool = false
     ) -> UpscaleRouteDecision {
         UpscaleRouteDecision.decide(
-            preference: lowRes, osSupportsStage: true, metalFXSupported: metalFX,
+            preference: lowRes, osSupportsStage: true,
             source: source, isSDR: sdr, isDolbyVision: dv, isEightBit420: eightBit, display: display,
             wirelessAirPlayRoute: airPlay, demuxedAudioLive: false, mlScaleFactors: { _, _ in [1.5, 2] },
-            scaler: scaler, isTenBit420: tenBit, fullHD: fullHD)
+            scaler: scaler, isTenBit420: tenBit, fullHD: fullHD, yieldsToAtmos: atmos)
     }
 
     private func geo(_ w: Int, _ h: Int, _ n: Int = 1, _ d: Int = 1) -> SourceGeometry {
@@ -28,7 +29,7 @@ struct LanczosUpscaleRouteTests {
     @Test func fullHDOnUHDIsOneLanczosPassToTheTarget() throws {
         let decision = decide()
         let plan = try #require(decision.plan)
-        #expect(plan.scaler == .lanczos && plan.mlScale == nil && !plan.needsMetalFX)
+        #expect(plan.scaler == .lanczos && plan.mlScale == nil && !plan.needsFinalScale)
         #expect(plan.mlOutputWidth == 3840 && plan.mlOutputHeight == 2160)
         #expect(plan.targetWidth == 3840 && plan.targetHeight == 2160)
         #expect(decision.logLine == "[Upscale] taken: 1920x1080 -> 3840x2160 (Lanczos)")
@@ -47,6 +48,49 @@ struct LanczosUpscaleRouteTests {
         #expect(decide(source: geo(1920, 1088)) == .notTaken(.largerThan1080p))
         #expect(decide(fullHD: false) == .notTaken(.preferenceOff))
         #expect(decide(fullHD: false).logLine == nil)
+    }
+
+    /// `LoadOptions.upscaleYieldsToAtmos`: every scaler and size gives way, and a source that is not upscaled
+    /// anyway keeps its own reason.
+    @Test func anAtmosTitleStaysOnTheNativePath() {
+        #expect(decide(atmos: true) == .notTaken(.atmosOnNativePath))
+        #expect(decide(lowRes: true, source: geo(960, 540), atmos: true) == .notTaken(.atmosOnNativePath))
+        #expect(decide(lowRes: true, scaler: .lineArt, atmos: true) == .notTaken(.atmosOnNativePath))
+        #expect(decide(sdr: false, atmos: true) == .notTaken(.hdrOrDolbyVision))
+    }
+
+    @Test func onlyAnAtmosTrackTheNativePathWouldSendCounts() {
+        func costs(_ codec: AVCodecID = AV_CODEC_ID_EAC3, _ profile: Int32 = 30, software: Bool = false,
+                   shaping: Bool = false, route: SoftwareAtmosRoute = .pcm, decodes: Bool = true) -> Bool {
+            UpscaleRouteDecision.costsAtmos(audioCodecID: codec, audioProfile: profile, routedSoftware: software,
+                                            shapingActive: shaping, softwareRoute: route,
+                                            softwarePathDecodesJOC: decodes)
+        }
+        #expect(costs())
+        #expect(!costs(AV_CODEC_ID_EAC3, -99), "Dolby Digital Plus without Atmos")
+        #expect(!costs(AV_CODEC_ID_TRUEHD, 30), "TrueHD never reaches the receiver through AVPlayer")
+        #expect(!costs(route: .decodedEAC3JOC(.l714)), "the software path keeps the heights")
+        #expect(costs(route: .compressedEAC3JOC), "tvOS plays the compressed stream silent")
+        #expect(!costs(software: true))
+        #expect(!costs(shaping: true))
+        #expect(!costs(decodes: false), "iOS and macOS keep the Atmos on the software path")
+        #expect(!LoadOptions().upscaleYieldsToAtmos)
+    }
+
+    @Test func changingTheAtmosRuleForACustomSourceNeedsAFreshLoad() {
+        func refusal(custom: Bool = true, upscales: Bool = true, from: Bool, to: Bool) -> SessionReloadRefusal? {
+            var current = LoadOptions()
+            current.upscalesFullHDVideo = upscales
+            current.upscaleYieldsToAtmos = from
+            var proposed = current
+            proposed.upscaleYieldsToAtmos = to
+            return SessionOptionCorrection.upscaleRouteRefusal(isCustomSource: custom, current: current, proposed: proposed)
+        }
+        #expect(refusal(from: false, to: true) == .upscaleRouteNeedsFreshLoad)
+        #expect(refusal(from: true, to: false) == .upscaleRouteNeedsFreshLoad)
+        #expect(refusal(from: true, to: true) == nil)
+        #expect(refusal(custom: false, from: false, to: true) == nil)
+        #expect(refusal(upscales: false, from: false, to: true) == nil)
     }
 
     @Test func bothOptionsSplitTheSourcesBySize() throws {
@@ -77,8 +121,7 @@ struct LanczosUpscaleRouteTests {
         #expect(decide(dv: true) == .notTaken(.hdrOrDolbyVision))
     }
 
-    @Test func noMetalFXNeededAndAirPlayKeepsItsRoute() {
-        #expect(decide(metalFX: false).plan != nil)
+    @Test func airPlayAndASmallDisplayKeepTheirRoute() {
         #expect(decide(airPlay: true) == .notTaken(.wirelessAirPlayRoute))
         #expect(decide(display: CGSize(width: 1920, height: 1080)) == .notTaken(.displayNotLarger))
     }
@@ -107,7 +150,7 @@ struct LanczosUpscaleRouteTests {
             #expect(decide(source: geo(w, h)).plan?.scaler == .lanczos, "\(w)x\(h)")
         }
         #expect(decide(source: geo(1280, 720)) == .notTaken(.belowFullHD))
-        // With both on, Lanczos takes them from the automatic scaler (which would run MetalFX there).
+        // With both on, Lanczos takes them.
         #expect(decide(lowRes: true, source: geo(1916, 1036)).plan?.scaler == .lanczos)
         // The automatic route takes them with Lanczos as well, since they are above SD (AE#1229).
         #expect(decide(lowRes: true, fullHD: false, source: geo(1916, 1036)).plan?.scaler == .lanczos)

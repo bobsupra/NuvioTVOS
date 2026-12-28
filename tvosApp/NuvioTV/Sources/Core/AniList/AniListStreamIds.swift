@@ -35,6 +35,20 @@ enum AniListStreamIds {
         await ids(for: videoId)
     }
 
+    /// The IMDb id (`tt…:season:episode`, or `tt…` for a film) plugins are asked by for an anime
+    /// id no anime integration converts: a `kitsu:`, `mal:` or `anilist:` title from a Stremio
+    /// add-on (the Kitsu add-on's catalogs) with its integration off. Plugins take IMDb and TMDB
+    /// ids only, and Usenet Direct searches Usenet indexers by IMDb. The offline tables are
+    /// fetched for it if they aren't here, with every anime integration off too. nil with Convert
+    /// IDs for Other Add-ons off, for other ids, for titles an integration converts itself
+    /// (`alternatives(for:)`), or for an episode nothing places.
+    static func pluginIMDbID(for videoId: String) async -> String? {
+        guard AniListSettings.asksOtherAddons, let found = AnimeSource.entry(from: videoId) else { return nil }
+        if AniListSettings.opensTitles, found.source.opensTitles { return nil }
+        await AniListOfflineMaps.shared.prepareForPlugins()
+        return await ids(for: videoId, anySource: true).first { $0.hasPrefix("tt") }
+    }
+
     /// The IMDb episode id (`tt…:season:episode`) of an AniList episode, for its ratings from the
     /// rating add-ons. nil for other ids, a film, or an episode nothing places.
     static func imdbEpisodeID(for videoId: String) async -> String? {
@@ -44,17 +58,19 @@ enum AniListStreamIds {
 
     /// A MyAnimeList title's episode (`mal:ID:EP`) is asked by the AniList entry its MAL entry
     /// maps to (`anilist:ID:EP`: both number each entry's episodes on their own), then by that
-    /// entry's converted ids.
-    private static func ids(for videoId: String) async -> [String] {
-        guard AniListSettings.opensTitles, let found = AnimeSource.entry(from: videoId) else { return [] }
-        if let cached = lock.withLock({ known[videoId] }) { return cached }
+    /// entry's converted ids. `anySource`: also with the source's integration off (for plugins),
+    /// remembered apart, so add-ons keep going by the integrations.
+    private static func ids(for videoId: String, anySource: Bool = false) async -> [String] {
+        guard anySource || AniListSettings.opensTitles, let found = AnimeSource.entry(from: videoId) else { return [] }
+        let cacheKey = anySource ? "plugin|" + videoId : videoId
+        if let cached = lock.withLock({ known[cacheKey] }) { return cached }
         let episode = AniListAccount.episodeNumber(in: videoId)
         var ids: [String]
         switch found.source {
         case .anilist:
             ids = await AnimeSource.$current.withValue(.anilist) { await find(entryID: found.id, episode: episode) }
         case .mal, .kitsu:
-            guard found.source.opensTitles else { return [] }
+            guard anySource || found.source.opensTitles else { return [] }
             let mapped: Int?
             if found.source == .mal {
                 mapped = await aniListEntry(mal: found.id)
@@ -67,7 +83,7 @@ enum AniListStreamIds {
             let converted = await AnimeSource.$current.withValue(.anilist) { await find(entryID: entryID, episode: episode) }
             ids = [episode.map { "anilist:\(entryID):\($0)" } ?? "anilist:\(entryID)"] + converted.filter { $0 != own }
         }
-        if !ids.isEmpty { lock.withLock { known[videoId] = ids } }
+        if !ids.isEmpty { lock.withLock { known[cacheKey] = ids } }
         return ids
     }
 

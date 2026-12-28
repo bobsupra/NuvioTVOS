@@ -59,6 +59,9 @@ struct ScenePlaybackInfo: Equatable, Sendable {
     var audioBitrate: String
     var audioSpatialFormat: String
     var audioDecoder: String
+    var audioOutputFormat: String?
+    var audioShapingDetail: String?
+    var audioStereoFoldedWarning: Bool
     var avSyncGapMs: Double?
     
     init(
@@ -80,6 +83,9 @@ struct ScenePlaybackInfo: Equatable, Sendable {
         audioBitrate: String = "—",
         audioSpatialFormat: String = "Not confirmed",
         audioDecoder: String = "Unavailable",
+        audioOutputFormat: String? = nil,
+        audioShapingDetail: String? = nil,
+        audioStereoFoldedWarning: Bool = false,
         avSyncGapMs: Double? = nil
     ) {
         self.engine = engine
@@ -100,6 +106,9 @@ struct ScenePlaybackInfo: Equatable, Sendable {
         self.audioBitrate = audioBitrate
         self.audioSpatialFormat = audioSpatialFormat
         self.audioDecoder = audioDecoder
+        self.audioOutputFormat = audioOutputFormat
+        self.audioShapingDetail = audioShapingDetail
+        self.audioStereoFoldedWarning = audioStereoFoldedWarning
         self.avSyncGapMs = avSyncGapMs
     }
 }

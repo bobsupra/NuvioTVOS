@@ -69,11 +69,13 @@ private final class NetflixSearchCellFrameCache {
 struct NetflixSearchView: View {
     @StateObject private var viewModel: NetflixSearchViewModel
     let showDiscover: Bool
+    let discoverInSidebar: Bool
     let isFullScreenOverlayPresented: Bool
     let detailsDidDisappearGeneration: UInt
     let isActive: Bool
     let onContentClick: (String, String) -> Void
     var onLongPress: ((NuvioMeta) -> Void)? = nil
+    let onCardRedraw: ((String) -> Void)?
     @Environment(\.cardAppearance) private var cardAppearance
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
@@ -129,6 +131,8 @@ struct NetflixSearchView: View {
     @State private var searchPresented = true
     @State private var linearKeyboardExpandedHeight: CGFloat = 220
     @State private var resultFocusGeneration = 0
+    /// The results without unreleased titles, worked out once per results list.
+    @State private var resultsMemo: ReleasedTitlesMemo
     @Environment(\.isEnabled) private var isEnabled
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
@@ -140,19 +144,25 @@ struct NetflixSearchView: View {
     init(
         viewModel: NetflixSearchViewModel,
         showDiscover: Bool = true,
+        discoverInSidebar: Bool = false,
         isFullScreenOverlayPresented: Bool = false,
         detailsDidDisappearGeneration: UInt = 0,
         isActive: Bool = true,
         onContentClick: @escaping (String, String) -> Void,
-        onLongPress: ((NuvioMeta) -> Void)? = nil
+        onLongPress: ((NuvioMeta) -> Void)? = nil,
+        resultsMemo: ReleasedTitlesMemo = ReleasedTitlesMemo(),
+        onCardRedraw: ((String) -> Void)? = nil
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         self.showDiscover = showDiscover
+        self.discoverInSidebar = discoverInSidebar
         self.isFullScreenOverlayPresented = isFullScreenOverlayPresented
         self.detailsDidDisappearGeneration = detailsDidDisappearGeneration
         self.isActive = isActive
         self.onContentClick = onContentClick
         self.onLongPress = onLongPress
+        _resultsMemo = State(initialValue: resultsMemo)
+        self.onCardRedraw = onCardRedraw
     }
 
     var body: some View {
@@ -262,6 +272,10 @@ struct NetflixSearchView: View {
                 retryOverlayRestoreAfterReturn()
             } else if wasPresented {
                 clearOverlayRestoreLeftPressState()
+                if isActive {
+                    overlayRestoreReturnGeneration &+= 1
+                    retryOverlayRestoreAfterReturn()
+                }
             }
         }
         .onChange(of: detailsDidDisappearGeneration) { _, _ in
@@ -289,7 +303,7 @@ struct NetflixSearchView: View {
             VStack(alignment: .leading, spacing: 20) {
                 if viewModel.hasQuery {
                     typeFilterRow
-                        .disabled(overlayRestoreItemID != nil || (searchPresented && focusedTypeFilterID == nil))
+                        .disabled(overlayRestoreItemID != nil)
                     resultsBody
                 } else {
                     if searchPresented, !viewModel.recentSearches.isEmpty {
@@ -315,6 +329,13 @@ struct NetflixSearchView: View {
                                       focusedRecentSearchID == nil else { return }
                                 showKeyboard()
                             },
+                            isKeyboardCollapsed: !searchPresented,
+                            onOpenKeyboard: {
+                                showKeyboard()
+                            },
+                            isFullScreenOverlayPresented: isFullScreenOverlayPresented,
+                            detailsDidDisappearGeneration: detailsDidDisappearGeneration,
+                            isActive: isActive,
                             parentTransitionActive: $discoverOverlayTransitionActive
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -322,10 +343,15 @@ struct NetflixSearchView: View {
                         centeredState {
                             messageState(
                                 icon: "rectangle.grid.2x2",
-                                title: L10n.string(
-                                    "search_start_subtitle_no_discover",
-                                    fallback: "Discover is disabled. Enter at least 2 characters"
-                                )
+                                title: discoverInSidebar
+                                    ? L10n.string(
+                                        "search_start_subtitle",
+                                        fallback: "Enter at least 2 characters"
+                                    )
+                                    : L10n.string(
+                                        "search_start_subtitle_no_discover",
+                                        fallback: "Discover is disabled. Enter at least 2 characters"
+                                    )
                             )
                         }
                     }
@@ -389,6 +415,9 @@ struct NetflixSearchView: View {
                             onFocusExit: {
                                 transferFocusToGridKeyboard()
                             },
+                            isFullScreenOverlayPresented: isFullScreenOverlayPresented,
+                            detailsDidDisappearGeneration: detailsDidDisappearGeneration,
+                            isActive: isActive,
                             parentTransitionActive: $discoverOverlayTransitionActive
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -396,10 +425,15 @@ struct NetflixSearchView: View {
                         centeredState {
                             messageState(
                                 icon: "rectangle.grid.2x2",
-                                title: L10n.string(
-                                    "search_start_subtitle_no_discover",
-                                    fallback: "Discover is disabled. Enter at least 2 characters"
-                                )
+                                title: discoverInSidebar
+                                    ? L10n.string(
+                                        "search_start_subtitle",
+                                        fallback: "Enter at least 2 characters"
+                                    )
+                                    : L10n.string(
+                                        "search_start_subtitle_no_discover",
+                                        fallback: "Discover is disabled. Enter at least 2 characters"
+                                    )
                             )
                         }
                     }
@@ -460,7 +494,8 @@ struct NetflixSearchView: View {
         resultFocusGeneration &+= 1
         overlayFocusRestorationActive = true
         searchPresented = false
-        for delay in [0.06, 0.12, 0.45] {
+        focusedItemID = target
+        for delay in [0.06, 0.18, 0.35] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 if overlayRestoreGeneration == generation, overlayRestoreItemID == target {
                     focusedItemID = target
@@ -469,6 +504,9 @@ struct NetflixSearchView: View {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
             if overlayRestoreGeneration == generation, overlayRestoreItemID == target {
+                if focusedItemID != target {
+                    focusedItemID = target
+                }
                 overlayRestoreItemID = nil
             }
         }
@@ -671,11 +709,51 @@ struct NetflixSearchView: View {
             suppressOverlayDismissalExit = false
             return
         }
+        let firstID = visibleResults.first?.id
+        let isOnFirstResult = firstID.map {
+            focusedItemID == "grid:\($0)" || focusedItemID == "list:\($0)"
+        } ?? true
+        if detectedKeyboardMode == .linear,
+           !searchPresented,
+           isOnFirstResult {
+            transferFocusToLinearKeyboard()
+            return
+        }
         returnToResultsTop()
         focusedTypeFilterID = nil
         focusedRecentSearchID = nil
         clearRecentFocused = false
         shouldRestoreFocus = false
+    }
+
+    private func transferFocusToLinearKeyboard() {
+        guard let sourceFocusID = focusedItemID else {
+            showKeyboard()
+            return
+        }
+
+        resultFocusGeneration &+= 1
+        let generation = resultFocusGeneration
+        focusedTypeFilterID = nil
+        focusedRecentSearchID = nil
+        clearRecentFocused = false
+        shouldRestoreFocus = false
+        showKeyboard()
+
+        focusedItemID = sourceFocusID
+        DispatchQueue.main.async {
+            guard resultFocusGeneration == generation,
+                  searchPresented,
+                  isEnabled else { return }
+            focusedItemID = sourceFocusID
+            DispatchQueue.main.async {
+                guard resultFocusGeneration == generation,
+                      searchPresented,
+                      isEnabled,
+                      focusedItemID == sourceFocusID else { return }
+                focusedItemID = nil
+            }
+        }
     }
 
     /// Back on search behaves like Discover: leave the keyboard collapsed and
@@ -840,6 +918,8 @@ struct NetflixSearchView: View {
                     .foregroundColor(.white.opacity(0.5))
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusSection()
         .onMoveCommand { direction in
             if detectedKeyboardMode == .grid {
                 if direction == .down, focusedTypeFilterID != nil {
@@ -860,15 +940,18 @@ struct NetflixSearchView: View {
     // MARK: - Results: text list + poster grid
 
     private var visibleResults: [NuvioMeta] {
-        guard hideUnreleased else { return viewModel.results }
-        return viewModel.results.filter { !ContentReleasePolicy.isUnreleased($0) }
+        resultsMemo.update(viewModel.results, revision: viewModel.resultsRevision, hideUnreleased: hideUnreleased)
+        return resultsMemo.titles
     }
 
     private var isShowingBlockingLoading: Bool {
         viewModel.isLoading && visibleResults.isEmpty
     }
 
-    private var visibleResultIDs: [String] { visibleResults.map(\.id) }
+    private var visibleResultIDs: [String] {
+        resultsMemo.update(viewModel.results, revision: viewModel.resultsRevision, hideUnreleased: hideUnreleased)
+        return resultsMemo.ids
+    }
 
     private var resultsCountLabel: String {
         let count = visibleResults.count
@@ -951,6 +1034,7 @@ struct NetflixSearchView: View {
                             overlayFocusRestoreStartedGeneration = nil
                             overlayFocusRestorationActive = true
                             suppressOverlayDismissalExit = true
+                            overlayRestorePresentationGeneration &+= 1
                             overlayRestoreItemID = focusID
                             lastFocusedItemID = focusID
                             viewModel.commitCurrentSearch()
@@ -1014,7 +1098,7 @@ struct NetflixSearchView: View {
                     .frame(height: 1)
                     .id("netflix-search-grid-top")
 
-                LazyVGrid(columns: gridColumns, alignment: .leading, spacing: NetflixSearchMetrics.posterGap) {
+                LazyVGrid(columns: gridColumns, alignment: .center, spacing: NetflixSearchMetrics.posterGap) {
                     ForEach(Array(visibleResults.enumerated()), id: \.element.id) { index, item in
                         let focusID = "grid:\(item.id)"
                         let colCount = detectedKeyboardMode == .grid ? effectiveGridColumnCount : gridColumns.count
@@ -1031,7 +1115,8 @@ struct NetflixSearchView: View {
                             forceShowLabels: true,
                             onMove: { direction in
                                 handlePosterGridCardMove(index: index, colCount: colCount, direction: direction)
-                            }
+                            },
+                            onRedraw: onCardRedraw
                         ) {
                             clearOverlayRestoreLeftPressState()
                             overlayRestoreGeneration &+= 1
@@ -1047,6 +1132,18 @@ struct NetflixSearchView: View {
                             onContentClick(item.id, item.type)
                         }
                         .accessibilityIdentifier("netflix-search-result-\(focusID)")
+                        // Kept as it was while it shows the same, as in Native search. The lock for
+                        // putting focus back stays outside it.
+                        .cardSnapshot(GridCardSnapshotKey(
+                            meta: item,
+                            index: index,
+                            columns: colCount,
+                            mode: detectedKeyboardMode == .grid ? 1 : 0,
+                            retainsFocusAppearance: overlayRestoreItemID == focusID,
+                            width: NetflixSearchMetrics.scaledWidth(cardSizeScale),
+                            isScreenEnabled: isEnabled,
+                            isUnderFullScreenOverlay: isFullScreenOverlayPresented
+                        ))
                         .disabled(overlayRestoreItemID != nil && overlayRestoreItemID != focusID)
                         .background {
                             GeometryReader { geometry in

@@ -324,6 +324,10 @@ extension AetherEngine {
         #if DEBUG
         if let factory = subtitleDrainDecoderFactoryForTesting { return factory(streamIndex) }
         #endif
+        if nativeVideoSession == nil && softwareHost == nil {
+            SubtitleDecoderOpenLog.note(stream: streamIndex, codec: nil, reason: "noPlaybackHost")
+            return nil
+        }
         return nativeVideoSession?.makeOverlayDecoder(streamIndex: streamIndex)
             ?? softwareHost?.makeOverlayDecoder(streamIndex: streamIndex)
     }
@@ -372,9 +376,38 @@ extension AetherEngine {
         }
     }
 
+    /// Nuvio: a seek has landed. On the 500 ms beat alone the first tick came up to half a second
+    /// later, and each one that found the harvest still reading cost another beat, so a landing among
+    /// lines not delivered yet showed no subtitles for up to 1.9 s. Ticks quickly until the drain has
+    /// reached the picture.
+    func catchUpSubtitlesAfterLanding() {
+        subtitleLandingCatchUpTask?.cancel()
+        guard !subtitleDrainTargets.isEmpty else { return }
+        subtitleLandingCatchUpTask = Task { [weak self] in
+            for _ in 0..<Self.subtitleLandingMaxTicks {
+                guard let self, !Task.isCancelled else { return }
+                if self.subtitleDrainTickInFlight == nil {
+                    self.requestSubtitleDrainTick()
+                    if self.subtitleDrainTickInFlight == nil, self.subtitleDrainReachedPicture { return }
+                }
+                try? await Task.sleep(nanoseconds: Self.subtitleLandingTickNanoseconds)
+            }
+        }
+    }
+
+    /// Nuvio: whether every channel has decoded up to the picture.
+    private var subtitleDrainReachedPicture: Bool {
+        subtitleDrainTargets.keys.allSatisfy { channel in
+            guard let last = subtitleDrainCursors[channel]?.lastDecodedPts else { return false }
+            return last >= sourceTime
+        }
+    }
+
     func stopSubtitleDrainer(reason: SubtitleDrainStopReason) {
         subtitleDrainerTask?.cancel()
         subtitleDrainerTask = nil
+        subtitleLandingCatchUpTask?.cancel()
+        subtitleLandingCatchUpTask = nil
         subtitleDrainTickInFlight = nil   // AE#628: its batch lands on a stale serial and is dropped
         subtitleDrainTickRequested = false
         subtitleDrainTickSerial &+= 1
@@ -447,6 +480,11 @@ extension AetherEngine {
         let elapsed = subtitleDrainLastTickUptime.map { tickUptime - $0 } ?? 0
         subtitleDrainLastTickUptime = tickUptime
         var work = SubtitleDrainTickWork(playhead: playhead, seekGeneration: currentSeekGeneration)
+        // Nuvio: tells the session store what the drains still have to decode, so that it evicts the
+        // rest. Two channels may drain one stream. Not while a seek is in flight: `sourceTime` is
+        // still where the seek left from, and the reader may be filling in front of it.
+        var undecodedFrom: [Int32: Double] = [:]
+        defer { if !isSeeking { sessionStore?.setUndecodedPositions(undecodedFrom) } }
         for (channel, streamIndex) in subtitleDrainTargets {
             // #921: a sidecar channel drains its own store, which needs no session at all.
             guard let store = subtitlePacketStore(for: channel) else { continue }
@@ -486,6 +524,9 @@ extension AetherEngine {
             switch plan {
             case .idle:
                 subtitleDrainCursors[channel]?.lastPlayhead = playhead
+                if !isSidecar, let decoded = cursor?.lastDecodedPts {
+                    undecodedFrom[streamIndex] = min(undecodedFrom[streamIndex] ?? decoded, decoded)
+                }
                 // #276: an idle tick decoded nothing, so it banks nothing into the retained run.
                 // The frontier may well have moved under it; folding that in would claim
                 // determination the drainer never performed.
@@ -521,6 +562,9 @@ extension AetherEngine {
                 gate.reconstructing = true
                 pgsStaleArrivalGates[channel] = gate
                 window = (from, through)
+            }
+            if !isSidecar {
+                undecodedFrom[streamIndex] = min(undecodedFrom[streamIndex] ?? window.from, window.from)
             }
             if subtitleDrainDecoders[channel] == nil {
                 subtitleDrainDecoders[channel] = makeSubtitleDrainDecoder(channel: channel, streamIndex: streamIndex)
@@ -951,6 +995,7 @@ extension AetherEngine {
         if isCustom, customReader == nil { return }
         let headers = loadedOptions.httpHeaders
         let headerStore = sessionRequestHeaders
+        let sourceByteStore = self.sourceByteStore
         let decryption = loadedOptions.decryption
         let formatHint = customFormatHint
         let probesize = loadedOptions.probesize
@@ -960,7 +1005,8 @@ extension AetherEngine {
         subtitleForwardPrefetchActiveLead = lead
         subtitleForwardPrefetchActiveRole = role
         subtitlePrefetchLandingRequestedAt = (anchor, currentSeekGeneration)
-        let link = SideReaderLinkArbiter(gate: sideReaderLinkGate)
+        var link = SideReaderLinkArbiter(gate: sideReaderLinkGate)
+        if sourceByteStore != nil { link.valveVideoLeadFloor = SideReaderLinkPolicy.valveVideoLeadFloorSeconds }
         subtitleForwardPrefetchTask = BlockingWork.detached(priority: .utility) { [weak self] in
             // #231: the loop used to end on the first failed read and only a seek or producer
             // re-anchor could bring it back, so a viewer who does not seek lost every cue beyond
@@ -1006,7 +1052,8 @@ extension AetherEngine {
                 guard let self else { return }
                 let outcome = await self.runSubtitleForwardPrefetchSession(
                     url: url, reader: attemptReader, formatHint: formatHint, headers: headers,
-                    headerStore: headerStore, decryption: decryption, startAt: resumeAt, callerProbesize: probesize,
+                    headerStore: headerStore, sourceByteStore: sourceByteStore,
+                    decryption: decryption, startAt: resumeAt, callerProbesize: probesize,
                     callerMaxAnalyzeDuration: maxAnalyzeDuration,
                     selectTitleID: titleID, discImageHint: discImageHint,
                     store: store, leadSeconds: lead,
@@ -1123,13 +1170,29 @@ extension AetherEngine {
         reanchor.request(landing, seekGeneration: currentSeekGeneration)
     }
 
+    /// Decides whether the #151 side demuxer should wait before opening so startup video reads are not
+    /// starved on the initial origin connection (native restart, software first frame, or link arbiter).
+    nonisolated static func shouldDeferSubtitlePrefetchOpen(
+        nativeRestartInFlight: Bool,
+        softwareFramesEnqueued: Int?,
+        softwareBackgroundAudioOnly: Bool,
+        softwareWaitExpired: Bool,
+        linkDefersOpen: Bool
+    ) -> Bool {
+        if nativeRestartInFlight || linkDefersOpen { return true }
+        if !softwareWaitExpired, !softwareBackgroundAudioOnly, softwareFramesEnqueued == 0 {
+            return true
+        }
+        return false
+    }
+
     /// Open + position the prefetch side demuxer, then hand off to the packet loop. Mirrors
     /// `runNativeSubtitleReaders`' open/registration/positioning (memory rule: all side readers
     /// share every positioning fix); differs in routing bitmap streams too and writing compressed
     /// packets to the SubtitlePacketStore instead of decoded cues to native stores.
     nonisolated private func runSubtitleForwardPrefetchSession(
         url: URL, reader: IOReader?, formatHint: String?, headers: [String: String],
-        headerStore: RequestHeaderStore?, decryption: ClearKeyDecryption?,
+        headerStore: RequestHeaderStore?, sourceByteStore: SourceByteStore?, decryption: ClearKeyDecryption?,
         startAt: Double, callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?,
         selectTitleID: Int?, discImageHint: Bool, store: SubtitlePacketStore, leadSeconds: Double,
         landingWindow: SubtitleForwardPrefetcher.LandingWindow,
@@ -1137,9 +1200,11 @@ extension AetherEngine {
     ) async -> SubtitleForwardPrefetcher.Outcome {
         let demuxer = Demuxer()
         let openProfile = DemuxerOpenProfile.subtitleSideDemuxer(
-            callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration).withReaderLabel("prefetch")
+            callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration).asSideReader(label: "prefetch")
             .withRequestHeaders(headerStore)
             .withDiscImageHint(discImageHint)
+            // The prefetcher and its landing reader read the pump's bytes instead of fetching them again.
+            .withSourceByteStore(sourceByteStore)
             // AE#1180: the pacing stream is video, whose samples are encrypted too.
             .withDecryption(decryption)
         let registered = await MainActor.run { [weak self] () -> Bool in
@@ -1172,11 +1237,34 @@ extension AetherEngine {
         // It stays bounded by the same deadline: a source that never leaves the seek state must end
         // up with a reader that opened late, not with no reader at all.
         let restartDeadline = DispatchTime.now() + 30.0
+        let softwareFirstFrameDeadline = DispatchTime.now() + 10.0
+        var loggedSoftwareDefer = false
         while !Task.isCancelled, DispatchTime.now() < restartDeadline {
-            let busy = await MainActor.run { [weak self] in
-                self?.nativeVideoSession?.restartInFlight == true
+            let now = DispatchTime.now()
+            let (nativeBusy, swFrames, swAudioOnly) = await MainActor.run { [weak self] in
+                let sw = self?.softwareHost
+                return (
+                    self?.nativeVideoSession?.restartInFlight == true,
+                    sw?.framesEnqueued,
+                    sw?.backgroundAudioOnly == true
+                )
             }
-            if !busy, link?.shouldDeferOpen() != true { break }
+            let softwareWaitExpired = now >= softwareFirstFrameDeadline
+            let deferOpen = Self.shouldDeferSubtitlePrefetchOpen(
+                nativeRestartInFlight: nativeBusy,
+                softwareFramesEnqueued: swFrames,
+                softwareBackgroundAudioOnly: swAudioOnly,
+                softwareWaitExpired: softwareWaitExpired,
+                linkDefersOpen: link?.shouldDeferOpen() == true
+            )
+            if !deferOpen { break }
+            if !nativeBusy, !softwareWaitExpired, !swAudioOnly, swFrames == 0, !loggedSoftwareDefer {
+                loggedSoftwareDefer = true
+                EngineLog.emit(
+                    "[AetherEngine] #151 forward prefetch waiting for first software video frame before opening",
+                    category: .engine
+                )
+            }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
         guard !Task.isCancelled else {
@@ -1221,7 +1309,9 @@ extension AetherEngine {
         if demuxer.duration > 0,
            HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: demuxer.containerFormatName,
                                                  isDiscSource: demuxer.isDiscSource) {
-            demuxer.seekBounded(to: demuxer.indexPrewarmTargetSeconds, timeout: Self.sideReaderSeekBudgetSeconds)
+            demuxer.withBoundedSourceStoreWaits {
+                demuxer.seekBounded(to: demuxer.indexPrewarmTargetSeconds, timeout: Self.sideReaderSeekBudgetSeconds)
+            }
         }
         // #234: anchor the positioning on the subtitle axis explicitly. A -1 seek lets libavformat
         // pick the reference stream by score, and `discard != AVDISCARD_ALL` is worth +200 there:
@@ -2349,8 +2439,10 @@ extension AetherEngine {
         let maxAnalyzeDuration = loadedOptions.maxAnalyzeDuration
         let titleID = activeDiscTitleID
         let discImageHint = loadedOptions.discImageHint
-        let link = SideReaderLinkArbiter(gate: sideReaderLinkGate)
+        var link = SideReaderLinkArbiter(gate: sideReaderLinkGate)
+        if sourceByteStore != nil { link.valveVideoLeadFloor = SideReaderLinkPolicy.valveVideoLeadFloorSeconds }
         let isCustom = isCustomSource
+        let sourceByteStore = self.sourceByteStore
         nativeSubtitleReadersTask = BlockingWork.detached(priority: .utility) { [weak self] in
             // SUB-201: a read error used to look like EOF. Restart on one, bounded, with the same
             // budget the #151 prefetcher uses (#231); only a real EOF finishes the stores.
@@ -2366,7 +2458,8 @@ extension AetherEngine {
                     url: url, reader: attemptReader, formatHint: formatHint, headers: headers,
                     headerStore: headerStore, decryption: decryption, pairs: pairs, startAt: resumeAt, videoWidth: w, videoHeight: h,
                     callerProbesize: probesize, callerMaxAnalyzeDuration: maxAnalyzeDuration,
-                    selectTitleID: titleID, discImageHint: discImageHint, readToEOF: readToEOF, link: link
+                    selectTitleID: titleID, discImageHint: discImageHint, readToEOF: readToEOF, link: link,
+                    sourceByteStore: sourceByteStore
                 )
                 switch Self.nativeReaderDisposition(
                     outcome, readToEOF: readToEOF, budget: &budget, cancelled: Task.isCancelled) {
@@ -2490,13 +2583,17 @@ extension AetherEngine {
         startAt: Double, videoWidth: Int32, videoHeight: Int32,
         callerProbesize: Int64? = nil, callerMaxAnalyzeDuration: Int64? = nil,
         selectTitleID: Int? = nil, discImageHint: Bool = false, readToEOF: Bool = false,
-        link: SideReaderLinkArbiter? = nil
+        link: SideReaderLinkArbiter? = nil,
+        sourceByteStore: SourceByteStore? = nil
     ) async -> NativeSubtitleReaderOutcome {
         let demuxer = Demuxer()
         let openProfile = DemuxerOpenProfile.subtitleSideDemuxer(
-            callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration).withReaderLabel("nativesubs")
+            callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration).asSideReader(label: "nativesubs")
             .withRequestHeaders(headerStore)
             .withDiscImageHint(discImageHint)
+            // Shared source bytes: the native readers read the pump's bytes, as the
+            // forward prefetcher does. A custom reader has no store.
+            .withSourceByteStore(reader == nil ? sourceByteStore : nil)
             .withDecryption(decryption)
         let registered = await MainActor.run { [weak self] () -> Bool in
             guard !Task.isCancelled, let self else { return false }
@@ -2534,8 +2631,14 @@ extension AetherEngine {
         // #112 round 10: bounded like the inline reader's; on an index-less remote source the unbounded
         // timestamp seek is the same minutes-long wedge the embedded path had.
         let duration = demuxer.duration
-        if duration > 0, !demuxer.isDiscSource {
-            demuxer.seekBounded(to: duration * 0.5, timeout: Self.sideReaderSeekBudgetSeconds)
+        // Near the start and only where a seek loads an index, like the inline reader: with no Cues a seek to the
+        // middle scanned up to the budget (AE#1320).
+        if duration > 0,
+           HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: demuxer.containerFormatName,
+                                                 isDiscSource: demuxer.isDiscSource) {
+            demuxer.withBoundedSourceStoreWaits {
+                demuxer.seekBounded(to: demuxer.indexPrewarmTargetSeconds, timeout: Self.sideReaderSeekBudgetSeconds)
+            }
         }
         let freshPlayhead = await MainActor.run { [weak self] in self?.sourceTime }
         // Sodalite#32: a whole-program read must start at `startAt` (0) regardless of the playhead; the usual
@@ -2639,6 +2742,8 @@ extension AetherEngine {
                 guard let waited = await SideReaderLoop.yieldLink(
                     link, valveGrantedUntil: &valveGrantedUntil,
                     inAnchorGrace: { DispatchTime.now() < anchorGraceUntil },
+                    nextReadShared: { demuxer.nextSourceReadIsShared },
+                    parkConnection: { demuxer.parkSourceForLinkYield() },
                     playhead: { [weak self] in await MainActor.run { [weak self] in self?.sourceTime } })
                 else { break readLoop }
                 if let fresh = waited.playhead { playheadSnapshot = fresh }
@@ -3636,8 +3741,9 @@ extension AetherEngine {
     /// it and it survives leaving the view hierarchy.
     ///
     /// Matched by NAME: `name` is the one the served master declares (`RemoteHLSMasterRewrite`
-    /// disambiguates it against the origin's names and every other sidecar, and escapes it), and
-    /// `AVMediaSelectionOption.displayName` is the rendition's NAME attribute.
+    /// disambiguates it against the origin's names and every other sidecar, and escapes it). The option
+    /// is found through `injectionKey`, the verbatim `m3u8/NAME`, because `displayName` is a localized
+    /// language name and not the NAME attribute.
     /// A miss leaves the previous selection alone and says so rather than silently reporting success.
     ///
     /// AE#984 R2: the pick is published at once, but AVPlayer is handed the rendition only once its

@@ -184,6 +184,7 @@ struct IPTVSourceStore {
         IPTVCategoryPreferencesStore.removeAll(defaults: settings)
         IPTVChannelPreferencesStore.removeAll(defaults: settings, profileID: profileID)
         IPTVSportsPreferencesStore.removeAll(defaults: settings, profileID: profileID)
+        IPTVPDCDartsAPIKeyStore.remove(profileID: profileID)
         IPTVHomeLiveSnapshotStore.shared.removeProfile(profileID, defaults: settings)
         IPTVVODLibraryIndex.shared.removeProfile(profileID)
         IPTVLineupDiskCache.shared.removeProfile(profileID)

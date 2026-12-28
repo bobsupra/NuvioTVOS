@@ -13,8 +13,15 @@ final class AddonHTTPCacheTests: XCTestCase {
         private static let lock = NSLock()
         nonisolated(unsafe) private static var requests: [URLRequest] = []
         nonisolated(unsafe) static var replies: [String: Reply] = [:]
+        nonisolated(unsafe) private static var held: [StubProtocol]?
 
-        static func reset() { lock.withLock { requests = []; replies = [:] } }
+        static func reset() { lock.withLock { requests = []; replies = [:]; held = nil } }
+        /// From here until `release()`, requests are recorded but not answered.
+        static func hold() { lock.withLock { held = [] } }
+        static func release() {
+            let waiting: [StubProtocol] = lock.withLock { defer { held = nil }; return held ?? [] }
+            waiting.forEach { $0.answer() }
+        }
         static func setReply(_ reply: Reply, for path: String) { lock.withLock { replies[path] = reply } }
         static var recorded: [URLRequest] { lock.withLock { requests } }
         static func requests(containing fragment: String) -> [URLRequest] {
@@ -25,11 +32,17 @@ final class AddonHTTPCacheTests: XCTestCase {
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
         override func startLoading() {
-            guard let url = request.url else { return }
-            let reply: Reply? = Self.lock.withLock {
+            let isHeld: Bool = Self.lock.withLock {
                 Self.requests.append(request)
-                return Self.replies["\(url.host ?? "")\(url.path)"]
+                Self.held?.append(self)
+                return Self.held != nil
             }
+            if !isHeld { answer() }
+        }
+
+        private func answer() {
+            guard let url = request.url else { return }
+            let reply: Reply? = Self.lock.withLock { Self.replies["\(url.host ?? "")\(url.path)"] }
             let r = reply ?? Reply(status: 404, headers: [:], body: Data())
             var headers = r.headers
             headers["Content-Type"] = "application/json"
@@ -39,7 +52,7 @@ final class AddonHTTPCacheTests: XCTestCase {
             client?.urlProtocolDidFinishLoading(self)
         }
 
-        override func stopLoading() {}
+        override func stopLoading() { Self.lock.withLock { Self.held?.removeAll { $0 === self } } }
     }
 
     private var directory: URL!
@@ -231,6 +244,96 @@ final class AddonHTTPCacheTests: XCTestCase {
         times.clear()
         XCTAssertFalse(times.isFresh("tt1"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    // MARK: - Requests in flight
+
+    private var metaURL: URL { URL(string: "https://addon.invalid/\(secret)/meta/series/tt1.json")! }
+    private let metaBody = Data(#"{"meta":{"id":"tt1","type":"series","name":"Show"}}"#.utf8)
+
+    /// A seam to wait at, not a delay. Bounded by a count of yields: a regression fails here and
+    /// frees the held requests, so the test ends instead of hanging the suite.
+    private func wait(until what: String, _ condition: () -> Bool) async {
+        for _ in 0..<100_000 {
+            if condition() { return }
+            await Task.yield()
+        }
+        XCTFail("never happened: \(what)")
+        StubProtocol.release()
+    }
+
+    /// Two callers for the same address while the add-on has not answered: both wait for one
+    /// request, or (when requests are not shared) each has sent its own.
+    private func twoCallers(_ cache: AddonHTTPCache) async -> (first: Task<Data, Error>, second: Task<Data, Error>) {
+        StubProtocol.setReply(.init(status: 200, headers: noCacheHeaders, body: metaBody), for: path(metaURL))
+        StubProtocol.hold()
+        let first = Task { try await self.get(self.metaURL, cache: cache) }
+        await wait(until: "the first request reaches the add-on") { StubProtocol.recorded.count == 1 }
+        let second = Task { try await self.get(self.metaURL, cache: cache) }
+        let key = AddonHTTPCache.key(for: metaURL)
+        await wait(until: "the second caller waits or asks") {
+            cache.callersInFlight(forKey: key) == 2 || StubProtocol.recorded.count == 2
+        }
+        return (first, second)
+    }
+
+    func testASecondCallerGetsTheAnswerOfTheRequestInFlight() async throws {
+        let cache = AddonHTTPCache(directory: directory)
+        let callers = await twoCallers(cache)
+        StubProtocol.release()
+        let answers = [try await callers.first.value, try await callers.second.value]
+        XCTAssertEqual(answers, [metaBody, metaBody])
+        XCTAssertEqual(StubProtocol.recorded.count, 1, "one request for two callers")
+        XCTAssertEqual(cache.callersInFlight(forKey: AddonHTTPCache.key(for: metaURL)), 0)
+    }
+
+    func testTheRequestOutlivesTheCallerThatStartedIt() async throws {
+        let cache = AddonHTTPCache(directory: directory)
+        let callers = await twoCallers(cache)
+        callers.first.cancel()
+        let key = AddonHTTPCache.key(for: metaURL)
+        await wait(until: "the cancelled caller leaves the request") {
+            cache.callersInFlight(forKey: key) == 1 || StubProtocol.recorded.count == 2
+        }
+        StubProtocol.release()
+        let answer = try await callers.second.value
+        XCTAssertEqual(answer, metaBody)
+        XCTAssertEqual(StubProtocol.recorded.count, 1, "the second caller did not ask again")
+    }
+
+    func testAFailedRequestIsNotHandedToTheNextCaller() async throws {
+        let cache = AddonHTTPCache(directory: directory)
+        let callers = await twoCallers(cache)
+        StubProtocol.setReply(.init(status: 500, headers: [:], body: Data()), for: path(metaURL))
+        StubProtocol.release()
+        for caller in [callers.first, callers.second] {
+            let result = await caller.result
+            XCTAssertThrowsError(try result.get())
+        }
+        XCTAssertEqual(StubProtocol.recorded.count, 1, "both callers got the one failure")
+
+        StubProtocol.setReply(.init(status: 200, headers: noCacheHeaders, body: metaBody), for: path(metaURL))
+        let next = try await get(metaURL, cache: cache)
+        XCTAssertEqual(next, metaBody)
+        XCTAssertEqual(StubProtocol.recorded.count, 2, "the next caller asked the add-on")
+    }
+
+    func testARequestWhoseOnlyCallerIsCancelledIsCancelled() async throws {
+        let cache = AddonHTTPCache(directory: directory)
+        StubProtocol.setReply(.init(status: 200, headers: noCacheHeaders, body: metaBody), for: path(metaURL))
+        StubProtocol.hold()
+        let only = Task { try await self.get(self.metaURL, cache: cache) }
+        await wait(until: "the request reaches the add-on") { StubProtocol.recorded.count == 1 }
+        only.cancel()
+        let key = AddonHTTPCache.key(for: metaURL)
+        await wait(until: "the cancelled request leaves the table") { cache.callersInFlight(forKey: key) == 0 }
+        let result = await only.result
+        XCTAssertThrowsError(try result.get()) { XCTAssertEqual(($0 as? URLError)?.code, .cancelled) }
+
+        StubProtocol.release()
+        let next = try await get(metaURL, cache: cache)
+        XCTAssertEqual(next, metaBody)
+        XCTAssertEqual(StubProtocol.recorded.count, 2)
     }
 
     // MARK: - Refresh times

@@ -70,8 +70,54 @@ enum IPTVXtreamError: Error, Equatable {
     case invalidConfiguration
     case invalidResponse
     case httpStatus(Int)
+    case blockedRedirect(status: Int, detail: String)
     case authenticationFailed
     case tooLarge
+}
+
+/// A bounded, in-memory summary of one lineup attempt. It stores only step
+/// labels and fixed classifications/status codes; never request or response data.
+final class IPTVXtreamLoadDiagnostic: @unchecked Sendable {
+    private let lock = NSLock()
+    private var steps: [String] = []
+    private var redirects: [String] = []
+    private var blockedRedirect: String?
+    private var omittedRedirectCount = 0
+
+    func record(step: String, result: String) {
+        lock.lock()
+        if steps.count < 6 { steps.append("\(step): \(result)") }
+        lock.unlock()
+    }
+
+    func recordRedirect(step: String, status: Int, followed: Bool, detail: String? = nil) {
+        lock.lock()
+        let base = "\(step): HTTP \(status), \(followed ? "followed" : "blocked")"
+        let result: String
+        if !followed, let detail, !detail.isEmpty {
+            result = "\(base) -> \(detail)"
+        } else {
+            result = base
+        }
+        if followed {
+            if redirects.count < 3 { redirects.append(result) }
+            else { omittedRedirectCount += 1 }
+        } else {
+            blockedRedirect = result
+        }
+        lock.unlock()
+    }
+
+    var summary: String {
+        lock.lock()
+        defer { lock.unlock() }
+        let stepsText = steps.isEmpty ? "No request completed." : steps.joined(separator: "\n")
+        var redirectLines = redirects
+        if omittedRedirectCount > 0 { redirectLines.append("\(omittedRedirectCount) followed redirect(s) omitted") }
+        if let blockedRedirect { redirectLines.append(blockedRedirect) }
+        let redirectsText = redirectLines.isEmpty ? "Redirects: none." : "Redirects:\n" + redirectLines.joined(separator: "\n")
+        return stepsText + "\n" + redirectsText
+    }
 }
 
 struct IPTVXtreamClient {
@@ -80,25 +126,50 @@ struct IPTVXtreamClient {
 
     init(session: URLSession = IPTVAuthenticatedSession.shared) { self.session = session }
 
-    func loadChannels(credentials: IPTVXtreamCredentials, sourceID: String) async throws -> [IPTVChannel] {
-        guard !sourceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw IPTVXtreamError.invalidConfiguration }
-        let authData = try await request(credentials: credentials, action: nil)
-        let auth = try JSONDecoder().decode(Authentication.self, from: authData)
-        guard auth.userInfo.auth.value == "1" else { throw IPTVXtreamError.authenticationFailed }
+    func loadChannels(credentials: IPTVXtreamCredentials, sourceID: String, diagnostic: IPTVXtreamLoadDiagnostic? = nil) async throws -> [IPTVChannel] {
+        guard !sourceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            diagnostic?.record(step: "Configuration", result: "invalid source identifier")
+            throw IPTVXtreamError.invalidConfiguration
+        }
+        let authData = try await request(credentials: credentials, action: nil, step: "Login", diagnostic: diagnostic)
+        let auth: Authentication
+        do {
+            auth = try JSONDecoder().decode(Authentication.self, from: authData)
+        } catch {
+            diagnostic?.record(step: "Login", result: "invalid authentication response")
+            throw error
+        }
+        guard auth.userInfo.auth.value == "1" else {
+            diagnostic?.record(step: "Login", result: "provider rejected authentication")
+            throw IPTVXtreamError.authenticationFailed
+        }
+        diagnostic?.record(step: "Login", result: "authentication accepted")
         // Categories enrich the channel list; an unavailable category endpoint
         // should not hide otherwise playable channels.
         var categoryNames: [String: String] = [:]
         do {
-            let categories = try await request(credentials: credentials, action: "get_live_categories")
-            let decoded = try JSONDecoder().decode(BoundedArray<Lossy<Category>>.self, from: categories).values
+            let categories = try await request(credentials: credentials, action: "get_live_categories", step: "Live categories", diagnostic: diagnostic)
+            let decoded: [Lossy<Category>]
+            do {
+                decoded = try JSONDecoder().decode(BoundedArray<Lossy<Category>>.self, from: categories).values
+            } catch {
+                diagnostic?.record(step: "Live categories", result: "invalid response data (optional step)")
+                throw error
+            }
             for category in decoded.compactMap(\.value) {
                 if let id = category.id.value, let name = category.name, !name.isEmpty { categoryNames[id] = name }
             }
         } catch {
             try Task.checkCancellation()
         }
-        let data = try await request(credentials: credentials, action: "get_live_streams")
-        let entries = try JSONDecoder().decode(BoundedArray<Lossy<LiveStream>>.self, from: data).values
+        let data = try await request(credentials: credentials, action: "get_live_streams", step: "Live streams", diagnostic: diagnostic)
+        let entries: [Lossy<LiveStream>]
+        do {
+            entries = try JSONDecoder().decode(BoundedArray<Lossy<LiveStream>>.self, from: data).values
+        } catch {
+            diagnostic?.record(step: "Live streams", result: "invalid response data")
+            throw error
+        }
         try Task.checkCancellation()
         let source = sourceID
         var streams: [IPTVPlaylistParser.Stream] = []
@@ -132,23 +203,55 @@ struct IPTVXtreamClient {
         }
     }
 
-    private func request(credentials: IPTVXtreamCredentials, action: String?, extra: [URLQueryItem] = []) async throws -> Data {
-        guard let url = Self.apiURL(credentials: credentials, action: action, extra: extra) else { throw IPTVXtreamError.invalidConfiguration }
+    private func request(credentials: IPTVXtreamCredentials, action: String?, extra: [URLQueryItem] = [], step: String = "Xtream request", diagnostic: IPTVXtreamLoadDiagnostic? = nil) async throws -> Data {
+        guard let url = Self.apiURL(credentials: credentials, action: action, extra: extra) else {
+            diagnostic?.record(step: step, result: "invalid configuration")
+            throw IPTVXtreamError.invalidConfiguration
+        }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         let resolvedUA = credentials.userAgent?.trimmingCharacters(in: .whitespacesAndNewlines)
         request.setValue((resolvedUA?.isEmpty == false ? resolvedUA : nil) ?? "NuvioTV", forHTTPHeaderField: "User-Agent")
+        final class BlockedRedirectBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var latest: (status: Int, detail: String)?
+            func record(status: Int, detail: String) {
+                lock.withLock { latest = (status, detail) }
+            }
+            func value() -> (status: Int, detail: String)? {
+                lock.withLock { latest }
+            }
+        }
+        let blockedRedirect = BlockedRedirectBox()
+        let redirectObserver: @Sendable (Int, Bool, String?) -> Void = { status, followed, detail in
+            diagnostic?.recordRedirect(step: step, status: status, followed: followed, detail: detail)
+            if !followed {
+                blockedRedirect.record(status: status, detail: detail ?? "unverified origin")
+            }
+        }
         do {
-            return try await IPTVBoundedDataDownloader.download(
+            let result = try await IPTVBoundedDataDownloader.download(
                 request,
                 in: session,
-                maximumBytes: Self.maxBytes
-            ).data
+                maximumBytes: Self.maxBytes,
+                redirectObserver: redirectObserver
+            )
+            diagnostic?.record(step: step, result: "HTTP \(result.httpResponse.statusCode)")
+            return result.data
         } catch IPTVBoundedDownloadError.invalidResponse {
+            diagnostic?.record(step: step, result: "invalid HTTP response")
             throw IPTVXtreamError.invalidResponse
         } catch IPTVBoundedDownloadError.httpStatus(let status) {
+            diagnostic?.record(step: step, result: "HTTP \(status)")
+            if let blocked = blockedRedirect.value(), blocked.status == status {
+                throw IPTVXtreamError.blockedRedirect(status: status, detail: blocked.detail)
+            }
             throw IPTVXtreamError.httpStatus(status)
         } catch IPTVBoundedDownloadError.tooLarge {
+            diagnostic?.record(step: step, result: "response exceeded size limit")
             throw IPTVXtreamError.tooLarge
+        } catch let error as URLError {
+            diagnostic?.record(step: step, result: "network error \(error.code.rawValue)")
+            throw error
         }
     }
 

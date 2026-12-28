@@ -94,6 +94,8 @@ extension AetherEngine {
 
         #if os(iOS) || os(tvOS)
         AudioRouteDescription.changeLogger
+        // Primed at engine setup, so the first attach of the Atmos activator already knows the route (AE#1287).
+        AudioRouteDescription.routeCache.refresh()
         #endif
 
         #if os(iOS) || os(tvOS)
@@ -136,7 +138,6 @@ extension AetherEngine {
             #endif
             Task { @MainActor in
                 guard let self else { return }
-                let session = AVAudioSession.sharedInstance()
                 if began {
                     let intent = self.nativeHost?.transportIntentIsPlaying ?? (self.state == .playing)
                     let stateEligible: Bool
@@ -148,7 +149,12 @@ extension AetherEngine {
                     // An idle or failed session has no playback to protect, and a stale BEGAN must not
                     // leave a later session unplayable.
                     if stateEligible { self.noteAudioInterruptionBegan() }
-                    EngineLog.emit("[AetherEngine] AVAudioSession interruption BEGAN reason=\(reason) resumeArmed=\(self.resumeAfterInterruption) otherAudio=\(session.isOtherAudioPlaying) silenceHint=\(session.secondaryAudioShouldBeSilencedHint)", category: .engine)
+                    // Both getters are audio-server XPC calls, read off the main actor (AE#1287).
+                    let resumeArmed = self.resumeAfterInterruption
+                    AudioRouteDescription.log(category: .engine, read: {
+                        let session = AVAudioSession.sharedInstance()
+                        return "otherAudio=\(session.isOtherAudioPlaying) silenceHint=\(session.secondaryAudioShouldBeSilencedHint)"
+                    }) { "[AetherEngine] AVAudioSession interruption BEGAN reason=\(reason) resumeArmed=\(resumeArmed) \($0)" }
                 } else {
                     let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume)
                     #if os(iOS)
@@ -162,12 +168,17 @@ extension AetherEngine {
                     let backgroundSafe = true
                     #endif
                     let deferredPlay = self.noteAudioInterruptionEnded()
+                    // After the resume below, which reactivates the session the rebuild then runs in.
+                    defer { self.settleBitstreamRetryAfterInterruption() }
                     let firing = Self.interruptionEndShouldPlay(
                         armed: self.resumeAfterInterruption, shouldResume: shouldResume,
                         deferredPlay: deferredPlay, backgroundSafe: backgroundSafe)
                     let pausesBefore = self.userPauseCount
                     let loadBefore = self.loadGeneration
-                    EngineLog.emit("[AetherEngine] AVAudioSession interruption ENDED shouldResume=\(shouldResume) otherAudio=\(session.isOtherAudioPlaying) resumeArmed=\(self.resumeAfterInterruption) autoResume=\(firing) deferredPlay=\(deferredPlay)", category: .engine)
+                    let resumeArmed = self.resumeAfterInterruption
+                    AudioRouteDescription.log(category: .engine, read: {
+                        "\(AVAudioSession.sharedInstance().isOtherAudioPlaying)"
+                    }) { "[AetherEngine] AVAudioSession interruption ENDED shouldResume=\(shouldResume) otherAudio=\($0) resumeArmed=\(resumeArmed) autoResume=\(firing) deferredPlay=\(deferredPlay)" }
                     if firing {
                         self.resumeAfterInterruption = false
                         // AE#549: the native path gets its session back from AVFoundation, the renderer
@@ -485,6 +496,8 @@ extension AetherEngine {
             category: .engine)
         let teardownStart = DispatchTime.now()
         stopInternal(resetDisplayCriteria: false, keepNativeHost: true, keepCustomReader: true)
+        // A suspended app holds no source bytes; the rebuild on return starts an empty store.
+        endSourceByteStore(keepsSharing: true)
         closeLiveIngestForBackground()
         releaseRemoteHLSStandInForBackground()
         // Session torn down; host will reload + repause on foreground return.
@@ -623,6 +636,7 @@ extension AetherEngine {
             EngineLog.emit("[AetherEngine] background grace assertion expired early, synchronous teardown (#127)", category: .engine)
             captureBackgroundTeardownSelection()   // #357, as in teardownVideoForBackground
             stopInternal(resetDisplayCriteria: false, keepNativeHost: true, keepCustomReader: true)
+            endSourceByteStore(keepsSharing: true)
             closeLiveIngestForBackground()
             releaseRemoteHLSStandInForBackground()
             state = .paused

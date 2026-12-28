@@ -69,7 +69,7 @@ final class AccountLoginGenerations: @unchecked Sendable {
     }
 }
 
-/// The anime-tracker logins kept per profile (AniList, MAL). Removing them also
+/// The anime-tracker logins kept per profile (AniList, MAL), and GitHub's. Removing them also
 /// stops a login still waiting for that profile, so it can't save afterwards.
 enum ProfileAccountLogins {
     /// A profile was deleted, here or on another device. Profile ids can be
@@ -77,5 +77,6 @@ enum ProfileAccountLogins {
     static func remove(for profileID: String) {
         AniListAccount.removeLogin(for: profileID)
         MALKeychain.remove(for: profileID)
+        OpeningShare.removeProfile(profileID)
     }
 }

@@ -49,20 +49,20 @@ Download the latest Apple TV `.ipa` from [Releases](https://github.com/bobsupra/
 ## Latest tvOS Beta
 
 <!-- BEGIN LATEST_BETA -->
-**Beta 3.5.8** is the latest tvOS release.
+**Beta 3.6.1** is the latest tvOS release.
 
-[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.8/NuvioTV-3.5.8-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.8) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
+[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.6.1/NuvioTV-3.6.1-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.6.1) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
 <!-- END LATEST_BETA -->
 
 The IPA requires a compatible tvOS development or sideloading signing workflow before installation.
 
-### New in Beta 3.5.8
+### New in Beta 3.6.1
 
-- **Yearly Viewing Recap:** Added a **Year Recap** experience in **Library** powered by a new watch session log store and soundtrack playback.
-- **Searchable Settings:** Added **Search settings** with 690+ indexed options across categories and nested setup pages (including AIOStreams & Plugins), typo tolerance, inline switch toggles, and Back-to-result focus restoration.
-- **Speech Subtitles & Tracker Ratings:** Added real-time on-device speech-to-text subtitles, dual-subtitle display, seamless engine switching, and direct rating across **Trakt**, **Simkl**, **WeTrakr**, **MDBList**, **AniList**, **MAL**, and **Kitsu**.
-- **AetherEngine 7.82.0 & EWA Lanczos Upscaling:** Added radial **EWA Lanczos** upscaling presets (**Balanced**, **Sharp**, **Sharpest 4-Tap**), remote HLS audio renditions, audio-only Atmos/DTS:X rendering, letterbox clean-aperture (`clap`) zoom support, and FFmpegBuild 4.1.2/4.1.3 updates.
-- **Node.js r3, Plex Collections & Polish:** Fixed AIOStreams 2.39.0 `spawn()` crashes on tvOS, added personal Plex collections on Home, sized Skip capsules dynamically (#910), fixed seek-as-pause (#898), Trakt 401 refresh (#899), and Grid hero focus restoration (#891).
+- **Recognize Openings & Endings by Sound (#1071):** On-device ShazamKit matching for 14,600+ anime songs and learned TV intros/outros so Skip buttons fit every release with zero extra bandwidth, plus anime **filler** and **recap** tags/auto-skip.
+- **Downloads, NAS (WebDAV) & Live TV Recording (#1051):** Background `URLSession` downloads (direct, plugin/AIOStreams, and cached RD/PM/TorBox torrents), optional WebDAV NAS offloading, dedicated **Downloads** tab with progress indicators, and TV guide recording.
+- **Voice Search, Browser & Desktop Settings (#995, #971, #650):** Hold the Siri Remote mic button for voice search and commands, configure add-ons or open `atvloadly` in the built-in browser, and try the optional grouped **Desktop Settings Layout**.
+- **AetherEngine 7.86+, FFmpegBuild 4.2.2 & Audio:** Default `7.1.4` Atmos/DTS:X spatial layout, **DTS-HD + Compressed** preset, **Decode DTS:X**, **Anime4K Line Art** options, Fast VOD Start read-ahead fix (#1069), MPV bridge fix (#1068), and non-English **Sync by Audio** (#987, #1008).
+- **IPTV, Calendar, Streams & Stability:** IPTV Source Load Status tab and faster XMLTV parsing (#1038), Calendar crash & TMDB-reduction overhaul (#1009), Usenet season-pack file matching (#981), 200 MB poster cache cap (#1059), Discover sidebar tab, and 403 localized strings across all 38 languages.
 
 ### Built-in Player
 

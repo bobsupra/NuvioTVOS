@@ -171,3 +171,35 @@ nonisolated enum SpeechCaptions {
         return String(text[..<split]) + "\n" + String(text[text.index(after: split)...])
     }
 }
+
+/// Spoken stretches for timing alone: heard words joined until a pause, with no caption rules.
+/// Speech Cohere hears is timed this way, whatever its language: Japanese and Chinese words are
+/// pieces without spaces or sentence marks, so caption lines would join whole exchanges into one
+/// line and blur when lines start.
+nonisolated enum SpeechUtterances {
+    /// Silence that starts a new stretch, the longest stretch, and the shortest one kept.
+    static let pause = 0.3
+    static let maxDuration = 8.0
+    static let minDuration = 0.25
+    /// Subtitles start a line a moment before the voice: heard stretches are placed that much
+    /// earlier, where their subtitle would start. Measured over 7 anime episodes against their
+    /// own subtitles, speech started 0.14 s after the line on average.
+    static let leadIn = 0.15
+
+    static func cues(from words: [SpokenWord]) -> [SubtitleTimingCue] {
+        var cues: [SubtitleTimingCue] = []
+        var start = -Double.infinity
+        var end = -Double.infinity
+        for word in words.sorted(by: { $0.start < $1.start }) where !word.text.isEmpty {
+            if start.isFinite, word.start - end <= pause, word.end - start <= maxDuration {
+                end = max(end, word.end)
+                continue
+            }
+            if start.isFinite { cues.append(SubtitleTimingCue(start: start - leadIn, end: end - leadIn)) }
+            start = word.start
+            end = word.end
+        }
+        if start.isFinite { cues.append(SubtitleTimingCue(start: start - leadIn, end: end - leadIn)) }
+        return cues.filter { $0.end - $0.start >= minDuration }
+    }
+}

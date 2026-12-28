@@ -1,7 +1,7 @@
 import XCTest
 @testable import NuvioTV
 
-private enum ProfileManagerTestDefaults {
+enum ProfileManagerTestDefaults {
     private static let profilesKey = "nuvio.profiles"
     private static let primaryProfileKey = "nuvio.tv.profile.settings.isPrimary"
 
@@ -42,7 +42,7 @@ private enum ProfileManagerTestDefaults {
     }
 }
 
-private struct ProfileTestContextSnapshot {
+struct ProfileTestContextSnapshot {
     private static let primaryProfileKey = "nuvio.tv.profile.settings.isPrimary"
     private static let lastActiveProfileKey = "nuvio.lastActiveProfileId"
     private static let managerActiveProfileKey = "nuvio.active_profile_id"
@@ -502,6 +502,57 @@ final class ProfileManagerLimitTests: XCTestCase {
         XCTAssertEqual(try manager.getProfiles().count, 6)
     }
 
+    /// Counts what one load asks of the profile store.
+    private final class CountingProfileManager: ProfileManager {
+        private(set) var listReads = 0
+        private(set) var pinQuestions: [String: Int] = [:]
+
+        override func getProfiles() throws -> [Profile] {
+            listReads += 1
+            return try super.getProfiles()
+        }
+
+        override func hasPin(id: String) -> Bool {
+            pinQuestions[id, default: 0] += 1
+            return super.hasPin(id: id)
+        }
+
+        func resetCounts() {
+            listReads = 0
+            pinQuestions = [:]
+        }
+    }
+
+    @MainActor
+    func testEachProfileLoadReadsTheListAndAsksEachPinOnce() async throws {
+        let profiles = ["First", "Second"].map { Profile(id: UUID().uuidString, name: $0) }
+        fixtureProfileIDs = profiles.map(\.id)
+        fixtureProfileIDs.forEach(ProfileManagerTestDefaults.seedIsolatedProfileScope)
+        try JSONEncoder().encode(profiles.map(StoredProfile.init(from:)))
+            .write(to: tempDir.appendingPathComponent("nuvio-profiles.json"))
+        let manager = try CountingProfileManager(baseDir: tempDir.path)
+        try manager.switchProfile(id: profiles[1].id)
+        let askedOnce = [profiles[0].id: 1, profiles[1].id: 1]
+
+        let viewModel = ProfileViewModel(profileManager: manager)
+        XCTAssertEqual(viewModel.profiles.map(\.id), profiles.map(\.id))
+        XCTAssertEqual(viewModel.activeProfile?.id, profiles[1].id)
+        XCTAssertEqual(manager.listReads, 1)
+        XCTAssertEqual(manager.pinQuestions, askedOnce)
+
+        // A rename through the manager is what another writer does: the model hears of it by the notification.
+        try manager.updateProfileName(id: profiles[1].id, name: "Renamed")
+        manager.resetCounts()
+        let reloaded = expectation(description: "active profile reloaded")
+        let observer = viewModel.$activeProfile.dropFirst().first().sink { _ in reloaded.fulfill() }
+        await fulfillment(of: [reloaded], timeout: 5)
+        observer.cancel()
+        XCTAssertEqual(viewModel.profiles.map(\.name), ["First", "Renamed"])
+        XCTAssertEqual(viewModel.activeProfile?.name, "Renamed")
+        XCTAssertEqual(manager.listReads, 1)
+        XCTAssertEqual(manager.pinQuestions, askedOnce)
+    }
+
     @MainActor
     func testProfileViewModelCanAddProfileAndErrorHandling() throws {
         let profiles = (1...6).map { Profile(id: UUID().uuidString, name: "User \($0)") }
@@ -525,6 +576,79 @@ final class ProfileManagerLimitTests: XCTestCase {
         viewModel.loadProfiles()
         XCTAssertFalse(viewModel.profiles.contains(where: { $0.id == profileToDelete.id }))
         XCTAssertTrue(viewModel.canAddProfile, "canAddProfile should be true after deleting a profile")
+    }
+}
+
+final class ProfilePinFailureMessageTests: XCTestCase {
+    private var tempDir: URL!
+    private var originalProfiles: Any?
+    private var profileContextSnapshot: ProfileTestContextSnapshot!
+    private let profile = Profile(id: UUID().uuidString, name: "Locked", isPinProtected: true)
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        originalProfiles = UserDefaults.standard.object(forKey: "nuvio.profiles")
+        profileContextSnapshot = ProfileTestContextSnapshot()
+        ProfileManagerTestDefaults.seedIsolatedProfileScope(profile.id)
+        tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("profile-pin-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        try JSONEncoder().encode([StoredProfile(from: profile)])
+            .write(to: tempDir.appendingPathComponent("nuvio-profiles.json"))
+    }
+
+    override func tearDownWithError() throws {
+        L10n.reload(languageTag: nil)
+        profileContextSnapshot.restore()
+        ProfileManagerTestDefaults.cleanIsolatedProfileScopes([profile.id])
+        try? FileManager.default.removeItem(at: tempDir)
+        ProfileManagerTestDefaults.restoreProfiles(originalProfiles)
+        try super.tearDownWithError()
+    }
+
+    func testAccountAnswerKeepsTheLockoutAndItsWait() throws {
+        XCTAssertEqual(try check(#"{"unlocked":false,"retry_after_seconds":42}"#), .locked(retryAfterSeconds: 42))
+        XCTAssertEqual(try check(#"{"unlocked":false,"retry_after_seconds":0}"#), .incorrect)
+        XCTAssertEqual(try check(#"{"unlocked":true,"retry_after_seconds":0}"#), .unlocked)
+    }
+
+    @MainActor
+    func testPickerNamesTheCauseOfAPinFailureInTheAppLanguage() async throws {
+        let messages = [
+            "en": ("Profile is locked. Try again in 42s.", "Incorrect PIN.",
+                   "Verify your network connection and try again."),
+            "fr": ("Profil verrouillé. Réessayez dans 42s.", "PIN incorrect.",
+                   "Vérifiez votre connexion réseau et réessayez.")
+        ]
+        for (language, expected) in messages {
+            L10n.reload(languageTag: language)
+            let locked = try await pinError { .locked(retryAfterSeconds: 42) }
+            XCTAssertEqual(locked, expected.0)
+            let incorrect = try await pinError { .incorrect }
+            XCTAssertEqual(incorrect, expected.1)
+            let unreachable = try await pinError { throw URLError(.notConnectedToInternet) }
+            XCTAssertEqual(unreachable, expected.2)
+            let withoutVerifier = try await pinError(verifier: nil)
+            XCTAssertEqual(withoutVerifier, expected.2)
+        }
+    }
+
+    private func check(_ json: String) throws -> ProfilePinCheck {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(RemoteProfilePinVerification.self, from: Data(json.utf8)).check
+    }
+
+    /// The message the picker shows once `verifier` has answered.
+    @MainActor
+    private func pinError(verifier: (() async throws -> ProfilePinCheck)?) async throws -> String? {
+        let viewModel = ProfileViewModel(profileManager: try ProfileManager(baseDir: tempDir.path))
+        if let verifier {
+            viewModel.configureRemotePinVerifier { _, _ in try await verifier() }
+        }
+        viewModel.requestSwitch(to: profile)
+        viewModel.verifyAndSwitch(pin: "1234")
+        for _ in 0..<1_000 where viewModel.isLoading { await Task.yield() }
+        return viewModel.pinError
     }
 }
 

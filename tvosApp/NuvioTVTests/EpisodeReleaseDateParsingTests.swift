@@ -44,6 +44,46 @@ final class EpisodeReleaseDateParsingTests: XCTestCase {
         XCTAssertEqual(EpisodeReleasePolicy.releaseDate(for: "2008-01-20T19:00:00+02:00"), expected)
     }
 
+    func testFirstValidReleaseSkipsInvalidGuideValue() {
+        XCTAssertEqual(
+            EpisodeReleasePolicy.firstValidRelease("TBA", " 2020-12-23 ", "2021-01-01"),
+            "2020-12-23"
+        )
+        XCTAssertNil(EpisodeReleasePolicy.firstValidRelease("TBA", " "))
+    }
+
+    func testReleaseOrderSortUsesChronologicalDatesAcrossOffsets() {
+        func item(_ id: String, _ released: String?, year: Int? = nil, watchedAt: TimeInterval = 1) -> ContinueWatchingItem {
+            let meta = NuvioMeta(
+                id: id,
+                name: id,
+                type: "movie",
+                year: year ?? released.flatMap { Int($0.prefix(4)) },
+                released: released
+            )
+            return ContinueWatchingItem(
+                meta: meta,
+                streamUrl: "",
+                position: 1,
+                duration: 10,
+                lastWatchedAt: Date(timeIntervalSince1970: watchedAt)
+            )
+        }
+        let earlier = item("earlier", "2020-01-01T00:00:00+14:00")
+        let later = item("later", "2019-12-31T23:00:00-10:00")
+        let yearOnly = item("year-only", nil, year: 2025)
+        let sameDateOlderYear = item("same-date-older-year", "2020-01-01", year: 1990, watchedAt: 3)
+        let sameDateNewerYear = item("same-date-newer-year", "2020-01-01", year: 2030, watchedAt: 2)
+
+        XCTAssertEqual(
+            ContinueWatchingSortPolicy.sorted(
+                [earlier, later, yearOnly, sameDateOlderYear, sameDateNewerYear],
+                preference: "Release order"
+            ).map(\.meta.id),
+            ["year-only", "later", "same-date-older-year", "same-date-newer-year", "earlier"]
+        )
+    }
+
     func testTimestampUsesLocalCalendarDayBehindUTC() throws {
         let newYork = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
         let released = "2026-12-07T04:00:00.000Z" // Dec 6 23:00 EST
@@ -197,5 +237,46 @@ final class EpisodeReleaseDateParsingTests: XCTestCase {
                 timeZone: utc
             )
         )
+    }
+
+    func testAiredRegularEpisodesExcludesUndatedPlaceholderInDatedSeries() {
+        let datedSeries = [
+            NuvioVideo(id: "tt:1:1", title: "Ep 1", season: 1, episode: 1, released: "2020-01-01"),
+            NuvioVideo(id: "tt:2:1", title: "TBA", season: 2, episode: 1, released: nil)
+        ]
+        XCTAssertEqual(CatalogWatchedPolicy.airedRegularEpisodes(datedSeries).map(\.id), ["tt:1:1"])
+
+        let undatedSeries = [
+            NuvioVideo(id: "tt:1:1", title: "Ep 1", season: 1, episode: 1, released: nil),
+            NuvioVideo(id: "tt:1:2", title: "Ep 2", season: 1, episode: 2, released: nil)
+        ]
+        XCTAssertEqual(CatalogWatchedPolicy.airedRegularEpisodes(undatedSeries).map(\.id), ["tt:1:1", "tt:1:2"])
+    }
+
+    func testUpdatingEpisodeReleaseDateUpdatesContinueWatchingEffectiveDate() {
+        let baseMeta = NuvioMeta(
+            id: "tt121212",
+            name: "12 12 12",
+            type: "series",
+            videos: [
+                NuvioVideo(id: "tt121212:1:8", title: "The Banks Must Pay", season: 1, episode: 8, released: "2999-12-25")
+            ]
+        )
+        let updatedMeta = baseMeta.updatingEpisodeReleaseDate(season: 1, episode: 8, released: "2020-12-23")
+        let item = ContinueWatchingItem(
+            meta: updatedMeta,
+            streamUrl: "",
+            position: 1,
+            duration: 1800,
+            lastWatchedAt: Date(timeIntervalSince1970: 1),
+            season: 1,
+            episode: 8,
+            released: "2020-12-23",
+            isUpNext: true
+        )
+
+        XCTAssertTrue(item.hasAired)
+        XCTAssertNil(item.airDateText)
+        XCTAssertEqual(updatedMeta.videos?.first?.released, "2020-12-23")
     }
 }

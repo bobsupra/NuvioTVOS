@@ -259,6 +259,15 @@ protocol CatalogRepository {
         genre: String?
     ) async throws -> CatalogPage
 
+    /// Same, starting after the `skip` items already received: an add-on
+    /// chooses its own page size, so `page` alone does not say where a page starts.
+    func browseDiscover(
+        option: DiscoverCatalogOption,
+        page: Int,
+        skip: Int,
+        genre: String?
+    ) async throws -> CatalogPage
+
     /// Resolve a synced collection folder's add-on catalog sources into items.
     /// Unresolvable sources (unknown add-on ids, TMDB/Trakt) are skipped.
     func getCollectionFolderItems(sources: [NuvioCollectionCatalogSource], limit: Int) async -> [NuvioMeta]
@@ -335,6 +344,15 @@ extension CatalogRepository {
             year: nil,
             sort: nil
         )
+    }
+
+    func browseDiscover(
+        option: DiscoverCatalogOption,
+        page: Int,
+        skip: Int,
+        genre: String?
+    ) async throws -> CatalogPage {
+        try await browseDiscover(option: option, page: page, genre: genre)
     }
 
     func homeCatalogsProgressively() -> AsyncThrowingStream<[NuvioCatalog], Error> {
@@ -2510,6 +2528,9 @@ final class CinemetaCatalogRepository: CatalogRepository {
             previous: previous, current: normalized,
             knownManifestIDs: knownManifestIDs, in: defaults, isLocalEdit: isLocalEdit
         )
+        if previous != normalized {
+            NotificationCenter.default.post(name: TrackingAddonService.configurationDidChangeNotification, object: nil)
+        }
     }
 
     private static func legacyStreamAddonURLs(in defaults: UserDefaults) -> [URL] {
@@ -2773,21 +2794,23 @@ final class CinemetaCatalogRepository: CatalogRepository {
                     pluginQuery = nil
                     pluginProviders = []
                 }
-                var accumulated: [NuvioSubtitle] = []
+                // Answers by position: the add-ons in their order (two lookups each), then the plugins.
+                var batches: [Int: [NuvioSubtitle]] = [:]
+                let pluginPosition = addons.count * 2
 
-                await withTaskGroup(of: [NuvioSubtitle].self) { group in
+                await withTaskGroup(of: (Int, [NuvioSubtitle]).self) { group in
                     // Subtitle plugins (Settings → Plugins) beside the add-ons.
                     if let pluginQuery {
-                        for provider in pluginProviders {
-                            group.addTask { await PluginSubtitleDiscovery.subtitles(from: provider, query: pluginQuery) }
+                        for (offset, provider) in pluginProviders.enumerated() {
+                            group.addTask { (pluginPosition + offset, await PluginSubtitleDiscovery.subtitles(from: provider, query: pluginQuery)) }
                         }
                     }
 
-                    for entry in addons {
+                    for (offset, entry) in addons.enumerated() {
                         // 1. Fast base ID-query endpoint (instant cache response < 300ms)
                         if let baseURL = entry.addon.subtitleURL(type: subtitleType, id: entry.requestID) {
                             let name = entry.addon.name
-                            group.addTask { await Self.fetchSubtitles(from: baseURL, source: name) }
+                            group.addTask { (offset * 2, await Self.fetchSubtitles(from: baseURL, source: name)) }
                         }
 
                         // 2. If videoHash / videoSize / filename extras are present, query the extra endpoint in parallel
@@ -2799,14 +2822,15 @@ final class CinemetaCatalogRepository: CatalogRepository {
                             filename: filename
                         ), extraURL != entry.addon.subtitleURL(type: subtitleType, id: entry.requestID) {
                             let name = entry.addon.name
-                            group.addTask { await Self.fetchSubtitles(from: extraURL, source: name) }
+                            group.addTask { (offset * 2 + 1, await Self.fetchSubtitles(from: extraURL, source: name)) }
                         }
                     }
 
-                    for await subtitles in group {
+                    for await (position, subtitles) in group {
                         guard !Task.isCancelled else { break }
-                        accumulated = Self.mergedSubtitles(accumulated, subtitles)
-                        continuation.yield(accumulated)
+                        // Merged in that order, not the order the answers come in.
+                        batches[position] = subtitles
+                        continuation.yield(batches.keys.sorted().reduce([]) { Self.mergedSubtitles($0, batches[$1] ?? []) })
                     }
                 }
                 continuation.finish()
@@ -2821,7 +2845,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
             var request = URLRequest(url: url)
             request.timeoutInterval = 8
             request.setValue("Mozilla/5.0 (AppleTV; tvOS 18.0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await (networkSessionOverrideForTesting ?? .shared).data(for: request)
             guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else { return [] }
             let decoded = try JSONDecoder().decode(StremioSubtitleResponse.self, from: data)
             return (decoded.subtitles ?? []).compactMap { $0.toNuvioSubtitle(source: source) }
@@ -2965,7 +2989,10 @@ final class CinemetaCatalogRepository: CatalogRepository {
         }
         for sub in rhs {
             if let index = indexByURL[sub.url] {
-                result[index] = sub
+                // An add-on's second answer updates its own entry; an earlier add-on's entry is kept.
+                if result[index].source == sub.source {
+                    result[index] = sub
+                }
             } else {
                 indexByURL[sub.url] = result.count
                 result.append(sub)
@@ -3847,8 +3874,16 @@ final class CinemetaCatalogRepository: CatalogRepository {
         page: Int,
         genre: String?
     ) async throws -> CatalogPage {
+        try await browseDiscover(option: option, page: page, skip: max(page - 1, 0) * 100, genre: genre)
+    }
+
+    func browseDiscover(
+        option: DiscoverCatalogOption,
+        page: Int,
+        skip: Int,
+        genre: String?
+    ) async throws -> CatalogPage {
         let metadataContext = Self.metadataCacheContext
-        let skip = max(page - 1, 0) * 100
         let sourceBaseURL = option.manifestURL.lastPathComponent.lowercased() == "manifest.json"
             ? option.manifestURL.deletingLastPathComponent()
             : option.manifestURL
@@ -4264,6 +4299,26 @@ final class CinemetaCatalogRepository: CatalogRepository {
 /// through `@testable import` to verify field mapping (e.g. `logo` → logoUrl).
 struct CinemetaCatalogResponse: Decodable {
     let metas: [CinemetaMeta]
+
+    private enum CodingKeys: String, CodingKey {
+        case metas
+    }
+
+    /// A title that fails to decode (an `id` that is not a string, or none) is
+    /// skipped, like `videos` in `CinemetaMeta`: it must not cost the row its other titles.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        var metasContainer = try container.nestedUnkeyedContainer(forKey: .metas)
+        var parsedMetas: [CinemetaMeta] = []
+        while !metasContainer.isAtEnd {
+            if let meta = try? metasContainer.decode(CinemetaMeta.self) {
+                parsedMetas.append(meta)
+            } else {
+                _ = try? metasContainer.decode(DiscardedJSONValue.self)
+            }
+        }
+        metas = parsedMetas
+    }
 }
 
 /// The slice of a Stremio manifest the home screen needs: identity plus the
@@ -4556,7 +4611,7 @@ struct StremioSubtitleAddon {
     }
 }
 
-private struct StremioSubtitleResponse: Decodable {
+struct StremioSubtitleResponse: Decodable {
     let subtitles: [StremioStreamSubtitle]?
 
     enum CodingKeys: String, CodingKey {
@@ -4573,16 +4628,17 @@ private struct StremioSubtitleResponse: Decodable {
     }
 }
 
-private struct StremioStreamSubtitle: Decodable {
+struct StremioStreamSubtitle: Decodable {
     let url: String?
     let language: String?
     let lang: String?
     let title: String?
     let name: String?
     let id: String?
+    let label: String?
 
     enum CodingKeys: String, CodingKey {
-        case url, language, lang, title, name, id
+        case url, language, lang, title, name, id, label
     }
 
     init(from decoder: Decoder) throws {
@@ -4601,15 +4657,17 @@ private struct StremioStreamSubtitle: Decodable {
         } else {
             self.id = nil
         }
+        self.label = try? container.decodeIfPresent(String.self, forKey: .label)
     }
 
-    init(url: String?, language: String?, lang: String?, title: String?, name: String?, id: String?) {
+    init(url: String?, language: String?, lang: String?, title: String?, name: String?, id: String?, label: String?) {
         self.url = url
         self.language = language
         self.lang = lang
         self.title = title
         self.name = name
         self.id = id
+        self.label = label
     }
 
     func toNuvioSubtitle(source: String? = nil) -> NuvioSubtitle? {
@@ -4618,7 +4676,7 @@ private struct StremioStreamSubtitle: Decodable {
         return NuvioSubtitle(
             url: subtitleURL,
             language: subtitleLanguage,
-            label: cleaned(title) ?? cleaned(name) ?? cleaned(id),
+            label: cleaned(label) ?? cleaned(title) ?? cleaned(name) ?? cleaned(id),
             source: source
         )
     }

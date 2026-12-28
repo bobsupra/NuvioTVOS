@@ -5,7 +5,7 @@ import Metal
 /// The Metal plumbing the GPU frame stages share (audit GPU-R201): plane textures from one texture cache,
 /// a compute dispatch that also works on GPUs without non-uniform threadgroups, and the lease that keeps
 /// one frame's textures and their cache alive until its command buffer is done. `FrameChain`, the
-/// upscaler's MetalFX path, the FEL composer and `GPUFrameConverter` all go through it.
+/// upscaler's Lanczos and EWA scalers, the FEL composer and `GPUFrameConverter` all go through it.
 final class MetalFrameIO: @unchecked Sendable {
     let device: MTLDevice
     let textureCache: CVMetalTextureCache
@@ -45,6 +45,63 @@ final class MetalFrameIO: @unchecked Sendable {
         else { return nil }
         lease.hold(ref)
         return texture
+    }
+
+    /// Same as `texture(...)`, throwing `makeError` when CoreVideo refuses the plane texture.
+    func requireTexture(
+        _ buffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat,
+        width: Int? = nil, height: Int? = nil, in lease: MetalTextureLease,
+        makeError: (String) -> any Error
+    ) throws -> MTLTexture {
+        guard let texture = texture(buffer, plane: plane, format: format, width: width, height: height, in: lease)
+        else { throw makeError("no Metal texture for plane \(plane)") }
+        return texture
+    }
+
+    /// Builds a Metal-compatible, IOSurface-backed `CVPixelBufferPool` with a minimum of 3 buffers.
+    static func makePixelBufferPool(
+        attributes: [String: Any], width: Int, height: Int,
+        makeError: (String) -> any Error
+    ) throws -> CVPixelBufferPool {
+        var attrs = attributes
+        attrs[kCVPixelBufferWidthKey as String] = width
+        attrs[kCVPixelBufferHeightKey as String] = height
+        attrs[kCVPixelBufferMetalCompatibilityKey as String] = true
+        if attrs[kCVPixelBufferIOSurfacePropertiesKey as String] == nil {
+            attrs[kCVPixelBufferIOSurfacePropertiesKey as String] = [String: Any]()
+        }
+        var pool: CVPixelBufferPool?
+        let status = CVPixelBufferPoolCreate(
+            kCFAllocatorDefault, [kCVPixelBufferPoolMinimumBufferCountKey as String: 3] as CFDictionary,
+            attrs as CFDictionary, &pool)
+        guard status == kCVReturnSuccess, let pool else {
+            throw makeError("pixel buffer pool \(width)x\(height): \(status)")
+        }
+        return pool
+    }
+
+    /// Allocates one buffer from `pool`, throwing `makeError` on failure.
+    static func allocatePooledBuffer(
+        _ pool: CVPixelBufferPool,
+        makeError: (String) -> any Error
+    ) throws -> CVPixelBuffer {
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+        guard status == kCVReturnSuccess, let buffer else { throw makeError("pool buffer: \(status)") }
+        return buffer
+    }
+
+    /// Lazily creates the format's output pool in `pools` and vends one buffer from it.
+    static func makePooledOutput(
+        pools: inout [OSType: CVPixelBufferPool], width: Int, height: Int, format: OSType,
+        makeError: (String) -> any Error
+    ) throws -> CVPixelBuffer {
+        if pools[format] == nil {
+            pools[format] = try makePixelBufferPool(
+                attributes: [kCVPixelBufferPixelFormatTypeKey as String: format],
+                width: width, height: height, makeError: makeError)
+        }
+        return try allocatePooledBuffer(pools[format]!, makeError: makeError)
     }
 
     /// Lets go of cached textures nothing holds any more. On the encoding thread: a texture an earlier

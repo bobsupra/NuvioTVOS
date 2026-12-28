@@ -88,7 +88,7 @@ struct PlayerChaptersRow: View {
     }
 
     private func card(_ chapter: PlaybackChapter, index: Int, isCurrent: Bool, isFocused: Bool) -> some View {
-        let kind = PlaybackChapters.kind(of: chapter, segments: viewModel.skipSegments)
+        let kind = viewModel.chapterKinds[chapter.id]
         return VStack(alignment: .leading, spacing: 12) {
             still(chapter, index: index, isCurrent: isCurrent, isFocused: isFocused, kind: kind)
 

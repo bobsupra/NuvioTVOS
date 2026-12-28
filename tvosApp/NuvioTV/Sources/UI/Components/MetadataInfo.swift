@@ -36,7 +36,7 @@ struct MetadataInfo: View {
                     CertificationBadge(certification: certification)
                 }
 
-                if let rating = meta.rating {
+                if let rating = meta.rating, rating.isFinite, rating > 0 {
                     RatingBadge(rating: rating)
                 }
             }
@@ -106,7 +106,7 @@ struct TvMetadataInfo: View {
                     CertificationBadge(certification: certification)
                 }
 
-                if let rating = meta.rating {
+                if let rating = meta.rating, rating.isFinite, rating > 0 {
                     RatingBadge(rating: rating)
                 }
             }

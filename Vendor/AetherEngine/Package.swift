@@ -26,7 +26,7 @@ let package = Package(
         // platforms. The target is preserved below so `swift build` on
         // macOS still produces the CLI for upstream development.
     ],
-    // Four optional components, enabled by default in Nuvio. Upstream hosts opt in with their traits.
+    // Six optional components, enabled by default in Nuvio. Upstream hosts opt in with their traits.
     // A host that wants one enables its trait
     // (`.package(url:..., traits: [...])`, or the package's traits in Xcode); without it the code is not
     // compiled and the library behind it is not linked. These components may be subject to third-party
@@ -55,17 +55,22 @@ let package = Package(
             name: "DolbyVisionStillReshaping",
             description: "Compile the CPU reshaping that turns a Dolby Vision Profile 5 / 10.0 frame into a still (scrub thumbnails, I-frame stills, held pictures)."
         ),
+        .trait(
+            name: "BitstreamMediaClock",
+            description: "Compile Remote IO's undocumented clock property for audioBitstreamMediaClock (tvOS), which TrueHD bitstream output needs. Not a public API, so not for an App Store build."
+        ),
         .default(enabledTraits: [
             "TrueHDObjectAudio",
             "DTSXObjectAudio",
             "DualLayerDolbyVision",
             "DolbyVisionFelCurves",
             "DolbyVisionStillReshaping",
+            "BitstreamMediaClock",
         ]),
     ],
     dependencies: [
         // Nuvio uses the locally namespaced FFmpeg frameworks so this package can coexist with MPVKit.
-        // Backed by FFmpegBuild 4.1.3 (AetherFFmpegBuild / bwdecomb_videotoolbox / fieldmatch speed / ac3dsp LGPL / JOC addbsi fix).
+        // Backed by FFmpegBuild 4.2.0 (AetherFFmpegBuild / spdif muxer / rv34 parser / bwdecomb_videotoolbox / fieldmatch speed / ac3dsp LGPL / JOC addbsi fix).
         .package(path: "../FFmpegBuild"),
         // Pure-Swift SMB2 client (MIT) that speaks the protocol over
         // NWConnection. Replaces AMSMB2/libsmb2, which EPERMs on tvOS/iOS.

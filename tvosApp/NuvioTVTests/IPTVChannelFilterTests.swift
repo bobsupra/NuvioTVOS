@@ -421,4 +421,61 @@ final class IPTVChannelFilterTests: XCTestCase {
         XCTAssertFalse(unsupported.retryCurrent)
         XCTAssertEqual(unsupported.exclusions, [url])
     }
+
+    func testTopBarEntryRedirectsOnlyOnDownwardExitFromTabBar() {
+        XCTAssertTrue(
+            IPTVLiveFocusPolicy.shouldRedirectTopBarEntry(
+                previousIsTabBar: true,
+                nextIsTabBar: false,
+                hasNextFocusItem: true,
+                focusHeading: .down,
+                isEnabled: true
+            )
+        )
+        XCTAssertFalse(
+            IPTVLiveFocusPolicy.shouldRedirectTopBarEntry(
+                previousIsTabBar: true,
+                nextIsTabBar: true,
+                hasNextFocusItem: true,
+                focusHeading: .down,
+                isEnabled: true
+            )
+        )
+        XCTAssertFalse(
+            IPTVLiveFocusPolicy.shouldRedirectTopBarEntry(
+                previousIsTabBar: false,
+                nextIsTabBar: false,
+                hasNextFocusItem: true,
+                focusHeading: .down,
+                isEnabled: true
+            )
+        )
+        XCTAssertFalse(
+            IPTVLiveFocusPolicy.shouldRedirectTopBarEntry(
+                previousIsTabBar: false,
+                nextIsTabBar: true,
+                hasNextFocusItem: true,
+                focusHeading: .up,
+                isEnabled: true
+            )
+        )
+        XCTAssertFalse(
+            IPTVLiveFocusPolicy.shouldRedirectTopBarEntry(
+                previousIsTabBar: true,
+                nextIsTabBar: false,
+                hasNextFocusItem: false,
+                focusHeading: .down,
+                isEnabled: true
+            )
+        )
+        XCTAssertFalse(
+            IPTVLiveFocusPolicy.shouldRedirectTopBarEntry(
+                previousIsTabBar: true,
+                nextIsTabBar: false,
+                hasNextFocusItem: true,
+                focusHeading: .down,
+                isEnabled: false
+            )
+        )
+    }
 }

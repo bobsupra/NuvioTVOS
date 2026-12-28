@@ -61,7 +61,7 @@ struct MatroskaSubtitleIndex: Sendable {
     static let maxInfoBytes = 512 * 1024
     static let maxTracksBytes = 4 * 1024 * 1024
     static let maxCuesBytes = 8 * 1024 * 1024
-    static let tailScanBytes = 2 * 1024 * 1024
+    static let tailScanBytes = 4 * 1024 * 1024
     static let maxTotalBytes: Int64 = 24 * 1024 * 1024
     static let maxRequests = 16
 
@@ -336,5 +336,515 @@ enum EBML {
     static func string(_ data: Data) -> String {
         let trimmed = data.prefix { $0 != 0 }
         return String(decoding: trimmed, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+    }
+}
+
+/// Reads subtitle tracks and their exact sample timestamps from an MP4 / MOV / QuickTime file's
+/// `moov` box using HTTP range requests. Only parses `mvhd` and text `trak` boxes (`tx3g` / `wvtt`);
+/// fragmented MP4 (`mvex`) is skipped because its timing lives across `moof`/`trun` fragments.
+enum MP4SubtitleIndex {
+    static let maxMoovBytes: Int64 = 24 * 1024 * 1024
+    static let directTailBytes: Int64 = 4 * 1024 * 1024
+    static let maxTopLevelBoxes = 64
+    static let minEvents = 8
+    static let minSpan: Double = 30
+
+    private static let ftyp: UInt32 = 0x66747970
+    private static let moov: UInt32 = 0x6D6F6F76
+    private static let mvex: UInt32 = 0x6D766578
+    private static let mvhd: UInt32 = 0x6D766864
+    private static let trak: UInt32 = 0x7472616B
+    private static let tkhd: UInt32 = 0x746B6864
+    private static let mdia: UInt32 = 0x6D646961
+    private static let mdhd: UInt32 = 0x6D646864
+    private static let hdlr: UInt32 = 0x68646C72
+    private static let minf: UInt32 = 0x6D696E66
+    private static let stbl: UInt32 = 0x7374626C
+    private static let stsd: UInt32 = 0x73747364
+    private static let stts: UInt32 = 0x73747473
+    private static let stsz: UInt32 = 0x7374737A
+    private static let stz2: UInt32 = 0x73747A32
+    private static let udta: UInt32 = 0x75647461
+    private static let nameBox: UInt32 = 0x6E616D65
+
+    private static let tx3g: UInt32 = 0x74783367
+    private static let wvtt: UInt32 = 0x77767474
+
+    private static let textHandlers: Set<UInt32> = [
+        0x74657874, // text
+        0x7362746C, // sbtl
+        0x73756274, // subt
+        0x636C6370, // clcp
+        0x73756270, // subp
+    ]
+
+    private static let plausibleTopLevel: Set<UInt32> = [
+        0x66747970, // ftyp
+        0x6D6F6F76, // moov
+        0x6D646174, // mdat
+        0x66726565, // free
+        0x736B6970, // skip
+        0x77696465, // wide
+        0x706E6F74, // pnot
+        0x75756964, // uuid
+        0x7064696E, // pdin
+        0x6D6F6F66, // moof
+        0x73696478, // sidx
+        0x73747970, // styp
+    ]
+
+    private struct BoxHeader {
+        let type: UInt32
+        let size: UInt64
+        let headerSize: Int
+    }
+
+    static func isLikelyMP4(head: Data) -> Bool {
+        guard head.count >= 8, let first = readHeader(in: head, at: 0, limit: head.count, extendsToEnd: UInt64(head.count)) else {
+            return false
+        }
+        return plausibleTopLevel.contains(first.type)
+    }
+
+    /// Loads subtitle tracks from the MP4/MOV behind `source`. Reuses `prefetchedHead` when provided
+    /// so container sniffing only makes one initial range request.
+    static func load(
+        from source: SubtitleIndexByteSource,
+        prefetchedHead: (data: Data, totalSize: Int64?)? = nil
+    ) async throws -> MatroskaSubtitleIndex {
+        var reader = MatroskaSubtitleIndex.BudgetedReader(source: source)
+        let head: (data: Data, totalSize: Int64?)
+        if let prefetchedHead {
+            let normalized = prefetchedHead.data.startIndex == 0 ? prefetchedHead.data : Data(prefetchedHead.data)
+            head = (normalized, prefetchedHead.totalSize)
+        } else {
+            head = try await reader.read(offset: 0, length: MatroskaSubtitleIndex.headBytes)
+        }
+        let totalSize = head.totalSize
+        guard let location = try await findMoov(head: head.data, totalSize: totalSize, reader: &reader) else {
+            throw SubtitleIndexError.noIndex
+        }
+        guard location.size > 0, location.size <= maxMoovBytes else {
+            throw SubtitleIndexError.budgetExceeded
+        }
+        let moovSize = Int(location.size)
+        let moovData: Data
+        if let prefetched = location.prefetched, prefetched.count >= moovSize {
+            moovData = prefetched.subdata(in: 0..<moovSize)
+        } else if location.position >= 0, location.position + location.size <= Int64(head.data.count) {
+            let start = Int(location.position)
+            moovData = head.data.subdata(in: start..<(start + moovSize))
+        } else if let prefetched = location.prefetched, !prefetched.isEmpty {
+            let remaining = moovSize - prefetched.count
+            let tail = try await reader.read(offset: location.position + Int64(prefetched.count), length: remaining).data
+            guard prefetched.count + tail.count == moovSize else { throw SubtitleIndexError.noIndex }
+            var merged = Data(capacity: moovSize)
+            merged.append(prefetched)
+            merged.append(tail)
+            moovData = merged
+        } else {
+            let read = try await reader.read(offset: location.position, length: moovSize).data
+            guard read.count == moovSize else { throw SubtitleIndexError.noIndex }
+            moovData = read
+        }
+
+        let tracks = try parseMoov(moovData)
+        guard !tracks.isEmpty else { throw SubtitleIndexError.noSubtitleTracks }
+        guard tracks.contains(where: { !$0.events.isEmpty }) else { throw SubtitleIndexError.noIndex }
+        let extraReq = prefetchedHead == nil ? 0 : 1
+        let extraBytes = prefetchedHead.map { Int64($0.data.count) } ?? 0
+        return MatroskaSubtitleIndex(
+            tracks: tracks,
+            requests: reader.requests + extraReq,
+            bytes: reader.bytes + extraBytes)
+    }
+
+    private struct MoovLocation {
+        let position: Int64
+        let size: Int64
+        let prefetched: Data?
+    }
+
+    private static func findMoov(
+        head: Data,
+        totalSize: Int64?,
+        reader: inout MatroskaSubtitleIndex.BudgetedReader
+    ) async throws -> MoovLocation? {
+        var position: Int64 = 0
+        var cachedTail: Data?
+        var cachedTailStart: Int64 = 0
+        var firstBox = true
+
+        for _ in 0..<maxTopLevelBoxes {
+            if let totalSize, position >= totalSize { return nil }
+            let boxData: Data
+            let boxOffset: Int
+            let extendsSize: UInt64
+            if position + 16 <= Int64(head.count) {
+                boxData = head
+                boxOffset = Int(position)
+                extendsSize = totalSize.map { UInt64(max(0, $0 - position)) } ?? UInt64(head.count - boxOffset)
+            } else if let tail = cachedTail,
+                      position >= cachedTailStart,
+                      position + 16 <= cachedTailStart + Int64(tail.count) {
+                boxData = tail
+                boxOffset = Int(position - cachedTailStart)
+                extendsSize = totalSize.map { UInt64(max(0, $0 - position)) } ?? UInt64(tail.count - boxOffset)
+            } else {
+                let remaining = totalSize.map { $0 - position }
+                let length: Int
+                if let remaining, remaining > 0, remaining <= directTailBytes {
+                    length = Int(remaining)
+                } else {
+                    length = 16
+                }
+                let fetched = try await reader.read(offset: position, length: length).data
+                guard fetched.count >= 8 else { return nil }
+                if fetched.count > 16 {
+                    cachedTail = fetched
+                    cachedTailStart = position
+                }
+                boxData = fetched
+                boxOffset = 0
+                extendsSize = remaining.map { UInt64(max(0, $0)) } ?? UInt64(fetched.count)
+            }
+
+            guard let header = readHeader(in: boxData, at: boxOffset, limit: boxData.count, extendsToEnd: extendsSize) else {
+                return nil
+            }
+            if firstBox {
+                guard plausibleTopLevel.contains(header.type) else { throw SubtitleIndexError.notMatroska }
+                firstBox = false
+            }
+            guard header.size > 0, header.size <= UInt64(Int64.max) else { return nil }
+            let size = Int64(header.size)
+            if header.type == moov {
+                let prefetched: Data?
+                if let tail = cachedTail, position >= cachedTailStart, position < cachedTailStart + Int64(tail.count) {
+                    let off = Int(position - cachedTailStart)
+                    let end = min(tail.count, off + Int(min(size, Int64(tail.count))))
+                    prefetched = off < end ? tail.subdata(in: off..<end) : nil
+                } else {
+                    prefetched = nil
+                }
+                return MoovLocation(position: position, size: size, prefetched: prefetched)
+            }
+            guard position <= Int64.max - size else { return nil }
+            position += size
+        }
+        return nil
+    }
+
+    static func parseMoov(_ data: Data) throws -> [MatroskaSubtitleTrack] {
+        guard let root = readHeader(in: data, at: 0, limit: data.count, extendsToEnd: UInt64(data.count)),
+              root.type == moov, root.size == UInt64(data.count) else {
+            throw SubtitleIndexError.noIndex
+        }
+        let rootEnd = data.count
+        var movieTimescale: UInt64 = 1000
+        var tracks: [MatroskaSubtitleTrack] = []
+        var position = root.headerSize
+        while position < rootEnd {
+            guard let child = readHeader(in: data, at: position, limit: rootEnd, extendsToEnd: UInt64(rootEnd - position)),
+                  let childEnd = boxEnd(start: position, header: child, limit: rootEnd) else { break }
+            if child.type == mvex {
+                // Fragmented MP4 requires moof/trun parsing.
+                throw SubtitleIndexError.noIndex
+            }
+            if child.type == mvhd {
+                let payload = position + child.headerSize
+                if payload + 4 <= childEnd {
+                    let version = data[data.startIndex + payload]
+                    let scaleOffset = version == 1 ? payload + 20 : payload + 12
+                    if scaleOffset + 4 <= childEnd {
+                        let scale = readUInt32(data, scaleOffset)
+                        if scale > 0 { movieTimescale = UInt64(scale) }
+                    }
+                }
+            } else if child.type == trak {
+                if let track = parseTrak(data, start: position + child.headerSize, end: childEnd, movieTimescale: movieTimescale) {
+                    tracks.append(track)
+                }
+            }
+            position = childEnd
+        }
+        return tracks
+    }
+
+    private static func parseTrak(_ data: Data, start: Int, end: Int, movieTimescale: UInt64) -> MatroskaSubtitleTrack? {
+        guard let mdiaRange = findChild(in: data, start: start, end: end, type: mdia),
+              let hdlrRange = findChild(in: data, start: mdiaRange.dataStart, end: mdiaRange.end, type: hdlr) else {
+            return nil
+        }
+        let handlerOffset = hdlrRange.dataStart + 8
+        guard handlerOffset + 4 <= hdlrRange.end,
+              textHandlers.contains(readUInt32(data, handlerOffset)) else {
+            return nil
+        }
+
+        // Track ID from tkhd.
+        var trackID: UInt64 = 0
+        if let tkhdRange = findChild(in: data, start: start, end: end, type: tkhd),
+           tkhdRange.dataStart + 4 <= tkhdRange.end {
+            let version = data[data.startIndex + tkhdRange.dataStart]
+            let idOffset = version == 1 ? tkhdRange.dataStart + 20 : tkhdRange.dataStart + 12
+            if idOffset + 4 <= tkhdRange.end {
+                trackID = UInt64(readUInt32(data, idOffset))
+            }
+        }
+
+        // Optional track name from udta/name.
+        var trackName: String?
+        if let udtaRange = findChild(in: data, start: start, end: end, type: udta),
+           let nameRange = findChild(in: data, start: udtaRange.dataStart, end: udtaRange.end, type: nameBox) {
+            let raw = data.subdata(in: nameRange.dataStart..<nameRange.end)
+            let decoded = String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+            if !decoded.isEmpty { trackName = decoded }
+        }
+
+        // Timescale, duration & packed ISO-639-2 language from mdhd.
+        var timescale: Double = Double(movieTimescale)
+        var mediaDuration: Double?
+        var language = "eng"
+        if let mdhdRange = findChild(in: data, start: mdiaRange.dataStart, end: mdiaRange.end, type: mdhd),
+           mdhdRange.dataStart + 4 <= mdhdRange.end {
+            let version = data[data.startIndex + mdhdRange.dataStart]
+            let scaleOffset = version == 1 ? mdhdRange.dataStart + 20 : mdhdRange.dataStart + 12
+            let durationOffset = scaleOffset + 4
+            let langOffset = version == 1 ? durationOffset + 8 : durationOffset + 4
+            if scaleOffset + 4 <= mdhdRange.end {
+                let rawScale = readUInt32(data, scaleOffset)
+                if rawScale > 0 { timescale = Double(rawScale) }
+            }
+            if version == 1, durationOffset + 8 <= mdhdRange.end {
+                let rawDur = readUInt64(data, durationOffset)
+                if rawDur > 0, timescale > 0 { mediaDuration = Double(rawDur) / timescale }
+            } else if version == 0, durationOffset + 4 <= mdhdRange.end {
+                let rawDur = readUInt32(data, durationOffset)
+                if rawDur > 0, timescale > 0 { mediaDuration = Double(rawDur) / timescale }
+            }
+            if langOffset + 2 <= mdhdRange.end {
+                let packed = readUInt16(data, langOffset)
+                let c1 = ((packed >> 10) & 0x1F) + 0x60
+                let c2 = ((packed >> 5) & 0x1F) + 0x60
+                let c3 = (packed & 0x1F) + 0x60
+                if (0x61...0x7A).contains(c1), (0x61...0x7A).contains(c2), (0x61...0x7A).contains(c3) {
+                    language = String([Character(UnicodeScalar(Int(c1))!),
+                                       Character(UnicodeScalar(Int(c2))!),
+                                       Character(UnicodeScalar(Int(c3))!)])
+                }
+            }
+        }
+
+        guard let minfRange = findChild(in: data, start: mdiaRange.dataStart, end: mdiaRange.end, type: minf),
+              let stblRange = findChild(in: data, start: minfRange.dataStart, end: minfRange.end, type: stbl),
+              let stsdRange = findChild(in: data, start: stblRange.dataStart, end: stblRange.end, type: stsd),
+              let sttsRange = findChild(in: data, start: stblRange.dataStart, end: stblRange.end, type: stts) else {
+            return nil
+        }
+
+        // First sample entry format from stsd (tx3g or wvtt).
+        guard stsdRange.dataStart + 16 <= stsdRange.end,
+              readUInt32(data, stsdRange.dataStart + 4) >= 1 else {
+            return nil
+        }
+        let sampleFormat = readUInt32(data, stsdRange.dataStart + 12)
+        guard sampleFormat == tx3g || sampleFormat == wvtt else { return nil }
+        let codecID = sampleFormat == wvtt ? "S_TEXT/WEBVTT" : "S_TEXT/UTF8"
+        let minNonEmptySize: UInt32 = sampleFormat == tx3g ? 3 : 9
+
+        // Sample sizes from stsz or stz2.
+        let sizes = parseSampleSizes(in: data, stblStart: stblRange.dataStart, stblEnd: stblRange.end)
+
+        // Timestamps from stts.
+        guard sttsRange.dataStart + 8 <= sttsRange.end else { return nil }
+        let entryCount = Int(readUInt32(data, sttsRange.dataStart + 4))
+        var cursor = sttsRange.dataStart + 8
+        var timestamps: [Double] = []
+        var currentTick: UInt64 = 0
+        for _ in 0..<entryCount {
+            guard cursor + 8 <= sttsRange.end else { break }
+            let count = Int(readUInt32(data, cursor))
+            let delta = UInt64(readUInt32(data, cursor + 4))
+            cursor += 8
+            guard count >= 0, timestamps.count + count <= 100_000 else { break }
+            for _ in 0..<count {
+                timestamps.append(Double(currentTick) / timescale)
+                currentTick &+= delta
+            }
+        }
+        guard !timestamps.isEmpty else { return nil }
+
+        var events: [(start: Double, duration: Double?)] = []
+        events.reserveCapacity(timestamps.count)
+        for index in timestamps.indices {
+            if let sizes, index < sizes.count, sizes[index] < minNonEmptySize { continue }
+            let start = timestamps[index]
+            let next = index + 1 < timestamps.count ? timestamps[index + 1] : (mediaDuration ?? (start + 4.0))
+            let duration = next > start ? min(max(next - start, 0.2), 20.0) : 4.0
+            events.append((start: start, duration: duration))
+        }
+        events.sort { $0.start < $1.start }
+        var deduped: [(start: Double, duration: Double?)] = []
+        for event in events where deduped.isEmpty || event.start - deduped[deduped.count - 1].start > 0.001 {
+            deduped.append(event)
+        }
+        guard deduped.count >= minEvents,
+              let first = deduped.first, let last = deduped.last,
+              last.start - first.start >= minSpan else {
+            return nil
+        }
+
+        return MatroskaSubtitleTrack(
+            number: trackID,
+            codecID: codecID,
+            language: language,
+            name: trackName,
+            isDefault: false,
+            isForced: false,
+            isHearingImpaired: false,
+            isCommentary: false,
+            events: deduped)
+    }
+
+    private static func parseSampleSizes(in data: Data, stblStart: Int, stblEnd: Int) -> [UInt32]? {
+        if let stszRange = findChild(in: data, start: stblStart, end: stblEnd, type: stsz),
+           stszRange.dataStart + 12 <= stszRange.end {
+            let uniformSize = readUInt32(data, stszRange.dataStart + 4)
+            let sampleCount = Int(readUInt32(data, stszRange.dataStart + 8))
+            guard sampleCount >= 0, sampleCount <= 100_000 else { return nil }
+            if uniformSize != 0 {
+                return Array(repeating: uniformSize, count: sampleCount)
+            }
+            var sizes: [UInt32] = []
+            sizes.reserveCapacity(sampleCount)
+            var cursor = stszRange.dataStart + 12
+            for _ in 0..<sampleCount {
+                guard cursor + 4 <= stszRange.end else { break }
+                sizes.append(readUInt32(data, cursor))
+                cursor += 4
+            }
+            return sizes
+        }
+        if let stz2Range = findChild(in: data, start: stblStart, end: stblEnd, type: stz2),
+           stz2Range.dataStart + 12 <= stz2Range.end {
+            let fieldSize = Int(data[data.startIndex + stz2Range.dataStart + 7])
+            let sampleCount = Int(readUInt32(data, stz2Range.dataStart + 8))
+            guard sampleCount >= 0, sampleCount <= 100_000 else { return nil }
+            let start = stz2Range.dataStart + 12
+            var sizes: [UInt32] = []
+            sizes.reserveCapacity(sampleCount)
+            switch fieldSize {
+            case 4:
+                for i in 0..<sampleCount {
+                    let byteIndex = start + i / 2
+                    guard byteIndex < stz2Range.end else { break }
+                    let byte = data[data.startIndex + byteIndex]
+                    sizes.append(UInt32(i % 2 == 0 ? (byte >> 4) & 0x0F : byte & 0x0F))
+                }
+            case 8:
+                for i in 0..<sampleCount {
+                    guard start + i < stz2Range.end else { break }
+                    sizes.append(UInt32(data[data.startIndex + start + i]))
+                }
+            case 16:
+                for i in 0..<sampleCount {
+                    guard start + i * 2 + 2 <= stz2Range.end else { break }
+                    sizes.append(UInt32(readUInt16(data, start + i * 2)))
+                }
+            default:
+                return nil
+            }
+            return sizes
+        }
+        return nil
+    }
+
+    private static func findChild(in data: Data, start: Int, end: Int, type: UInt32) -> (dataStart: Int, end: Int)? {
+        var position = start
+        while position < end {
+            guard let header = readHeader(in: data, at: position, limit: end, extendsToEnd: UInt64(end - position)),
+                  let childEnd = boxEnd(start: position, header: header, limit: end) else {
+                return nil
+            }
+            if header.type == type {
+                return (position + header.headerSize, childEnd)
+            }
+            position = childEnd
+        }
+        return nil
+    }
+
+    private static func readHeader(in data: Data, at offset: Int, limit: Int, extendsToEnd: UInt64) -> BoxHeader? {
+        guard offset >= 0, limit <= data.count, offset + 8 <= limit else { return nil }
+        let size32 = UInt64(readUInt32(data, offset))
+        let type = readUInt32(data, offset + 4)
+        var headerSize = 8
+        let size: UInt64
+        if size32 == 0 {
+            size = extendsToEnd
+        } else if size32 == 1 {
+            guard offset + 16 <= limit else { return nil }
+            headerSize = 16
+            size = readUInt64(data, offset + 8)
+        } else {
+            size = size32
+        }
+        guard size >= UInt64(headerSize) else { return nil }
+        return BoxHeader(type: type, size: size, headerSize: headerSize)
+    }
+
+    private static func boxEnd(start: Int, header: BoxHeader, limit: Int) -> Int? {
+        guard header.size <= UInt64(limit - start) else { return nil }
+        return start + Int(header.size)
+    }
+
+    private static func readUInt16(_ data: Data, _ offset: Int) -> UInt16 {
+        let base = data.startIndex + offset
+        return UInt16(data[base]) << 8 | UInt16(data[base + 1])
+    }
+
+    private static func readUInt32(_ data: Data, _ offset: Int) -> UInt32 {
+        let base = data.startIndex + offset
+        return UInt32(data[base]) << 24 | UInt32(data[base + 1]) << 16 | UInt32(data[base + 2]) << 8 | UInt32(data[base + 3])
+    }
+
+    private static func readUInt64(_ data: Data, _ offset: Int) -> UInt64 {
+        let base = data.startIndex + offset
+        var value: UInt64 = 0
+        for i in 0..<8 {
+            value = (value << 8) | UInt64(data[base + i])
+        }
+        return value
+    }
+}
+
+/// Sniffs the first head probe once and dispatches to Matroska Cues or MP4/MOV `moov`.
+enum SubtitleContainerIndex {
+    static func load(from source: SubtitleIndexByteSource) async throws -> MatroskaSubtitleIndex {
+        let head = try await source.read(offset: 0, length: MatroskaSubtitleIndex.headBytes)
+        let normalized = head.data.startIndex == 0 ? head.data : Data(head.data)
+        if let ebml = EBML.element(in: normalized, at: 0), ebml.id == MatroskaSubtitleIndex.ebmlID {
+            return try await MatroskaSubtitleIndex.load(from: PrefetchedHeadSource(head: (normalized, head.totalSize), inner: source))
+        }
+        if MP4SubtitleIndex.isLikelyMP4(head: normalized) {
+            return try await MP4SubtitleIndex.load(from: source, prefetchedHead: (normalized, head.totalSize))
+        }
+        throw SubtitleIndexError.notMatroska
+    }
+
+    private struct PrefetchedHeadSource: SubtitleIndexByteSource {
+        let head: (data: Data, totalSize: Int64?)
+        let inner: SubtitleIndexByteSource
+
+        func read(offset: Int64, length: Int) async throws -> (data: Data, totalSize: Int64?) {
+            if offset == 0, length <= head.data.count {
+                return (head.data.subdata(in: 0..<min(length, head.data.count)), head.totalSize)
+            }
+            if offset == 0, let totalSize = head.totalSize, Int64(head.data.count) >= totalSize {
+                return (head.data, head.totalSize)
+            }
+            return try await inner.read(offset: offset, length: length)
+        }
     }
 }

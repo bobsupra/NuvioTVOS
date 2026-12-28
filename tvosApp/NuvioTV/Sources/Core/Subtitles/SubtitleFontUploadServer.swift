@@ -348,7 +348,7 @@ final class SubtitleFontUploadServer: @unchecked Sendable {
         }
     }
 
-    private static func localIPv4Address() -> String? {
+    static func localIPv4Address() -> String? {
         var interfaces: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&interfaces) == 0 else { return nil }
         defer { freeifaddrs(interfaces) }

@@ -38,6 +38,9 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// `LoadOptions.decryption` of the session this extractor reads for (AE#1180). Nil for a host's
     /// own extractor, which then refuses an encrypted source rather than decode ciphertext.
     private let decryption: ClearKeyDecryption?
+    /// Shared source bytes: the session's store, for an extractor over the session's own
+    /// URL. Keyframes the session already fetched are store hits. Nil for every other extractor.
+    private let sourceByteStore: SourceByteStore?
     /// Keeps the HDR tone-map graph between stills. A context makes its own and frees the graph in
     /// `close()`; one handed in at init is shared with other contexts and outlives this one.
     private let toneMapper: HDRToneMapper
@@ -51,6 +54,7 @@ final class FrameDecodeContext: @unchecked Sendable {
     private var hardwareDeviceContext: UnsafeMutablePointer<AVBufferRef>?
     private var hardwareDecodeDisabled = false
     private var loggedHardwareFallback = false
+    private var loggedMissingHardwareDVMetadata = false
     private var swsContext: UnsafeMutablePointer<SwsContext>?
     private var videoStreamIndex: Int32 = -1
     private var timeBase = AVRational(num: 1, den: 90000)
@@ -60,6 +64,12 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// this the thumbnail draws square-pixel and looks stretched. Defaults 1:1.
     private var streamSAR = AVRational(num: 1, den: 1)
     private(set) var isOpen = false
+    /// Where the last frame-accurate decode left the decoder (AetherPlayer#21). A slow swipe asks for
+    /// one frame after another; re-seeking to the keyframe for each step re-decoded the whole GOP every
+    /// time. Nil whenever the decoder or the demuxer may have moved since.
+    private var forwardPosition: ForwardPosition?
+    /// Test seam: what the last frame-accurate or other decode did with the decoder's position.
+    private(set) var lastForwardStep: ForwardStep = .seek
     /// Coded width times height of the open decoder, 0 while closed. A decoder's memory scales with
     /// it: one VideoToolbox context on 4K HEVC 10-bit holds 100 to 160 MB of reference frames (AE#1059).
     var openDecoderPixelArea: Int {
@@ -114,12 +124,26 @@ final class FrameDecodeContext: @unchecked Sendable {
         !dolbyVisionNoBaseLayer || AetherEngine.OptionalComponent.dolbyVisionStillReshaping.isBuiltIn
     }
 
+    /// Whether a no-base-layer Dolby Vision stream may use VideoToolbox: requires the
+    /// `DolbyVisionStillReshaping` converter (which accepts `P010LE`) and a full-range VUI flag
+    /// (`AVCOL_RANGE_JPEG`). Without the flag, VideoToolbox stretches values and clips black
+    /// (see `HEVCDolbyVision`).
+    static func dvNoBaseLayerAllowsHardware(
+        colorRange: AVColorRange,
+        reshapingBuiltIn: Bool = AetherEngine.OptionalComponent.dolbyVisionStillReshaping.isBuiltIn
+    ) -> Bool {
+        reshapingBuiltIn && colorRange == AVCOL_RANGE_JPEG
+    }
+
     /// Whether this open may ask VideoToolbox. A no-base-layer Dolby Vision title stays on software
-    /// (audit BIT-102): VideoToolbox hands 10-bit 4:2:0 over as P010, `DolbyVisionStillConverter` accepts
-    /// only `yuv420p10le`, and the IPT-PQ-C2 planes then went through the BT.2020 tone map, which is the
-    /// green / magenta cast #103 fixed.
-    static func stillUsesHardware(allows: Bool, disabled: Bool, dvNoBaseLayer: Bool) -> Bool {
-        allows && !disabled && !dvNoBaseLayer
+    /// unless `dvHardwareAllowed` is true (reshaping built in and full-range VUI declared).
+    static func stillUsesHardware(
+        allows: Bool,
+        disabled: Bool,
+        dvNoBaseLayer: Bool,
+        dvHardwareAllowed: Bool = false
+    ) -> Bool {
+        allows && !disabled && (!dvNoBaseLayer || dvHardwareAllowed)
     }
 
     /// Thread budget for the disposable still/thumbnail decoder. Capped well below the
@@ -196,9 +220,10 @@ final class FrameDecodeContext: @unchecked Sendable {
 
     init(url: URL, httpHeaders: [String: String], selectTitleID: Int? = nil,
          discImageHint: Bool = false,
-         allowsHardwareDecode: Bool = true, requestHeaderStore: RequestHeaderStore? = nil,
-         decryption: ClearKeyDecryption? = nil) {
+         allowsHardwareDecode: Bool = false, requestHeaderStore: RequestHeaderStore? = nil,
+         decryption: ClearKeyDecryption? = nil, sourceByteStore: SourceByteStore? = nil) {
         self.url = url
+        self.sourceByteStore = sourceByteStore
         self.openedHTTPHeaders = httpHeaders
         self.requestHeaderStore = requestHeaderStore
         self.reader = nil
@@ -219,6 +244,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         self.url = URL(string: "aether-custom://frame-extractor")!
         self.openedHTTPHeaders = [:]
         self.requestHeaderStore = nil
+        self.sourceByteStore = nil
         self.reader = reader
         self.formatHint = formatHint
         self.selectTitleID = selectTitleID
@@ -294,6 +320,7 @@ final class FrameDecodeContext: @unchecked Sendable {
     }
 
     func close() {
+        forwardPosition = nil
         if codecContext != nil {
             avcodec_free_context(&codecContext)
         }
@@ -357,7 +384,8 @@ final class FrameDecodeContext: @unchecked Sendable {
             try demuxer.open(url: url, extraHeaders: httpHeaders,
                              profile: profile
                                 .withRequestHeaders(requestHeaderStore)
-                                .withDiscImageHint(discImageHint),
+                                .withDiscImageHint(discImageHint)
+                                .withSourceByteStore(sourceByteStore),
                              selectTitleID: selectTitleID)
         }
         self.demuxer = demuxer
@@ -395,8 +423,10 @@ final class FrameDecodeContext: @unchecked Sendable {
             throw Self.sourceFailure(.unsupportedCodec, probe: demuxer.probeReport)
         }
         var openedWithHardware = false
+        let dvHardwareAllowed = Self.dvNoBaseLayerAllowsHardware(colorRange: codecpar.pointee.color_range)
         if Self.stillUsesHardware(allows: allowsHardwareDecode, disabled: hardwareDecodeDisabled,
-                                  dvNoBaseLayer: isDolbyVisionNoBaseLayer) {
+                                  dvNoBaseLayer: isDolbyVisionNoBaseLayer,
+                                  dvHardwareAllowed: dvHardwareAllowed) {
             let deviceResult = av_hwdevice_ctx_create(
                 &hardwareDeviceContext, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nil, nil, 0)
             if deviceResult >= 0, hardwareDeviceContext != nil {
@@ -498,6 +528,7 @@ final class FrameDecodeContext: @unchecked Sendable {
 
     private func replaceHardwareDecoderWithSoftware(reason: String) -> Bool {
         disableHardwareDecode(reason)
+        forwardPosition = nil
         if codecContext != nil {
             avcodec_free_context(&codecContext)
         }
@@ -560,6 +591,9 @@ final class FrameDecodeContext: @unchecked Sendable {
         guard Self.yieldsStill(dolbyVisionNoBaseLayer: isDolbyVisionNoBaseLayer || requiredDolbyVisionReshaping) else {
             return nil
         }
+        // Every exit below leaves the decoder somewhere new; only a frame-accurate success records where.
+        let resume = forwardPosition
+        forwardPosition = nil
 
         // Full reconstruction matters for previews and snapshots; only coarse keyframe
         // thumbnails opt into skipped loop filtering and the codec's inaccurate fast path.
@@ -576,8 +610,6 @@ final class FrameDecodeContext: @unchecked Sendable {
         // (`CustomIOReaderBridge`), not file:// inputs. Disarmed on every exit path.
         demuxer.beginReadDeadline(secondsFromNow: readDeadlineSeconds)
         defer { demuxer.endReadDeadline() }
-
-        avcodec_flush_buffers(ctx)
 
         // AVDISCARD_DEFAULT for both modes. AVDISCARD_NONKEY breaks streams whose seek
         // lands mid-GOP past a sparse keyframe (every packet discarded -> EAGAIN, nil frame);
@@ -626,12 +658,38 @@ final class FrameDecodeContext: @unchecked Sendable {
         if let residentTarget, mode == .snapshot {
             guard let start = presentationStartSeconds, abs(residentTarget - start) <= 12 else { return nil }
         }
-        demuxer.seek(to: (residentTarget == nil && !relativeToFirstFrame) ? seekSeconds : 0)
-
         // A resident frame is compared on its source PTS axis, including any nonzero segment origin.
         // A target the stream's own time base cannot hold is no position in it (audit BIT-105).
         let targetSeconds = residentTarget ?? seekSeconds
         guard var targetPTS = Demuxer.ticks(forSeconds: targetSeconds, timeBase: timeBase) else { return nil }
+
+        let step: ForwardStep
+        if let resume, mode.isFrameAccurate, resume.mode == mode, residentTarget == nil,
+           offsetSeconds == nil, !relativeToFirstFrame, !relativeToPresentationStart,
+           seekSeconds == seconds,
+           let window = Demuxer.ticks(forSeconds: Self.forwardContinuationWindowSeconds, timeBase: timeBase) {
+            step = Self.forwardStep(targetPTS: targetPTS, lastPTS: resume.lastPTS,
+                                    previousPTS: resume.previousPTS, windowTicks: window,
+                                    sameSize: resume.targetWidth == targetWidth && resume.maxSize == maxSize)
+        } else {
+            step = .seek
+        }
+        lastForwardStep = step
+        if step == .repeatLast, let resume {
+            forwardPosition = resume
+            reportDecodedTime?(resume.lastSeconds)
+            return resume.image
+        }
+        var previousReceivedPTS: Int64?
+        if step == .resume, let resume {
+            previousReceivedPTS = resume.lastPTS
+        } else {
+            avcodec_flush_buffers(ctx)
+            demuxer.seek(to: (residentTarget == nil && !relativeToFirstFrame) ? seekSeconds : 0)
+        }
+        // AE#711 follow-up: a target measured from the first frame decoded rather than on the stream's
+        // axis, for a cache segment whose fMP4 tfdt may be absolute or zero-based (after a producer
+        // restart). Fixed on the first frame that carries a PTS.
         var offsetTicks: Int64?
         let effectiveOffset = offsetSeconds ?? (relativeToFirstFrame ? seconds : nil)
         if let effectiveOffset {
@@ -645,22 +703,23 @@ final class FrameDecodeContext: @unchecked Sendable {
         guard frame != nil else { return nil }
         defer { av_frame_free(&frame) }
 
-        var hardwareTransferFailure: Int32?
+        var hardwareFallbackReason: String?
         func makeImage(_ decodedFrame: UnsafeMutablePointer<AVFrame>) -> CGImage? {
             var transferredFrame: UnsafeMutablePointer<AVFrame>?
+            let usedHardware = decodedFrame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
             let f: UnsafeMutablePointer<AVFrame>
-            if decodedFrame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
+            if usedHardware {
                 transferredFrame = av_frame_alloc()
                 guard let transferTarget = transferredFrame else { return nil }
                 let transferResult = av_hwframe_transfer_data(transferTarget, decodedFrame, 0)
                 guard transferResult >= 0 else {
-                    hardwareTransferFailure = transferResult
+                    hardwareFallbackReason = "frame transfer failed ret=\(transferResult)"
                     av_frame_free(&transferredFrame)
                     return nil
                 }
                 let propertyResult = av_frame_copy_props(transferTarget, decodedFrame)
                 guard propertyResult >= 0 else {
-                    hardwareTransferFailure = propertyResult
+                    hardwareFallbackReason = "frame props copy failed ret=\(propertyResult)"
                     av_frame_free(&transferredFrame)
                     return nil
                 }
@@ -696,6 +755,20 @@ final class FrameDecodeContext: @unchecked Sendable {
                     frame: f, targetWidth: width, sar: sar, isCancelled: isCancelled) {
                     return img
                 }
+                if usedHardware, !isCancelled() {
+                    let hasDoViMeta = av_frame_get_side_data(f, AV_FRAME_DATA_DOVI_METADATA) != nil
+                    if !loggedMissingHardwareDVMetadata {
+                        loggedMissingHardwareDVMetadata = true
+                        EngineLog.emit(
+                            "[FrameDecode] hardware DV reshape returned nil (format=\(f.pointee.format), "
+                            + "hasDoViMeta=\(hasDoViMeta))",
+                            category: .swPlayback)
+                    }
+                    if !hasDoViMeta {
+                        hardwareFallbackReason = "hardware DV frame missing RPU metadata"
+                        return nil
+                    }
+                }
                 // A required reshaping capture must never publish IPT planes as ordinary YCbCr/HDR.
                 if requiredDolbyVisionReshaping { return nil }
                 // Existing still callers may fall back when DV metadata is absent or unsupported.
@@ -717,33 +790,60 @@ final class FrameDecodeContext: @unchecked Sendable {
         // context is frame-threaded, so the last GOP's frames only emit after the flush. Without
         // this, a snapshot/thumbnail targeting the final frames returned nil (blank preview).
         var draining = false
+        // A decode returns as soon as it has its frame, so the decoder can still hold frames, and a packet
+        // parked in its input slot that makes the next send answer EAGAIN (HEVC's output queue, dav1d,
+        // frame threads). A resumed decode takes those frames first; a refused packet is kept and sent
+        // again after a receive, never dropped.
+        var receiveFirst = step == .resume
+        var refusedPacket: UnsafeMutablePointer<AVPacket>?
+        defer {
+            if let packet = refusedPacket {
+                av_packet_unref(packet)
+                av_packet_free_safe(packet)
+            }
+        }
         while true {
             if isCancelled() { return nil }
             if residentTarget != nil || bounded, (ContinuousClock.now >= deadline || packetCount >= 900) { return nil }
 
-            if !draining {
-                let packetOrNil: UnsafeMutablePointer<AVPacket>?
-                do {
-                    packetOrNil = try demuxer.readPacket()
-                } catch {
-                    return nil
+            if receiveFirst {
+                receiveFirst = false
+            } else if !draining {
+                let packet: UnsafeMutablePointer<AVPacket>
+                let isRetry = refusedPacket != nil
+                if let refused = refusedPacket {
+                    packet = refused
+                    refusedPacket = nil
+                } else {
+                    let packetOrNil: UnsafeMutablePointer<AVPacket>?
+                    do {
+                        packetOrNil = try demuxer.readPacket()
+                    } catch {
+                        return nil
+                    }
+                    guard let read = packetOrNil else {
+                        avcodec_send_packet(ctx, nil)
+                        draining = true
+                        continue
+                    }
+                    packetCount += 1
+                    if read.pointee.stream_index != videoStreamIndex {
+                        av_packet_unref(read)
+                        av_packet_free_safe(read)
+                        continue
+                    }
+                    packet = read
                 }
-                guard let packet = packetOrNil else {
-                    avcodec_send_packet(ctx, nil)
-                    draining = true
-                    continue
-                }
-                packetCount += 1
-                if packet.pointee.stream_index != videoStreamIndex {
+                let sendRet = avcodec_send_packet(ctx, packet)
+                // A decoder that refuses the same packet again after a receive is not going to take it:
+                // drop it as before rather than spin.
+                if sendRet == FFmpegErr.eagain, !isRetry {
+                    refusedPacket = packet
+                } else {
                     av_packet_unref(packet)
                     av_packet_free_safe(packet)
-                    continue
+                    guard sendRet >= 0 else { continue }
                 }
-                // Receive loop below drains before each send, so send-side EAGAIN cannot occur here.
-                let sendRet = avcodec_send_packet(ctx, packet)
-                av_packet_unref(packet)
-                av_packet_free_safe(packet)
-                guard sendRet >= 0 else { continue }
             }
 
             while true {
@@ -771,14 +871,14 @@ final class FrameDecodeContext: @unchecked Sendable {
                     offsetTicks = nil
                 }
                 if !mode.accepts(framePTS: f.pointee.pts, targetPTS: targetPTS) {
+                    if f.pointee.pts != Int64.min { previousReceivedPTS = f.pointee.pts }
                     continue
                 }
 
                 if isCancelled() { return nil }
                 let image = makeImage(f)
-                if let hardwareTransferFailure {
-                    guard replaceHardwareDecoderWithSoftware(
-                        reason: "frame transfer failed ret=\(hardwareTransferFailure)") else {
+                if let hardwareFallbackReason {
+                    guard replaceHardwareDecoderWithSoftware(reason: hardwareFallbackReason) else {
                         return nil
                     }
                     return decodeFrame(
@@ -806,12 +906,59 @@ final class FrameDecodeContext: @unchecked Sendable {
                 }
                 let decodedPTS = f.pointee.pts == Int64.min ? nil
                     : Optional(Double(f.pointee.pts) * Double(timeBase.num) / Double(timeBase.den))
-                reportDecodedTime?(relativeToPresentationStart
+                let decodedSeconds = relativeToPresentationStart
                     ? Self.elapsedPreviewTime(rawSeconds: decodedPTS, origin: presentationOrigin)
-                    : decodedPTS.flatMap { $0.isFinite ? $0 : nil })
+                    : decodedPTS.flatMap { $0.isFinite ? $0 : nil }
+                // A packet still held here was read but never reached the decoder: resuming would skip it.
+                if let image, mode.isFrameAccurate, !draining, refusedPacket == nil, residentTarget == nil,
+                   offsetSeconds == nil, !relativeToFirstFrame, !relativeToPresentationStart,
+                   f.pointee.pts != Int64.min {
+                    forwardPosition = ForwardPosition(
+                        mode: mode, lastPTS: f.pointee.pts, previousPTS: previousReceivedPTS,
+                        lastSeconds: decodedSeconds, image: image, targetWidth: targetWidth, maxSize: maxSize)
+                }
+                reportDecodedTime?(decodedSeconds)
                 return image
             }
         }
+    }
+
+    struct ForwardPosition {
+        let mode: FrameMode
+        /// PTS of the frame handed out last, in stream ticks.
+        let lastPTS: Int64
+        /// PTS of the frame decoded just before it, when this decode saw one.
+        let previousPTS: Int64?
+        let lastSeconds: Double?
+        let image: CGImage
+        let targetWidth: Int
+        let maxSize: CGSize?
+    }
+
+    enum ForwardStep: Equatable {
+        /// Flush and seek to the keyframe before the target, as every still did before.
+        case seek
+        /// Keep decoding from where the last still stopped.
+        case resume
+        /// The target falls on the frame handed out last.
+        case repeatLast
+    }
+
+    /// How far ahead of the last frame a still keeps decoding instead of seeking. Two seconds is about one
+    /// GOP for most files; past it the keyframe seek is usually the shorter way.
+    static let forwardContinuationWindowSeconds: Double = 2
+
+    /// Whether a frame-accurate still can start from where the previous one left the decoder.
+    /// Backwards always seeks: the frames before the last one are gone from the decoder.
+    static func forwardStep(targetPTS: Int64, lastPTS: Int64, previousPTS: Int64?,
+                            windowTicks: Int64, sameSize: Bool) -> ForwardStep {
+        if targetPTS <= lastPTS {
+            guard let previousPTS, targetPTS > previousPTS, sameSize else { return .seek }
+            return .repeatLast
+        }
+        let (distance, overflow) = targetPTS.subtractingReportingOverflow(lastPTS)
+        guard !overflow, distance <= windowTicks else { return .seek }
+        return .resume
     }
 
     /// Output pixel displayDimensions for a target display width, applying source SAR

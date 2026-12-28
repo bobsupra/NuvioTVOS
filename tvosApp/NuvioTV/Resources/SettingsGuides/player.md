@@ -16,7 +16,7 @@ The control bar has the timeline (with "Ends at" the time it ends), and buttons 
 - **Sources**: the same stream list as before playback, to switch to another stream. Playback continues from the same position.
 - **Next Episode** near the end (Up Next, with Auto-Play when it's on in Settings › Playback; "Auto-Play cancelled" if you stop it).
 - Live TV: **Previous Channel**, **Next Channel**, **Live Channels**, **Multiview** (see the Live TV guide).
-- Skip buttons for intros, recaps, credits and post-credits scenes when Nuvio knows them (Plex markers, IntroDB, the file's chapters; see the playback guide).
+- Skip buttons for intros, recaps, endings, previews of the next episode, credits and post-credits scenes when Nuvio knows them (Plex markers, IntroDB, the file's chapters, or the sound of the song; see the guide Openings and Endings by Sound).
 
 ## InSight (swipe down)
 
@@ -25,7 +25,7 @@ The control bar has the timeline (with "Ends at" the time it ends), and buttons 
 With [Enable InSight](setting:tvos_settings_enable_insight) on (Settings › Playback › InSight Sections), a swipe down during playback opens the InSight panel instead of the controls. Its tabs (turn them off or reorder them in InSight Sections):
 - **Scene**: who and what is on screen now: the actors (choose one for their movies and series) and the song playing (**Open in Music**).
 - **Chapters**: the file's chapters, with the opening and ending marked; choose one to jump there.
-- **AutoSubSync**: **Sync Now** compares an add-on subtitle's timing with the subtitles inside the video (MKV) and switches to a synced copy; **Sync by Audio** listens to the speech and follows it (AetherEngine only). Shows what was heard, the delay found and the result.
+- **AutoSubSync**: **Sync Now** compares an add-on subtitle's timing with the subtitles inside the video (MKV or MP4) and switches to a synced copy; **Sync by Audio** listens to the speech and follows it (AetherEngine only, with optional automatic fallback and alternative testing; it can also hear Japanese, Korean and other speech, see Sync by Non-English Audio in the subtitles guide). Shows what was heard, the delay found and the result.
 - **Info**: details about what's playing.
 - **Up Next**: the next episode, **Play Next Episode** or **Not Yet**.
 - **Watch Party**: the room, when you're in one.
@@ -34,7 +34,7 @@ With [Enable InSight](setting:tvos_settings_enable_insight) on (Settings › Pla
 
 ![Settings › Playback › Player Buttons](images/playback-player-buttons.jpg)
 
-With the **Picture in Picture** button on (Settings › Playback › [Player Buttons](setting:tvos_playback_player_buttons)), the video keeps playing in a small window while you browse.
+With the **Picture in Picture** button on (Settings › Playback › **Player Buttons**), the video keeps playing in a small window while you browse.
 
 ## When it ends
 
@@ -62,7 +62,7 @@ For a disc image (ISO, Blu-ray folder): the disc's titles, to pick the main film
 
 ### Audio
 - The file's audio tracks.
-- **Audio Adjustments**: **Enhance Dialogue**, **Loudness Target** (Night Listening −20 LUFS, Quiet Source Boost −16 LUFS, Cinema / Standard −24 LUFS), **Reduce Loud Sounds**, **Audio Delay** (−3 to +3 s), **Amplification** (PCM, 0 to 10 dB; not with Aether), **Persist between sessions**, **Audio Output**. Volume itself: Siri Remote ± or hold the TV button.
+- **Audio Adjustments**: **Enhance Dialogue**, **Loudness Target** (Night Listening −20 LUFS, Quiet Source Boost −16 LUFS, Cinema / Standard −24 LUFS), **Reduce Loud Sounds**, **Audio Delay** (−3 to +3 s), **Persist between sessions**, **Remember per audio device** (saves separate delays for HDMI TV, AVR, AirPlay, and AirPods/Bluetooth and switches automatically when the output route changes), **Amplification** (PCM, 0 to 10 dB; not with Aether), **Audio Output**. Volume itself: Siri Remote ± or hold the TV button.
 - **Secondary Audio** (Audio from Another Source…): plays the audio track of another stream of the same title, automatically synced with the video you're watching. Use it for a dub or a commentary that only another release has. **Re-sync Secondary Audio Here**, **Change Secondary Audio Source…**, **Remove Secondary Audio**.
 
 ### Speed
@@ -87,7 +87,7 @@ Extra Siri Remote touchpad gestures for the player, off until you turn them on h
 **Expert mode** lets you change them, give other actions (Jump +30 s, Play / pause, Playback speed…) a gesture, draw your own shapes ("Draw a shape on the touchpad three times, the same way each time") and tune the **Sensitivity**. **Gesture overview** shows every gesture and what it does now. With the controls hidden, a gesture with an action replaces what the player would do; with the controls shown, it does it on top.
 
 ### Options
-**Show loading status**, **Seeking Preview**, **Playback Debug Overlay**, and **Export diagnostics**: scan the QR code with a phone on the same network to download a report of recent playback events, with credentials and tokens removed. Send it with a bug report.
+[Show loading status](setting:playback_show_loading_status), **Seeking Preview**, **Playback Debug Overlay**, and **Export diagnostics**: scan the QR code with a phone on the same network to download a report of recent playback events, with credentials and tokens removed. Send it with a bug report.
 
 ## Problems
 - **A file won't play or stutters**: switch to the other engine in Playback Engine (MPVKit), or another stream (Sources). For Plex, the Convert stream.

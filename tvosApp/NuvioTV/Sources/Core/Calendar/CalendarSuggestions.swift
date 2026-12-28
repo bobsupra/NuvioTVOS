@@ -211,13 +211,15 @@ extension CalendarSuggestions {
             resultKey: String,
             isManual: Bool,
             isAutomatic: Bool,
-            skippedItem: CalendarSkippedItem? = nil
+            skippedItem: CalendarSkippedItem? = nil,
+            isLoaded: Bool = true
         ) -> CalendarSuggestionItem {
             let tmdb = entry.tmdbId ?? resultKey.split(separator: ":").last.flatMap { Int($0) }
             let date = nextDates[resultKey].map { CalendarFormat.nextDate($0, today: today) }
             let detail = skippedItem.map { CalendarFormat.skipReason($0.reason) }
                 ?? date
-                ?? L10n.string("calendar_suggest_nothing_upcoming", fallback: "Nothing upcoming")
+                // Just added: the calendar looks its dates up once this list closes.
+                ?? (isLoaded ? L10n.string("calendar_suggest_nothing_upcoming", fallback: "Nothing upcoming") : nil)
             let savedTitle = entry.name?.trimmingCharacters(in: .whitespacesAndNewlines)
             let fallbackTitle = tmdb.map {
                 L10n.format("calendar_suggest_tmdb_fallback", fallback: "TMDB # %d", $0)
@@ -248,7 +250,7 @@ extension CalendarSuggestions {
                 title: title,
                 posterURL: entry.posterURL.flatMap(URL.init(string:)),
                 year: entry.year,
-                detail: "\(sourceLabel) · \(detail)",
+                detail: [sourceLabel, detail].compactMap { $0 }.joined(separator: " · "),
                 isAutomaticallyFollowed: isAutomatic
             )
         }
@@ -267,7 +269,8 @@ extension CalendarSuggestions {
                 resultKey: matchKey,
                 isManual: true,
                 isAutomatic: automatic != nil,
-                skippedItem: skip
+                skippedItem: skip,
+                isLoaded: resolved != nil || automatic != nil
             )
         }
 

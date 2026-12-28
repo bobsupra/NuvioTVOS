@@ -8,6 +8,7 @@ private final class PlaybackDiagnosticHistoryModel: ObservableObject {
     @Published private(set) var playbackSnapshot: PlaybackDiagnosticSessionSnapshot?
     @Published private(set) var httpErrorCount = 0
     @Published private(set) var logCount = 0
+    @Published private(set) var bitstreamLogCount = 0
     @Published private(set) var exportURL: URL?
     @Published private(set) var qrImage: UIImage?
     @Published private(set) var message = ""
@@ -16,7 +17,7 @@ private final class PlaybackDiagnosticHistoryModel: ObservableObject {
 
     var hasExportableDiagnostics: Bool {
         if let snapshot, !snapshot.timeline.sessions.isEmpty { return true }
-        return playbackSnapshot != nil || httpErrorCount > 0 || logCount > 0
+        return playbackSnapshot != nil || httpErrorCount > 0 || logCount > 0 || bitstreamLogCount > 0
     }
 
     func refresh(preservingMessage: Bool = false) {
@@ -24,6 +25,7 @@ private final class PlaybackDiagnosticHistoryModel: ObservableObject {
         playbackSnapshot = PlaybackDiagnosticsSnapshotStore.shared.latestPlayback()
         httpErrorCount = PlaybackDiagnosticsSnapshotStore.shared.httpErrors().count
         logCount = PlaybackDiagnosticLogStore.shared.snapshot().count
+        bitstreamLogCount = PlaybackDiagnosticLogStore.shared.bitstreamSnapshot().count
         PlaybackDiagnosticTimelineStore.shared.snapshot { [weak self] snapshot in
             Task { @MainActor in
                 guard let self, self.requestID == request else { return }
@@ -105,13 +107,43 @@ private final class PlaybackDiagnosticHistoryModel: ObservableObject {
 struct PlaybackDiagnosticHistoryView: View {
     let accentColor: Color
     @Environment(\.dismiss) private var dismiss
+    /// Drawn as a Settings page: the page has the title, scrolling and back.
+    @Environment(\.settingsSheetAsPage) private var asPage
     @StateObject private var model = PlaybackDiagnosticHistoryModel()
     @State private var confirmDelete = false
+    @State private var mediaClockDisabled = BitstreamDiagnosticOverrides.mediaClockDisabled()
+    @State private var keepMovieMode = BitstreamDiagnosticOverrides.keepMovieMode()
+    @State private var rendererCopyMode = BitstreamDiagnosticOverrides.rendererCopyMode()
+    @State private var useLegacyRenderer = BitstreamDiagnosticOverrides.useLegacyRenderer()
+    @State private var idlePauseBursts = BitstreamDiagnosticOverrides.idlePauseBursts()
 
     var body: some View {
-        ScrollView {
+        Group {
+            if asPage {
+                history
+            } else {
+                ScrollView {
+                    history
+                        .padding(64)
+                }
+                .background(Color.black.ignoresSafeArea())
+            }
+        }
+        .onAppear { model.refresh() }
+        .onDisappear { model.stopExport() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in model.stopExport() }
+        .onExitCommand(perform: asPage ? nil : { dismiss() })
+        .confirmationDialog(L10n.string("diagnostic_history_delete_confirm", fallback: "Delete diagnostic history from this Apple TV?"), isPresented: $confirmDelete) {
+            Button(L10n.string("diagnostic_history_delete", fallback: "Delete History"), role: .destructive) { model.clearHistory() }
+            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
+        }
+    }
+
+    private var history: some View {
             LazyVStack(alignment: .leading, spacing: 24) {
-                Text(L10n.string("diagnostic_history_title", fallback: "Playback Diagnostic History")).font(.largeTitle.bold())
+                if !asPage {
+                    Text(L10n.string("diagnostic_history_title", fallback: "Playback Diagnostic History")).font(.largeTitle.bold())
+                }
                 Text(L10n.string("diagnostic_history_subtitle", fallback: "Recent playback actions saved on this Apple TV. A previous session without a recorded ending is not proof of a crash. Recent events may be missing after a sudden exit."))
                     .font(.system(size: 23)).foregroundStyle(.secondary)
                 HStack(spacing: 24) {
@@ -119,7 +151,9 @@ struct PlaybackDiagnosticHistoryView: View {
                     Button(L10n.string("diagnostic_history_export", fallback: "Export Diagnostics")) { model.exportHistory() }
                         .disabled(!model.hasExportableDiagnostics)
                     Button(L10n.string("diagnostic_history_delete", fallback: "Delete History"), role: .destructive) { confirmDelete = true }
-                    Button(L10n.string("tvos_common_done", fallback: "Done")) { dismiss() }
+                    if !asPage {
+                        Button(L10n.string("tvos_common_done", fallback: "Done")) { dismiss() }
+                    }
                 }
                 .buttonStyle(.bordered)
                 .tint(accentColor)
@@ -130,13 +164,61 @@ struct PlaybackDiagnosticHistoryView: View {
                             .font(.title3.bold())
                         Text(verbatim: "Engine: \(playback.engine)\(playback.route.map { " · route=\($0)" } ?? "") · live=\(playback.isLive ? "true" : "false")\(playback.transportPreference.map { " · transport=\($0)" } ?? "")")
                             .font(.system(size: 20, design: .monospaced))
-                        Text(verbatim: "Codec: \(playback.videoCodec ?? "unknown")\(playback.audioCodec.map { " / \($0)" } ?? "") · \(playback.resolution ?? "--") · buffer=\(playback.bufferedAheadSeconds.map { String(format: "%.1fs", $0) } ?? "--") · httpErrors=\(model.httpErrorCount)")
+                        Text(verbatim: "Codec: \(playback.videoCodec ?? "unknown")\(playback.audioCodec.map { " / \($0)" } ?? "") · \(playback.resolution ?? "--") · buffer=\(playback.bufferedAheadSeconds.map { String(format: "%.1fs", $0) } ?? "--") · httpErrors=\(model.httpErrorCount) · bitstreamLogs=\(model.bitstreamLogCount)")
                             .font(.system(size: 20, design: .monospaced))
                             .foregroundStyle(.secondary)
                     }
                     .padding(24).frame(maxWidth: .infinity, alignment: .leading)
                     .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
                 }
+
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(verbatim: "Bitstream Diagnostics (A/B Test)")
+                        .font(.title3.bold())
+                    Text(verbatim: "Overrides apply to the next playback and are recorded automatically inside exported JSON reports.")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 16) {
+                        Button(mediaClockDisabled ? "Media Clock: Off" : "Media Clock: On") {
+                            mediaClockDisabled.toggle()
+                            BitstreamDiagnosticOverrides.setMediaClockDisabled(mediaClockDisabled)
+                        }
+                        Button(keepMovieMode ? "Mode: Movie" : "Mode: Default") {
+                            keepMovieMode.toggle()
+                            BitstreamDiagnosticOverrides.setKeepMovieMode(keepMovieMode)
+                        }
+                        Button("Renderer Copy: \(rendererCopyMode.label)") {
+                            let all = BitstreamDiagnosticOverrides.RendererCopyMode.allCases
+                            let next = all[((all.firstIndex(of: rendererCopyMode) ?? 0) + 1) % all.count]
+                            rendererCopyMode = next
+                            BitstreamDiagnosticOverrides.setRendererCopyMode(next)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(accentColor)
+                    HStack(spacing: 16) {
+                        Button(useLegacyRenderer ? "Path: Legacy Renderer" : "Path: Remote IO") {
+                            useLegacyRenderer.toggle()
+                            BitstreamDiagnosticOverrides.setUseLegacyRenderer(useLegacyRenderer)
+                        }
+                        Button(idlePauseBursts ? "Idle: Pause Bursts" : "Idle: Zeros") {
+                            idlePauseBursts.toggle()
+                            BitstreamDiagnosticOverrides.setIdlePauseBursts(idlePauseBursts)
+                        }
+                        Button("Reset Overrides") {
+                            BitstreamDiagnosticOverrides.resetAll()
+                            mediaClockDisabled = false
+                            keepMovieMode = false
+                            rendererCopyMode = .none
+                            useLegacyRenderer = false
+                            idlePauseBursts = false
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(accentColor)
+                }
+                .padding(24).frame(maxWidth: .infinity, alignment: .leading)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
 
                 if !model.message.isEmpty {
                     Text(model.message).font(.system(size: 23))
@@ -186,17 +268,6 @@ struct PlaybackDiagnosticHistoryView: View {
                     }
                 }
             }
-            .padding(64)
-        }
-        .background(Color.black.ignoresSafeArea())
-        .onAppear { model.refresh() }
-        .onDisappear { model.stopExport() }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in model.stopExport() }
-        .onExitCommand { dismiss() }
-        .confirmationDialog(L10n.string("diagnostic_history_delete_confirm", fallback: "Delete diagnostic history from this Apple TV?"), isPresented: $confirmDelete) {
-            Button(L10n.string("diagnostic_history_delete", fallback: "Delete History"), role: .destructive) { model.clearHistory() }
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-        }
     }
 }
 #endif

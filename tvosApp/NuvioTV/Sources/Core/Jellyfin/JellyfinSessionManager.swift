@@ -572,6 +572,13 @@ final class JellyfinSessionManager: ObservableObject {
 
         syncTasks[server.id] = Task { [weak self] in
             guard let self else { return }
+            defer {
+                // Given up for a profile switch: left as syncing, the server
+                // would be skipped by every automatic sync from then on.
+                if self.syncGenerations[server.id] == generation, case .syncing = self.syncStates[server.id] {
+                    self.syncStates[server.id] = .idle
+                }
+            }
             do {
                 let selectedIDs = Set(server.selectedLibraryIDs)
                 let identity = JellyfinSyncCheckpoint.Identity(

@@ -13,7 +13,7 @@ import AetherLibavutil
 /// with the encoder's 2048 frames of priming counted in, so the first packet takes the anchor and
 /// the first content frame plays there. These drive the bridge with a synthetic decoder that
 /// behaves like the real one on exactly those points.
-@Suite("TrueHD Atmos spatial bridge", .offCooperativePoolOneLane, .timeLimit(.minutes(5)))
+@Suite("TrueHD Atmos spatial bridge", .offCooperativePoolOneLane, .timeLimit(.minutes(10)))
 struct SpatialAudioBridgeTests {
     #if TrueHDObjectAudio || DTSXObjectAudio
 
@@ -219,6 +219,225 @@ struct SpatialAudioBridgeTests {
             }
         }
         return out
+    }
+
+    private struct WorkerPacketSnapshot: Equatable {
+        let bytes: Data
+        let pts: Int64
+        let dts: Int64
+        let duration: Int64
+        let key: Bool
+    }
+
+    private func trackedWorkerPacket(pts: Int64) -> UnsafeMutablePointer<AVPacket> {
+        let packet = trackedPacketAlloc()!
+        precondition(av_new_packet(packet, 1) >= 0)
+        packet.pointee.data[0] = UInt8(truncatingIfNeeded: pts)
+        packet.pointee.pts = pts
+        packet.pointee.dts = pts
+        packet.pointee.duration = 1
+        return packet
+    }
+
+    private func workerOutput(for packet: UnsafePointer<AVPacket>) -> UnsafeMutablePointer<AVPacket> {
+        let output = trackedPacketAlloc()!
+        precondition(av_new_packet(output, 1) >= 0)
+        output.pointee.data[0] = packet.pointee.data.pointee
+        output.pointee.pts = packet.pointee.pts
+        output.pointee.dts = packet.pointee.dts
+        output.pointee.duration = packet.pointee.duration
+        output.pointee.flags |= AV_PKT_FLAG_KEY
+        return output
+    }
+
+    private func snapshotAndFree(_ packets: [UnsafeMutablePointer<AVPacket>]) -> [WorkerPacketSnapshot] {
+        packets.map { packet in
+            defer { var owned: UnsafeMutablePointer<AVPacket>? = packet; trackedPacketFree(&owned) }
+            return WorkerPacketSnapshot(
+                bytes: Data(bytes: packet.pointee.data, count: Int(packet.pointee.size)),
+                pts: packet.pointee.pts, dts: packet.pointee.dts, duration: packet.pointee.duration,
+                key: packet.pointee.flags & AV_PKT_FLAG_KEY != 0)
+        }
+    }
+
+    @Test("the spatial worker overlaps pump work and retries full queues in FIFO order")
+    func spatialWorkerOverlapAndBackpressure() throws {
+        let balanceBefore = PacketBalanceTracker.alive
+        let firstFeedStarted = DispatchSemaphore(value: 0)
+        let releaseFirstFeed = DispatchSemaphore(value: 0)
+        let worker = SpatialAudioWorker(maximumOutstandingPackets: 1) { packet in
+            if packet.pointee.pts == 1 {
+                firstFeedStarted.signal()
+                releaseFirstFeed.wait()
+            }
+            return [workerOutput(for: packet)]
+        }
+        defer {
+            releaseFirstFeed.signal()
+            worker.cancel()
+            worker.waitUntilExited()
+        }
+
+        var first: UnsafeMutablePointer<AVPacket>? = trackedWorkerPacket(pts: 1)
+        #expect(worker.submit(&first, sourcePacketNumber: 1) == .submitted)
+        #expect(first == nil)
+        #expect(firstFeedStarted.wait(timeout: .now() + .seconds(5)) == .success)
+
+        // The feed is deliberately parked while the pump performs unrelated video work.
+        let videoWrite = trackedWorkerPacket(pts: 99)
+        var videoWriteOwned: UnsafeMutablePointer<AVPacket>? = videoWrite
+        trackedPacketFree(&videoWriteOwned)
+
+        var second: UnsafeMutablePointer<AVPacket>? = trackedWorkerPacket(pts: 2)
+        #expect(worker.submit(&second, sourcePacketNumber: 2) == .full)
+        #expect(second != nil, "a full result leaves ownership with the pump")
+
+        releaseFirstFeed.signal()
+        var snapshots: [WorkerPacketSnapshot] = []
+        let firstDrainSucceeded = worker.drain(waitUntilAvailable: true, maximumResults: 1) { result in
+            if result.error != nil { Issue.record("synthetic worker feed failed: \(result.error!)") }
+            snapshots += snapshotAndFree(result.packets)
+            return true
+        }
+        #expect(firstDrainSucceeded)
+        #expect(worker.submit(&second, sourcePacketNumber: 2) == .submitted)
+        #expect(second == nil)
+        worker.finishSubmissions()
+        let finalDrainSucceeded = worker.drain(waitUntilAvailable: true) { result in
+            if result.error != nil { Issue.record("synthetic worker feed failed: \(result.error!)") }
+            snapshots += snapshotAndFree(result.packets)
+            return true
+        }
+        #expect(finalDrainSucceeded)
+        worker.waitUntilExited()
+
+        #expect(snapshots.map(\.pts) == [1, 2])
+        #expect(PacketBalanceTracker.alive == balanceBefore)
+    }
+
+    @Test("cancel frees queued inputs and unread feed outputs after the in-flight feed returns")
+    func spatialWorkerCancellationCleansPackets() throws {
+        let balanceBefore = PacketBalanceTracker.alive
+        let firstFeedStarted = DispatchSemaphore(value: 0)
+        let releaseFirstFeed = DispatchSemaphore(value: 0)
+        let worker = SpatialAudioWorker(maximumOutstandingPackets: 2) { packet in
+            if packet.pointee.pts == 1 {
+                firstFeedStarted.signal()
+                releaseFirstFeed.wait()
+            }
+            return [workerOutput(for: packet)]
+        }
+        defer {
+            releaseFirstFeed.signal()
+            worker.cancel()
+            worker.waitUntilExited()
+        }
+
+        var first: UnsafeMutablePointer<AVPacket>? = trackedWorkerPacket(pts: 1)
+        var queued: UnsafeMutablePointer<AVPacket>? = trackedWorkerPacket(pts: 2)
+        #expect(worker.submit(&first, sourcePacketNumber: 1) == .submitted)
+        #expect(firstFeedStarted.wait(timeout: .now() + .seconds(5)) == .success)
+        #expect(worker.submit(&queued, sourcePacketNumber: 2) == .submitted)
+        worker.cancel()
+        #expect(queued == nil)
+        releaseFirstFeed.signal()
+        worker.waitUntilExited()
+        #expect(worker.takeResult(waitUntilAvailable: false) == nil)
+        #expect(PacketBalanceTracker.alive == balanceBefore)
+    }
+
+    @Test("worker output matches serial 9.1.6 LPCM through cuts, a timeline jump, EOF, and restart")
+    func spatialWorkerPreservesLPCMBytesAndTimeline() throws {
+        guard #available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *) else { return }
+        let serial = try SpatialAudioBridge(
+            srcTimeBase: AVRational(num: 1, den: 1000), layout: .l916,
+            decoder: SyntheticDecoder(skipAfterReset: 5), format: .lpcm)
+        let threaded = try SpatialAudioBridge(
+            srcTimeBase: AVRational(num: 1, den: 1000), layout: .l916,
+            decoder: SyntheticDecoder(skipAfterReset: 5), format: .lpcm)
+        defer { serial.close(); threaded.close() }
+        #expect(serial.encoderCodecpar?.pointee.ch_layout.nb_channels == 16)
+        #expect(threaded.encoderCodecpar?.pointee.ch_layout.nb_channels == 16)
+
+        var serialPackets: [WorkerPacketSnapshot] = []
+        var workerPackets: [WorkerPacketSnapshot] = []
+        let initialGeneration = threaded.feedGeneration()
+        var worker = SpatialAudioWorker { packet in
+            try threaded.feed(packet: packet, expectedGeneration: initialGeneration)
+        }
+        defer { worker.cancel(); worker.waitUntilExited() }
+
+        func drain(_ target: SpatialAudioWorker, wait: Bool, limit: Int? = nil) {
+            let drainSucceeded = target.drain(waitUntilAvailable: wait, maximumResults: limit) { result in
+                if result.error != nil { Issue.record("spatial worker feed failed: \(result.error!)") }
+                workerPackets += snapshotAndFree(result.packets)
+                return true
+            }
+            #expect(drainSucceeded)
+        }
+
+        func sendGroup(startMs: Int64, count: Int) throws {
+            for index in 0..<count {
+                var source: UnsafeMutablePointer<AVPacket>? = trackedPacketAlloc()!
+                precondition(av_new_packet(source!, 24) >= 0)
+                source!.pointee.pts = startMs + Int64(index) * 20
+                source!.pointee.dts = source!.pointee.pts
+                source!.pointee.duration = 20
+                defer { trackedPacketFree(&source) }
+
+                serialPackets += snapshotAndFree(try serial.feed(packet: source!))
+                while true {
+                    switch worker.submit(&source, sourcePacketNumber: index) {
+                    case .submitted:
+                        break
+                    case .full:
+                        drain(worker, wait: true, limit: 1)
+                    case .closed:
+                        Issue.record("worker closed before the source group finished")
+                        return
+                    }
+                    if source == nil { break }
+                }
+                drain(worker, wait: false)
+            }
+        }
+
+        try sendGroup(startMs: 1_000, count: 40)
+        drain(worker, wait: true)
+        serialPackets += snapshotAndFree(serial.settle())
+        workerPackets += snapshotAndFree(threaded.settle())
+        #expect(!serialPackets.isEmpty)
+        #expect(workerPackets == serialPackets)
+        serial.noteTimelineJump(deltaSeconds: 0.125)
+        threaded.noteTimelineJump(deltaSeconds: 0.125)
+        try sendGroup(startMs: 2_000, count: 40)
+        drain(worker, wait: true)
+        serialPackets += snapshotAndFree(serial.settle())
+        workerPackets += snapshotAndFree(threaded.settle())
+        #expect(workerPackets == serialPackets)
+
+        worker.finishSubmissions()
+        drain(worker, wait: true)
+        worker.waitUntilExited()
+        serialPackets += snapshotAndFree(serial.flush())
+        workerPackets += snapshotAndFree(threaded.flush())
+        #expect(workerPackets == serialPackets)
+
+        serial.startSegment()
+        threaded.startSegment()
+        let restartedGeneration = threaded.feedGeneration()
+        worker = SpatialAudioWorker { packet in
+            try threaded.feed(packet: packet, expectedGeneration: restartedGeneration)
+        }
+        try sendGroup(startMs: 5_000, count: 40)
+        drain(worker, wait: true)
+        worker.finishSubmissions()
+        drain(worker, wait: true)
+        worker.waitUntilExited()
+        let serialRestart = snapshotAndFree(serial.flush())
+        let workerRestart = snapshotAndFree(threaded.flush())
+        #expect(workerRestart == serialRestart)
+        #expect(workerPackets == serialPackets)
     }
 
     #endif

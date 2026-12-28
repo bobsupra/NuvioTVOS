@@ -99,4 +99,66 @@ final class IPTVCatchupURLBuilderTests: XCTestCase {
         XCTAssertEqual(shiftQuery?.first(where: { $0.name == "utc" })?.value, "\(Int(start.timeIntervalSince1970))")
         XCTAssertEqual(shiftQuery?.first(where: { $0.name == "lutc" })?.value, "\(Int(now.timeIntervalSince1970))")
     }
+
+    func testBuildTemplateExpandsCurrentTimeAndDividedTokens() throws {
+        let formatter = ISO8601DateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2026-06-01T10:00:00Z"))
+        let programme = IPTVProgramme(channelID: "ch1", title: "Show", start: start, end: start.addingTimeInterval(5400))
+        let now = start.addingTimeInterval(7260)
+        let startEpoch = Int(start.timeIntervalSince1970)
+        let nowEpoch = Int(now.timeIntervalSince1970)
+
+        let cases: [(template: String, expected: String)] = [
+            ("?utc=${start}&lutc=${now}", "?utc=\(startEpoch)&lutc=\(nowEpoch)"),
+            ("?utc=${start}&lutc=${timestamp}", "?utc=\(startEpoch)&lutc=\(nowEpoch)"),
+            ("?minutes={duration:60}", "?minutes=90"),
+            ("?offset={offset:1}", "?offset=7260"),
+            ("?offset={offset:60}&hours={duration:3600}&d={duration}", "?offset=121&hours=1&d=5400")
+        ]
+        for (template, expected) in cases {
+            let built = IPTVCatchupURLBuilder.buildURL(
+                channelStreamURL: URL(string: "https://cdn.example/live/1.m3u8")!,
+                catchup: IPTVCatchupInfo(mode: .append, days: 3, sourceTemplate: template),
+                programme: programme,
+                now: now
+            )
+            XCTAssertEqual(built?.absoluteString, "https://cdn.example/live/1.m3u8" + expected, template)
+        }
+
+        // A zero divider is not a valid unit: the token is left alone instead of dividing by it.
+        let zeroDivider = IPTVCatchupURLBuilder.buildURL(
+            channelStreamURL: URL(string: "https://cdn.example/live/1.m3u8")!,
+            catchup: IPTVCatchupInfo(mode: .append, days: 3, sourceTemplate: "?d={duration:0}"),
+            programme: programme,
+            now: now
+        )
+        XCTAssertEqual(zeroDivider?.absoluteString.contains("duration:0"), true)
+    }
+
+    func testBuildTemplateKeepsStartEndAndCalendarTokens() throws {
+        let formatter = ISO8601DateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2026-06-01T10:00:00Z"))
+        let end = start.addingTimeInterval(5400)
+        let programme = IPTVProgramme(channelID: "ch1", title: "Show", start: start, end: end)
+        let now = start.addingTimeInterval(7260)
+        let startEpoch = Int(start.timeIntervalSince1970)
+        let endEpoch = Int(end.timeIntervalSince1970)
+        let nowEpoch = Int(now.timeIntervalSince1970)
+
+        let template = "https://cdn.example/vod/{Y}{m}{d}-{H}{M}{S}/{eY}{em}{ed}-{eH}{eM}{eS}.m3u8"
+            + "?a=${start}&b={start}&c={utc}&d=${end}&e={end}&f={utcend}"
+            + "&g=${duration}&h={duration}&i=${offset}&j={offset}&k={lutc}"
+        let built = IPTVCatchupURLBuilder.buildURL(
+            channelStreamURL: URL(string: "https://cdn.example/live/1.m3u8")!,
+            catchup: IPTVCatchupInfo(mode: .defaultMode, days: 3, sourceTemplate: template),
+            programme: programme,
+            now: now
+        )
+        XCTAssertEqual(
+            built?.absoluteString,
+            "https://cdn.example/vod/20260601-100000/20260601-113000.m3u8"
+                + "?a=\(startEpoch)&b=\(startEpoch)&c=\(startEpoch)&d=\(endEpoch)&e=\(endEpoch)&f=\(endEpoch)"
+                + "&g=5400&h=5400&i=7260&j=7260&k=\(nowEpoch)"
+        )
+    }
 }

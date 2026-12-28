@@ -9,11 +9,25 @@ private final class CalendarMockHTTP: CalendarHTTPClient, @unchecked Sendable {
     let routes: [String: (Int, String)]
     private let lock = NSLock()
     private var requested: [URL] = []
+    /// Paths that fail this many times before their route answers.
+    private var failures: [String: Int]
+    let isOffline: Bool
 
-    init(_ routes: [String: (Int, String)]) { self.routes = routes }
+    init(_ routes: [String: (Int, String)], failures: [String: Int] = [:], isOffline: Bool = false) {
+        self.routes = routes
+        self.failures = failures
+        self.isOffline = isOffline
+    }
 
     func get(_ url: URL) async throws -> (Data, Int) {
         lock.withLock { requested.append(url) }
+        if isOffline { throw URLError(.notConnectedToInternet) }
+        let failsNow = lock.withLock { () -> Bool in
+            guard let path = failures.keys.first(where: { url.path.hasSuffix($0) }), failures[path]! > 0 else { return false }
+            failures[path]! -= 1
+            return true
+        }
+        if failsNow { return (Data("busy".utf8), 503) }
         let match = routes.keys.filter { url.path.hasSuffix($0) }.max { $0.count < $1.count }
         guard let key = match, let route = routes[key] else { return (Data("{}".utf8), 404) }
         return (Data(route.1.utf8), route.0)
@@ -265,6 +279,7 @@ final class CalendarBuilderTests: XCTestCase {
         XCTAssertEqual(CalendarBuilder.releaseKind(for: ep(1, 1, nil), season: 1, number: 1), .seriesPremiere)
         XCTAssertEqual(CalendarBuilder.releaseKind(for: ep(3, 1, nil), season: 3, number: 1), .seasonPremiere)
         XCTAssertEqual(CalendarBuilder.releaseKind(for: ep(3, 8, nil, type: "finale"), season: 3, number: 8), .seasonFinale)
+        XCTAssertEqual(CalendarBuilder.releaseKind(for: ep(3, 8, nil, type: "mid_season"), season: 3, number: 8), .midSeasonFinale)
         XCTAssertEqual(CalendarBuilder.releaseKind(for: ep(3, 4, nil, type: "standard"), season: 3, number: 4), .episode)
         XCTAssertEqual(CalendarBuilder.releaseKind(for: ep(0, 1, nil), season: 0, number: 1), .episode)
     }
@@ -282,6 +297,20 @@ final class CalendarBuilderTests: XCTestCase {
         XCTAssertEqual(
             CalendarBuilder.movieEntries(item: item, details: regional, region: "CZ", first: periodFirst, last: periodLast).map(\.releaseKind),
             [.theatrical, .digital]
+        )
+
+        // Only the cinema date known here: the digital one comes from the US,
+        // its cinema date doesn't.
+        let cinemaOnly = CalendarTmdb.MovieDetails(id: 9, title: "Film", releaseDate: "2026-10-30", countries: [
+            .init(country: "CZ", releaseDates: [.init(releaseDate: "2026-11-05T00:00:00.000Z", type: 3)]),
+            .init(country: "US", releaseDates: [
+                .init(releaseDate: "2026-10-30T00:00:00.000Z", type: 3),
+                .init(releaseDate: "2026-12-15T00:00:00.000Z", type: 4),
+            ]),
+        ])
+        XCTAssertEqual(
+            CalendarBuilder.movieEntries(item: item, details: cinemaOnly, region: "CZ", first: periodFirst, last: periodLast).map(\.date.iso),
+            ["2026-11-05", "2026-12-15"]
         )
 
         let usOnly = CalendarTmdb.MovieDetails(id: 9, title: "Film", releaseDate: "2026-11-01", countries: [
@@ -388,9 +417,109 @@ final class CalendarBackFocusTests: XCTestCase {
 
 final class CalendarServiceTests: XCTestCase {
     private func service(_ http: CalendarMockHTTP, ids: [String: Int]) -> CalendarService {
-        CalendarService(client: CalendarTmdb.Client(apiKey: "k", http: http), maxConcurrent: 2, region: "CZ") { item in
+        CalendarService(
+            client: CalendarTmdb.Client(apiKey: "k", http: http, retryDelays: [.milliseconds(1), .milliseconds(1)]),
+            maxConcurrent: 2, region: "CZ"
+        ) { item in
             ids[item.id]
         }
+    }
+
+    private static let showOne = (200, #"{"id":1,"name":"Show A","seasons":[{"season_number":1,"air_date":"2026-10-01"}]}"#)
+    private static let seasonOne = (200, #"{"episodes":[{"air_date":"2026-10-20","episode_number":1,"season_number":1}]}"#)
+
+    func testABusyServerIsAskedAgain() async throws {
+        let http = CalendarMockHTTP(
+            ["/tv/1": Self.showOne, "/tv/1/season/1": Self.seasonOne], failures: ["/tv/1": 1, "/tv/1/season/1": 2]
+        )
+        let result = try await service(http, ids: ["tmdb:1": 1])
+            .load(items: [CalendarItem(id: "tmdb:1", kind: .series)], first: periodFirst, last: periodLast)
+        XCTAssertEqual(result.allEntries.count, 1)
+        XCTAssertFalse(result.isIncomplete)
+        XCTAssertEqual(http.count(containing: "/tv/1/season/1"), 3)
+    }
+
+    func testWithoutAConnectionTheLoadFailsInsteadOfComingOutEmpty() async {
+        let items = (1...30).map { CalendarItem(id: "tmdb:\($0)", kind: .series) }
+        for ids in [Dictionary(uniqueKeysWithValues: (1...30).map { ("tmdb:\($0)", $0) }), [:]] {
+            let http = CalendarMockHTTP([:], isOffline: true)
+            do {
+                _ = try await service(http, ids: ids).load(items: items, first: periodFirst, last: periodLast)
+                XCTFail("expected an error")
+            } catch {
+                XCTAssertEqual(error as? CalendarLoadError, .unreachable)
+            }
+            // It gives up soon, not after every title's timeout.
+            XCTAssertLessThanOrEqual(http.count(containing: "/tv/"), CalendarConnection.failuresBeforeGivingUp + 2)
+        }
+    }
+
+    func testTitlesWithoutAnAnswerKeepWhatTheLastCalendarHad() async throws {
+        let items = [1, 2, 3].map { CalendarItem(id: "tmdb:\($0)", kind: .series, name: "Show \($0)") }
+        let follows = Set(items.map(\.sourceIdentityKey))
+        let ids = ["tmdb:1": 1, "tmdb:2": 2, "tmdb:3": 3]
+        let show = { (id: Int) in (200, #"{"id":\#(id),"name":"Show \#(id)","seasons":[{"season_number":1,"air_date":"2026-10-01"}]}"#) }
+        let before = try await service(CalendarMockHTTP([
+            "/tv/1": show(1), "/tv/1/season/1": Self.seasonOne, "/tv/2": show(2), "/tv/2/season/1": Self.seasonOne,
+        ]), ids: ids).load(
+            items: Array(items.prefix(2)), first: periodFirst, last: periodLast, automaticFollowItemIDs: follows
+        )
+        XCTAssertEqual(before.allEntries.count, 2)
+
+        // 1 answers with a new date, 2 doesn't answer, 3 is new and doesn't either.
+        let now = try await service(CalendarMockHTTP([
+            "/tv/1": show(1),
+            "/tv/1/season/1": (200, #"{"episodes":[{"air_date":"2026-10-25","episode_number":1,"season_number":1}]}"#),
+            "/tv/2": (503, ""), "/tv/3": (503, ""),
+        ]), ids: ids).load(
+            items: items, first: periodFirst, last: periodLast, automaticFollowItemIDs: follows, previous: before
+        )
+        XCTAssertEqual(now.allEntries.map { "\($0.tmdbId) \($0.date.iso)" }, ["2 2026-10-20", "1 2026-10-25"])
+        XCTAssertEqual(now.unansweredCount, 2)
+        XCTAssertTrue(now.isIncomplete)
+        XCTAssertEqual(now.skipped.map(\.item.id), ["tmdb:3"])
+
+        // The id lookup (IMDb → TMDB) not answering doesn't lose the title either.
+        let unresolved = try await service(CalendarMockHTTP(["/tv/2": (503, "")]), ids: ["tmdb:1": 1]).load(
+            items: Array(items.prefix(2)), first: periodFirst, last: periodLast, automaticFollowItemIDs: follows, previous: before
+        )
+        XCTAssertEqual(unresolved.allEntries.map(\.tmdbId), [2])
+
+        // An answer that the title is gone does take it out.
+        let gone = try await service(CalendarMockHTTP(["/tv/1": show(1)]), ids: ids).load(
+            items: Array(items.prefix(2)), first: periodFirst, last: periodLast, automaticFollowItemIDs: follows, previous: before
+        )
+        XCTAssertTrue(gone.allEntries.isEmpty)
+        XCTAssertFalse(gone.isIncomplete)
+    }
+
+    func testAMissingSeasonPageKeepsItsEpisodes() async throws {
+        let items = [CalendarItem(id: "tmdb:1", kind: .series)]
+        let before = try await service(
+            CalendarMockHTTP(["/tv/1": Self.showOne, "/tv/1/season/1": Self.seasonOne]), ids: ["tmdb:1": 1]
+        ).load(items: items, first: periodFirst, last: periodLast)
+        let now = try await service(
+            CalendarMockHTTP(["/tv/1": Self.showOne, "/tv/1/season/1": (500, "")]), ids: ["tmdb:1": 1]
+        ).load(items: items, first: periodFirst, last: periodLast, previous: before)
+        XCTAssertEqual(now.allEntries.map(\.id), before.allEntries.map(\.id))
+        XCTAssertTrue(now.isIncomplete)
+    }
+
+    func testTitlesNoLongerFollowedLeaveTheCalendarAtOnce() async throws {
+        let items = [1, 2].map { (id: Int) in CalendarItem(id: "tmdb:\(id)", kind: .series, name: "Show \(id)", tmdbId: id) }
+        let result = try await service(CalendarMockHTTP([
+            "/tv/1": Self.showOne, "/tv/1/season/1": Self.seasonOne,
+            "/tv/2": (200, #"{"id":2,"name":"Show 2","seasons":[{"season_number":1,"air_date":"2026-10-01"}]}"#),
+            "/tv/2/season/1": Self.seasonOne,
+        ]), ids: ["tmdb:1": 1, "tmdb:2": 2]).load(
+            items: items, first: periodFirst, last: periodLast,
+            manualFollowItemIDs: Set(items.map(\.sourceIdentityKey)),
+            automaticFollowItemIDs: [items[1].sourceIdentityKey]
+        )
+        XCTAssertEqual(Set(result.allEntries.map(\.tmdbId)), [1, 2])
+        let left = result.removingUnfollowed([:])
+        XCTAssertEqual(left.allEntries.map(\.tmdbId), [2], "still followed while watched")
+        XCTAssertTrue(left.manualFollowItems.isEmpty)
     }
 
     func testLoadsShowsAndMoviesAndReportsSkips() async throws {
@@ -955,19 +1084,49 @@ private final class CalendarAnimeTimesMockHTTP: CalendarAnimeHTTPClient, @unchec
     /// arm path + id ("/api/v2/themoviedb:5") → JSON.
     let arm: [String: String]
     let anilist: String
+    /// AniList id → the season after it, and → (episode, unix time); instead of `anilist`.
+    let sequels: [Int: Int]
+    let airings: [Int: (Int, Int)]
+    /// AniList queries that get an answer; the ones after them don't.
+    let answers: Int
     private let lock = NSLock()
     private var posted = 0
 
-    init(arm: [String: String], anilist: String) {
+    init(
+        arm: [String: String], anilist: String, sequels: [Int: Int] = [:], airings: [Int: (Int, Int)] = [:], answers: Int = .max
+    ) {
         self.arm = arm
         self.anilist = anilist
+        self.sequels = sequels
+        self.airings = airings
+        self.answers = answers
     }
 
     var postCount: Int { lock.withLock { posted } }
 
     func post(_ url: URL, json: Data) async throws -> (Data, Int) {
-        lock.withLock { posted += 1 }
-        return (Data(anilist.utf8), 200)
+        let number = lock.withLock { () -> Int in posted += 1; return posted }
+        if number > answers { return (Data(), 429) }
+        guard anilist.isEmpty else { return (Data(anilist.utf8), 200) }
+        let payload = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any]
+        let isRelations = (payload?["query"] as? String)?.contains("relations") == true
+        let ids = ((payload?["variables"] as? [String: Any])?["ids"] as? [Int]) ?? []
+        let body: String
+        if isRelations {
+            let media = ids.map { id in
+                let edges = sequels[id].map {
+                    #"{"relationType":"SEQUEL","node":{"id":\#($0),"type":"ANIME","format":"TV"}}"#
+                } ?? #"{"relationType":"SEQUEL","node":{"id":999,"type":"ANIME","format":"MOVIE"}}"#
+                return #"{"id":\#(id),"relations":{"edges":[\#(edges)]}}"#
+            }
+            body = #""media":[\#(media.joined(separator: ","))]"#
+        } else {
+            let list = ids.compactMap { id in
+                airings[id].map { #"{"airingAt":\#($0.1),"episode":\#($0.0),"mediaId":\#(id)}"# }
+            }
+            body = #""airingSchedules":[\#(list.joined(separator: ","))]"#
+        }
+        return (Data(#"{"data":{"Page":{"pageInfo":{"hasNextPage":false},\#(body)}}}"#.utf8), 200)
     }
 
     func getWithoutRedirect(_ url: URL, headers: [String: String]) async throws -> (Data, Int, String?) {
@@ -1023,7 +1182,7 @@ final class CalendarAnimeTimesTests: XCTestCase {
     func testUnmatchedAndNonAnimeKeepTheirDate() {
         let day = CalendarDay(year: 2026, month: 10, day: 20)
         let airings: [Int: [CalendarAnimeTimes.Airing]] = [
-            1: [.init(mediaId: 100, episode: 3, at: at(day.adding(days: -5), 18))],
+            1: [.init(mediaId: 100, episode: 3, at: at(day.adding(days: -8), 18))],
             2: [.init(mediaId: 200, episode: 1, at: at(day, 10))],
         ]
         let out = CalendarAnimeTimes.match(
@@ -1033,6 +1192,94 @@ final class CalendarAnimeTimesTests: XCTestCase {
         XCTAssertEqual(out.map(\.date), [day, day])
         XCTAssertNil(out[0].airTime)
         XCTAssertNil(out[1].airTime)
+    }
+
+    /// TMDB's date is sometimes a few days off; the number still tells which one it is.
+    func testAWrongTmdbDateIsPutRightByTheEpisodeNumber() {
+        let day = CalendarDay(year: 2026, month: 10, day: 20)
+        let airings: [Int: [CalendarAnimeTimes.Airing]] = [1: [
+            .init(mediaId: 100, episode: 2, at: at(day.adding(days: -12), 18)),
+            .init(mediaId: 100, episode: 3, at: at(day.adding(days: -5), 18)),
+            .init(mediaId: 100, episode: 4, at: at(day.adding(days: 2), 18)),
+        ]]
+        let out = CalendarAnimeTimes.match(
+            [entry(1, ep: 3, on: day), entry(1, ep: 4, on: day.adding(days: 7))], airings: airings, timeZone: prague
+        )
+        XCTAssertEqual(out.map(\.date), [day.adding(days: -5), day.adding(days: 2)])
+        XCTAssertEqual(out[0].airTimeSource, .anilist)
+
+        // Another number that far away is another episode.
+        let other = CalendarAnimeTimes.match([entry(1, ep: 9, on: day)], airings: airings, timeZone: prague)
+        XCTAssertNil(other[0].airTime)
+    }
+
+    func testANewSeasonIsFoundByTheTvdbIdOrAsASequel() async {
+        let day = CalendarDay(year: 2026, month: 10, day: 20)
+        let airs = Int(at(day, 15).timeIntervalSince1970)
+        let http = CalendarAnimeTimesMockHTTP(
+            arm: [
+                "/api/v2/themoviedb:1": #"[{"anilist":100}]"#,
+                "/api/v2/thetvdb:9000002": #"[{"anilist":200}]"#,
+            ],
+            anilist: "",
+            sequels: [100: 101, 101: 102],
+            airings: [102: (3, airs), 200: (4, airs)]
+        )
+        let cache = CalendarAnimeTimes.AniListIdCache()
+        let times = CalendarAnimeTimes(http: http, timeZone: prague, cache: cache)
+        let entries = [entry(1, ep: 3, on: day), entry(2, ep: 4, on: day)]
+        let first = CalendarDay(year: 2026, month: 10, day: 1)
+        let last = CalendarDay(year: 2026, month: 10, day: 31)
+        let out = await times.apply(
+            to: entries, imdbByTmdb: [:], first: first, last: last, tvdbID: { $0 == 2 ? 9_000_002 : nil }
+        )
+        XCTAssertEqual(out.map(\.airTime), [at(day, 15), at(day, 15)])
+
+        // Remembered: the next load needs one schedule query only.
+        let before = http.postCount
+        let again = await times.apply(to: entries, imdbByTmdb: [:], first: first, last: last, tvdbID: { _ in
+            XCTFail("asked again")
+            return nil
+        })
+        XCTAssertEqual(again.map(\.airTime), [at(day, 15), at(day, 15)])
+        XCTAssertEqual(http.postCount, before + 1)
+    }
+
+    func testTimesStayWhenAniListDoesntAnswer() async {
+        let day = CalendarDay(year: 2026, month: 10, day: 20)
+        let http = CalendarAnimeTimesMockHTTP(arm: ["/api/v2/themoviedb:1": #"[{"anilist":100}]"#], anilist: "", answers: 0)
+        var old = entry(1, ep: 3, on: day.adding(days: -1))
+        old.airTime = at(day.adding(days: -1), 23)
+        old.airTimeSource = .anilist
+        let out = await CalendarAnimeTimes(http: http, timeZone: prague, cache: .init()).apply(
+            to: [entry(1, ep: 3, on: day)], imdbByTmdb: [:],
+            first: CalendarDay(year: 2026, month: 10, day: 1), last: CalendarDay(year: 2026, month: 10, day: 31),
+            previous: [old.id: old]
+        )
+        XCTAssertEqual(out[0].airTime, old.airTime)
+        XCTAssertEqual(out[0].date, old.date)
+    }
+
+    /// AniList allows only so many requests a minute: the first ones can be answered and the rest not.
+    func testTimesFoundByOtherIdsStayWhenOnlyTheFirstQueriesAreAnswered() async {
+        let day = CalendarDay(year: 2026, month: 10, day: 20)
+        let airs = Int(at(day, 15).timeIntervalSince1970)
+        let arm = ["/api/v2/themoviedb:1": #"[{"anilist":100}]"#, "/api/v2/thetvdb:9000002": #"[{"anilist":200}]"#]
+        var old = entry(2, ep: 4, on: day.adding(days: -1))
+        old.airTime = at(day.adding(days: -1), 23)
+        old.airTimeSource = .anilist
+        let entries = [entry(1, ep: 3, on: day), entry(2, ep: 4, on: day)]
+        // 1 = the known shows' schedule, 2 = the sequels, 3 = the found shows' schedule.
+        for answers in 1...3 {
+            let http = CalendarAnimeTimesMockHTTP(arm: arm, anilist: "", airings: [100: (3, airs), 200: (4, airs)], answers: answers)
+            let out = await CalendarAnimeTimes(http: http, timeZone: prague, cache: .init()).apply(
+                to: entries, imdbByTmdb: [:],
+                first: CalendarDay(year: 2026, month: 10, day: 1), last: CalendarDay(year: 2026, month: 10, day: 31),
+                tvdbID: { $0 == 2 ? 9_000_002 : nil }, previous: [old.id: old]
+            )
+            XCTAssertEqual(out[0].airTime, at(day, 15))
+            XCTAssertEqual(out[1].airTime, answers == 3 ? at(day, 15) : old.airTime, "\(answers) answers")
+        }
     }
 
     func testDoubleEpisodeDayUsesEachAiringOnce() {
@@ -1069,7 +1316,26 @@ final class CalendarAnimeTimesTests: XCTestCase {
         )
         XCTAssertEqual(out[0].date, day)
         XCTAssertEqual(out[1].date, local)
-        XCTAssertEqual(http.postCount, 1)
+        XCTAssertEqual(http.postCount, 2, "the schedule, and later seasons of the show without one")
+    }
+}
+
+final class CalendarFormatTests: XCTestCase {
+    func testOnlyTheFirstLetterIsUppercased() {
+        XCTAssertEqual(CalendarFormat.sentenceCased("úterý 22. prosince"), "Úterý 22. prosince")
+        XCTAssertEqual(CalendarFormat.sentenceCased("Tuesday, December 22"), "Tuesday, December 22")
+        XCTAssertEqual(CalendarFormat.sentenceCased(""), "")
+    }
+
+    func testPosterTilesAreNeverRounderThanTheirSizeAllows() {
+        for option in CardCornerRadiusOption.allCases {
+            XCTAssertLessThanOrEqual(CalendarFormat.tileCornerRadius(for: option.rawValue), 6)
+        }
+    }
+
+    func testMidSeasonFinaleHasItsOwnLabel() {
+        XCTAssertNotNil(CalendarFormat.releaseLabel(.midSeasonFinale))
+        XCTAssertNotEqual(CalendarFormat.releaseLabel(.midSeasonFinale), CalendarFormat.releaseLabel(.seasonFinale))
     }
 }
 
@@ -1104,6 +1370,9 @@ final class CalendarReadableTitleTests: XCTestCase {
         XCTAssertNil(CalendarText.readableLibraryTitle("  TT0068069  "))
         XCTAssertNil(CalendarText.readableLibraryTitle("imdb:tt0056758"))
         XCTAssertNil(CalendarText.readableLibraryTitle("tmdb:444"))
+        XCTAssertNil(CalendarText.readableLibraryTitle("kitsu:48671"))
+        XCTAssertNil(CalendarText.readableLibraryTitle("anilist:180894"))
+        XCTAssertNil(CalendarText.readableLibraryTitle("tvdb:470200"))
         XCTAssertNil(CalendarText.readableLibraryTitle("  "))
         XCTAssertEqual(CalendarText.readableLibraryTitle("One Piece"), "One Piece")
         XCTAssertEqual(CalendarText.readableLibraryTitle("  A Real Series  "), "A Real Series")

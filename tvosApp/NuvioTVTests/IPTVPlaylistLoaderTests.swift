@@ -141,5 +141,149 @@ final class IPTVPlaylistLoaderTests: XCTestCase {
         } catch let error as IPTVBoundedDownloadError {
             XCTAssertEqual(error, .httpStatus(302))
         }
+
+        // 5. The authenticated session reports the same guarded decision to
+        // an observing bounded download without changing the blocked result.
+        final class RedirectCapture: @unchecked Sendable {
+            private let lock = NSLock()
+            private var stored: (Int, Bool, String?)?
+            func record(_ status: Int, _ followed: Bool, _ detail: String?) { lock.withLock { stored = (status, followed, detail) } }
+            var value: (Int, Bool, String?)? { lock.withLock { stored } }
+        }
+        let accountSession = URLSession(configuration: config, delegate: IPTVAuthenticatedSession.RedirectGuard(), delegateQueue: nil)
+        defer { accountSession.invalidateAndCancel() }
+        let capture = RedirectCapture()
+        let credentialURL = try XCTUnwrap(URL(string: "https://fixture-user:fixture-pass@example.test/player_api.php?username=fixture-user&password=fixture-pass"))
+        do {
+            _ = try await IPTVBoundedDataDownloader.download(
+                URLRequest(url: credentialURL),
+                in: accountSession,
+                maximumBytes: 64,
+                redirectObserver: { status, followed, detail in capture.record(status, followed, detail) }
+            )
+            XCTFail("Expected blocked account redirect")
+        } catch let error as IPTVBoundedDownloadError {
+            XCTAssertEqual(error, .httpStatus(302))
+        }
+        XCTAssertEqual(capture.value?.0, 302)
+        XCTAssertEqual(capture.value?.1, false)
+        XCTAssertEqual(capture.value?.2, "https://other.test (different host; credentials: no)")
+        let diagnostic = IPTVXtreamLoadDiagnostic()
+        if let (status, followed, detail) = capture.value {
+            diagnostic.recordRedirect(step: "Login", status: status, followed: followed, detail: detail)
+        }
+        XCTAssertTrue(diagnostic.summary.contains("Login: HTTP 302, blocked -> https://other.test (different host; credentials: no)"))
+        XCTAssertFalse(diagnostic.summary.contains("fixture-user"))
+        XCTAssertFalse(diagnostic.summary.contains("fixture-pass"))
+        XCTAssertFalse(diagnostic.summary.contains("example.test"))
+        XCTAssertFalse(diagnostic.summary.contains("/leak"))
+    }
+
+    func testAuthenticatedSessionFollowsSameHostHTTPSUpgradeAndBlocksDowngradeChain() async throws {
+        final class RedirectChainURLProtocol: URLProtocol, @unchecked Sendable {
+            static let lock = NSLock()
+            nonisolated(unsafe) static var handler: ((URLRequest, URLProtocolClient, URLProtocol) -> Void)?
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+            override func startLoading() {
+                let handler = Self.lock.withLock { Self.handler }
+                guard let client, let handler else { return }
+                handler(request, client, self)
+            }
+
+            override func stopLoading() {}
+        }
+
+        final class RedirectLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [(Int, Bool, String?)] = []
+            func record(_ status: Int, _ followed: Bool, _ detail: String?) { lock.withLock { items.append((status, followed, detail)) } }
+            var values: [(Int, Bool, String?)] { lock.withLock { items } }
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RedirectChainURLProtocol.self]
+        let accountSession = URLSession(configuration: config, delegate: IPTVAuthenticatedSession.RedirectGuard(), delegateQueue: nil)
+        defer { accountSession.invalidateAndCancel() }
+
+        let httpStart = try XCTUnwrap(URL(string: "http://example.test/player_api.php?username=fixture-user&password=fixture-pass"))
+        let httpsUpgrade = try XCTUnwrap(URL(string: "https://example.test/player_api.php?username=fixture-user&password=fixture-pass"))
+        let httpDowngrade = try XCTUnwrap(URL(string: "http://example.test/downgrade"))
+
+        // 1. Same-host http:80 -> https:443 upgrade is followed and succeeds.
+        RedirectChainURLProtocol.lock.withLock {
+            RedirectChainURLProtocol.handler = { request, client, proto in
+                if request.url == httpStart {
+                    let response = HTTPURLResponse(
+                        url: httpStart,
+                        statusCode: 302,
+                        httpVersion: nil,
+                        headerFields: ["Location": httpsUpgrade.absoluteString]
+                    )!
+                    client.urlProtocol(proto, wasRedirectedTo: URLRequest(url: httpsUpgrade), redirectResponse: response)
+                } else {
+                    let body = Data("ok".utf8)
+                    let response = HTTPURLResponse(url: httpsUpgrade, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                    client.urlProtocol(proto, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client.urlProtocol(proto, didLoad: body)
+                    client.urlProtocolDidFinishLoading(proto)
+                }
+            }
+        }
+        let upgradeLog = RedirectLog()
+        let upgraded = try await IPTVBoundedDataDownloader.download(
+            URLRequest(url: httpStart),
+            in: accountSession,
+            maximumBytes: 64,
+            redirectObserver: { status, followed, detail in upgradeLog.record(status, followed, detail) }
+        )
+        XCTAssertEqual(String(decoding: upgraded.data, as: UTF8.self), "ok")
+        XCTAssertEqual(upgradeLog.values.count, 1)
+        XCTAssertEqual(upgradeLog.values.first?.0, 302)
+        XCTAssertEqual(upgradeLog.values.first?.1, true)
+        XCTAssertNil(upgradeLog.values.first?.2)
+
+        // 2. A chained https -> http downgrade after an upgrade must be blocked.
+        RedirectChainURLProtocol.lock.withLock {
+            RedirectChainURLProtocol.handler = { request, client, proto in
+                if request.url == httpStart {
+                    let response = HTTPURLResponse(
+                        url: httpStart,
+                        statusCode: 302,
+                        httpVersion: nil,
+                        headerFields: ["Location": httpsUpgrade.absoluteString]
+                    )!
+                    client.urlProtocol(proto, wasRedirectedTo: URLRequest(url: httpsUpgrade), redirectResponse: response)
+                } else {
+                    let response = HTTPURLResponse(
+                        url: httpsUpgrade,
+                        statusCode: 302,
+                        httpVersion: nil,
+                        headerFields: ["Location": httpDowngrade.absoluteString]
+                    )!
+                    client.urlProtocol(proto, wasRedirectedTo: URLRequest(url: httpDowngrade), redirectResponse: response)
+                    client.urlProtocol(proto, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    client.urlProtocolDidFinishLoading(proto)
+                }
+            }
+        }
+        let chainLog = RedirectLog()
+        do {
+            _ = try await IPTVBoundedDataDownloader.download(
+                URLRequest(url: httpStart),
+                in: accountSession,
+                maximumBytes: 64,
+                redirectObserver: { status, followed, detail in chainLog.record(status, followed, detail) }
+            )
+            XCTFail("Expected downgrade redirect to be blocked")
+        } catch let error as IPTVBoundedDownloadError {
+            XCTAssertEqual(error, .httpStatus(302))
+        }
+        XCTAssertEqual(chainLog.values.map(\.0), [302, 302])
+        XCTAssertEqual(chainLog.values.map(\.1), [true, false])
+        XCTAssertNil(chainLog.values[0].2)
+        XCTAssertEqual(chainLog.values[1].2, "http://example.test (https→http downgrade; credentials: no)")
     }
 }

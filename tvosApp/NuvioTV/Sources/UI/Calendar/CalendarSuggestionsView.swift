@@ -10,19 +10,21 @@ struct CalendarSuggestionsView: View {
     let skipped: [String: CalendarSkippedItem]
     let profileContext: CalendarManualFollowStore.ProfileContext
     let accent: Color
-    let onClose: (_ changed: Int) -> Void
+    let onClose: () -> Void
 
     @State private var list: CalendarSuggestionList = .animeToday
     @State private var results: [CalendarSuggestionItem] = []
     @State private var isLoading = false
     @State private var errorText: String?
+    /// Why the last change wasn't saved, beside the title: in place of the
+    /// list it left nothing to try again with.
+    @State private var saveError: String?
     @State private var selected = Set<String>()
     @State private var isBusy = false
     @State private var loadTask: Task<Void, Never>?
     @State private var saveTask: Task<Void, Never>?
     /// Manual follow state as changed in this sheet.
     @State private var manualFollowItems: [String: CalendarItem]
-    @State private var changed = 0
     @State private var confirmingRemove = false
     @Environment(\.cardAppearance) private var cardAppearance
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
@@ -32,7 +34,7 @@ struct CalendarSuggestionsView: View {
          skipped: [String: CalendarSkippedItem] = [:],
          profileContext: CalendarManualFollowStore.ProfileContext,
          accent: Color,
-         onClose: @escaping (_ changed: Int) -> Void) {
+         onClose: @escaping () -> Void) {
         self.automaticFollowItems = automaticFollowItems
         self.resolvedManualFollowItems = resolvedManualFollowItems
         self.nextDates = nextDates
@@ -76,12 +78,12 @@ struct CalendarSuggestionsView: View {
                     .font(.system(size: 40, weight: .bold))
                     .foregroundColor(.white)
                 Spacer()
-                Text(L10n.string(
+                Text(saveError ?? L10n.string(
                     "calendar_suggest_manual_auto_hint",
                     fallback: "Manual follows stay until removed. Watched or in-progress shows follow automatically."
                 ))
-                    .font(.system(size: 18))
-                    .foregroundColor(.white.opacity(0.5))
+                    .font(.system(size: 18, weight: saveError == nil ? .regular : .semibold))
+                    .foregroundColor(saveError == nil ? .white.opacity(0.5) : .orange)
             }
             // Lists and actions share the row right above the posters, so
             // confirming is one step up instead of a scroll to the end.
@@ -148,7 +150,11 @@ struct CalendarSuggestionsView: View {
                                 manualFollowKey(for: result) == nil ? nil : result.key
                             })
                         } else {
-                            selected = Set(results.filter { $0.isAddable && manualFollowKey(for: $0) == nil }.map(\.key))
+                            // Watched shows are followed already; taken along here
+                            // they became manual follows that never end.
+                            selected = Set(results.filter {
+                                $0.isAddable && manualFollowKey(for: $0) == nil && !isAutomaticallyFollowed($0)
+                            }.map(\.key))
                         }
                     }
                     .disabled(results.isEmpty || isBusy)
@@ -161,7 +167,7 @@ struct CalendarSuggestionsView: View {
                         isSelected: false
                     ) {
                         if isBusy { saveTask?.cancel() }
-                        onClose(changed)
+                        onClose()
                     }
                 }
             }
@@ -181,7 +187,7 @@ struct CalendarSuggestionsView: View {
         }
         .onExitCommand {
             if isBusy { saveTask?.cancel() }
-            onClose(changed)
+            onClose()
         }
         .alert(
             removalConfirmation,
@@ -203,7 +209,16 @@ struct CalendarSuggestionsView: View {
         if isLoading {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let errorText {
-            Text(errorText)
+            VStack(spacing: 30) {
+                Text(errorText)
+                    .foregroundColor(.white.opacity(0.7))
+                Button(L10n.string("calendar_retry", fallback: "Try again")) { load() }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if results.isEmpty {
+            Text(list.isCalendarList
+                ? L10n.string("calendar_suggest_follow_empty", fallback: "No manual or automatic calendar follows yet.")
+                : L10n.string("calendar_suggest_empty", fallback: "TMDB has nothing in this list right now."))
                 .foregroundColor(.white.opacity(0.7))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -264,6 +279,7 @@ struct CalendarSuggestionsView: View {
         loadTask?.cancel()
         selected = []
         errorText = nil
+        saveError = nil
         isLoading = true
         let list = list
         let request = CalendarSuggestions.request(
@@ -293,11 +309,6 @@ struct CalendarSuggestionsView: View {
                 guard profileContext.isCurrent else { return }
                 results = found
                 isLoading = false
-                if found.isEmpty {
-                    errorText = list.isCalendarList
-                        ? L10n.string("calendar_suggest_follow_empty", fallback: "No manual or automatic calendar follows yet.")
-                        : L10n.string("calendar_suggest_empty", fallback: "TMDB has nothing in this list right now.")
-                }
             } catch {
                 guard !Task.isCancelled else { return }
                 isLoading = false
@@ -315,7 +326,7 @@ struct CalendarSuggestionsView: View {
         isBusy = true
         guard profileContext.isCurrent else {
             isBusy = false
-            errorText = L10n.string("calendar_manual_profile_changed", fallback: "The active profile changed. Reopen this list to continue.")
+            saveError = L10n.string("calendar_manual_profile_changed", fallback: "The active profile changed. Reopen this list to continue.")
             return
         }
         saveTask?.cancel()
@@ -327,15 +338,15 @@ struct CalendarSuggestionsView: View {
             guard !Task.isCancelled else { return }
             guard profileContext.isCurrent else {
                 isBusy = false
-                errorText = L10n.string("calendar_manual_profile_changed", fallback: "The active profile changed. Reopen this list to continue.")
+                saveError = L10n.string("calendar_manual_profile_changed", fallback: "The active profile changed. Reopen this list to continue.")
                 return
             }
             let added = CalendarManualFollowStore.add(resolvedItems, profileID: profileContext.profileID)
             for (key, item) in added { manualFollowItems[key] = item }
             selected.subtract(items.map(\.key))
-            changed += added.count
+            saveError = nil
             if added.isEmpty {
-                errorText = L10n.string("calendar_manual_save_failed", fallback: "Couldn't save the calendar follow. Try again.")
+                saveError = L10n.string("calendar_manual_save_failed", fallback: "Couldn't save the calendar follow. Try again.")
             }
             refreshCalendarListIfNeeded()
             isBusy = false
@@ -348,7 +359,7 @@ struct CalendarSuggestionsView: View {
         isBusy = true
         guard profileContext.isCurrent else {
             isBusy = false
-            errorText = L10n.string("calendar_manual_profile_changed", fallback: "The active profile changed. Reopen this list to continue.")
+            saveError = L10n.string("calendar_manual_profile_changed", fallback: "The active profile changed. Reopen this list to continue.")
             return
         }
         let removed = CalendarManualFollowStore.remove(Set(keys), profileID: profileContext.profileID)
@@ -359,8 +370,8 @@ struct CalendarSuggestionsView: View {
         for key in removed { manualFollowItems.removeValue(forKey: key) }
         selected.subtract(keys)
         selected.subtract(removedResultKeys)
-        changed += removed.count
-        if removed.isEmpty { errorText = L10n.string("calendar_manual_save_failed", fallback: "Couldn't save the calendar follow. Try again.") }
+        saveError = nil
+        if removed.isEmpty { saveError = L10n.string("calendar_manual_save_failed", fallback: "Couldn't save the calendar follow. Try again.") }
         refreshCalendarListIfNeeded()
         isBusy = false
     }

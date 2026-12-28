@@ -9,19 +9,22 @@ struct StreamProbeResult: Sendable {
     let etag: String?
     let lastModified: String?
     let resolvedURL: URL?
+    let initialChunk: Data?
 
     init(
         supportsRange: Bool,
         contentLength: Int64,
         etag: String?,
         lastModified: String?,
-        resolvedURL: URL? = nil
+        resolvedURL: URL? = nil,
+        initialChunk: Data? = nil
     ) {
         self.supportsRange = supportsRange
         self.contentLength = contentLength
         self.etag = etag
         self.lastModified = lastModified
         self.resolvedURL = resolvedURL
+        self.initialChunk = initialChunk
     }
 }
 
@@ -50,7 +53,7 @@ final class PlaybackStreamRangeProbeMemo: @unchecked Sendable {
         let expiresAt: TimeInterval
     }
     static let shared = PlaybackStreamRangeProbeMemo()
-    static let defaultTTL: TimeInterval = 15
+    static let defaultTTL: TimeInterval = 60
     static let defaultCapacity = 2
     private let lock = NSLock()
     private let capacity: Int
@@ -200,6 +203,7 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
     private let originalURL: URL
     private let customHeaders: [String: String]
     private let expectedRange: Range<Int64>?
+    private let allowsEOFClamp: Bool
     private let lock = NSLock()
     private var storedResolvedURL: URL?
     private var response: HTTPURLResponse?
@@ -207,6 +211,7 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
     private var continuation: CheckedContinuation<(Data, HTTPURLResponse)?, Error>?
     private var task: URLSessionDataTask?
     private var finished = false
+    private var expectedBodyLength: Int?
 
     var resolvedURL: URL? {
         lock.lock()
@@ -214,10 +219,11 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
         return storedResolvedURL
     }
 
-    init(originalURL: URL, customHeaders: [String: String], expectedRange: Range<Int64>?) {
+    init(originalURL: URL, customHeaders: [String: String], expectedRange: Range<Int64>?, allowsEOFClamp: Bool = false) {
         self.originalURL = originalURL
         self.customHeaders = customHeaders
         self.expectedRange = expectedRange
+        self.allowsEOFClamp = allowsEOFClamp
     }
 
     func load(in session: URLSession, request: URLRequest) async throws -> (Data, HTTPURLResponse)? {
@@ -242,7 +248,7 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
         }
     }
 
-    func cancel() {
+    func cancel(reason: Error = CancellationError()) {
         lock.lock()
         guard !finished else {
             lock.unlock()
@@ -254,7 +260,7 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
         let task = self.task
         lock.unlock()
         task?.cancel()
-        continuation?.resume(throwing: CancellationError())
+        continuation?.resume(throwing: reason)
     }
 
     func urlSession(
@@ -291,17 +297,28 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
 
         let valid: Bool
         if let expectedRange {
-            if http.statusCode == 206,
-               let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
-               let parsedRange = PlaybackStreamCacheContentRange.parse(contentRange),
-               parsedRange.start == expectedRange.lowerBound,
-               parsedRange.end == expectedRange.upperBound - 1,
-               let total = parsedRange.total,
-               total > parsedRange.end,
-               http.expectedContentLength < 0 || http.expectedContentLength == expectedRange.count {
-                valid = true
+            let parsedRange = http.value(forHTTPHeaderField: "Content-Range")
+                .flatMap(PlaybackStreamCacheContentRange.parse)
+            let bodyLength: Int64?
+            if allowsEOFClamp, let parsedRange, let total = parsedRange.total, total > 0 {
+                let expectedEnd = min(expectedRange.upperBound - 1, total - 1)
+                bodyLength = parsedRange.start == expectedRange.lowerBound && parsedRange.end == expectedEnd
+                    ? expectedEnd - expectedRange.lowerBound + 1 : nil
+            } else if let parsedRange, let total = parsedRange.total,
+                      parsedRange.start == expectedRange.lowerBound,
+                      parsedRange.end == expectedRange.upperBound - 1,
+                      total > parsedRange.end {
+                bodyLength = Int64(expectedRange.count)
             } else {
-                valid = false
+                bodyLength = nil
+            }
+            valid = http.statusCode == 206 && bodyLength.map {
+                http.expectedContentLength < 0 || http.expectedContentLength == $0
+            } == true
+            if valid, let bodyLength {
+                lock.lock()
+                expectedBodyLength = Int(bodyLength)
+                lock.unlock()
             }
         } else {
             valid = http.statusCode == 200 || http.statusCode == 206
@@ -326,7 +343,7 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
             lock.unlock()
             return
         }
-        let expectedBodyLength = expectedRange.map { Int($0.count) } ?? 0
+        let expectedBodyLength = self.expectedBodyLength ?? (expectedRange.map { Int($0.count) } ?? 0)
         let exceedsExpectedBody = body.count + data.count > expectedBodyLength
         if !exceedsExpectedBody { body.append(data) }
         let task = self.task
@@ -345,7 +362,7 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
         }
         lock.lock()
         let result: (Data, HTTPURLResponse)?
-        let expectedBodyLength = expectedRange.map { Int($0.count) } ?? 0
+        let expectedBodyLength = self.expectedBodyLength ?? (expectedRange.map { Int($0.count) } ?? 0)
         if body.count == expectedBodyLength, let response {
             result = (body, response)
         } else {
@@ -382,23 +399,295 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
     }
 }
 
+private struct StreamingFirstChunkStart: Sendable {
+    let response: HTTPURLResponse
+    let totalLength: Int64
+    let expectedBodyLength: Int
+    let resolvedURL: URL?
+    let bodyStream: AsyncThrowingStream<Data, Error>
+    let cancel: @Sendable () -> Void
+}
+
+private enum StreamingFirstChunkOutcome: Sendable {
+    case headers(StreamingFirstChunkStart)
+    case rejected
+    case timedOut
+    case cancelled
+    case transportFailure
+}
+
+/// Opens the cold-start `bytes=0-<chunkSize-1>` request and resolves as soon as
+/// valid `206` headers arrive, streaming chunk 0 directly to the cache server.
+private final class StreamingFirstChunkProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let originalURL: URL
+    private let customHeaders: [String: String]
+    private let expectedRange: Range<Int64>
+    private let lock = NSLock()
+    private var storedResolvedURL: URL?
+    private var headerContinuation: CheckedContinuation<StreamingFirstChunkStart?, Error>?
+    private var streamContinuation: AsyncThrowingStream<Data, Error>.Continuation?
+    private var task: URLSessionDataTask?
+    private var expectedBodyLength: Int?
+    private var receivedBytes = 0
+    private var headersFinished = false
+    private var streamFinished = false
+    private var cancelled = false
+
+    init(originalURL: URL, customHeaders: [String: String], expectedRange: Range<Int64>) {
+        self.originalURL = originalURL
+        self.customHeaders = customHeaders
+        self.expectedRange = expectedRange
+    }
+
+    func start(in session: URLSession, request: URLRequest) async throws -> StreamingFirstChunkStart? {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = session.dataTask(with: request)
+                task.delegate = self
+                lock.lock()
+                guard !cancelled, !headersFinished else {
+                    lock.unlock()
+                    task.cancel()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                self.headerContinuation = continuation
+                self.task = task
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
+    func cancel(reason: Error = CancellationError()) {
+        lock.lock()
+        guard !cancelled else {
+            lock.unlock()
+            return
+        }
+        cancelled = true
+        let task = self.task
+        let headerCont = !headersFinished ? headerContinuation : nil
+        headersFinished = true
+        headerContinuation = nil
+        let streamCont = !streamFinished ? streamContinuation : nil
+        streamFinished = true
+        streamContinuation = nil
+        lock.unlock()
+        task?.cancel()
+        headerCont?.resume(throwing: reason)
+        streamCont?.finish(throwing: reason)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let updated = PlaybackStreamCacheRedirectPolicy.redirectedRequest(
+            request,
+            response: response,
+            originalURL: originalURL,
+            range: "bytes=\(expectedRange.lowerBound)-\(expectedRange.upperBound - 1)",
+            customHeaders: customHeaders
+        )
+        lock.lock()
+        storedResolvedURL = updated.url
+        lock.unlock()
+        completionHandler(updated)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse,
+              http.statusCode == 206,
+              let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
+              let parsedRange = PlaybackStreamCacheContentRange.parse(contentRange),
+              let total = parsedRange.total, total > 0,
+              parsedRange.start == expectedRange.lowerBound,
+              parsedRange.end == min(expectedRange.upperBound - 1, total - 1) else {
+            completionHandler(.cancel)
+            finishHeaders(returning: nil)
+            dataTask.cancel()
+            return
+        }
+        let bodyLength = parsedRange.end - parsedRange.start + 1
+        guard http.expectedContentLength < 0 || http.expectedContentLength == bodyLength else {
+            completionHandler(.cancel)
+            finishHeaders(returning: nil)
+            dataTask.cancel()
+            return
+        }
+
+        var capturedContinuation: AsyncThrowingStream<Data, Error>.Continuation?
+        let stream = AsyncThrowingStream<Data, Error> { continuation in
+            capturedContinuation = continuation
+            continuation.onTermination = { [weak self] termination in
+                if case .cancelled = termination {
+                    self?.cancel()
+                }
+            }
+        }
+        guard let streamCont = capturedContinuation else {
+            completionHandler(.cancel)
+            finishHeaders(returning: nil)
+            dataTask.cancel()
+            return
+        }
+
+        lock.lock()
+        guard !cancelled, !headersFinished else {
+            lock.unlock()
+            completionHandler(.cancel)
+            streamCont.finish(throwing: CancellationError())
+            dataTask.cancel()
+            return
+        }
+        self.expectedBodyLength = Int(bodyLength)
+        self.storedResolvedURL = http.url
+        self.streamContinuation = streamCont
+        let resolved = self.storedResolvedURL
+        lock.unlock()
+
+        let startInfo = StreamingFirstChunkStart(
+            response: http,
+            totalLength: total,
+            expectedBodyLength: Int(bodyLength),
+            resolvedURL: resolved,
+            bodyStream: stream,
+            cancel: { [weak self] in self?.cancel() }
+        )
+        completionHandler(.allow)
+        finishHeaders(returning: startInfo)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        guard !cancelled, !streamFinished,
+              let expected = expectedBodyLength,
+              let streamCont = streamContinuation else {
+            lock.unlock()
+            return
+        }
+        if receivedBytes + data.count > expected {
+            streamFinished = true
+            streamContinuation = nil
+            let task = self.task
+            lock.unlock()
+            streamCont.finish(throwing: URLError(.badServerResponse))
+            task?.cancel()
+            return
+        }
+        receivedBytes += data.count
+        lock.unlock()
+        streamCont.yield(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        if !headersFinished {
+            headersFinished = true
+            let headerCont = headerContinuation
+            headerContinuation = nil
+            streamFinished = true
+            let streamCont = streamContinuation
+            streamContinuation = nil
+            lock.unlock()
+            if let error {
+                headerCont?.resume(throwing: error)
+                streamCont?.finish(throwing: error)
+            } else {
+                headerCont?.resume(returning: nil)
+                streamCont?.finish(throwing: URLError(.badServerResponse))
+            }
+            return
+        }
+        guard !streamFinished else {
+            lock.unlock()
+            return
+        }
+        streamFinished = true
+        let streamCont = streamContinuation
+        streamContinuation = nil
+        let completeOK = error == nil && receivedBytes == (expectedBodyLength ?? -1)
+        lock.unlock()
+        if let error {
+            streamCont?.finish(throwing: error)
+        } else if completeOK {
+            streamCont?.finish()
+        } else {
+            streamCont?.finish(throwing: URLError(.badServerResponse))
+        }
+    }
+
+    private func finishHeaders(returning value: StreamingFirstChunkStart?) {
+        lock.lock()
+        guard !headersFinished else {
+            lock.unlock()
+            return
+        }
+        headersFinished = true
+        let continuation = headerContinuation
+        headerContinuation = nil
+        lock.unlock()
+        continuation?.resume(returning: value)
+    }
+}
+
+private enum RangeProbeLoadOutcome {
+    case response(Data, HTTPURLResponse)
+    case rejected
+    case timedOut
+    case cancelled
+    case transportFailure
+}
+
 /// Manages active HTTP stream disk cache servers for playback sessions.
 actor PlaybackStreamCacheManager {
     static let shared = PlaybackStreamCacheManager()
     static let defaultProbePreparationBudget: TimeInterval = 5
+    static let defaultPlaybackProbePreparationBudget: TimeInterval = 15
 
     private struct ActiveProbe {
         let id: UUID
         let sessionToken: String?
-        let task: Task<StreamProbeResult, Never>
+        let task: Task<PlaybackStartProbeResult, Never>
+    }
+
+    private struct PlaybackStartProbeResult: Sendable {
+        let probe: StreamProbeResult
+        let initialChunkStream: AsyncThrowingStream<Data, Error>?
+        let cancelInitialChunkStream: (@Sendable () -> Void)?
+    }
+
+    private struct WarmRevalidation {
+        let sessionToken: String
+        let task: Task<Void, Never>
+    }
+
+    private struct WarmVerifiedSession {
+        let sessionID: String
+        let manifest: PlaybackStreamManifest
+        let directory: URL
+        let matchedByExplicitIdentity: Bool
     }
 
     private let serverStopper: @Sendable (PlaybackStreamCacheServer) async -> Void
     private var activeServer: PlaybackStreamCacheServer?
     private var activeSessionURL: URL?
+    private var activeSessionID: String?
     private(set) var activeSessionToken: String?
     private var pendingSessionToken: String?
     private var activeProbe: ActiveProbe?
+    private var warmRevalidation: WarmRevalidation?
 
     var hasActiveServer: Bool {
         activeServer != nil
@@ -473,7 +762,7 @@ actor PlaybackStreamCacheManager {
         for (name, value) in headers { rangeRequest.setValue(value, forHTTPHeaderField: name) }
         rangeRequest.setValue("bytes=0-1", forHTTPHeaderField: "Range")
 
-        guard let (data, http) = await loadProbeResponse(
+        guard case let .response(data, http) = await loadProbeResponse(
             delegate: rangeDelegate, session: session, request: rangeRequest, timeout: remainingBudget()
         ), let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
            let parsedRange = PlaybackStreamCacheContentRange.parse(contentRange),
@@ -497,7 +786,7 @@ actor PlaybackStreamCacheManager {
                 var headRequest = URLRequest(url: url)
                 headRequest.httpMethod = "HEAD"
                 for (name, value) in headers { headRequest.setValue(value, forHTTPHeaderField: name) }
-                if let (_, headResponse) = await loadProbeResponse(
+                if case let .response(_, headResponse) = await loadProbeResponse(
                     delegate: headDelegate, session: session, request: headRequest, timeout: remainingBudget()
                 ), Self.headLengthMatches(headResponse, expectedLength: total) {
                     etag = Self.nonemptyHeader("ETag", in: headResponse)
@@ -519,22 +808,112 @@ actor PlaybackStreamCacheManager {
         )
     }
 
-    private func loadProbeResponse(
-        delegate: RangeProbeDelegate, session: URLSession, request: URLRequest, timeout: TimeInterval
-    ) async -> (Data, HTTPURLResponse)? {
+    private func performPlaybackFirstChunkProbe(
+        url: URL, headers: [String: String], session: URLSession, preparationBudget: TimeInterval
+    ) async -> PlaybackStartProbeResult {
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        let budget = preparationBudget.isFinite
+            ? max(0, preparationBudget)
+            : Self.defaultPlaybackProbePreparationBudget
+        let remaining = max(0, budget - (ProcessInfo.processInfo.systemUptime - startedAt))
+        func elapsedMilliseconds() -> Int {
+            Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1_000)
+        }
+
+        let chunkSize = PlaybackStreamDiskCache.defaultChunkSize
+        let delegate = StreamingFirstChunkProbeDelegate(
+            originalURL: url, customHeaders: headers, expectedRange: 0..<chunkSize
+        )
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        request.setValue("bytes=0-\(chunkSize - 1)", forHTTPHeaderField: "Range")
+
+        let outcome = await loadStreamingFirstChunkHeaders(
+            delegate: delegate, session: session, request: request, timeout: remaining
+        )
+        guard case let .headers(startInfo) = outcome else {
+            let reason: String
+            switch outcome {
+            case .timedOut: reason = "timeout"
+            case .cancelled: reason = "cancelled"
+            case .transportFailure: reason = "transport_failure"
+            case .headers, .rejected: reason = "unsupported_or_malformed"
+            }
+            diskCacheLog.warning("Cache probe phase=first_chunk outcome=\(reason) elapsed_ms=\(elapsedMilliseconds())")
+            return PlaybackStartProbeResult(
+                probe: StreamProbeResult(supportsRange: false, contentLength: 0, etag: nil, lastModified: nil),
+                initialChunkStream: nil,
+                cancelInitialChunkStream: nil
+            )
+        }
+
+        diskCacheLog.info("Cache probe phase=first_chunk outcome=headers_ready expected_bytes=\(startInfo.expectedBodyLength) elapsed_ms=\(elapsedMilliseconds())")
+        return PlaybackStartProbeResult(
+            probe: StreamProbeResult(
+                supportsRange: true,
+                contentLength: startInfo.totalLength,
+                etag: Self.nonemptyHeader("ETag", in: startInfo.response),
+                lastModified: Self.nonemptyHeader("Last-Modified", in: startInfo.response),
+                resolvedURL: startInfo.resolvedURL ?? startInfo.response.url
+            ),
+            initialChunkStream: startInfo.bodyStream,
+            cancelInitialChunkStream: startInfo.cancel
+        )
+    }
+
+    private func loadStreamingFirstChunkHeaders(
+        delegate: StreamingFirstChunkProbeDelegate, session: URLSession, request: URLRequest, timeout: TimeInterval
+    ) async -> StreamingFirstChunkOutcome {
         guard timeout > 0 else {
             delegate.cancel()
-            return nil
+            return .timedOut
         }
         let nanoseconds = UInt64(min(timeout, 3_600) * 1_000_000_000)
         let timeoutTask = Task {
             do {
                 try await Task.sleep(nanoseconds: nanoseconds)
-                delegate.cancel()
+                delegate.cancel(reason: URLError(.timedOut))
             } catch {}
         }
         defer { timeoutTask.cancel() }
-        return try? await delegate.load(in: session, request: request)
+        do {
+            guard let info = try await delegate.start(in: session, request: request) else {
+                return .rejected
+            }
+            return .headers(info)
+        } catch {
+            if let urlError = error as? URLError, urlError.code == .timedOut { return .timedOut }
+            if Task.isCancelled { return .cancelled }
+            return .transportFailure
+        }
+    }
+
+    private func loadProbeResponse(
+        delegate: RangeProbeDelegate, session: URLSession, request: URLRequest, timeout: TimeInterval
+    ) async -> RangeProbeLoadOutcome {
+        guard timeout > 0 else {
+            delegate.cancel()
+            return .timedOut
+        }
+        let nanoseconds = UInt64(min(timeout, 3_600) * 1_000_000_000)
+        let timeoutTask = Task {
+            do {
+                try await Task.sleep(nanoseconds: nanoseconds)
+                delegate.cancel(reason: URLError(.timedOut))
+            } catch {}
+        }
+        defer { timeoutTask.cancel() }
+        do {
+            guard let (data, response) = try await delegate.load(in: session, request: request) else {
+                return .rejected
+            }
+            return .response(data, response)
+        } catch {
+            if let urlError = error as? URLError, urlError.code == .timedOut { return .timedOut }
+            if Task.isCancelled { return .cancelled }
+            return .transportFailure
+        }
     }
 
     private static func nonemptyHeader(_ name: String, in response: HTTPURLResponse) -> String? {
@@ -550,17 +929,30 @@ actor PlaybackStreamCacheManager {
     }
 
     private func trackRangeProbe(
-        url: URL, headers: [String: String], sessionConfiguration: URLSessionConfiguration?,
-        preparationBudget: TimeInterval, sessionToken: String
-    ) async -> StreamProbeResult {
-        let session = sessionConfiguration.map { URLSession(configuration: $0) } ?? URLSession.shared
+        url: URL, headers: [String: String], session: URLSession,
+        preparationBudget: TimeInterval, sessionToken: String, playbackFirstChunk: Bool
+    ) async -> PlaybackStartProbeResult {
         let id = UUID()
-        let task = Task<StreamProbeResult, Never> { [weak self] in
+        let task = Task<PlaybackStartProbeResult, Never> { [weak self] in
             guard let self else {
-                return StreamProbeResult(supportsRange: false, contentLength: 0, etag: nil, lastModified: nil)
+                return PlaybackStartProbeResult(
+                    probe: StreamProbeResult(supportsRange: false, contentLength: 0, etag: nil, lastModified: nil),
+                    initialChunkStream: nil,
+                    cancelInitialChunkStream: nil
+                )
             }
-            return await self.performRangeProbe(
+            if playbackFirstChunk {
+                return await self.performPlaybackFirstChunkProbe(
+                    url: url, headers: headers, session: session, preparationBudget: preparationBudget
+                )
+            }
+            let result = await self.performRangeProbe(
                 url: url, headers: headers, session: session, preparationBudget: preparationBudget
+            )
+            return PlaybackStartProbeResult(
+                probe: result,
+                initialChunkStream: nil,
+                cancelInitialChunkStream: nil
             )
         }
         let previousProbe = activeProbe
@@ -698,6 +1090,199 @@ actor PlaybackStreamCacheManager {
         return "url_v2_" + hash.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
+    private static func hasPotentialChunkZeroReuse(
+        for remoteURL: URL, headers: [String: String], cacheFileIdentity: PlaybackCacheFileIdentity?,
+        cacheRoot: URL
+    ) -> Bool {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: cacheRoot, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+        ) else { return false }
+
+        for entry in entries {
+            guard let manifest = PlaybackStreamDiskCache.readManifest(in: entry),
+                  entry.lastPathComponent == manifest.sessionID,
+                  manifest.fileLength > 0,
+                  let chunkAttributes = try? FileManager.default.attributesOfItem(
+                    atPath: entry.appendingPathComponent("chunk_0.bin").path
+                  ),
+                  let chunkSize = chunkAttributes[.size] as? NSNumber,
+                  chunkSize.int64Value == min(PlaybackStreamDiskCache.defaultChunkSize, manifest.fileLength) else {
+                continue
+            }
+
+            if let cacheFileIdentity, manifest.cacheFileIdentity == cacheFileIdentity.cacheKey {
+                return true
+            }
+
+            let manifestProbe = StreamProbeResult(
+                supportsRange: true, contentLength: manifest.fileLength,
+                etag: manifest.etag, lastModified: manifest.lastModified
+            )
+            let requestIdentity = requestIdentityKey(for: remoteURL, headers: headers, probe: manifestProbe)
+            if manifest.requestIdentityKey == requestIdentity
+                || (manifest.requestIdentityKey == nil && manifest.sessionID == requestIdentity) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func findWarmVerifiedSession(
+        for remoteURL: URL,
+        headers: [String: String],
+        explicitCacheFileIdentity: PlaybackCacheFileIdentity?,
+        cacheRoot: URL,
+        isCustomCacheRoot: Bool
+    ) -> WarmVerifiedSession? {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: cacheRoot, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+        ) else { return nil }
+
+        var matches: [WarmVerifiedSession] = []
+        for entry in entries {
+            guard let manifest = PlaybackStreamDiskCache.readManifest(in: entry),
+                  entry.lastPathComponent == manifest.sessionID,
+                  manifest.fileLength > 0,
+                  (manifest.fileLength > 10 * 1024 * 1024 || isCustomCacheRoot),
+                  let chunkAttributes = try? FileManager.default.attributesOfItem(
+                    atPath: entry.appendingPathComponent("chunk_0.bin").path
+                  ),
+                  let chunkSize = chunkAttributes[.size] as? NSNumber,
+                  chunkSize.int64Value == min(PlaybackStreamDiskCache.defaultChunkSize, manifest.fileLength) else {
+                continue
+            }
+
+            if let explicitCacheFileIdentity {
+                let identity = "\(explicitCacheFileIdentity.cacheKey):\(manifest.fileLength)"
+                let hash = SHA256.hash(data: Data(identity.utf8))
+                let expectedID = "content_v1_" + hash.prefix(16).map { String(format: "%02x", $0) }.joined()
+                guard manifest.cacheFileIdentity == explicitCacheFileIdentity.cacheKey,
+                      manifest.sessionID == expectedID else {
+                    continue
+                }
+                matches.append(WarmVerifiedSession(
+                    sessionID: manifest.sessionID,
+                    manifest: manifest,
+                    directory: entry,
+                    matchedByExplicitIdentity: true
+                ))
+            } else {
+                guard manifest.etag != nil || manifest.lastModified != nil else {
+                    continue
+                }
+                let manifestProbe = StreamProbeResult(
+                    supportsRange: true, contentLength: manifest.fileLength,
+                    etag: manifest.etag, lastModified: manifest.lastModified
+                )
+                let requestIdentity = requestIdentityKey(for: remoteURL, headers: headers, probe: manifestProbe)
+                guard manifest.requestIdentityKey == requestIdentity
+                        || (manifest.requestIdentityKey == nil && manifest.sessionID == requestIdentity) else {
+                    continue
+                }
+                matches.append(WarmVerifiedSession(
+                    sessionID: manifest.sessionID,
+                    manifest: manifest,
+                    directory: entry,
+                    matchedByExplicitIdentity: false
+                ))
+            }
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    private func scheduleWarmRevalidation(
+        warm: WarmVerifiedSession,
+        remoteURL: URL,
+        headers: [String: String],
+        session: URLSession,
+        server: PlaybackStreamCacheServer,
+        sessionToken: String,
+        preparationBudget: TimeInterval,
+        isCustomCacheRoot: Bool
+    ) {
+        cancelWarmRevalidation(forSessionToken: nil)
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            let result = await self.performRangeProbe(
+                url: remoteURL,
+                headers: headers,
+                session: session,
+                preparationBudget: preparationBudget
+            )
+            let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1_000)
+            await self.handleWarmRevalidationResult(
+                result,
+                warm: warm,
+                server: server,
+                sessionToken: sessionToken,
+                elapsedMs: elapsedMs,
+                isCustomCacheRoot: isCustomCacheRoot
+            )
+        }
+        warmRevalidation = WarmRevalidation(sessionToken: sessionToken, task: task)
+    }
+
+    private func handleWarmRevalidationResult(
+        _ result: StreamProbeResult,
+        warm: WarmVerifiedSession,
+        server: PlaybackStreamCacheServer,
+        sessionToken: String,
+        elapsedMs: Int,
+        isCustomCacheRoot: Bool
+    ) async {
+        defer {
+            if warmRevalidation?.sessionToken == sessionToken {
+                warmRevalidation = nil
+            }
+        }
+        guard !Task.isCancelled, activeServer === server, activeSessionToken == sessionToken else {
+            return
+        }
+        guard result.supportsRange else {
+            diskCacheLog.info("Cache probe phase=warm_revalidate outcome=probe_failed elapsed_ms=\(elapsedMs)")
+            return
+        }
+        let mismatched: Bool
+        if warm.matchedByExplicitIdentity {
+            mismatched = result.contentLength != warm.manifest.fileLength
+        } else {
+            mismatched = result.contentLength != warm.manifest.fileLength
+                || result.etag != warm.manifest.etag
+                || result.lastModified != warm.manifest.lastModified
+        }
+        guard mismatched else {
+            diskCacheLog.info("Cache probe phase=warm_revalidate outcome=matched elapsed_ms=\(elapsedMs)")
+            return
+        }
+        let looksLikePlaceholderShrink = !isCustomCacheRoot
+            && warm.manifest.fileLength > 10 * 1024 * 1024
+            && result.contentLength <= 10 * 1024 * 1024
+        if looksLikePlaceholderShrink {
+            diskCacheLog.warning("Cache probe phase=warm_revalidate outcome=placeholder_shrink_ignored session=\(warm.sessionID) expected_len=\(warm.manifest.fileLength) actual_len=\(result.contentLength) elapsed_ms=\(elapsedMs)")
+            return
+        }
+        let shouldDeleteDirectory = !warm.matchedByExplicitIdentity
+        diskCacheLog.warning("Cache probe phase=warm_revalidate outcome=mismatch session=\(warm.sessionID) expected_len=\(warm.manifest.fileLength) actual_len=\(result.contentLength) delete=\(shouldDeleteDirectory) elapsed_ms=\(elapsedMs)")
+        activeServer = nil
+        activeSessionURL = nil
+        activeSessionID = nil
+        activeSessionToken = nil
+        let proxyURL = await server.localURL
+        AetherEngine.discardPrewarmedSource(url: proxyURL)
+        await serverStopper(server)
+        if shouldDeleteDirectory, activeSessionID != warm.sessionID {
+            try? FileManager.default.removeItem(at: warm.directory)
+        }
+    }
+
+    private func cancelWarmRevalidation(forSessionToken token: String?) {
+        guard let current = warmRevalidation,
+              token == nil || current.sessionToken == token else { return }
+        warmRevalidation = nil
+        current.task.cancel()
+    }
+
     /// Prepares a hybrid disk cache server for a remote stream URL if Range requests are supported and caching is enabled.
     func prepareCacheServer(
         for remoteURL: URL,
@@ -713,23 +1298,70 @@ actor PlaybackStreamCacheManager {
         cacheRoot: URL? = nil,
         sessionConfiguration: URLSessionConfiguration? = nil,
         freeSpaceProvider: PlaybackStreamDiskCache.FreeSpaceProvider? = nil,
-        preparationBudget: TimeInterval = PlaybackStreamCacheManager.defaultProbePreparationBudget
+        preparationBudget: TimeInterval = PlaybackStreamCacheManager.defaultPlaybackProbePreparationBudget
     ) async -> URL? {
+        var playbackUpstreamSession: URLSession?
+        var handedOffPlaybackSession = false
+        var cancelInitialChunkStream: (@Sendable () -> Void)?
+        var handedOffInitialChunkStream = false
+        defer {
+            if !handedOffInitialChunkStream { cancelInitialChunkStream?() }
+            if !handedOffPlaybackSession { playbackUpstreamSession?.invalidateAndCancel() }
+        }
         pendingSessionToken = sessionToken
         guard !Task.isCancelled else {
             if pendingSessionToken == sessionToken { pendingSessionToken = nil }
             return nil
         }
         let profileID = cacheProfileIDOverride ?? ProfileSettings.activeProfileID ?? ""
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = cacheRoot ?? caches.appendingPathComponent("PlaybackStreamCache", isDirectory: true)
+        let effectiveCacheIdentity = cacheFileIdentity
+            ?? PlaybackCacheFileIdentity(storeRef: remoteURL.absoluteString)
         let probe: StreamProbeResult
+        var initialChunkStream: AsyncThrowingStream<Data, Error>?
+        var warmSession: WarmVerifiedSession?
         if let memo = PlaybackStreamRangeProbeMemo.shared.take(url: remoteURL, headers: headers, profileID: profileID) {
             probe = memo
             diskCacheLog.info("Cache probe outcome=reused warm memo length=\(memo.contentLength)")
-        } else {
-            probe = await trackRangeProbe(
-                url: remoteURL, headers: headers, sessionConfiguration: sessionConfiguration,
-                preparationBudget: preparationBudget, sessionToken: sessionToken
+        } else if let warm = Self.findWarmVerifiedSession(
+            for: remoteURL,
+            headers: headers,
+            explicitCacheFileIdentity: cacheFileIdentity,
+            cacheRoot: root,
+            isCustomCacheRoot: cacheRoot != nil
+        ) {
+            cancelActiveProbe(forSessionToken: nil)
+            let session = PlaybackStreamCacheServer.makeUpstreamSession(
+                remoteURL: remoteURL, sessionConfiguration: sessionConfiguration
             )
+            playbackUpstreamSession = session
+            warmSession = warm
+            probe = StreamProbeResult(
+                supportsRange: true,
+                contentLength: warm.manifest.fileLength,
+                etag: warm.manifest.etag,
+                lastModified: warm.manifest.lastModified
+            )
+            diskCacheLog.notice("Cache probe phase=warm_hit outcome=bypassed_blocking_probe session=\(warm.sessionID) explicit_identity=\(warm.matchedByExplicitIdentity)")
+        } else {
+            let session = PlaybackStreamCacheServer.makeUpstreamSession(
+                remoteURL: remoteURL, sessionConfiguration: sessionConfiguration
+            )
+            playbackUpstreamSession = session
+            let preserveExistingChunkZero = AetherEngine.isPrewarmed(url: remoteURL)
+                || Self.hasPotentialChunkZeroReuse(
+                        for: remoteURL, headers: headers, cacheFileIdentity: effectiveCacheIdentity, cacheRoot: root
+                )
+            let started = await trackRangeProbe(
+                url: remoteURL, headers: headers, session: session,
+                preparationBudget: preparationBudget, sessionToken: sessionToken,
+                playbackFirstChunk: !preserveExistingChunkZero
+            )
+            probe = started.probe
+            initialChunkStream = started.initialChunkStream
+            cancelInitialChunkStream = started.cancelInitialChunkStream
         }
         guard !Task.isCancelled else {
             if pendingSessionToken == sessionToken { pendingSessionToken = nil }
@@ -739,8 +1371,13 @@ actor PlaybackStreamCacheManager {
             diskCacheLog.info("Cache preparation outcome=superseded origin=\(AddonTransportUrls.diagnosticDescription(for: remoteURL))")
             return nil
         }
-        guard probe.supportsRange, (probe.contentLength > 10 * 1024 * 1024 || cacheRoot != nil) else {
-            diskCacheLog.info("Cache preparation outcome=range_unsupported")
+        guard probe.supportsRange else {
+            diskCacheLog.info("Cache preparation outcome=probe_failed")
+            pendingSessionToken = nil
+            return nil
+        }
+        guard probe.contentLength > 10 * 1024 * 1024 || cacheRoot != nil else {
+            diskCacheLog.info("Cache preparation outcome=below_size_threshold")
             pendingSessionToken = nil
             return nil
         }
@@ -749,20 +1386,25 @@ actor PlaybackStreamCacheManager {
         let limitGB = min(50, max(5, customLimitGB ?? (storedLimit > 0 ? storedLimit : 20)))
         let limitBytes = Int64(limitGB) * 1024 * 1024 * 1024
 
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        let root = cacheRoot ?? caches.appendingPathComponent("PlaybackStreamCache", isDirectory: true)
-
-        let (sessionID, manifest) = resolveVerifiedSession(
-            for: remoteURL,
-            probe: probe,
-            headers: headers,
-            cacheFileIdentity: cacheFileIdentity
-                ?? PlaybackCacheFileIdentity(storeRef: remoteURL.absoluteString),
-            canonicalMediaKey: canonicalMediaKey,
-            filename: filename,
-            cacheRoot: root
-        )
+        let sessionID: String
+        let manifest: PlaybackStreamManifest
+        if let warmSession {
+            var refreshed = warmSession.manifest
+            refreshed.lastAccessedAt = Date()
+            PlaybackStreamDiskCache.writeManifest(refreshed, to: warmSession.directory)
+            sessionID = warmSession.sessionID
+            manifest = refreshed
+        } else {
+            (sessionID, manifest) = resolveVerifiedSession(
+                for: remoteURL,
+                probe: probe,
+                headers: headers,
+                cacheFileIdentity: effectiveCacheIdentity,
+                canonicalMediaKey: canonicalMediaKey,
+                filename: filename,
+                cacheRoot: root
+            )
+        }
 
         let server = PlaybackStreamCacheServer(
             remoteURL: remoteURL,
@@ -775,8 +1417,10 @@ actor PlaybackStreamCacheManager {
             manifest: manifest,
             sessionConfiguration: sessionConfiguration,
             maxBatchChunks: 16,
-            freeSpaceProvider: freeSpaceProvider
+            freeSpaceProvider: freeSpaceProvider,
+            upstreamSession: playbackUpstreamSession
         )
+        if playbackUpstreamSession != nil { handedOffPlaybackSession = true }
         if let durationSeconds, durationSeconds > 0 {
             await server.updateTimeline(playheadOffset: 0, durationSeconds: durationSeconds)
             guard !Task.isCancelled, pendingSessionToken == sessionToken else {
@@ -787,7 +1431,12 @@ actor PlaybackStreamCacheManager {
         }
 
         do {
-            let localURL = try await server.start()
+            handedOffInitialChunkStream = initialChunkStream != nil
+            let localURL = try await server.start(
+                initialChunk: probe.initialChunk,
+                initialChunkStream: initialChunkStream,
+                cancelInitialChunkStream: cancelInitialChunkStream
+            )
             guard !Task.isCancelled, pendingSessionToken == sessionToken else {
                 diskCacheLog.info("Cache preparation outcome=superseded_after_start origin=\(AddonTransportUrls.diagnosticDescription(for: remoteURL))")
                 await discardPreparedServer(server, sessionToken: sessionToken, wasPublished: false)
@@ -799,8 +1448,10 @@ actor PlaybackStreamCacheManager {
             let oldServer = activeServer
             activeServer = server
             activeSessionURL = remoteURL
+            activeSessionID = sessionID
             activeSessionToken = sessionToken
             pendingSessionToken = nil
+            cancelWarmRevalidation(forSessionToken: nil)
 
             if let oldServer, oldServer !== server {
                 let oldProxyURL = await oldServer.localURL
@@ -827,6 +1478,18 @@ actor PlaybackStreamCacheManager {
                 } else {
                     diskCacheLog.info("Cache startup warm declined: request mismatch")
                 }
+            }
+            if let warmSession, let playbackUpstreamSession {
+                scheduleWarmRevalidation(
+                    warm: warmSession,
+                    remoteURL: remoteURL,
+                    headers: headers,
+                    session: playbackUpstreamSession,
+                    server: server,
+                    sessionToken: sessionToken,
+                    preparationBudget: preparationBudget,
+                    isCustomCacheRoot: cacheRoot != nil
+                )
             }
             diskCacheLog.notice("Hybrid Disk Cache engaged for origin=\(AddonTransportUrls.diagnosticDescription(for: remoteURL)) [session=\(sessionID)] -> \(localURL.absoluteString)")
             return localURL
@@ -859,9 +1522,11 @@ actor PlaybackStreamCacheManager {
 
         let serverToStop: PlaybackStreamCacheServer?
         if token == nil || activeSessionToken == token {
+            cancelWarmRevalidation(forSessionToken: token)
             serverToStop = activeServer
             activeServer = nil
             activeSessionURL = nil
+            activeSessionID = nil
             activeSessionToken = nil
         } else {
             serverToStop = nil
@@ -920,8 +1585,10 @@ actor PlaybackStreamCacheManager {
     ) async {
         let ownsActiveServer = activeServer === server && activeSessionToken == sessionToken
         if ownsActiveServer {
+            cancelWarmRevalidation(forSessionToken: sessionToken)
             activeServer = nil
             activeSessionURL = nil
+            activeSessionID = nil
             activeSessionToken = nil
         }
         if pendingSessionToken == sessionToken { pendingSessionToken = nil }

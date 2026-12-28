@@ -941,6 +941,7 @@ final class MdbListScrobbleTests: XCTestCase {
     }
 
     func testContinueWatchingGeneratesUpNextFromWatchedSeriesHistory() async throws {
+        authorizeContinueWatchingFixture()
         let showMeta = NuvioMeta(
             id: "tt0903747",
             name: "Breaking Bad",
@@ -978,6 +979,7 @@ final class MdbListScrobbleTests: XCTestCase {
 
         MdbListURLProtocolStub.handler = { request in
             XCTAssertEqual(request.url?.path, "/sync/playback")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-access")
             return Self.response(for: request, json: "[]")
         }
 
@@ -1011,6 +1013,7 @@ final class MdbListScrobbleTests: XCTestCase {
     }
 
     func testContinueWatchingSurfacesNewSeasonPremieresBeyondFirst24WatchedShows() async throws {
+        authorizeContinueWatchingFixture()
         defaults.set(TraktDefaults.continueWatchingDaysCapAll, forKey: SettingsKey.traktContinueWatchingDaysCap)
         let repo = MdbListCatalogRepository()
         var watchedItems: [WatchedStoreItem] = []
@@ -1082,6 +1085,7 @@ final class MdbListScrobbleTests: XCTestCase {
 
         MdbListURLProtocolStub.handler = { request in
             XCTAssertEqual(request.url?.path, "/sync/playback")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-access")
             return Self.response(for: request, json: "[]")
         }
 
@@ -1098,6 +1102,7 @@ final class MdbListScrobbleTests: XCTestCase {
     }
 
     func testContinueWatchingSkipsUndatedPlaceholderNewSeasonWhileHonoringDatedSeries() async throws {
+        authorizeContinueWatchingFixture()
         defaults.set(TraktDefaults.continueWatchingDaysCapAll, forKey: SettingsKey.traktContinueWatchingDaysCap)
         let previousShowUnaired = ProfileSettings.current.object(forKey: EpisodeReleasePolicy.showUnairedNextUpKey)
         defer {
@@ -1132,6 +1137,7 @@ final class MdbListScrobbleTests: XCTestCase {
         repo.customMeta["tt9813792"] = fromMeta
         MdbListURLProtocolStub.handler = { request in
             XCTAssertEqual(request.url?.path, "/sync/playback")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-access")
             return Self.response(for: request, json: "[]")
         }
 
@@ -1419,6 +1425,23 @@ final class MdbListScrobbleTests: XCTestCase {
         XCTAssertEqual(
             WatchedStore.pendingLibraryMutations(provider: .mdblist, profileId: profileId).first?.accountID,
             accountID
+        )
+    }
+
+    private func authorizeContinueWatchingFixture() {
+        let tokens = MdbListStoredTokens(
+            accessToken: "test-access",
+            refreshToken: "test-refresh",
+            expiresAtMillis: (Date().timeIntervalSince1970 + 30 * 24 * 60 * 60) * 1_000
+        )
+        XCTAssertTrue(tokenStorage.save(tokens, for: "profile-1"))
+        XCTAssertTrue(
+            MdbListProgressService.isAvailable(
+                in: defaults,
+                tokenStorage: tokenStorage,
+                profileScope: "profile-1"
+            ),
+            "The Continue Watching fixture must be authenticated before its rows are tested"
         )
     }
 

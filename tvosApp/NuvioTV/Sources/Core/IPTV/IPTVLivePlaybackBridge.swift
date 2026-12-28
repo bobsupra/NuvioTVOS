@@ -32,6 +32,8 @@ final class IPTVLivePlaybackBridge: ObservableObject {
     @Published private(set) var currentAddonAttempt: Int = 0
 
     private var pendingZapChannelID: String?
+    /// The last failover found nothing: the player shows its error and asks again only on Retry.
+    private var failoverExhausted = false
     private var guideProvider: ((IPTVBaseChannel) -> [IPTVProgramme])?
     private var resolveStream: StreamResolver?
     private var onChannelTuned: ((IPTVBaseChannel) -> Void)?
@@ -59,6 +61,7 @@ final class IPTVLivePlaybackBridge: ObservableObject {
         self.currentBackupIndex = 0
         self.currentAddonAttempt = 0
         self.pendingZapChannelID = nil
+        self.failoverExhausted = false
         self.guideProvider = guideProvider
         self.resolveStream = resolveStream
         self.onChannelTuned = onChannelTuned
@@ -85,6 +88,7 @@ final class IPTVLivePlaybackBridge: ObservableObject {
         currentBackupIndex = 0
         currentAddonAttempt = 0
         pendingZapChannelID = nil
+        failoverExhausted = false
         guideProvider = nil
         resolveStream = nil
         onChannelTuned = nil
@@ -112,6 +116,7 @@ final class IPTVLivePlaybackBridge: ObservableObject {
         currentBackupIndex = backupIndex
         currentAddonAttempt = addonAttempt
         pendingZapChannelID = nil
+        failoverExhausted = false
         if !recentChannelIDs.contains(channel.id) {
             recentChannelIDs.insert(channel.id, at: 0)
         } else if let existingIndex = recentChannelIDs.firstIndex(of: channel.id), existingIndex > 0 {
@@ -165,6 +170,9 @@ final class IPTVLivePlaybackBridge: ObservableObject {
     /// whenever the current live stream fails or drops before playback stabilizes.
     func nextBackupStream(excluding failedURLs: Set<String>) async -> IPTVResolvedLiveStream? {
         guard isActive, let channel = currentChannel, let resolveStream else { return nil }
+        // Retry arrives with every URL of the channel excluded: give them one more chance.
+        let failedURLs = failoverExhausted ? [] : failedURLs
+        failoverExhausted = false
 
         let currentScheme = activeTargetURL(for: channel, backupIndex: currentBackupIndex)?.scheme?.lowercased()
         if currentScheme == IPTVAddonProtocol.channelURLScheme {
@@ -182,7 +190,6 @@ final class IPTVLivePlaybackBridge: ObservableObject {
 
         // Build candidate backup indices wrapping through backups (1...backups.count) and 0 (primary).
         let totalOptions = 1 + channel.backups.count
-        guard totalOptions > 1 else { return nil }
         for offset in 1..<totalOptions {
             let candidateIndex = (currentBackupIndex + offset) % totalOptions
             let scheme = activeTargetURL(for: channel, backupIndex: candidateIndex)?.scheme?.lowercased()
@@ -196,6 +203,13 @@ final class IPTVLivePlaybackBridge: ObservableObject {
                 }
             }
         }
+        // Nothing else is left. The player excludes nothing when the current target deserves one
+        // more request (a new portal link, a second connection), and its URL after that.
+        if failedURLs.isEmpty,
+           let resolved = try? await resolveStream(channel, currentBackupIndex, currentAddonAttempt) {
+            return resolved
+        }
+        failoverExhausted = true
         return nil
     }
 

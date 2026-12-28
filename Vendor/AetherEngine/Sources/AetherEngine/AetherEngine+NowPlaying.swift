@@ -235,6 +235,20 @@ extension AetherEngine: SharedNowPlayingClient {
         nowPlayingCommandInterceptor?(command) ?? false
     }
 
+    /// tvOS decides what the Siri Remote's Play/Pause button sends from whether the app plays audio,
+    /// not from the published playback state. The Atmos activator's silent stream keeps playing through
+    /// the pause grace (#848), so a press meant to resume arrives as `pause` (AE#1284). A bitstream
+    /// session does the same for the whole pause: Remote IO keeps playing idle frames, as
+    /// long as nothing took it away (then a pause is a pause).
+    public var pauseCommandMeansPlay: Bool {
+        #if os(tvOS)
+        return SoftwareNowPlayingPolicy.pauseMeansPlay(state: state, atmosStreamHeld: atmosOutputActivator?.isPlayingStream ?? false,
+                                                       burstOutputRuns: softwareHost?.burstOutputRuns ?? audioHost?.burstOutputRuns ?? false)
+        #else
+        return false
+        #endif
+    }
+
     func seekFromRemoteCommand(to seconds: Double, departure: Double) async {
         guard seconds.isFinite else { return }
         await seek(to: seconds, origin: .remoteCommand, departure: departure)

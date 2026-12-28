@@ -515,5 +515,357 @@ final class TrackingAddonServiceTests: XCTestCase {
         XCTAssertEqual(forOwner.manifestURLs, [manifestURL])
         XCTAssertEqual(TrackingAddonService.eventTargets(profileID: .some(other)).manifestURLs, [])
     }
+
+    // MARK: - Playback Heartbeat
+
+    private final class ManualHeartbeatScheduler {
+        struct ScheduledTimer {
+            let interval: TimeInterval
+            let fire: @MainActor () -> Void
+            var isCancelled = false
+        }
+
+        private(set) var timers: [ScheduledTimer] = []
+
+        var activeTimersCount: Int {
+            timers.filter { !$0.isCancelled }.count
+        }
+
+        @MainActor
+        func schedule(interval: TimeInterval, fire: @escaping @MainActor () -> Void) -> (() -> Void) {
+            let index = timers.count
+            timers.append(ScheduledTimer(interval: interval, fire: fire))
+            return { [weak self] in
+                guard let self, self.timers.indices.contains(index) else { return }
+                self.timers[index].isCancelled = true
+            }
+        }
+
+        @MainActor
+        func fireLastActive() {
+            guard let timer = timers.last(where: { !$0.isCancelled }) else { return }
+            timer.fire()
+        }
+    }
+
+    func testPlaybackHeartbeatSettingDefaultsOffAndIsPerAddon() {
+        let suiteName = "TrackingHeartbeatSettingTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let otherURL = URL(string: "https://tracker2.example.com/manifest.json")!
+        XCTAssertFalse(TrackingAddonService.isPlaybackHeartbeatEnabled(manifestURL, in: defaults))
+        XCTAssertFalse(TrackingAddonService.isPlaybackHeartbeatEnabled(otherURL, in: defaults))
+
+        TrackingAddonService.setPlaybackHeartbeatEnabled(true, manifestURL: manifestURL, in: defaults)
+        XCTAssertTrue(TrackingAddonService.isPlaybackHeartbeatEnabled(manifestURL, in: defaults))
+        XCTAssertFalse(TrackingAddonService.isPlaybackHeartbeatEnabled(otherURL, in: defaults))
+
+        TrackingAddonService.setPlaybackHeartbeatEnabled(false, manifestURL: manifestURL, in: defaults)
+        XCTAssertFalse(TrackingAddonService.isPlaybackHeartbeatEnabled(manifestURL, in: defaults))
+    }
+
+    func testHeartbeatTargetsRequireApprovalEnabledAddonAndHeartbeatToggle() {
+        let owner = "tracking-hb-owner-\(UUID().uuidString)"
+        let other = "tracking-hb-other-\(UUID().uuidString)"
+        defer {
+            for id in [owner, other] {
+                UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(id)")
+            }
+        }
+        let ownerDefaults = ProfileSettings.store(for: owner)
+        let secondURL = URL(string: "https://tracker2.example.com/manifest.json")!
+        ownerDefaults.set(
+            #"[{"url":"\#(manifestURL.absoluteString)","enabled":true},{"url":"\#(secondURL.absoluteString)","enabled":true}]"#,
+            forKey: SettingsKey.streamAddonManifestStates
+        )
+        TrackingAddonService.setApproved(true, manifestURL: manifestURL, in: ownerDefaults)
+        TrackingAddonService.setApproved(true, manifestURL: secondURL, in: ownerDefaults)
+
+        // Disabled by default for all tracking add-ons.
+        XCTAssertFalse(TrackingAddonService.hasPlaybackHeartbeatTargets(profileID: .some(owner)))
+        XCTAssertEqual(TrackingAddonService.heartbeatTargets(profileID: .some(owner)).manifestURLs, [])
+
+        // Enable heartbeat only for manifestURL.
+        TrackingAddonService.setPlaybackHeartbeatEnabled(true, manifestURL: manifestURL, in: ownerDefaults)
+        XCTAssertTrue(TrackingAddonService.hasPlaybackHeartbeatTargets(profileID: .some(owner)))
+        XCTAssertEqual(TrackingAddonService.heartbeatTargets(profileID: .some(owner)).manifestURLs, [manifestURL])
+        XCTAssertTrue(TrackingAddonService.mayReceiveHeartbeat(manifestURL, in: ownerDefaults))
+        XCTAssertFalse(TrackingAddonService.mayReceiveHeartbeat(secondURL, in: ownerDefaults))
+
+        // Unapproving removes it from heartbeat targets.
+        TrackingAddonService.setApproved(false, manifestURL: manifestURL, in: ownerDefaults)
+        XCTAssertFalse(TrackingAddonService.mayReceiveHeartbeat(manifestURL, in: ownerDefaults))
+        XCTAssertEqual(TrackingAddonService.heartbeatTargets(profileID: .some(owner)).manifestURLs, [])
+
+        // Re-approving restores eligibility; disabling in installed addons blocks it again.
+        TrackingAddonService.setApproved(true, manifestURL: manifestURL, in: ownerDefaults)
+        XCTAssertTrue(TrackingAddonService.mayReceiveHeartbeat(manifestURL, in: ownerDefaults))
+        ownerDefaults.set(
+            #"[{"url":"\#(manifestURL.absoluteString)","enabled":false}]"#,
+            forKey: SettingsKey.streamAddonManifestStates
+        )
+        XCTAssertFalse(TrackingAddonService.mayReceiveHeartbeat(manifestURL, in: ownerDefaults))
+    }
+
+    func testDeliverHeartbeatDropsWhenHeartbeatDisabledWhileManifestLoads() async {
+        let defaults = profileDefaults("TrackingHeartbeatManifestDisabled.\(UUID().uuidString)", approved: true)
+        TrackingAddonService.setPlaybackHeartbeatEnabled(true, manifestURL: manifestURL, in: defaults)
+        let recorder = Recorder()
+        let url = manifestURL
+        await TrackingAddonService.deliver(
+            to: manifestURL, resource: "player", type: "movie", id: "tt1",
+            defaults: defaults,
+            requiresPlaybackHeartbeat: true,
+            urls: { [$0] },
+            send: { request in await recorder.add(request.url?.absoluteString ?? "") },
+            manifest: { _ in
+                TrackingAddonService.setPlaybackHeartbeatEnabled(false, manifestURL: url, in: defaults)
+                return TrackingAddonManifest(resources: [.init(name: "player")])
+            }
+        )
+        let sent = await recorder.events
+        XCTAssertEqual(sent, [])
+    }
+
+    func testEnqueueIfIdleSkipsOverlappingHeartbeatsWithoutBlockingOtherKeys() async {
+        let queue = TrackingEventQueue()
+        let recorder = Recorder()
+        let firstStarted = expectation(description: "first heartbeat started")
+        let releaseFirst = AsyncStream<Void>.makeStream()
+
+        let first = queue.enqueueIfIdle(key: "addon-a") {
+            firstStarted.fulfill()
+            for await _ in releaseFirst.stream { break }
+            await recorder.add("a-1")
+        }
+        XCTAssertNotNil(first)
+        await fulfillment(of: [firstStarted], timeout: 2.0)
+
+        // While addon-a is busy, overlapping heartbeat is dropped.
+        let skipped = queue.enqueueIfIdle(key: "addon-a") {
+            await recorder.add("a-2-should-skip")
+        }
+        XCTAssertNil(skipped)
+
+        // Another add-on runs independently.
+        let other = queue.enqueueIfIdle(key: "addon-b") {
+            await recorder.add("b-1")
+        }
+        XCTAssertNotNil(other)
+        await other?.value
+
+        releaseFirst.continuation.yield(())
+        releaseFirst.continuation.finish()
+        await first?.value
+
+        // Once idle again, a new heartbeat is accepted.
+        let next = queue.enqueueIfIdle(key: "addon-a") {
+            await recorder.add("a-3")
+        }
+        XCTAssertNotNil(next)
+        await next?.value
+
+        let events = await recorder.events
+        XCTAssertEqual(events, ["b-1", "a-1", "a-3"])
+    }
+
+    @MainActor
+    func testReporterDoesNotScheduleHeartbeatWhenDisabled() {
+        let scheduler = ManualHeartbeatScheduler()
+        var events: [String] = []
+        var heartbeats: [String] = []
+        let reporter = TrackingAddonPlaybackReporter(
+            heartbeatInterval: 30,
+            hasHeartbeatTargets: { false },
+            send: { action, item, time, duration in
+                events.append("\(action.rawValue) \(item.videoId) \(Int(time))/\(Int(duration))")
+            },
+            sendHeartbeat: { action, item, time, duration in
+                heartbeats.append("\(action.rawValue) \(item.videoId) \(Int(time))/\(Int(duration))")
+            },
+            schedule: scheduler.schedule,
+            observeConfigurationChanges: false
+        )
+
+        reporter.report(.start, item: film, currentTime: 10, duration: 100)
+        XCTAssertEqual(events, ["start tt1 10/100"])
+        XCTAssertEqual(scheduler.timers.count, 0)
+        XCTAssertEqual(heartbeats, [])
+    }
+
+    @MainActor
+    func testReporterSchedulesSingleHeartbeatWithLatestPositionAndState() {
+        let scheduler = ManualHeartbeatScheduler()
+        var events: [String] = []
+        var heartbeats: [String] = []
+        let reporter = TrackingAddonPlaybackReporter(
+            heartbeatInterval: 30,
+            hasHeartbeatTargets: { true },
+            send: { action, item, time, duration in
+                events.append("\(action.rawValue) \(item.videoId) \(Int(time))/\(Int(duration))")
+            },
+            sendHeartbeat: { action, item, time, duration in
+                heartbeats.append("\(action.rawValue) \(item.videoId) \(Int(time))/\(Int(duration))")
+            },
+            schedule: scheduler.schedule,
+            observeConfigurationChanges: false
+        )
+
+        reporter.report(.start, item: film, currentTime: 0, duration: 600)
+        XCTAssertEqual(events, ["start tt1 0/600"])
+        XCTAssertEqual(heartbeats, [], "Initial start must not emit a duplicate immediate heartbeat")
+        XCTAssertEqual(scheduler.timers.count, 1)
+        XCTAssertEqual(scheduler.timers.first?.interval, 30)
+        XCTAssertEqual(scheduler.activeTimersCount, 1)
+
+        // Duplicate start updates remembered position without emitting or resetting the timer.
+        reporter.report(.start, item: film, currentTime: 15, duration: 600)
+        XCTAssertEqual(events, ["start tt1 0/600"])
+        XCTAssertEqual(scheduler.timers.count, 1)
+        XCTAssertEqual(scheduler.activeTimersCount, 1)
+
+        // Time updates refresh position for the next heartbeat.
+        reporter.durationAvailable(item: film, currentTime: 30, duration: 600)
+        scheduler.fireLastActive()
+        XCTAssertEqual(heartbeats, ["start tt1 30/600"])
+
+        // Paused state resends `pause` with latest position and keeps one timer.
+        reporter.report(.pause, item: film, currentTime: 45, duration: 600)
+        XCTAssertEqual(events, ["start tt1 0/600", "pause tt1 45/600"])
+        XCTAssertEqual(scheduler.activeTimersCount, 1)
+        scheduler.fireLastActive()
+        XCTAssertEqual(heartbeats, ["start tt1 30/600", "pause tt1 45/600"])
+
+        // Seek sends immediate update and keeps only one active timer.
+        reporter.seeked(film, to: 120, duration: 600)
+        XCTAssertEqual(events, ["start tt1 0/600", "pause tt1 45/600", "pause tt1 120/600"])
+        XCTAssertEqual(scheduler.activeTimersCount, 1)
+        scheduler.fireLastActive()
+        XCTAssertEqual(heartbeats, ["start tt1 30/600", "pause tt1 45/600", "pause tt1 120/600"])
+    }
+
+    @MainActor
+    func testReporterCancelsHeartbeatOnStopErrorAndConfigDisable() {
+        let scheduler = ManualHeartbeatScheduler()
+        var enabled = true
+        var heartbeats: [String] = []
+        let reporter = TrackingAddonPlaybackReporter(
+            heartbeatInterval: 30,
+            hasHeartbeatTargets: { enabled },
+            send: { _, _, _, _ in },
+            sendHeartbeat: { action, item, time, duration in
+                heartbeats.append("\(action.rawValue) \(item.videoId) \(Int(time))/\(Int(duration))")
+            },
+            schedule: scheduler.schedule,
+            observeConfigurationChanges: true
+        )
+
+        reporter.report(.start, item: film, currentTime: 10, duration: 100)
+        XCTAssertEqual(scheduler.activeTimersCount, 1)
+
+        // Disabling via config notification immediately cancels the timer.
+        enabled = false
+        NotificationCenter.default.post(name: TrackingAddonService.configurationDidChangeNotification, object: nil)
+        XCTAssertEqual(scheduler.activeTimersCount, 0)
+
+        // Re-enabling restarts the timer on next sync.
+        enabled = true
+        NotificationCenter.default.post(name: TrackingAddonService.configurationDidChangeNotification, object: nil)
+        XCTAssertEqual(scheduler.activeTimersCount, 1)
+
+        // Playback error cancels heartbeat without sending stop.
+        reporter.cancelHeartbeat()
+        XCTAssertEqual(scheduler.activeTimersCount, 0)
+
+        // Returning to playing resumes the timer even if state is still `.start`.
+        reporter.report(.start, item: film, currentTime: 12, duration: 100)
+        XCTAssertEqual(scheduler.activeTimersCount, 1)
+
+        // Stop cancels heartbeat permanently for that session.
+        reporter.stop(currentTime: 20, duration: 100)
+        XCTAssertEqual(scheduler.activeTimersCount, 0)
+        XCTAssertEqual(heartbeats, [])
+    }
+
+    @MainActor
+    func testReporterSuspendsInBackgroundAndRecoversOnForeground() {
+        let scheduler = ManualHeartbeatScheduler()
+        var events: [String] = []
+        var heartbeats: [String] = []
+        let reporter = TrackingAddonPlaybackReporter(
+            heartbeatInterval: 30,
+            hasHeartbeatTargets: { true },
+            send: { action, item, time, duration in
+                events.append("\(action.rawValue) \(item.videoId) \(Int(time))/\(Int(duration))")
+            },
+            sendHeartbeat: { action, item, time, duration in
+                heartbeats.append("\(action.rawValue) \(item.videoId) \(Int(time))/\(Int(duration))")
+            },
+            schedule: scheduler.schedule,
+            observeConfigurationChanges: false
+        )
+
+        // Initial foreground active does not send a duplicate event.
+        reporter.setForegroundActive(true)
+        XCTAssertEqual(heartbeats, [])
+
+        reporter.report(.start, item: film, currentTime: 10, duration: 100)
+        reporter.durationAvailable(item: film, currentTime: 25, duration: 100)
+        XCTAssertEqual(scheduler.activeTimersCount, 1)
+
+        // Entering background cancels heartbeat timer.
+        reporter.setForegroundActive(false)
+        XCTAssertEqual(scheduler.activeTimersCount, 0)
+
+        // Returning to foreground sends one immediate recovery update and resumes timer.
+        reporter.setForegroundActive(true)
+        XCTAssertEqual(heartbeats, ["start tt1 25/100"])
+        XCTAssertEqual(scheduler.activeTimersCount, 1)
+        XCTAssertEqual(events, ["start tt1 10/100"])
+    }
+
+    @MainActor
+    func testReporterDeinitCancelsHeartbeatTimer() {
+        let scheduler = ManualHeartbeatScheduler()
+        do {
+            let reporter = TrackingAddonPlaybackReporter(
+                heartbeatInterval: 30,
+                hasHeartbeatTargets: { true },
+                send: { _, _, _, _ in },
+                sendHeartbeat: { _, _, _, _ in },
+                schedule: scheduler.schedule,
+                observeConfigurationChanges: false
+            )
+            reporter.report(.start, item: film, currentTime: 10, duration: 100)
+            XCTAssertEqual(scheduler.activeTimersCount, 1)
+        }
+        XCTAssertEqual(scheduler.activeTimersCount, 0)
+    }
+
+    @MainActor
+    func testReporterSelfCancelsWhenTargetsDisappearBeforeTick() {
+        let scheduler = ManualHeartbeatScheduler()
+        var enabled = true
+        var heartbeats: [String] = []
+        let reporter = TrackingAddonPlaybackReporter(
+            heartbeatInterval: 30,
+            hasHeartbeatTargets: { enabled },
+            send: { _, _, _, _ in },
+            sendHeartbeat: { action, item, time, duration in
+                heartbeats.append("\(action.rawValue) \(item.videoId) \(Int(time))/\(Int(duration))")
+            },
+            schedule: scheduler.schedule,
+            observeConfigurationChanges: false
+        )
+
+        reporter.report(.start, item: film, currentTime: 10, duration: 100)
+        XCTAssertEqual(scheduler.activeTimersCount, 1)
+
+        enabled = false
+        scheduler.fireLastActive()
+        XCTAssertEqual(heartbeats, [])
+        XCTAssertEqual(scheduler.activeTimersCount, 0)
+    }
 }
 

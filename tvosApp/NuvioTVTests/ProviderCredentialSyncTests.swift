@@ -18,8 +18,11 @@ final class ProviderCredentialSyncTests: XCTestCase {
 
     override func tearDown() {
         store.removePersistentDomain(forName: suiteName)
-        for profileID in profileIDs + [profileScope] {
+        for profileID in (profileIDs + [profileScope]).compactMap({ $0 }) {
             UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profileID)")
+            TraktKeychainStorage.shared.setClientID(nil, for: profileID)
+            TraktKeychainStorage.shared.setClientSecret(nil, for: profileID)
+            TraktKeychainStorage.shared.setRedirectURI(nil, for: profileID)
             for key in ProviderCredentialStore.keys {
                 let account = "\(profileID):\(key)"
                 _ = SystemProviderCredentialKeychain.shared.delete(
@@ -145,6 +148,173 @@ final class ProviderCredentialSyncTests: XCTestCase {
         XCTAssertFalse(ProviderCredentialSync.Provider.torbox.isPushed)
         XCTAssertFalse(ProviderCredentialSync.Provider.realDebrid.isPushed)
         XCTAssertTrue(ProviderCredentialSync.Provider.mdblist.isPushed)
+        XCTAssertTrue(ProviderCredentialSync.Provider.traktClientID.isPushed)
+        XCTAssertTrue(ProviderCredentialSync.Provider.traktClientSecret.isPushed)
+        XCTAssertTrue(ProviderCredentialSync.Provider.traktRedirectURI.isPushed)
+        XCTAssertTrue(ProviderCredentialSync.Provider.simklClientID.isPushed)
+    }
+
+    func testPullAppliesTraktAndSimklCredentialsTrimmedWhileKeepingThemDeviceLocal() {
+        let rows = [
+            row("TRAKT", [
+                "client_id": "  trakt-id \n",
+                "client_secret": "  trakt-secret ",
+                "redirect_uri": "  \(TraktConfig.defaultRedirectURI)  "
+            ]),
+            row("simkl", ["client_id": "  simkl-id\t"])
+        ]
+
+        let changed = apply(rows)
+
+        XCTAssertEqual(Set(changed), [.traktClientID, .traktClientSecret, .traktRedirectURI, .simklClientID])
+        XCTAssertEqual(store.string(forKey: SettingsKey.traktClientID), "trakt-id")
+        XCTAssertEqual(store.string(forKey: SettingsKey.traktClientSecret), "trakt-secret")
+        XCTAssertEqual(store.string(forKey: SettingsKey.traktRedirectURI), TraktConfig.defaultRedirectURI)
+        XCTAssertEqual(store.string(forKey: SettingsKey.simklClientID), "simkl-id")
+        XCTAssertNil(keychain.value(for: SettingsKey.traktClientID, profileScope: profileScope))
+        XCTAssertNil(keychain.value(for: SettingsKey.simklClientID, profileScope: profileScope))
+        XCTAssertTrue(SettingsKey.deviceLocal.contains(SettingsKey.traktClientID))
+        XCTAssertTrue(SettingsKey.deviceLocal.contains(SettingsKey.traktClientSecret))
+        XCTAssertTrue(SettingsKey.deviceLocal.contains(SettingsKey.traktRedirectURI))
+        XCTAssertTrue(SettingsKey.deviceLocal.contains(SettingsKey.simklClientID))
+    }
+
+    func testPullNeverClearsLocalTraktOrSimklCredentials() {
+        store.set("local-trakt-id", forKey: SettingsKey.traktClientID)
+        store.set("local-trakt-secret", forKey: SettingsKey.traktClientSecret)
+        store.set(TraktConfig.legacyRedirectURI, forKey: SettingsKey.traktRedirectURI)
+        store.set("local-simkl-id", forKey: SettingsKey.simklClientID)
+        let rows = [
+            row("trakt", ["client_id": "   ", "client_secret": "", "redirect_uri": ""]),
+            row("simkl", [:])
+        ]
+
+        XCTAssertTrue(apply(rows).isEmpty)
+        XCTAssertEqual(store.string(forKey: SettingsKey.traktClientID), "local-trakt-id")
+        XCTAssertEqual(store.string(forKey: SettingsKey.traktClientSecret), "local-trakt-secret")
+        XCTAssertEqual(store.string(forKey: SettingsKey.traktRedirectURI), TraktConfig.legacyRedirectURI)
+        XCTAssertEqual(store.string(forKey: SettingsKey.simklClientID), "local-simkl-id")
+    }
+
+    func testLocalValueDoesNotInferUnsetTraktRedirectURI() {
+        store.set("pkce-id", forKey: SettingsKey.traktClientID)
+        XCTAssertEqual(
+            ProviderCredentialSync.localValue(for: .traktClientID, in: store, profileScope: profileScope, keychain: keychain),
+            "pkce-id"
+        )
+        XCTAssertEqual(
+            ProviderCredentialSync.localValue(for: .traktRedirectURI, in: store, profileScope: profileScope, keychain: keychain),
+            ""
+        )
+    }
+
+    func testPushMergesTraktFieldWithoutDroppingSiblingFieldsOrOtherRows() {
+        let rows = [
+            row("mdblist", ["api_key": "mdb"]),
+            row("TRAKT", [
+                "client_id": "existing-id",
+                "redirect_uri": TraktConfig.defaultRedirectURI,
+                "access_token": "kept-token"
+            ]),
+            row("animeskip", ["client_id": "as"])
+        ]
+
+        let pushed = ProviderCredentialSync.pushRows(merging: .traktClientSecret, value: "new-secret", into: rows)
+
+        XCTAssertEqual(pushed.compactMap { $0["provider"] as? String }, ["mdblist", "trakt", "animeskip"])
+        let trakt = pushed[1]["credential_json"] as? [String: String]
+        XCTAssertEqual(trakt?["client_id"], "existing-id")
+        XCTAssertEqual(trakt?["client_secret"], "new-secret")
+        XCTAssertEqual(trakt?["redirect_uri"], TraktConfig.defaultRedirectURI)
+        XCTAssertEqual(trakt?["access_token"], "kept-token")
+        XCTAssertEqual((pushed[0]["credential_json"] as? [String: String])?["api_key"], "mdb")
+        XCTAssertEqual((pushed[2]["credential_json"] as? [String: String])?["client_id"], "as")
+    }
+
+    func testPushBatchMergesMultipleTraktFieldsAndAddsSimklRow() {
+        let pushed = ProviderCredentialSync.pushRows(
+            merging: [
+                .traktClientID: "new-trakt-id",
+                .traktRedirectURI: TraktConfig.defaultRedirectURI,
+                .simklClientID: "new-simkl-id"
+            ],
+            into: [row("tmdb", ["api_key": "t"])]
+        )
+
+        XCTAssertEqual(pushed.compactMap { $0["provider"] as? String }, ["tmdb", "simkl", "trakt"])
+        XCTAssertEqual((pushed[1]["credential_json"] as? [String: String])?["client_id"], "new-simkl-id")
+        let trakt = pushed[2]["credential_json"] as? [String: String]
+        XCTAssertEqual(trakt?["client_id"], "new-trakt-id")
+        XCTAssertEqual(trakt?["redirect_uri"], TraktConfig.defaultRedirectURI)
+        XCTAssertNil(trakt?["client_secret"])
+    }
+
+    func testTraktAndSimklStayExcludedFromGenericSyncAndNewProfiles() {
+        let keys = [
+            SettingsKey.traktClientID,
+            SettingsKey.traktClientSecret,
+            SettingsKey.traktRedirectURI,
+            SettingsKey.simklClientID
+        ]
+        let profileID = "tracker-credential-sync-\(UUID().uuidString)"
+        profileIDs.append(profileID)
+        let profileDefaults = ProfileSettings.store(for: profileID)
+        for key in keys {
+            profileDefaults.set("local-\(key)", forKey: key)
+            store.set("source-\(key)", forKey: key)
+        }
+
+        let client = NuvioAPIClient()
+        let exported = client.exportSettings(localProfileId: profileID)
+        let remote = Dictionary(uniqueKeysWithValues: keys.map {
+            ($0, ["type": "string", "value": "remote-\($0)"] as [String: Any])
+        })
+        client.importSettings(remote, localProfileId: profileID)
+        for key in keys {
+            XCTAssertNil(exported[key])
+            XCTAssertEqual(profileDefaults.string(forKey: key), "local-\(key)")
+        }
+
+        let seededID = "tracker-credential-seed-\(UUID().uuidString)"
+        profileIDs.append(seededID)
+        ProfileSettings.seedNewProfile(seededID, copyingFrom: store)
+        let destination = ProfileSettings.store(for: seededID)
+        for key in keys {
+            XCTAssertNil(destination.object(forKey: key))
+        }
+    }
+
+    func testPullWithSystemKeychainPersistsTraktCredentialsToTraktKeychain() throws {
+        guard TraktKeychainStorage.shared.setClientID("keychain-seed", for: profileScope) else {
+            throw XCTSkip("The test host cannot seed durable Trakt Keychain credentials.")
+        }
+        TraktKeychainStorage.shared.setClientID(nil, for: profileScope)
+
+        store.set(profileScope, forKey: "nuvio.tv.profile.settings.profileID")
+        let changed = ProviderCredentialSync.apply(
+            rows: [
+                row("trakt", [
+                    "client_id": "kc-trakt-id",
+                    "client_secret": "kc-trakt-secret",
+                    "redirect_uri": TraktConfig.defaultRedirectURI
+                ])
+            ],
+            to: store,
+            profileScope: profileScope
+        )
+
+        XCTAssertEqual(Set(changed), [.traktClientID, .traktClientSecret, .traktRedirectURI])
+        XCTAssertEqual(TraktKeychainStorage.shared.clientID(for: profileScope), "kc-trakt-id")
+        XCTAssertEqual(TraktKeychainStorage.shared.clientSecret(for: profileScope), "kc-trakt-secret")
+        XCTAssertEqual(TraktKeychainStorage.shared.redirectURI(for: profileScope), TraktConfig.defaultRedirectURI)
+
+        // Removing the defaults mirror still resolves the durable Keychain value via localValue.
+        store.removeObject(forKey: SettingsKey.traktClientID)
+        store.removeObject(forKey: SettingsKey.traktClientSecret)
+        store.removeObject(forKey: SettingsKey.traktRedirectURI)
+        XCTAssertEqual(ProviderCredentialSync.localValue(for: .traktClientID, in: store, profileScope: profileScope), "kc-trakt-id")
+        XCTAssertEqual(ProviderCredentialSync.localValue(for: .traktClientSecret, in: store, profileScope: profileScope), "kc-trakt-secret")
+        XCTAssertEqual(ProviderCredentialSync.localValue(for: .traktRedirectURI, in: store, profileScope: profileScope), TraktConfig.defaultRedirectURI)
     }
 
     func testLegacyCredentialMigratesAndRemovesMirrorAfterKeychainWrite() {

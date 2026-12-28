@@ -8,12 +8,18 @@ private final class RecordingTransport: SoftwareNowPlayingTransport {
     var currentTime: Double = 0
     var duration: Double = 100
     var isLive = false
+    var pauseCommandMeansPlay = false
+    var intercepted: [NowPlayingRemoteCommand] = []
     var calls: [String] = [] { didSet { resumeWaiter() } }
     private var waiter: (count: Int, continuation: CheckedContinuation<Void, Never>)?
     func play() { calls.append("play") }
     func pause() { calls.append("pause") }
     func togglePlayPause() { calls.append("toggle") }
     func seek(to seconds: Double) async { calls.append("seek:\(seconds)") }
+    func interceptRemoteCommand(_ command: NowPlayingRemoteCommand) -> Bool {
+        intercepted.append(command)
+        return false
+    }
 
     /// Suspends until `count` calls were recorded; the commands run in tasks the test cannot await.
     func waitForCalls(_ count: Int) async {
@@ -173,6 +179,28 @@ struct SoftwareNowPlayingTests {
         await t.waitForCalls(6)
         #expect(t.calls.prefix(3) == ["play", "pause", "toggle"])
         #expect(Set(t.calls.dropFirst(3)) == ["seek:60.0", "seek:40.0", "seek:77.0"])
+    }
+
+    @Test("a pause while the held Atmos stream keeps the app playing resumes, and the host sees a play (AE#1284)")
+    func pauseWhileStreamHeldResumes() {
+        let t = RecordingTransport()
+        t.pauseCommandMeansPlay = true
+        SoftwareNowPlayingPolicy.perform(.pause, on: t)
+        #expect(t.calls == ["play"])
+        #expect(t.intercepted == [.play])
+
+        t.pauseCommandMeansPlay = false
+        SoftwareNowPlayingPolicy.perform(.pause, on: t)
+        #expect(t.calls == ["play", "pause"])
+        #expect(t.intercepted == [.play, .pause])
+    }
+
+    @Test("only a paused session whose output still runs reads pause as play, bitstream included (AE#1302)")
+    func pauseMeansPlayWhileOutputRuns() {
+        #expect(SoftwareNowPlayingPolicy.pauseMeansPlay(state: .paused, atmosStreamHeld: false, burstOutputRuns: true))
+        #expect(SoftwareNowPlayingPolicy.pauseMeansPlay(state: .paused, atmosStreamHeld: true, burstOutputRuns: false))
+        #expect(!SoftwareNowPlayingPolicy.pauseMeansPlay(state: .paused, atmosStreamHeld: false, burstOutputRuns: false))
+        #expect(!SoftwareNowPlayingPolicy.pauseMeansPlay(state: .playing, atmosStreamHeld: true, burstOutputRuns: true))
     }
 
     @Test("skip and position targets clamp to the item")

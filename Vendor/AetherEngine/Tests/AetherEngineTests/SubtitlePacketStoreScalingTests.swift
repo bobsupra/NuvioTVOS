@@ -86,6 +86,68 @@ struct SubtitlePacketStoreScalingTests {
         #expect(pts.count > 80)
     }
 
+    // MARK: - Nuvio: what a drain has not decoded yet stays
+
+    /// 100 lines a second of 100 bytes, read 75 s ahead: 750 000 bytes against a cap of 400 000.
+    private func fill(_ store: SubtitlePacketStore, seconds: Range<Int>) {
+        for second in seconds {
+            for line in 0..<100 {
+                store.append(streamIndex: 4, ptsSeconds: Double(second) + Double(line) / 100,
+                             durationSeconds: 1, payload: payload(second * 100 + line, size: 100))
+            }
+        }
+    }
+
+    @Test("lines the drain has not decoded survive the per-stream cap")
+    func undecodedLinesSurviveTheCap() {
+        let store = SubtitlePacketStore(perStreamByteCap: 400_000, aggregateByteCap: 1 << 30)
+        store.setUndecodedPositions([4: 0])
+        fill(store, seconds: 0..<75)
+        #expect(store.entries(streamIndex: 4, from: 0, through: 1e9).count == 7_500)
+        // Decoded up to 60 s: that part goes, the 15 s after it stay whole.
+        store.setUndecodedPositions([4: 60])
+        fill(store, seconds: 75..<76)
+        #expect(store.totalRetainedBytes <= 400_000)
+        #expect(store.entries(streamIndex: 4, from: 60, through: 1e9).count == 1_600)
+    }
+
+    @Test("a stream nobody drains, and one whose undecoded lines pass the ceiling, stay bounded")
+    func undecodedLinesStayBounded() {
+        let store = SubtitlePacketStore(perStreamByteCap: 100_000, aggregateByteCap: 1 << 30)
+        fill(store, seconds: 0..<75)
+        #expect(store.totalRetainedBytes <= 100_000)
+        store.setUndecodedPositions([4: 0])
+        fill(store, seconds: 75..<150)
+        #expect(store.totalRetainedBytes <= 200_000)
+        #expect(store.frontier(streamIndex: 4) == 149.99)
+        store.setUndecodedPositions([:])
+        fill(store, seconds: 150..<151)
+        #expect(store.totalRetainedBytes <= 100_000)
+    }
+
+    @Test("lines read in front of the drain after a seek back are kept")
+    func linesOfASeekBackAreKept() {
+        let store = SubtitlePacketStore(perStreamByteCap: 400_000, aggregateByteCap: 1 << 30)
+        store.setUndecodedPositions([4: 100])
+        fill(store, seconds: 100..<139)
+        store.noteHarvestAnchor(.prefetch, at: 90)
+        fill(store, seconds: 90..<100)
+        #expect(store.entries(streamIndex: 4, from: 90, through: 99.999).count == 1_000)
+    }
+
+    @Test("an undecoded stream over its cap stays linear")
+    func undecodedOverTheCapIsLinear() {
+        let store = SubtitlePacketStore(perStreamByteCap: 20_000 * 24, aggregateByteCap: 1 << 30)
+        let started = ContinuousClock.now
+        for index in 0..<39_000 {
+            if index % 100 == 0 { store.setUndecodedPositions([1: Double(max(0, index - 25_000))]) }
+            store.append(streamIndex: 1, ptsSeconds: Double(index), durationSeconds: 1, payload: payload(index))
+        }
+        let elapsed = ContinuousClock.now - started
+        #expect(store.entries(streamIndex: 1, from: 14_000, through: 1e9).count == 25_000)
+        #expect(elapsed < .seconds(2), "took \(elapsed)")
+    }
+
     @Test("aggregate eviction of a long cold stream is linear")
     func aggregateEvictionIsLinear() {
         let store = SubtitlePacketStore(perStreamByteCap: 1 << 30, aggregateByteCap: 40_000 * 24)

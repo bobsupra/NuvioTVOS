@@ -23,7 +23,7 @@ TMDB is optional, but many parts of Nuvio need it:
 
 ![Settings › Integrations › Surprise Me › Surprise Me](images/integrations-surprise-me-surprise-me.jpg)
 
-- **Calendar** (all of it, and Home's Today row), **collection templates** (Streaming Services, Studios & Franchises, genres), [Surprise Me](setting:nav_surprise_me)'s TMDB titles and the **For You** rows.
+- **Calendar** (all of it, and Home's Today row), **collection templates** (Streaming Services, Studios & Franchises, genres), **Surprise Me**'s TMDB titles and the **For You** rows.
 - **Ids**: a `tmdb:` title from an add-on is turned into its IMDb id, so stream add-ons and Cinemeta know it.
 Without TMDB, Nuvio shows what Cinemeta and your add-ons give (English, names without photos).
 
@@ -41,5 +41,5 @@ MDBList Setup:
 
 ## Problems
 - **Cast shows initials instead of photos** (or no cast at all): the photos come from TMDB. Enter the TMDB API Key, turn on Enable TMDB and keep the Credits module on. Without TMDB, Cinemeta gives only the names.
-- **No ratings** (or "No rating providers found"): Enable MDBList Ratings with a valid key, and turn on providers in Rating Providers & Order. The free key has a daily limit.
+- **Only the IMDb rating** (or none, or "No rating providers found"): Enable MDBList Ratings with a valid key, and turn on providers in Rating Providers & Order. The free key has a daily limit.
 - **Details in the wrong language**: set TMDB's Language and keep Basic Info on; for Home rows turn on Home Screen Enrichment.

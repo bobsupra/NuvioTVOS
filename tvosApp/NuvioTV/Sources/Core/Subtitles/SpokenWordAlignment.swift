@@ -414,8 +414,9 @@ nonisolated struct SpeechCastVocabulary: Equatable, Sendable {
     @MainActor
     static func extract(
         from candidates: [SceneCastCandidate],
-        checker: any SpeechEnglishWordChecking = SystemEnglishWordChecker.shared
+        checker: (any SpeechEnglishWordChecking)? = nil
     ) -> SpeechCastVocabulary {
+        let checker = checker ?? SystemEnglishWordChecker.shared
         var singleByKey: [String: SingleWordTarget] = [:]
         var phraseByKey: [String: PhraseTarget] = [:]
 
@@ -557,16 +558,17 @@ final class SpeechCastNameCorrector {
 
     init(
         vocabulary: SpeechCastVocabulary,
-        checker: any SpeechEnglishWordChecking = SystemEnglishWordChecker.shared
+        checker: (any SpeechEnglishWordChecking)? = nil
     ) {
         self.vocabulary = vocabulary
-        self.checker = checker
+        self.checker = checker ?? SystemEnglishWordChecker.shared
     }
 
     convenience init(
         candidates: [SceneCastCandidate],
-        checker: any SpeechEnglishWordChecking = SystemEnglishWordChecker.shared
+        checker: (any SpeechEnglishWordChecking)? = nil
     ) {
+        let checker = checker ?? SystemEnglishWordChecker.shared
         self.init(
             vocabulary: SpeechCastVocabulary.extract(from: candidates, checker: checker),
             checker: checker

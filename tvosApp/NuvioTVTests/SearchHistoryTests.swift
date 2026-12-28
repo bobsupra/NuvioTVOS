@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 import Foundation
 import SwiftUI
 import UIKit
@@ -24,6 +25,7 @@ final class SearchHistoryTests: XCTestCase {
             } else {
                 ProfileSettings.clearActiveProfile()
             }
+            forgetClearedProviderCredentials(profileScope: "default")
         }
         UserDefaults.standard.set(["previous account search"], forKey: SearchHistoryStore.storageKey)
 
@@ -253,11 +255,15 @@ private final class ControllableLifecycleRepository: MockCatalogRepository {
 private protocol SearchLifecycleModel: AnyObject {
     var searchText: String { get set }
     var results: [NuvioMeta] { get }
+    var resultsRevision: Int { get }
     var isLoading: Bool { get }
     var error: String? { get }
     var recentSearches: [String] { get }
+    var objectWillChange: ObservableObjectPublisher { get }
     func performSearch(query: String)
     func reloadRecent()
+    func clear()
+    func activeProfileDidChange()
 }
 
 extension SearchViewModel: SearchLifecycleModel {}
@@ -1448,6 +1454,179 @@ final class SearchAndDiscoverLifecycleTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchPublishesLoadingErrorAndReasonOnlyWhenTheyChange() async throws {
+        let repo = ControllableLifecycleRepository()
+        let viewModel = SearchViewModel(repository: repo, searchTimeout: 60)
+        try await assertTypingPublishesOnlyChanges(
+            viewModel,
+            repository: repo,
+            loading: viewModel.$isLoading.map { _ in () }.eraseToAnyPublisher(),
+            error: viewModel.$error.map { _ in () }.eraseToAnyPublisher(),
+            reason: viewModel.$emptyStateReason.map { _ in () }.eraseToAnyPublisher()
+        )
+    }
+
+    @MainActor
+    func testNetflixSearchPublishesLoadingErrorAndReasonOnlyWhenTheyChange() async throws {
+        let repo = ControllableLifecycleRepository()
+        let viewModel = NetflixSearchViewModel(repository: repo, searchTimeout: 60)
+        try await assertTypingPublishesOnlyChanges(
+            viewModel,
+            repository: repo,
+            loading: viewModel.$isLoading.map { _ in () }.eraseToAnyPublisher(),
+            error: viewModel.$error.map { _ in () }.eraseToAnyPublisher(),
+            reason: viewModel.$emptyStateReason.map { _ in () }.eraseToAnyPublisher()
+        )
+    }
+
+    @MainActor
+    private func assertTypingPublishesOnlyChanges(
+        _ viewModel: any SearchLifecycleModel,
+        repository: ControllableLifecycleRepository,
+        loading: AnyPublisher<Void, Never>,
+        error: AnyPublisher<Void, Never>,
+        reason: AnyPublisher<Void, Never>
+    ) async throws {
+        // Publications of loading, error and empty reason, in that order.
+        var counts = [0, 0, 0]
+        var cancellables = Set<AnyCancellable>()
+        for (index, publisher) in [loading, error, reason].enumerated() {
+            publisher.dropFirst().sink { counts[index] += 1 }.store(in: &cancellables)
+        }
+        let started = ["M", "Ma", "Mat", "Matr"].map { expectation(description: "search started for \($0)") }
+        repository.searchProgressivelyHandler = { query in
+            started[query.count - 1].fulfill()
+            return AsyncThrowingStream { continuation in
+                // "Mat" fails; the other searches stay in flight.
+                if query == "Mat" { continuation.finish(throwing: URLError(.notConnectedToInternet)) }
+            }
+        }
+        defer { viewModel.searchText = "" }
+
+        viewModel.searchText = "M"
+        await fulfillment(of: [started[0]], timeout: 5)
+        XCTAssertTrue(viewModel.isLoading)
+        XCTAssertEqual(counts, [1, 0, 0], "first letter in an idle Search")
+
+        counts = [0, 0, 0]
+        viewModel.searchText = "Ma"
+        XCTAssertEqual(counts, [0, 0, 0], "keystroke while a search is loading")
+        counts = [0, 0, 0]
+        await fulfillment(of: [started[1]], timeout: 5)
+        XCTAssertEqual(counts, [0, 0, 0], "search started while already loading")
+
+        viewModel.searchText = "Mat"
+        await fulfillment(of: [started[2]], timeout: 5)
+        try await waitForSearchToFinish(viewModel)
+        XCTAssertNotNil(viewModel.error)
+
+        counts = [0, 0, 0]
+        viewModel.searchText = "Matr"
+        await fulfillment(of: [started[3]], timeout: 5)
+        XCTAssertNil(viewModel.error)
+        XCTAssertEqual(counts, [1, 1, 1], "a failed search is cleared once")
+    }
+
+    @MainActor
+    func testSearchPublishesOnlyChangesForACachedOrEmptiedQuery() async throws {
+        let repo = ControllableLifecycleRepository()
+        let viewModel = SearchViewModel(repository: repo, searchTimeout: 60)
+        try await assertCachedAndEmptiedQueriesPublishOnlyChanges(
+            viewModel,
+            repository: repo,
+            loading: viewModel.$isLoading.map { _ in () }.eraseToAnyPublisher(),
+            error: viewModel.$error.map { _ in () }.eraseToAnyPublisher(),
+            reason: viewModel.$emptyStateReason.map { _ in () }.eraseToAnyPublisher()
+        )
+    }
+
+    @MainActor
+    func testNetflixSearchPublishesOnlyChangesForACachedOrEmptiedQuery() async throws {
+        let repo = ControllableLifecycleRepository()
+        let viewModel = NetflixSearchViewModel(repository: repo, searchTimeout: 60)
+        try await assertCachedAndEmptiedQueriesPublishOnlyChanges(
+            viewModel,
+            repository: repo,
+            loading: viewModel.$isLoading.map { _ in () }.eraseToAnyPublisher(),
+            error: viewModel.$error.map { _ in () }.eraseToAnyPublisher(),
+            reason: viewModel.$emptyStateReason.map { _ in () }.eraseToAnyPublisher()
+        )
+    }
+
+    @MainActor
+    private func assertCachedAndEmptiedQueriesPublishOnlyChanges(
+        _ viewModel: any SearchLifecycleModel,
+        repository: ControllableLifecycleRepository,
+        loading: AnyPublisher<Void, Never>,
+        error: AnyPublisher<Void, Never>,
+        reason: AnyPublisher<Void, Never>
+    ) async throws {
+        let previousRecentSearches = UserDefaults.standard.object(forKey: SearchHistoryStore.storageKey)
+        defer { restoreRecentSearches(previousRecentSearches) }
+        let found = completeSearchMeta(id: "tt0000001", name: "Matrix", type: "movie")
+        repository.searchProgressivelyHandler = { query in
+            AsyncThrowingStream { continuation in
+                switch query {
+                case "Matrix":
+                    continuation.yield(CatalogSearchProgress(results: [found], isFinal: true, isComplete: true))
+                case "Nothing":
+                    continuation.yield(CatalogSearchProgress(
+                        results: [], isFinal: true, isComplete: true, reason: .noResults
+                    ))
+                case "Failing":
+                    continuation.finish(throwing: URLError(.notConnectedToInternet))
+                default:
+                    return // stays in flight
+                }
+                continuation.finish()
+            }
+        }
+        // Publications of loading, error and empty reason, in that order.
+        var counts = [0, 0, 0]
+        var cancellables = Set<AnyCancellable>()
+        for (index, publisher) in [loading, error, reason].enumerated() {
+            publisher.dropFirst().sink { counts[index] += 1 }.store(in: &cancellables)
+        }
+        // The keystroke, then the search its wait ends with, without the wait.
+        @discardableResult
+        func publications(typing query: String) -> [Int] {
+            counts = [0, 0, 0]
+            viewModel.searchText = query
+            viewModel.performSearch(query: query)
+            return counts
+        }
+
+        XCTAssertEqual(publications(typing: ""), [0, 0, 0], "emptied in an idle Search")
+        counts = [0, 0, 0]
+        viewModel.clear()
+        XCTAssertEqual(counts, [0, 0, 0], "cleared in an idle Search")
+
+        for query in ["Matrix", "Nothing"] {
+            publications(typing: query)
+            try await waitForSearchToFinish(viewModel)
+        }
+        XCTAssertEqual(publications(typing: "Nothing"), [0, 0, 0], "cached answer, same empty reason")
+        XCTAssertEqual(publications(typing: "Matrix"), [0, 0, 1], "cached answer clears the empty reason")
+        XCTAssertEqual(viewModel.results.map(\.id), ["tt0000001"])
+        XCTAssertEqual(publications(typing: "Matrix "), [0, 0, 0], "cached answer, nothing to change")
+        XCTAssertEqual(publications(typing: "Nothing"), [0, 0, 1], "cached answer sets the empty reason")
+        XCTAssertEqual(publications(typing: ""), [0, 0, 1], "emptied after an empty answer")
+
+        XCTAssertEqual(publications(typing: "Mat"), [1, 0, 0], "search in flight")
+        XCTAssertEqual(publications(typing: "Matrix"), [1, 0, 0], "cached answer ends the loading state")
+        XCTAssertEqual(publications(typing: "Mat"), [1, 0, 0], "search in flight")
+        XCTAssertEqual(publications(typing: ""), [1, 0, 0], "emptied while loading")
+
+        for query in ["Matrix", ""] {
+            publications(typing: "Failing")
+            try await waitForSearchToFinish(viewModel)
+            XCTAssertNotNil(viewModel.error)
+            XCTAssertEqual(publications(typing: query), [0, 1, 1], "\"\(query)\" after a failed search")
+            XCTAssertNil(viewModel.error)
+        }
+    }
+
+    @MainActor
     func testSearchViewModelsSurfaceProgressiveResultsWhileStillLoading() async throws {
         let previousRecentSearches = UserDefaults.standard.object(forKey: SearchHistoryStore.storageKey)
         defer { restoreRecentSearches(previousRecentSearches) }
@@ -2295,6 +2474,168 @@ final class SearchProfileSwitchTests: XCTestCase {
         XCTAssertEqual(posts, 0)
         ProfileSettings.setActiveProfile(profileB, isPrimary: false)
         XCTAssertEqual(posts, 1)
+    }
+}
+
+/// The Search views observe the whole model: any publication redraws them, so these count them all.
+@MainActor
+final class SearchUnchangedPublicationTests: XCTestCase {
+    private let profile = "search-unchanged-\(UUID().uuidString)"
+    private let previousProfileID = ProfileSettings.activeProfileID
+    private let previousIsPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+    private let repository = ControllableLifecycleRepository()
+    private var search: AsyncThrowingStream<CatalogSearchProgress, Error>.Continuation?
+    private var publications = 0
+    private var counter: AnyCancellable?
+    private let matrix = NuvioMeta(id: "tt1", name: "Matrix", posterUrl: "a", type: "movie", year: 1999)
+
+    override func setUp() async throws {
+        ProfileSettings.setActiveProfile(profile, isPrimary: false)
+        repository.searchProgressivelyHandler = { _ in AsyncThrowingStream { self.search = $0 } }
+        // The refreshed record is the same title: nothing new to show.
+        repository.refreshMetadataHandler = { _, _ in self.matrix }
+    }
+
+    override func tearDown() async throws {
+        if let previousProfileID {
+            ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousIsPrimary)
+        } else {
+            ProfileSettings.clearActiveProfile()
+        }
+        UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profile)")
+    }
+
+    func testTheSecondPassOfACachedOrEmptiedQueryPublishesNothing() async throws {
+        // One letter is never saved: the empty history stays as it is too.
+        for query in ["M", "Matrix"] {
+            try await forEachModel { viewModel in
+                try await self.start(query, in: viewModel)
+                self.answer([self.matrix], isFinal: true)
+                try await self.waitUntil { !viewModel.isLoading }
+                viewModel.searchText = query + " "
+                XCTAssertEqual(self.count { viewModel.performSearch(query: query + " ") }, 0, "\(query), cached")
+                XCTAssertEqual(viewModel.results, [self.matrix])
+                viewModel.searchText = ""
+                XCTAssertEqual(self.count { viewModel.performSearch(query: "") }, 0, "\(query), emptied")
+                XCTAssertEqual(viewModel.results, [])
+            }
+        }
+    }
+
+    func testAnUnchangedBatchAndTheEndOfASearchPublishOnlyLoading() async throws {
+        SearchHistoryStore.save(["Matrix"])
+        try await forEachModel { viewModel in
+            try await self.start("Matrix", in: viewModel)
+            self.answer([self.matrix])
+            try await self.waitUntil { !viewModel.results.isEmpty }
+            self.publications = 0
+            self.answer([self.matrix])
+            self.answer([self.matrix], isFinal: true)
+            try await self.waitUntil { !viewModel.isLoading }
+            XCTAssertEqual(self.publications, 1)
+        }
+    }
+
+    func testATimeoutWithResultsPublishesOnlyLoading() async throws {
+        try await forEachModel(searchTimeout: 1) { viewModel in
+            try await self.start("Matrix", in: viewModel)
+            self.answer([self.matrix])
+            try await self.waitUntil { !viewModel.results.isEmpty }
+            self.publications = 0
+            try await self.waitUntil { !viewModel.isLoading }
+            XCTAssertEqual(self.publications, 1)
+            XCTAssertEqual(viewModel.results, [self.matrix])
+        }
+    }
+
+    func testAFailedSearchPublishesEachOfTheThreeOnce() async throws {
+        try await forEachModel { viewModel in
+            for isThrown in [true, false] {
+                try await self.start("Matrix", in: viewModel)
+                self.publications = 0
+                if isThrown {
+                    self.search?.finish(throwing: URLError(.notConnectedToInternet))
+                } else {
+                    self.search?.yield(CatalogSearchProgress(results: [], isFinal: true, isComplete: false))
+                }
+                try await self.waitUntil { !viewModel.isLoading }
+                XCTAssertEqual(self.publications, 3)
+                XCTAssertNotNil(viewModel.error)
+            }
+        }
+    }
+
+    func testAChangeOfSourcesOrProfileInAnIdleSearchPublishesNoneOfItsState() async throws {
+        try await forEachModel { viewModel in
+            let settings = ProfileSettings.current
+            settings.set(!settings.bool(forKey: SettingsKey.cinemetaDisabled), forKey: SettingsKey.cinemetaDisabled)
+            XCTAssertEqual(self.count { viewModel.performSearch(query: "") }, 0, "sources")
+            // The text and the history, which are set again for the new profile.
+            XCTAssertEqual(self.count { viewModel.activeProfileDidChange() }, 2, "profile")
+        }
+    }
+
+    /// Titles whose list keeps its length and ids, but not what a card shows: a revision left as it
+    /// was would keep the old ones on screen.
+    func testTheReleasedTitlesFollowEveryChangeOfTheResults() async throws {
+        try await forEachModel { viewModel in
+            let memo = ReleasedTitlesMemo()
+            @MainActor func shown() -> [NuvioMeta] {
+                memo.update(viewModel.results, revision: viewModel.resultsRevision, hideUnreleased: true)
+                return memo.titles
+            }
+            try await self.start("Matrix", in: viewModel)
+            for (poster, year) in [("a", 1999), ("b", 1999), ("b", 2999), ("b", 2000)] {
+                let title = NuvioMeta(id: "tt1", name: "Matrix", posterUrl: poster, type: "movie", year: year)
+                let revision = viewModel.resultsRevision
+                self.answer([title])
+                self.answer([title])
+                try await self.waitUntil { viewModel.results == [title] }
+                XCTAssertEqual(shown(), year == 2999 ? [] : [title])
+                XCTAssertEqual(viewModel.resultsRevision, revision + 1)
+            }
+            viewModel.searchText = ""
+            XCTAssertEqual(shown(), [])
+        }
+    }
+
+    private func forEachModel(
+        searchTimeout: TimeInterval = 60, _ body: (any SearchLifecycleModel) async throws -> Void
+    ) async throws {
+        // One at a time: each starts from the settings the one before left.
+        for makeViewModel in [
+            { SearchViewModel(repository: self.repository, searchTimeout: searchTimeout) },
+            { NetflixSearchViewModel(repository: self.repository, searchTimeout: searchTimeout) }
+        ] as [() -> any SearchLifecycleModel] {
+            let viewModel = makeViewModel()
+            counter = viewModel.objectWillChange.sink { self.publications += 1 }
+            try await body(viewModel)
+            viewModel.searchText = ""
+        }
+    }
+
+    private func start(_ query: String, in viewModel: any SearchLifecycleModel) async throws {
+        search = nil
+        viewModel.performSearch(query: query)
+        try await waitUntil { self.search != nil }
+    }
+
+    private func answer(_ results: [NuvioMeta], isFinal: Bool = false) {
+        search?.yield(CatalogSearchProgress(results: results, isFinal: isFinal, isComplete: isFinal))
+    }
+
+    private func count(_ work: () -> Void) -> Int {
+        publications = 0
+        work()
+        return publications
+    }
+
+    private func waitUntil(_ condition: () -> Bool, line: UInt = #line) async throws {
+        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        guard condition() else {
+            XCTFail("timed out", line: line)
+            throw CancellationError()
+        }
     }
 }
 

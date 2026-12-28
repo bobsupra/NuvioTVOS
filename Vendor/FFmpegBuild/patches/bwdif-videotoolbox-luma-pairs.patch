@@ -1,0 +1,343 @@
+From: classicjazz <7338491+classicjazz@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 21:33:10 +0100
+Subject: [PATCH] avfilter/bwdif_videotoolbox: two luma samples per thread,
+ sample layout at compile time
+
+Every bwdif tap is in the sample's own column, so neighboring columns
+are independent. A one-channel plane of even width is now read and
+written through two-channel views at half width, and deint_uv computes
+two neighboring samples per thread from one texel load. Luma was bound
+by its texture loads; this halves them.
+
+deint_uv_8 and deint_uv_10 are deint_uv with the 8-bit and P010 layouts
+as constants. deint and deint_uv stay for odd widths and other layouts,
+with their names and parameters unchanged. The kernel is picked per
+plane in config_output, and the kernels are explicit template
+instantiations named with host_name.
+
+GPU time per field on an Apple M1 Max: 1080i NV12 0.189 to 0.131 ms
+(-31%), 1080i P010 -11%, 576i and 480i NV12 -16 to -22%. Output equals
+CPU bwdif on NV12, P010, yuv420p, NV16, P210 and NV24, both modes and
+both parities, odd widths and odd chroma heights included; the FATE
+bwdif_videotoolbox tests pass unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/libavfilter/metal/vf_bwdif_videotoolbox.metal b/libavfilter/metal/vf_bwdif_videotoolbox.metal
+index 98e075425e..6229f00dd4 100644
+--- a/libavfilter/metal/vf_bwdif_videotoolbox.metal
++++ b/libavfilter/metal/vf_bwdif_videotoolbox.metal
+@@ -31,10 +31,19 @@
+  *
+  * The sources are read through integer views of the planes (R8Uint to
+  * RG16Uint), so a sample is the texel shifted right, with no conversion
+- * from unorm. A plane with one channel (luma) has its own kernel (deint),
+- * so it does not compute a second lane; deint_uv runs two-channel planes.
+- * Together these halve the GPU time on 1080i NV12 against unorm reads and
+- * two lanes everywhere (M1 Max, measured 2026-12-03).
++ * from unorm.
++ *
++ * Every tap is in the sample's own column, so neighboring columns are
++ * independent. A one-channel plane of even width is therefore read and
++ * written through two-channel views at half width, and one thread computes
++ * two neighboring samples as the two lanes of a float2: one texel load
++ * brings both. deint runs a one-channel plane of odd width, one lane per
++ * thread.
++ *
++ * deint_uv_8 and deint_uv_10 are deint_uv with the sample layout fixed at
++ * compile time (8 bits at bit 0, 10 bits at bit 6 of 16), so the shifts,
++ * the clip and the scale to unorm are constants. deint and deint_uv read
++ * them from the parameters and serve any other layout.
+  *
+  * This file is part of FFmpeg.
+  *
+@@ -86,7 +95,6 @@ constant float coef_lf[2] = { 4309.0f, 213.0f };
+ constant float coef_hf[3] = { 5570.0f, 3801.0f, 1016.0f };
+ constant float coef_sp[2] = { 5077.0f, 981.0f };
+ 
+-
+ typedef texture2d<uint, access::read> src_tex;
+ 
+ /* One texel as integer samples, held in floats (V is float or float2). */
+@@ -100,13 +108,28 @@ template <> inline float2 load<float2>(src_tex t, int x, int y, uint shift)
+     return float2(t.read(uint2(x, y)).xy >> shift);
+ }
+ 
+-static inline float4 store_value(float v, constant deintParams& p)
++/* The sample layout: SH < 0 reads it from p, SH == 0 is 8 bits at bit 0,
++ * SH == 6 is 10 bits at bit 6 of a 16-bit container. */
++template <int SH> static inline uint lay_shift(constant deintParams& p)
++{
++    return SH < 0 ? p.shift : uint(SH);
++}
++template <int SH> static inline float lay_scale(constant deintParams& p)
++{
++    return SH < 0 ? float(p.scale) : (SH ? 65535.0f : 255.0f);
++}
++template <int SH> static inline float lay_clip(constant deintParams& p)
++{
++    return SH < 0 ? float(p.clip_max) : (SH ? 1023.0f : 255.0f);
++}
++
++template <int SH> static inline float4 store_value(float v, constant deintParams& p)
+ {
+-    return float4(v * float(1u << p.shift) / float(p.scale));
++    return float4(v * float(1u << lay_shift<SH>(p)) / lay_scale<SH>(p));
+ }
+-static inline float4 store_value(float2 v, constant deintParams& p)
++template <int SH> static inline float4 store_value(float2 v, constant deintParams& p)
+ {
+-    return (v * float(1u << p.shift) / float(p.scale)).xyyy;
++    return (v * float(1u << lay_shift<SH>(p)) / lay_scale<SH>(p)).xyyy;
+ }
+ 
+ /* x >> n in floats: floor(x * 2^-n), as C on negative values too. */
+@@ -115,7 +138,7 @@ template <typename V> static inline V shr(V x, int n)
+     return floor(x * (1.0f / float(1 << n)));
+ }
+ 
+-template <typename V>
++template <typename V, int SH>
+ static inline void deint_plane(texture2d<float, access::write> dst, src_tex prev, src_tex cur,
+                                src_tex next, constant deintParams& p, uint2 pos)
+ {
+@@ -123,7 +146,7 @@ static inline void deint_plane(texture2d<float, access::write> dst, src_tex prev
+     const int h = int(dst.get_height());
+     const int x = int(pos.x);
+     const int y = int(pos.y);
+-    const uint s = p.shift;
++    const uint s = lay_shift<SH>(p);
+ 
+     if (x >= w || y >= h)
+         return;
+@@ -131,12 +154,12 @@ static inline void deint_plane(texture2d<float, access::write> dst, src_tex prev
+     // The kept field passes through unchanged, container bits below the
+     // sample included.
+     if (uint(y) % 2 == p.parity) {
+-        dst.write(float4(cur.read(pos)) / float(p.scale), pos);
++        dst.write(float4(cur.read(pos)) / lay_scale<SH>(p), pos);
+         return;
+     }
+ 
+     const V zero = V(0.0f);
+-    const V cmax = V(float(p.clip_max));
++    const V cmax = V(lay_clip<SH>(p));
+ 
+     // Neighbouring rows, mirrored at the frame edges exactly as vf_bwdif.c does.
+     const int yp1 = (y + 1) < h ? y + 1 : y - 1;
+@@ -147,7 +170,7 @@ static inline void deint_plane(texture2d<float, access::write> dst, src_tex prev
+         const int ym3 = y > 2 ? y - 3 : y + 1;
+         const V interpol = shr(coef_sp[0] * (load<V>(cur, x, ym1, s) + load<V>(cur, x, yp1, s))
+                              - coef_sp[1] * (load<V>(cur, x, ym3, s) + load<V>(cur, x, yp3, s)), 13);
+-        dst.write(store_value(clamp(interpol, zero, cmax), p), pos);
++        dst.write(store_value<SH>(clamp(interpol, zero, cmax), p), pos);
+         return;
+     }
+ 
+@@ -207,21 +230,28 @@ static inline void deint_plane(texture2d<float, access::write> dst, src_tex prev
+ 
+     interpol = clamp(interpol, d - diff, d + diff);
+     interpol = clamp(interpol, zero, cmax);
+-    dst.write(store_value(select(interpol, d, still), p), pos);
++    dst.write(store_value<SH>(select(interpol, d, still), p), pos);
+ }
+ 
+-#define DEINT_KERNEL(name, V)                                       \
+-kernel void name(                                                   \
+-    texture2d<float, access::write> dst [[texture(0)]],             \
+-    src_tex prev [[texture(1)]],                                    \
+-    src_tex cur  [[texture(2)]],                                    \
+-    src_tex next [[texture(3)]],                                    \
+-    constant deintParams& p [[buffer(4)]],                          \
+-    uint2 pos [[thread_position_in_grid]])                          \
+-{                                                                   \
+-    deint_plane<V>(dst, prev, cur, next, p, pos);                   \
++template <typename V, int SH>
++kernel void deint_kernel(texture2d<float, access::write> dst [[texture(0)]],
++                         src_tex prev [[texture(1)]],
++                         src_tex cur  [[texture(2)]],
++                         src_tex next [[texture(3)]],
++                         constant deintParams& p [[buffer(4)]],
++                         uint2 pos [[thread_position_in_grid]])
++{
++    deint_plane<V, SH>(dst, prev, cur, next, p, pos);
+ }
+ 
+-/* deint: planes with one channel (luma). deint_uv: two (a CbCr plane). */
+-DEINT_KERNEL(deint,    float)
+-DEINT_KERNEL(deint_uv, float2)
++#define DEINT_KERNEL(name, V, SH)                                       \
++template [[host_name(name)]] kernel void deint_kernel<V, SH>(           \
++    texture2d<float, access::write>, src_tex, src_tex, src_tex,         \
++    constant deintParams&, uint2);
++
++/* deint: one lane, a one-channel plane of odd width. deint_uv: two lanes,
++ * a two-channel plane or a one-channel plane at half width. */
++DEINT_KERNEL("deint",       float,  -1)
++DEINT_KERNEL("deint_uv",    float2, -1)
++DEINT_KERNEL("deint_uv_8",  float2,  0)
++DEINT_KERNEL("deint_uv_10", float2,  6)
+diff --git a/libavfilter/vf_bwdif_videotoolbox.m b/libavfilter/vf_bwdif_videotoolbox.m
+index 0946cf88f4..e1bd1c4d0b 100644
+--- a/libavfilter/vf_bwdif_videotoolbox.m
++++ b/libavfilter/vf_bwdif_videotoolbox.m
+@@ -48,21 +48,27 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
+     id<MTLDevice> mtlDevice;
+     id<MTLLibrary> mtlLibrary;
+     id<MTLCommandQueue> mtlQueue;
+-    // deint for planes with one channel, deint_uv for planes with two.
+-    id<MTLComputePipelineState> mtlPipeline[2];
++    // One per kernel, in the order of kernel_names.
++    id<MTLComputePipelineState> mtlPipeline[4];
+ 
+     CVMetalTextureCacheRef textureCache;
+ 
+-    // The texture formats of each plane, chosen in config_output: the
+-    // sources are read through integer views, the output is written unorm.
++    // Per plane, chosen in config_output: the texture formats (the sources
++    // are read through integer views, the output is written unorm), the
++    // kernel, and whether a one-channel plane is viewed as two channels at
++    // half width.
+     MTLPixelFormat src_format[4];
+     MTLPixelFormat dst_format[4];
++    int kernel[4];
++    int half_width[4];
+ } BWDIFVTContext API_AVAILABLE(macos(10.11), ios(8.3));
+ 
+ // Using sizeof(BWDIFVTContext) outside of an availability check will error
+ // if we're targeting an older OS version, so we need to calculate the size ourselves
+ // (we'll statically verify it's correct in bwdif_videotoolbox_init behind a check)
+-#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 9 + sizeof(NSUInteger) * 8)
++#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 11 + sizeof(NSUInteger) * 8 + sizeof(int) * 8)
++
++enum { KERNEL_DEINT, KERNEL_DEINT_UV, KERNEL_DEINT_UV_8, KERNEL_DEINT_UV_10, NB_KERNELS };
+ 
+ // Must match struct deintParams in metal/vf_bwdif_videotoolbox.metal.
+ struct mtlBwdifParams {
+@@ -74,6 +80,29 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
+     int clip_max;
+ };
+ 
++// A Metal view of one plane; with half_width, a one-channel plane seen as
++// two channels at half its width.
++static CVMetalTextureRef plane_texture(void *ctx, CVMetalTextureCacheRef cache,
++                                       CVPixelBufferRef pixbuf, int plane,
++                                       MTLPixelFormat format, int half_width)
++{
++    CVMetalTextureRef tex = NULL;
++    CVReturn ret;
++
++    if (!half_width)
++        return ff_metal_texture_from_pixbuf(ctx, cache, pixbuf, plane, format);
++
++    ret = CVMetalTextureCacheCreateTextureFromImage(NULL, cache, pixbuf, NULL, format,
++                                                    CVPixelBufferGetWidthOfPlane(pixbuf, plane) / 2,
++                                                    CVPixelBufferGetHeightOfPlane(pixbuf, plane),
++                                                    plane, &tex);
++    if (ret != kCVReturnSuccess) {
++        av_log(ctx, AV_LOG_ERROR, "Failed to create CVMetalTexture from image: %d\n", ret);
++        return NULL;
++    }
++    return tex;
++}
++
+ // All planes of a frame are encoded into one command buffer, so the frame
+ // goes to the GPU once and waits once.
+ static void encode_plane(AVFilterContext *ctx,
+@@ -129,7 +158,7 @@ static int filter(AVFilterContext *ctx, AVFrame *dst,
+             const AVComponentDescriptor *comp = &y->csp->comp[i];
+             MTLPixelFormat src_format = s->src_format[comp->plane];
+             MTLPixelFormat dst_format = s->dst_format[comp->plane];
+-            int two_ch = src_format == MTLPixelFormatRG8Uint || src_format == MTLPixelFormatRG16Uint;
++            int half = s->half_width[comp->plane];
+             CVMetalTextureRef *tex = &textures[nb_textures];
+ 
+             if (comp->plane < i) {
+@@ -138,10 +167,10 @@ static int filter(AVFilterContext *ctx, AVFrame *dst,
+                 continue;
+             }
+ 
+-            tex[0] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->prev->data[3], i, src_format);
+-            tex[1] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->cur->data[3], i, src_format);
+-            tex[2] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->next->data[3], i, src_format);
+-            tex[3] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, dst_buf, i, dst_format);
++            tex[0] = plane_texture(ctx, s->textureCache, (CVPixelBufferRef)y->prev->data[3], i, src_format, half);
++            tex[1] = plane_texture(ctx, s->textureCache, (CVPixelBufferRef)y->cur->data[3], i, src_format, half);
++            tex[2] = plane_texture(ctx, s->textureCache, (CVPixelBufferRef)y->next->data[3], i, src_format, half);
++            tex[3] = plane_texture(ctx, s->textureCache, dst_buf, i, dst_format, half);
+             nb_textures += 4;
+ 
+             if (!tex[0] || !tex[1] || !tex[2] || !tex[3]) {
+@@ -155,7 +184,7 @@ static int filter(AVFilterContext *ctx, AVFrame *dst,
+                          CVMetalTextureGetTexture(tex[0]),
+                          CVMetalTextureGetTexture(tex[1]),
+                          CVMetalTextureGetTexture(tex[2]),
+-                         comp, s->mtlPipeline[two_ch], parity, tff);
++                         comp, s->mtlPipeline[s->kernel[comp->plane]], parity, tff);
+         }
+ 
+         [encoder endEncoding];
+@@ -204,8 +233,8 @@ static av_cold void do_uninit(AVFilterContext *ctx) API_AVAILABLE(macos(10.11),
+     av_buffer_unref(&s->input_frames_ref);
+     s->input_frames = NULL;
+ 
+-    ff_objc_release(&s->mtlPipeline[0]);
+-    ff_objc_release(&s->mtlPipeline[1]);
++    for (int i = 0; i < NB_KERNELS; i++)
++        ff_objc_release(&s->mtlPipeline[i]);
+     ff_objc_release(&s->mtlQueue);
+     ff_objc_release(&s->mtlLibrary);
+     ff_objc_release(&s->mtlDevice);
+@@ -257,8 +286,11 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
+         goto fail;
+     }
+ 
+-    for (int i = 0; i < 2; i++) {
+-        id<MTLFunction> function = [s->mtlLibrary newFunctionWithName:i ? @"deint_uv" : @"deint"];
++    for (int i = 0; i < NB_KERNELS; i++) {
++        static NSString *const kernel_names[NB_KERNELS] = {
++            @"deint", @"deint_uv", @"deint_uv_8", @"deint_uv_10",
++        };
++        id<MTLFunction> function = [s->mtlLibrary newFunctionWithName:kernel_names[i]];
+         if (!function) {
+             av_log(ctx, AV_LOG_ERROR, "Failed to create Metal function!\n");
+             goto fail;
+@@ -364,6 +396,7 @@ static int do_config_output(AVFilterLink *link) API_AVAILABLE(macos(10.11), ios(
+         const AVComponentDescriptor *comp = &desc->comp[i];
+         int pixel_size = (comp->depth + comp->shift) / 8;
+         int channels = pixel_size ? comp->step / pixel_size : 0;
++        int plane_w, lanes;
+         // The kernel does its integer math in floats, which is exact up to 10-bit samples.
+         if (comp->depth > 10) {
+             av_log(ctx, AV_LOG_ERROR, "Pixel format %s is deeper than 10 bits, which is not supported\n",
+@@ -374,13 +407,26 @@ static int do_config_output(AVFilterLink *link) API_AVAILABLE(macos(10.11), ios(
+             av_log(ctx, AV_LOG_ERROR, "Unsupported pixel format: %s\n", desc->name);
+             return AVERROR(ENOSYS);
+         }
++        // The kernel has no horizontal taps, so a one-channel plane of even
++        // width runs two samples per thread through a two-channel view.
++        plane_w = comp->plane ? AV_CEIL_RSHIFT(ctx->inputs[0]->w, desc->log2_chroma_w) : ctx->inputs[0]->w;
++        lanes = channels == 2 || !(plane_w & 1) ? 2 : 1;
++        s->half_width[comp->plane] = channels == 1 && lanes == 2;
+         if (pixel_size == 1) {
+-            s->src_format[comp->plane] = channels == 1 ? MTLPixelFormatR8Uint  : MTLPixelFormatRG8Uint;
+-            s->dst_format[comp->plane] = channels == 1 ? MTLPixelFormatR8Unorm : MTLPixelFormatRG8Unorm;
++            s->src_format[comp->plane] = lanes == 1 ? MTLPixelFormatR8Uint  : MTLPixelFormatRG8Uint;
++            s->dst_format[comp->plane] = lanes == 1 ? MTLPixelFormatR8Unorm : MTLPixelFormatRG8Unorm;
+         } else {
+-            s->src_format[comp->plane] = channels == 1 ? MTLPixelFormatR16Uint  : MTLPixelFormatRG16Uint;
+-            s->dst_format[comp->plane] = channels == 1 ? MTLPixelFormatR16Unorm : MTLPixelFormatRG16Unorm;
++            s->src_format[comp->plane] = lanes == 1 ? MTLPixelFormatR16Uint  : MTLPixelFormatRG16Uint;
++            s->dst_format[comp->plane] = lanes == 1 ? MTLPixelFormatR16Unorm : MTLPixelFormatRG16Unorm;
+         }
++        if (lanes == 1)
++            s->kernel[comp->plane] = KERNEL_DEINT;
++        else if (comp->depth == 8 && comp->shift == 0)
++            s->kernel[comp->plane] = KERNEL_DEINT_UV_8;
++        else if (comp->depth == 10 && comp->shift == 6)
++            s->kernel[comp->plane] = KERNEL_DEINT_UV_10;
++        else
++            s->kernel[comp->plane] = KERNEL_DEINT_UV;
+     }
+     // The kernel reads up to four rows away and mirrors at most three, as vf_bwdif.c does.
+     if (AV_CEIL_RSHIFT(ctx->inputs[0]->w, desc->log2_chroma_w) < 3 ||

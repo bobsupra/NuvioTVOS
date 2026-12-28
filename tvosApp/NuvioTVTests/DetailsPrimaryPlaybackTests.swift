@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import NuvioTV
 
@@ -349,6 +350,146 @@ final class DetailsPrimaryPlayTargetTests: XCTestCase {
         XCTAssertFalse(target.isPlayable)
     }
 
+    func testUpNextUsesGuideReleaseDateWhenContinueItemDateIsStale() {
+        let guideEpisodes = [
+            episode("s1e7", season: 1, number: 7, released: "2020-01-01"),
+            episode("s1e8", season: 1, number: 8, released: "2020-01-08")
+        ]
+        let staleMeta = NuvioMeta(
+            id: "series",
+            name: "Series",
+            type: "series",
+            videos: [
+                episode("s1e7", season: 1, number: 7, released: "2020-01-01"),
+                episode("s1e8", season: 1, number: 8, released: "2999-12-25")
+            ]
+        )
+        let upNext = ContinueWatchingItem(
+            meta: staleMeta,
+            streamUrl: "",
+            position: 1,
+            duration: 1800,
+            lastWatchedAt: Date(timeIntervalSince1970: 1),
+            season: 1,
+            episode: 8,
+            released: "2999-12-25",
+            isUpNext: true
+        )
+
+        let target = TvDetailsPlayTargetBuilder.makePlayTarget(
+            episodes: guideEpisodes,
+            continueItem: upNext,
+            watchedKeys: ["1:7"]
+        )
+
+        XCTAssertEqual(target.episode?.id, "s1e8")
+        XCTAssertEqual(target.label, "\(L10n.string("details_next", fallback: "Next")) S1 E8")
+        XCTAssertTrue(target.isPlayable)
+    }
+
+    func testUpNextUsesGuideUnairedReleaseDateOverStaleAiredContinueItemDate() {
+        let guideEpisodes = [
+            episode("s1e7", season: 1, number: 7, released: "2020-01-01"),
+            episode("s1e8", season: 1, number: 8, released: "2999-12-25")
+        ]
+        let staleMeta = NuvioMeta(
+            id: "series",
+            name: "Series",
+            type: "series",
+            videos: [
+                episode("s1e7", season: 1, number: 7, released: "2020-01-01"),
+                episode("s1e8", season: 1, number: 8, released: "2020-01-08")
+            ]
+        )
+        let upNext = ContinueWatchingItem(
+            meta: staleMeta,
+            streamUrl: "",
+            position: 1,
+            duration: 1800,
+            lastWatchedAt: Date(timeIntervalSince1970: 1),
+            season: 1,
+            episode: 8,
+            released: "2020-01-08",
+            isUpNext: true
+        )
+
+        let target = TvDetailsPlayTargetBuilder.makePlayTarget(
+            episodes: guideEpisodes,
+            continueItem: upNext,
+            watchedKeys: ["1:7"]
+        )
+
+        XCTAssertEqual(target.episode?.id, "s1e8")
+        XCTAssertEqual(
+            target.label,
+            L10n.format("details_airs_date", fallback: "Airs %@", "December 25, 2999")
+        )
+        XCTAssertFalse(target.isPlayable)
+    }
+
+    func testUpNextFallsBackToContinueItemReleaseDateWhenGuideDateMissing() {
+        let guideEpisodes = [
+            episode("s1e7", season: 1, number: 7, released: "2020-01-01"),
+            episode("s1e8", season: 1, number: 8, released: "  ")
+        ]
+        let metaWithoutVideos = NuvioMeta(id: "series", name: "Series", type: "series", videos: nil)
+        let upNext = ContinueWatchingItem(
+            meta: metaWithoutVideos,
+            streamUrl: "",
+            position: 1,
+            duration: 1800,
+            lastWatchedAt: Date(timeIntervalSince1970: 1),
+            season: 1,
+            episode: 8,
+            released: "2999-12-25",
+            isUpNext: true
+        )
+
+        let target = TvDetailsPlayTargetBuilder.makePlayTarget(
+            episodes: guideEpisodes,
+            continueItem: upNext,
+            watchedKeys: ["1:7"]
+        )
+
+        XCTAssertEqual(target.episode?.id, "s1e8")
+        XCTAssertEqual(
+            target.label,
+            L10n.format("details_airs_date", fallback: "Airs %@", "December 25, 2999")
+        )
+        XCTAssertFalse(target.isPlayable)
+    }
+
+    func testUpNextFallsBackToContinueItemDateWhenGuideDateIsInvalid() {
+        let guideEpisodes = [
+            episode("s1e8", season: 1, number: 8, released: "TBA")
+        ]
+        let meta = NuvioMeta(id: "series", name: "Series", type: "series", videos: nil)
+        let upNext = ContinueWatchingItem(
+            meta: meta,
+            streamUrl: "",
+            position: 1,
+            duration: 1800,
+            lastWatchedAt: Date(timeIntervalSince1970: 1),
+            season: 1,
+            episode: 8,
+            released: "2999-12-25",
+            isUpNext: true
+        )
+
+        let target = TvDetailsPlayTargetBuilder.makePlayTarget(
+            episodes: guideEpisodes,
+            continueItem: upNext,
+            watchedKeys: []
+        )
+
+        XCTAssertEqual(target.episode?.id, "s1e8")
+        XCTAssertEqual(
+            target.label,
+            L10n.format("details_airs_date", fallback: "Airs %@", "December 25, 2999")
+        )
+        XCTAssertFalse(target.isPlayable)
+    }
+
     private func continueItem(
         for meta: NuvioMeta,
         season: Int? = nil,
@@ -464,6 +605,94 @@ final class DetailsSavedPlaybackTargetResolverTests: XCTestCase {
             reuseEnabled: true, manualPicker: false, lookup: { _, _, _, _ in ("https://", [:]) }
         ))
         XCTAssertEqual(lookupCalls, 0)
+    }
+}
+
+/// Presses Play on a hosted Details screen, since the saved link is read and handed to the player there.
+@MainActor
+final class DetailsSavedLinkSourceTests: XCTestCase {
+    private let profileID = "details-saved-source-\(UUID().uuidString)"
+    private let savedURL = "https://debrid.example/resolved/video.mkv"
+    private var previousProfileID: String?
+    private var previousProfileWasPrimary = false
+
+    override func setUp() {
+        super.setUp()
+        previousProfileID = ProfileSettings.activeProfileID
+        previousProfileWasPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+        ProfileSettings.setActiveProfile(profileID, isPrimary: false)
+        ProfileSettings.current.set(true, forKey: SettingsKey.reuseLastLink)
+        ProfileSettings.current.set(false, forKey: SettingsKey.backgroundStreamPreFetch)
+    }
+
+    override func tearDown() {
+        if let previousProfileID {
+            ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousProfileWasPrimary)
+        } else {
+            ProfileSettings.clearActiveProfile()
+        }
+        UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profileID)")
+        super.tearDown()
+    }
+
+    func testResumingAMovieFromDetailsKeepsTheSourceItsSavedLinkCameFrom() async throws {
+        let movie = NuvioMeta(id: "saved-source-movie", name: "Movie", type: "movie")
+
+        let played = try await playFromDetails(movie, savedFrom: "addon-source-movie")
+
+        XCTAssertEqual(played.url, savedURL)
+        XCTAssertEqual(played.sourceID, "addon-source-movie")
+    }
+
+    func testResumingAnEpisodeFromDetailsKeepsTheSourceItsSavedLinkCameFrom() async throws {
+        let episode = NuvioVideo(id: "saved-source-series:2:3", title: "Episode", season: 2, episode: 3)
+        let series = NuvioMeta(id: "saved-source-series", name: "Series", type: "series", videos: [episode])
+
+        let played = try await playFromDetails(series, episode: episode, savedFrom: "addon-source-episode")
+
+        XCTAssertEqual(played.url, savedURL)
+        XCTAssertEqual(played.sourceID, "addon-source-episode")
+    }
+
+    private func playFromDetails(
+        _ meta: NuvioMeta,
+        episode: NuvioVideo? = nil,
+        savedFrom sourceID: String
+    ) async throws -> (url: String, sourceID: String?) {
+        LastPlaybackStreamStore.save(
+            metaId: meta.id, url: savedURL, sourceID: sourceID,
+            season: episode?.season, episode: episode?.episode, profileId: profileID
+        )
+        defer { LastPlaybackStreamStore.remove(metaId: meta.id, profileId: profileID) }
+
+        var played: (url: String, sourceID: String?)?
+        let playback = expectation(description: "Details hands the saved link to playback")
+        let screen = DetailsScreen(
+            id: meta.id,
+            type: meta.type,
+            repository: PrimaryPlaybackCatalogRepository(metadata: meta),
+            initialPlaybackRequestID: 1,
+            initialFocusEpisode: episode.map {
+                DetailsEpisodeFocus(metaID: meta.id, season: $0.season, episode: $0.episode)
+            },
+            onPlayClick: { url, _, _, _, _, _, _, _, _, _, _, _, _, _, sourceID, _ in
+                played = (url, sourceID)
+                playback.fulfill()
+            },
+            onBack: {}
+        )
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: screen.defaultAppStorage(ProfileSettings.store(for: profileID))
+        )
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        await fulfillment(of: [playback], timeout: 10)
+        return try XCTUnwrap(played)
     }
 }
 
@@ -815,6 +1044,41 @@ final class DetailsPlaybackPrewarmerTests: XCTestCase {
         XCTAssertTrue(retained)
         XCTAssertTrue(recorder.sourceDiscardURLs.isEmpty)
         XCTAssertTrue(recorder.discardedRangeTokens.isEmpty)
+    }
+
+    func testPrewarmStartPositionForwardsValidResumePointAndFiltersMismatchOrEnd() async {
+        let meta = NuvioMeta(id: "tt1234567", name: "Example", type: "series")
+        let ep1 = NuvioVideo(id: "tt1234567:1:1", title: "Ep 1", season: 1, episode: 1, released: nil)
+        let ep2 = NuvioVideo(id: "tt1234567:1:2", title: "Ep 2", season: 1, episode: 2, released: nil)
+        let midItem = ContinueWatchingItem(
+            meta: meta, streamUrl: "https://cdn.example/ep1.mkv",
+            position: 420.5, duration: 2400, lastWatchedAt: Date(), season: 1, episode: 1
+        )
+        let nearEndItem = ContinueWatchingItem(
+            meta: meta, streamUrl: "https://cdn.example/ep1.mkv",
+            position: 2398, duration: 2400, lastWatchedAt: Date(), season: 1, episode: 1
+        )
+
+        XCTAssertEqual(DetailsPlaybackPrewarmer.resolvedPrewarmStartPosition(episode: ep1, continueItem: midItem), 420.5)
+        XCTAssertNil(DetailsPlaybackPrewarmer.resolvedPrewarmStartPosition(episode: ep2, continueItem: midItem))
+        XCTAssertNil(DetailsPlaybackPrewarmer.resolvedPrewarmStartPosition(episode: ep1, continueItem: nearEndItem))
+        XCTAssertEqual(DetailsPlaybackPrewarmer.resolvedPrewarmStartPosition(episode: nil, continueItem: midItem), 420.5)
+
+        final class StartRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var positions: [Double?] = []
+            func record(_ p: Double?) { lock.lock(); positions.append(p); lock.unlock() }
+        }
+        let recorder = StartRecorder()
+        let url = URL(string: "https://cdn.example/resume.mkv")!
+        let prewarmer = DetailsPlaybackPrewarmer(
+            warm: { _, _ in XCTFail("expected warmWithStart to be invoked") },
+            warmWithStart: { _, _, start in recorder.record(start) },
+            discard: { _ in }
+        )
+        prewarmer.warm(url: url, headers: [:], startPosition: 420.5)
+        await prewarmer.waitForCurrentOperation()
+        XCTAssertEqual(recorder.positions, [420.5])
     }
 
     func testHybridBackCleanupDiscardsProbeByItsOperationToken() async {

@@ -47,7 +47,7 @@ final class CardDisintegration: ObservableObject {
     /// draws from it.
     private var cardFrames: [String: CGRect] = [:]
 
-    /// Settings → Appearance → Continue Watching Perish Animation. The switch
+    /// Settings → Layout → Continue Watching → Dissolve Removed Cards. The switch
     /// saves to the active profile's settings, like the other Appearance
     /// switches, so it is read from there.
     static func perishAnimationEnabled(in defaults: UserDefaults = ProfileSettings.current) -> Bool {

@@ -30,10 +30,19 @@ extension AetherEngine {
     /// `.dialogue` takes the front-centre channel alone, which keeps a recognizer off the score
     /// and effects of a 5.1 or 7.1 mix, and falls back to the downmix on a source without one.
     /// Each buffer's `channels` reports which it carries. The output format is the same either way.
+    ///
+    /// `leadSeconds` is how far ahead of the playhead the audio is handed over, 10 s when nil. More
+    /// reaches as far as what the session has loaded for playback, never further, and costs no extra
+    /// download: the segments on the native path, the packet read-ahead on the software path. A local file
+    /// on the software path is read from the disk once more. A live or remote HLS session hands its audio
+    /// over as it always does.
     @MainActor
-    public func installAudioTap(channels: AudioTapChannels = .downmix) -> AsyncStream<AudioTapBuffer> {
+    public func installAudioTap(
+        channels: AudioTapChannels = .downmix, leadSeconds: Double? = nil
+    ) -> AsyncStream<AudioTapBuffer> {
         removeAudioTap()
-        let controller = AudioTapController()
+        let lead = isLive ? AudioTapDefaults.leadSeconds : max(leadSeconds ?? 0, AudioTapDefaults.leadSeconds)
+        let controller = AudioTapController(leadSeconds: lead)
         audioTapController = controller
 
         let stream: AsyncStream<AudioTapBuffer>
@@ -45,7 +54,7 @@ extension AetherEngine {
         switch kind {
         case .loopback:
             stream = controller.makeStream { onStop in
-                guard let reader = makeNativeTapReader(controller: controller, channels: channels) else { return }
+                guard let reader = makeNativeTapReader(controller: controller, channels: channels, leadSeconds: lead) else { return }
                 reader.start()
                 onStop { reader.stop() }
             }
@@ -60,7 +69,15 @@ extension AetherEngine {
             }
         case .software:
             stream = controller.makeStream { onStop in
-                guard softwareHost != nil else { return }
+                guard let softwareHost else { return }
+                if leadSeconds != nil, !isLive, let yield = controller.makeYield(),
+                   let reader = softwareHost.makeStoredTapReader(
+                       channels: channels, leadSeconds: lead,
+                       localFile: { loadedURL?.isFileURL == true ? makeAudioSampler() : nil }, emit: yield) {
+                    reader.start()
+                    onStop { reader.stop() }
+                    return
+                }
                 installSoftwareTapSink(controller: controller, channels: channels)
                 onStop { [weak self] in self?.softwareHost?.audioTapSink = nil }
             }
@@ -92,7 +109,8 @@ extension AetherEngine {
 
     @MainActor
     private func makeNativeTapReader(controller: AudioTapController,
-                                     channels: AudioTapChannels) -> LoopbackAudioReader? {
+                                     channels: AudioTapChannels,
+                                     leadSeconds: Double) -> LoopbackAudioReader? {
         guard let session = nativeVideoSession,
               let cache = session.cache,
               let provider = session.provider,
@@ -104,27 +122,34 @@ extension AetherEngine {
         }
         let decoder = AudioTapSegmentDecoder(channels: channels)
         let mirror = renderedPositionMirror
+        let axis = presentationAxisMirror
         let live = isLive
         let deps = LoopbackAudioReader.Dependencies(
-            playhead: { mirror.get() },
-            shiftSeconds: { [weak session] in session?.playlistShiftSeconds ?? 0 },
-            anchorIndex: { [weak cache] t in
+            playhead: { [weak session] in
+                let item = mirror.get()
+                return session?.audioTapPlayhead(
+                    itemSeconds: item, shownBy: provider.segmentIndex(forPlaylistTime: item), axis: axis.get()) ?? item
+            },
+            anchorIndex: { [weak cache, weak session] t in
                 let mapped = provider.segmentIndex(forPlaylistTime: t)
                 // Live: the sliding window can outrun the mapping; never anchor behind
                 // what AVPlayer itself is fetching.
-                return live ? max(mapped, cache?.targetIndex ?? 0) : mapped
+                if live { return max(mapped, cache?.targetIndex ?? 0) }
+                // A run that opened below its boundary holds what comes before it in its first segment.
+                let shown = provider.segmentIndex(forPlaylistTime: mirror.get())
+                return max(mapped, session?.audioTapRunStart(shownBy: shown) ?? 0)
             },
             initData: { [weak cache] idx in
                 guard let cache else { return nil }
                 return cache.initData(versionID: cache.initVersionID(forSegment: idx))
                     ?? cache.fetchInit(timeout: 2)
             },
-            segmentData: { [weak cache] idx in cache?.peek(index: idx) },
+            segment: { [weak cache, weak session] idx in cache.flatMap { session?.audioTapSegment(at: idx, in: $0) } },
             highestStoredIndex: { [weak cache] in cache?.highestStoredIndex ?? -1 },
             decodeSegment: { initBlob, seg in decoder.decode(initData: initBlob, segment: seg) },
             emit: yield
         )
-        return LoopbackAudioReader(deps: deps)
+        return LoopbackAudioReader(deps: deps, leadSeconds: leadSeconds)
     }
 
     @MainActor
@@ -171,27 +196,10 @@ extension AetherEngine {
             liveEdge: { [liveEdgeMirror] in liveEdgeMirror.get() },
             mediaURL: masterURL,
             fetchPlaylist: { url in
-                let (playlist, finalURL) = try await fetcher.fetchPlaylist(url)
-                if let audioURI = AudioTapHLSVariantResolver.pickAudioURI(from: playlist),
-                   let audioURL = HLSPlaylistParser.resolve(uri: audioURI, against: finalURL) {
-                    let (mediaPlaylist, mediaFinal) = try await fetcher.fetchPlaylist(audioURL)
-                    base.set(mediaFinal)
-                    guard case .media(let media) = mediaPlaylist else {
-                        throw AudioTapHLSFetcher.FetchError.invalidPlaylist("expected media playlist")
-                    }
-                    return media
-                }
-                base.set(finalURL)
-                guard case .media(let media) = playlist else {
-                    throw AudioTapHLSFetcher.FetchError.invalidPlaylist("expected media playlist")
-                }
-                return media
+                try await fetcher.fetchAudioMediaPlaylist(from: url, updating: base)
             },
             fetchSegment: { uri, crypt in
-                guard let url = HLSPlaylistParser.resolve(uri: uri, against: base.get()) else {
-                    throw AudioTapHLSFetcher.FetchError.unresolvable
-                }
-                return try await fetcher.fetchSegment(url, crypt: crypt, base: base.get())
+                try await fetcher.fetchResolvedSegment(uri: uri, crypt: crypt, base: base)
             },
             decodeSegment: { decoder.decode(selfContainedSegment: $0) },
             emit: yield)

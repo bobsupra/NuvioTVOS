@@ -127,6 +127,35 @@ final class SettingsAssistantTests: XCTestCase {
         XCTAssertEqual(fourth.map(\.text), ["Guide A, new"])
     }
 
+    func testAGuideThatFailedToDownloadIsAskedForAgain() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [GuideServerStub.self]
+        let session = URLSession(configuration: configuration)
+        let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent("guides-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+        let index = #"{"version":1,"guides":[{"id":"a","title":"A","file":"a.md"},{"id":"b","title":"B","file":"b.md"}]}"#
+        // b.md fails: the guides that arrived are used.
+        GuideServerStub.reset([
+            "index.json": (200, ["ETag": "\"v1\""], Data(index.utf8)),
+            "a.md": (200, [:], Data("Guide A".utf8)),
+        ])
+        let store = SettingsAssistantGuideStore(session: session, cacheURL: cacheURL, checkInterval: 0)
+
+        let first = try await store.guides()
+        XCTAssertEqual(first.map(\.id), ["a"])
+
+        // The next check doesn't send the ETag (GitHub would answer 304), so everything is downloaded again.
+        GuideServerStub.reset([
+            "index.json": (200, ["ETag": "\"v1\""], Data(index.utf8)),
+            "a.md": (200, [:], Data("Guide A".utf8)),
+            "b.md": (200, [:], Data("Guide B".utf8)),
+        ])
+        let second = try await store.guides()
+        XCTAssertEqual(GuideServerStub.requests.map(\.url?.lastPathComponent), ["index.json", "a.md", "b.md"])
+        XCTAssertNil(GuideServerStub.requests.first?.value(forHTTPHeaderField: "If-None-Match"))
+        XCTAssertEqual(second.map(\.id), ["a", "b"])
+    }
+
     func testWithoutAIASearchOffersTheAIProviderSetting() throws {
         let provider = try index().entries.first { $0.title == "surprise_me_ai_provider" && $0.pages.contains(.settingsAssistant) }
         XCTAssertNotNil(provider, "the Search with AI row opens Settings Assistant's AI Provider")
@@ -201,6 +230,22 @@ final class SettingsAssistantTests: XCTestCase {
         XCTAssertEqual(SettingsAssistant.fallbackModel(for: .init(provider: .gemini, apiKey: "k", model: "gemini-3.8-flash")), "gemini-3.5-flash-lite")
         XCTAssertNil(SettingsAssistant.fallbackModel(for: .init(provider: .openRouter, apiKey: "k", model: "qwen/qwen3.7-flash")))
         XCTAssertNil(SettingsAssistant.fallbackModel(for: .init(provider: .deepSeek, apiKey: "k", model: "deepseek-flash")))
+        XCTAssertNil(SettingsAssistant.fallbackModel(for: .init(provider: .aimlApi, apiKey: "k", model: "alibaba/qwen3.8-flash")))
+    }
+
+    func testAIMLAPIRequestUsesLowTemperatureAndOmitsItForHaiku() throws {
+        let qwen = try XCTUnwrap(SettingsAssistantPrompt.request(
+            for: "hi", configuration: .init(provider: .aimlApi, apiKey: "k", model: "alibaba/qwen3.8-flash")
+        ))
+        XCTAssertEqual(qwen.url?.absoluteString, "https://api.aimlapi.com/v1/chat/completions")
+        let qwenBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(qwen.httpBody)) as? [String: Any])
+        XCTAssertEqual(qwenBody["temperature"] as? Double, 0.2)
+
+        let haiku = try XCTUnwrap(SettingsAssistantPrompt.request(
+            for: "hi", configuration: .init(provider: .aimlApi, apiKey: "k", model: "anthropic/claude-haiku-5.5")
+        ))
+        let haikuBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(haiku.httpBody)) as? [String: Any])
+        XCTAssertNil(haikuBody["temperature"])
     }
 
     func testTheModelFallsBackToTheProvidersDefault() throws {

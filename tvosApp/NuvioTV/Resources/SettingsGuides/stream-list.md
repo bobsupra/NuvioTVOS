@@ -4,9 +4,9 @@ Where: Settings › Layout & Discovery › Stream List (Manage). How the list of
 
 ## Text and cards
 
-![Settings › Subtitle Style › Text › Text Size](images/subtitle-style-text-text-size.jpg)
+![Settings › Layout & Discovery › Stream List › Text Size](images/layout-discovery-stream-list-text-size.jpg)
 
-- [Text Size](setting:tvos_settings_text_size) (default 100 %; 50 % to 150 %): everything in the list.
+- [Text Size](setting:tvos_settings_stream_list_text_size) (default 100 %; 50 % to 150 %): everything in the list.
 
 ![Settings › Layout › Stream List › Title Size](images/layout-discovery-stream-list-title-size.jpg)
 
@@ -27,6 +27,7 @@ Where: Settings › Layout & Discovery › Stream List (Manage). How the list of
 
 - [Hide File Size](setting:tvos_settings_stream_list_hide_file_size), [Hide Add-on Name](setting:tvos_settings_stream_list_hide_addon_name), [Hide Stream Title](setting:tvos_settings_stream_list_hide_title), [Hide Description](setting:tvos_settings_stream_list_hide_description) (all off): leave those parts out of the cards.
 - [Symbols Instead of Emoji](setting:tvos_settings_stream_list_symbol_icons) (off): system symbols instead of the emoji add-ons put in their details.
+- [Show Result Counts](setting:tvos_settings_stream_list_filter_counts) (on): the add-on filters above the list show how many streams each add-on returned, e.g. "Torrentio (393)", and All the total. An add-on still loading shows "…" without a number. Off, the filters show the names alone.
 - [Expand Focused Card (Experimental)](setting:tvos_settings_stream_list_expand_focused) (off): the focused stream shows its whole name and description.
 - [Reset to Defaults](setting:tvos_settings_stream_list_reset): the list as it was, add-on logo off.
 
@@ -78,3 +79,4 @@ The packs you added sync with your Nuvio account to Nuvio on your other devices.
 - **Too many badges, cards get tall**: lower [Badges per Card](setting:tvos_settings_manage_badges_per_card), turn off groups you don't need, or choose a smaller [Badge Size](setting:tvos_settings_stream_list_badge_size).
 - **The wrong badge shows**: the pack's pattern matched something in the description. Turn that badge off in its group, or use [Nuvio Badges](setting:tvos_settings_nuvio_badges).
 - **The list is cut off or too small**: try List Width Wide or Full, List Height Tall, a smaller Card Size or Text Size.
+- **Is an add-on working?**: with [Show Result Counts](setting:tvos_settings_stream_list_filter_counts) on, an add-on whose filter reads (0) returned no streams for this title. If it reads (0) for titles it should have, check the add-on's configuration, or that its server is running when you host it yourself.

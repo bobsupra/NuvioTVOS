@@ -39,6 +39,7 @@ struct ProducerMarchCoverageTests {
             restartHandler: { [weak cache] idx in
                 recorder.record(idx)
                 cache?.store(index: idx, data: Data(repeating: 0x41, count: 8))
+                return .restarted(at: idx)
             },
             restartActivity: { false },
             activeProducerBase: { producerBase },

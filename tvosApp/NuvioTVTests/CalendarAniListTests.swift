@@ -111,6 +111,53 @@ final class CalendarAniListTests: XCTestCase {
         XCTAssertTrue(result.skipped.isEmpty)
     }
 
+    func testAFollowKnownOnlyByItsIdTakesAniListsTitleAndCover() async throws {
+        var service = CalendarService(client: CalendarTmdb.Client(apiKey: "k", http: NoTMDB()), region: "CZ") { _ in nil }
+        service.aniList = aniList(list: [:], planning: true)
+        let bare = CalendarItem(id: "anilist:100", kind: .series, type: "series", name: "")
+        let named = CalendarItem(id: "anilist:200", kind: .series, type: "series", name: "My name", posterURL: "https://img.example/mine.jpg")
+
+        let result = try await service.load(
+            items: [bare, named], first: first, last: last,
+            manualFollowItemIDs: [], automaticFollowItemIDs: [bare.sourceIdentityKey, named.sourceIdentityKey]
+        )
+
+        let followed = result.automaticFollowItems.values
+        let filled = try XCTUnwrap(followed.first { $0.id == "anilist:100" })
+        XCTAssertEqual(filled.name, "Show 100")
+        XCTAssertEqual(filled.posterURL, "https://img.example/100.jpg")
+        let kept = try XCTUnwrap(followed.first { $0.id == "anilist:200" })
+        XCTAssertEqual(kept.name, "My name")
+        XCTAssertEqual(kept.posterURL, "https://img.example/mine.jpg")
+    }
+
+    /// Every anime title's details take AniList requests, and its limit then held the whole
+    /// calendar back for minutes: only titles nothing else knows are looked up.
+    @MainActor
+    func testAnimeInProgressIsNotLookedUpOneByOne() async {
+        let ids = ["anilist:100", "tt0903747", "tmdb:1396", "anilist:200", "addon:7"]
+        let context = CalendarManualFollowStore.captureProfileContext()
+
+        let direct = LookupRepository()
+        let metas = await CalendarLibrarySource.localContinueWatchingMetas(
+            for: ids, profileContext: context, repository: direct, animeFromAniList: true, animeIMDbID: { _ in "tt1" }
+        )
+        XCTAssertEqual(metas.map(\.id), ids)
+        XCTAssertEqual(direct.asked, ["addon:7"])
+        XCTAssertNil(metas.first?.imdbId)
+
+        // Without AniList in the calendar they need an IMDb id for TMDB: the offline tables',
+        // and only without one their details.
+        let offline = LookupRepository()
+        let mapped = await CalendarLibrarySource.localContinueWatchingMetas(
+            for: ids, profileContext: context, repository: offline, animeFromAniList: false,
+            animeIMDbID: { $0.id == "anilist:200" ? nil : "tt0388629" }
+        )
+        XCTAssertEqual(mapped.map(\.id), ids)
+        XCTAssertEqual(Set(offline.asked), ["anilist:200", "addon:7"])
+        XCTAssertEqual(mapped.first?.imdbId, "tt0388629")
+    }
+
     func testCoveredIncludesTheSeasonBefore() {
         let decoder = JSONDecoder()
         let newSeason = try? decoder.decode(AniListMedia.self, from: Data(Self.media[400]!.utf8))
@@ -156,4 +203,31 @@ private actor ResolvedIDs {
 
 private struct NoTMDB: CalendarHTTPClient {
     func get(_ url: URL) async throws -> (Data, Int) { (Data("{}".utf8), 404) }
+}
+
+private final class LookupRepository: CatalogRepository, @unchecked Sendable {
+    private(set) var asked: [String] = []
+
+    func getHomeCatalogs() async throws -> [NuvioCatalog] { [] }
+    func getMetadata(id: String, type: String) async throws -> NuvioMeta {
+        asked.append(id)
+        return NuvioMeta(id: id, name: id, type: type)
+    }
+
+    func getStreams(id: String, type: String) async throws -> [NuvioStream] { [] }
+    func search(query: String) async throws -> [NuvioMeta] { [] }
+    func browseCatalog(contentType: String, catalogId: String, page: Int, genre: String?, year: Int?, sort: String?) async throws -> CatalogPage {
+        CatalogPage(items: [], hasMore: false, page: page)
+    }
+
+    func browseCatalog(contentType: String, catalogId: String, skip: Int, genre: String?) async throws -> CatalogPage {
+        CatalogPage(items: [], hasMore: false, page: 0, nextSkip: skip)
+    }
+
+    func browseCatalog(addonId: String?, contentType: String, catalogId: String, skip: Int, genre: String?) async throws -> CatalogPage {
+        CatalogPage(items: [], hasMore: false, page: 0, nextSkip: skip)
+    }
+
+    func getGenres(contentType: String) async throws -> [String] { [] }
+    func getCollectionFolderItems(sources: [NuvioCollectionCatalogSource], limit: Int) async -> [NuvioMeta] { [] }
 }

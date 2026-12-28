@@ -287,6 +287,17 @@ struct PlaybackDebugHUDView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 hudRow(label: "Audio", value: info.audio.isEmpty ? "Unavailable" : info.audio, hasDot: true, dotColor: info.audio == "Unavailable" ? .gray : .green)
+                if let outputFormat = info.audioOutputFormat, !outputFormat.isEmpty {
+                    hudRow(
+                        label: "A output",
+                        value: outputFormat,
+                        hasDot: info.audioStereoFoldedWarning,
+                        dotColor: .yellow
+                    )
+                }
+                if let shapingDetail = info.audioShapingDetail, !shapingDetail.isEmpty {
+                    hudRow(label: "A shaping", value: shapingDetail)
+                }
                 hudRow(label: "A bitrate", value: info.aBitrate.isEmpty ? "Unavailable" : info.aBitrate)
                 hudRow(label: "Underruns", value: info.underruns.isEmpty ? "0 · native 0" : info.underruns, hasDot: true, dotColor: info.underrunsCount > 0 ? .yellow : .green)
                 hudRow(label: "Route", value: info.route.isEmpty ? "Unavailable" : info.route)

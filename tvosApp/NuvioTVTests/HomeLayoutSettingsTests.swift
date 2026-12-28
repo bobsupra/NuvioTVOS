@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import UIKit
 import Combine
 @testable import NuvioTV
 
@@ -139,6 +140,30 @@ final class HomeLayoutSettingsTests: XCTestCase {
         CollectionsStore.setActiveProfile(nil)
         ProfileSettings.clearActiveProfile()
         profile.suite.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profile.id)")
+    }
+
+    /// Home's collection rows take each folder's TV App card style from this Apple TV, by
+    /// collection id and folder id, in the active profile's settings.
+    func testCollectionRowsTakeEachFoldersTVAppCardStyle() throws {
+        let profile = activateHomeVisibilityProfile()
+        defer { clearHomeVisibilityProfile(profile) }
+        let collectionID = "card-style-collection"
+        let payload: [[String: Any]] = [[
+            "id": collectionID,
+            "title": "Spotlight",
+            "folders": [
+                ["id": "a", "title": "A", "tileShape": "LANDSCAPE", "sources": [[String: Any]]()],
+                ["id": "b", "title": "B", "tileShape": "LANDSCAPE", "sources": [[String: Any]]()]
+            ]
+        ]]
+        CollectionsStore.applyRemote(try JSONSerialization.data(withJSONObject: payload))
+        CollectionTVAppCardStyles.setStyles(["a": .featured], collectionID: collectionID, profileID: profile.id)
+
+        let section = try XCTUnwrap(TVHomeStore.loadCollectionSections().first {
+            $0.id == "\(TVHomeSection.collectionIdPrefix)\(collectionID)"
+        })
+        XCTAssertEqual(section.collectionFolders.map(\.tvAppCardStyle), [.featured, nil])
+        XCTAssertEqual(section.collectionFolders.map(\.tileShape), [.landscape, .landscape])
     }
 
     private func applyFolderSource(
@@ -2208,6 +2233,118 @@ final class HomeLayoutSettingsTests: XCTestCase {
         XCTAssertTrue(TVHomeCatalogOrder.explicitHomeCatalogKeys().isEmpty)
     }
 
+    func testHomeCatalogOrderSurvivesFileCachePurgeAndExplicitClearRemovesBackup() throws {
+        let profile = activateHomeVisibilityProfile()
+        defer { clearHomeVisibilityProfile(profile) }
+
+        let customOrder = ["example.addon_series_trending", "example.addon_movie_popular"]
+        let disabledData = try JSONEncoder().encode(["example.addon_movie_hidden"])
+        let deletedData = try JSONEncoder().encode(["example.addon_movie_deleted"])
+        let explicitData = try JSONEncoder().encode(["example.addon_series_trending"])
+
+        TVHomeCatalogOrder.save(customOrder)
+        XCTAssertTrue(HomeCatalogPayloadStore.write(disabledData, forKey: SettingsKey.homeCatalogDisabled, in: profile.suite, profileID: profile.id))
+        XCTAssertTrue(HomeCatalogPayloadStore.write(deletedData, forKey: SettingsKey.homeCatalogDeleted, in: profile.suite, profileID: profile.id))
+        XCTAssertTrue(HomeCatalogPayloadStore.write(explicitData, forKey: SettingsKey.homeCatalogExplicitEnabled, in: profile.suite, profileID: profile.id))
+
+        XCTAssertNotNil(profile.suite.data(forKey: HomeCatalogPayloadStore.durableBackupKey))
+        XCTAssertNil(profile.suite.data(forKey: SettingsKey.homeCatalogOrder))
+
+        let snapshotFileKey = "homeCatalogSnapshot_profile:\(profile.id)"
+        LargePayloadStore.remove(key: snapshotFileKey, directory: "homeCatalogSettings")
+        XCTAssertNil(LargePayloadStore.read(key: snapshotFileKey, directory: "homeCatalogSettings"))
+        HomeCatalogPayloadStore.resetInMemoryCacheForTesting()
+
+        XCTAssertEqual(TVHomeCatalogOrder.savedOrder(), customOrder)
+        XCTAssertEqual(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogDisabled, in: profile.suite, profileID: profile.id), disabledData)
+        XCTAssertEqual(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogDeleted, in: profile.suite, profileID: profile.id), deletedData)
+        XCTAssertEqual(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogExplicitEnabled, in: profile.suite, profileID: profile.id), explicitData)
+        XCTAssertNotNil(LargePayloadStore.read(key: snapshotFileKey, directory: "homeCatalogSettings"))
+
+        // Explicit removal must update the durable backup so removed order does not resurrect.
+        HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogOrder, in: profile.suite, profileID: profile.id)
+        LargePayloadStore.remove(key: snapshotFileKey, directory: "homeCatalogSettings")
+        HomeCatalogPayloadStore.resetInMemoryCacheForTesting()
+        XCTAssertEqual(TVHomeCatalogOrder.savedOrder(), [])
+
+        TVHomeCatalogOrder.save(customOrder)
+        TVHomeCatalogOrder.clearOrder()
+        LargePayloadStore.remove(key: snapshotFileKey, directory: "homeCatalogSettings")
+        HomeCatalogPayloadStore.resetInMemoryCacheForTesting()
+        XCTAssertEqual(TVHomeCatalogOrder.savedOrder(), [])
+        XCTAssertNil(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogDeleted, in: profile.suite, profileID: profile.id))
+        XCTAssertNil(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogExplicitEnabled, in: profile.suite, profileID: profile.id))
+        // `clearOrder()` preserves hidden catalog state until explicitly removed.
+        XCTAssertEqual(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogDisabled, in: profile.suite, profileID: profile.id), disabledData)
+
+        HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogDisabled, in: profile.suite, profileID: profile.id)
+        XCTAssertNil(profile.suite.data(forKey: HomeCatalogPayloadStore.durableBackupKey))
+    }
+
+    func testHomeCatalogDurableBackupRespectsByteCapAndPrioritizesCustomOrder() throws {
+        let profile = activateHomeVisibilityProfile()
+        defer { clearHomeVisibilityProfile(profile) }
+
+        let customOrder = ["example.addon_series_two", "example.addon_movie_one"]
+        let oversizedSyncedOrder = (0..<1_500).map { "synced.addon_\($0)_movie_catalog_\($0)" }
+        let oversizedSyncedData = try JSONEncoder().encode(oversizedSyncedOrder)
+        XCTAssertGreaterThan(oversizedSyncedData.count, 30 * 1024)
+
+        var oversizedTitles: [String: String] = [:]
+        for index in 0..<6_000 {
+            oversizedTitles["titles.addon.\(index)_movie_cat_\(index)"] = String(repeating: "T", count: 180)
+        }
+        let oversizedTitlesData = try JSONEncoder().encode(oversizedTitles)
+        XCTAssertGreaterThan(oversizedTitlesData.count, 1024 * 1024)
+
+        TVHomeCatalogOrder.save(customOrder)
+        XCTAssertTrue(HomeCatalogPayloadStore.write(oversizedSyncedData, forKey: SettingsKey.homeCatalogSyncedOrder, in: profile.suite, profileID: profile.id))
+        XCTAssertTrue(HomeCatalogPayloadStore.write(oversizedTitlesData, forKey: SettingsKey.homeCatalogCustomTitles, in: profile.suite, profileID: profile.id))
+
+        let backupData = try XCTUnwrap(profile.suite.data(forKey: HomeCatalogPayloadStore.durableBackupKey))
+        XCTAssertLessThanOrEqual(backupData.count, HomeCatalogPayloadStore.maxDurableBackupBytes)
+
+        let snapshotFileKey = "homeCatalogSnapshot_profile:\(profile.id)"
+        LargePayloadStore.remove(key: snapshotFileKey, directory: "homeCatalogSettings")
+        HomeCatalogPayloadStore.resetInMemoryCacheForTesting()
+
+        XCTAssertEqual(TVHomeCatalogOrder.savedOrder(), customOrder)
+        XCTAssertNil(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogSyncedOrder, in: profile.suite, profileID: profile.id))
+        XCTAssertNil(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogCustomTitles, in: profile.suite, profileID: profile.id))
+    }
+
+    func testSyncItemsFollowsCustomOrderEvenWhenSnapshotRowsDiffer() throws {
+        let profile = activateHomeVisibilityProfile()
+        defer { clearHomeVisibilityProfile(profile) }
+
+        let rowA = TVHomeCatalogOrder.SnapshotRow(
+            id: "addon_example.addon_movie_a",
+            title: "Catalog A",
+            addonName: "Example",
+            addonId: "example.addon",
+            contentType: "movie",
+            catalogId: "a",
+            settingsKey: "example.addon_movie_a"
+        )
+        let rowB = TVHomeCatalogOrder.SnapshotRow(
+            id: "addon_example.addon_movie_b",
+            title: "Catalog B",
+            addonName: "Example",
+            addonId: "example.addon",
+            contentType: "movie",
+            catalogId: "b",
+            settingsKey: "example.addon_movie_b"
+        )
+
+        TVHomeCatalogOrder.setFollowAddonOrderEnabled(false, in: profile.suite)
+        TVHomeCatalogOrder.writeSnapshotRows([rowA, rowB], in: profile.suite)
+        TVHomeCatalogOrder.save([rowB.id, rowA.id])
+
+        let items = TVHomeCatalogOrder.syncItems()
+        let catalogIDs = items.compactMap { $0["catalog_id"] as? String }
+        XCTAssertEqual(catalogIDs, ["b", "a"])
+    }
+
     func testHiddenCollectionSyncsWithoutHomeSnapshotAndKeepsPendingLocalChoice() throws {
         let profile = activateHomeVisibilityProfile()
         defer { clearHomeVisibilityProfile(profile) }
@@ -2927,6 +3064,40 @@ final class HomeLayoutSettingsTests: XCTestCase {
         XCTAssertFalse(cases.contains(.profile), "Profile must not be a selectable tab in TVTab.allCases")
     }
 
+    func testTVTabDiscoverAppearsAfterSearchOnlyWhenSidebarSelected() {
+        let defaults = ProfileSettings.current
+        let original = defaults.object(forKey: SettingsKey.discoverLocation)
+        defer {
+            if let original {
+                defaults.set(original, forKey: SettingsKey.discoverLocation)
+            } else {
+                defaults.removeObject(forKey: SettingsKey.discoverLocation)
+            }
+        }
+
+        defaults.set("Search", forKey: SettingsKey.discoverLocation)
+        XCTAssertFalse(TVTab.isDiscoverTabEnabled)
+        XCTAssertFalse(TVTab.allCases.contains(.discover))
+
+        defaults.set("Off", forKey: SettingsKey.discoverLocation)
+        XCTAssertFalse(TVTab.isDiscoverTabEnabled)
+        XCTAssertFalse(TVTab.allCases.contains(.discover))
+
+        defaults.set("Sidebar", forKey: SettingsKey.discoverLocation)
+        XCTAssertTrue(TVTab.isDiscoverTabEnabled)
+        let cases = TVTab.allCases
+        let searchIndex = cases.firstIndex(of: .search)
+        let discoverIndex = cases.firstIndex(of: .discover)
+        let libraryIndex = cases.firstIndex(of: .library)
+        XCTAssertNotNil(discoverIndex)
+        if let searchIndex, let discoverIndex, let libraryIndex {
+            XCTAssertEqual(discoverIndex, searchIndex + 1)
+            XCTAssertLessThan(discoverIndex, libraryIndex)
+        }
+        XCTAssertEqual(TVTab.discover.rawValue, "Discover")
+        XCTAssertEqual(TVTab.discover.symbol, "safari")
+    }
+
     func testStartupGraceRemainingNanosecondsAndDuration() {
         XCTAssertEqual(TVHomePrefetchPlanner.startupGraceDuration, 1.5, accuracy: 0.0001)
         XCTAssertEqual(
@@ -2973,6 +3144,30 @@ final class HomeLayoutSettingsTests: XCTestCase {
         XCTAssertEqual(TVHomePrefetchPlanner.adjacentItems(in: metas, around: 0).map(\.id), ["m1"])
         XCTAssertEqual(TVHomePrefetchPlanner.adjacentItems(in: metas, around: 4).map(\.id), ["m3"])
         XCTAssertEqual(TVHomePrefetchPlanner.adjacentItems(in: [metas[0]], around: 0), [])
+    }
+
+    func testRowTwoFromFocusBuildsItsCardsInStagesUnderTheHero() {
+        func stages(_ rowDistance: Int, showsHero: Bool) -> Bool {
+            TVHomePrefetchPlanner.stagesRowCardBuild(rowDistance: rowDistance, showsHero: showsHero, isFastRun: false)
+        }
+        // Under the hero only the focused row and the top of the next one show: the row two
+        // away, where a catalog loaded on demand arrives, is off screen like the rows after it.
+        XCTAssertFalse(stages(0, showsHero: true))
+        XCTAssertFalse(stages(1, showsHero: true))
+        XCTAssertTrue(stages(2, showsHero: true))
+        XCTAssertTrue(stages(3, showsHero: true))
+        // Hero Section off: the rows take the whole screen, and the row two away is on it.
+        XCTAssertFalse(stages(1, showsHero: false))
+        XCTAssertFalse(stages(2, showsHero: false))
+        XCTAssertTrue(stages(3, showsHero: false))
+    }
+
+    func testEveryRowButTheFocusedOneBuildsInStagesInAFastRun() {
+        for showsHero in [true, false] {
+            XCTAssertFalse(TVHomePrefetchPlanner.stagesRowCardBuild(rowDistance: 0, showsHero: showsHero, isFastRun: true))
+            XCTAssertTrue(TVHomePrefetchPlanner.stagesRowCardBuild(rowDistance: 1, showsHero: showsHero, isFastRun: true))
+            XCTAssertTrue(TVHomePrefetchPlanner.stagesRowCardBuild(rowDistance: 2, showsHero: showsHero, isFastRun: true))
+        }
     }
 
     func testRowRatingsPrefetchMetasIncludesFocusedRowAndNextItemRowSkippingPlaceholders() {
@@ -3675,6 +3870,420 @@ final class DetailsParentalGuideTests: XCTestCase {
     }
 }
 
+/// Settings → Layout → Home Layout → TV App.
+final class TVAppHomeLayoutTests: XCTestCase {
+    /// TV App's rows move as the Apple TV app's do: focus crosses the cards on screen and
+    /// tvOS scrolls the row once focus reaches its edge. The other layouts keep the focused
+    /// card under the row's title, which the row does by moving itself.
+    func testOnlyTVAppLetsTheSystemScrollItsRows() {
+        XCTAssertTrue(TVAppHome.usesSystemRowScroll(TVAppHome.layout))
+        for layout in ["Modern", "Grid View", "Compact"] {
+            XCTAssertFalse(TVAppHome.usesSystemRowScroll(layout), layout)
+        }
+    }
+
+    /// A row tvOS scrolls ends with its last card at the row's own margin. A row that moves
+    /// itself leaves room for the last card to come under the title, and room to build cards.
+    func testASystemScrolledRowEndsAtItsMargin() {
+        XCTAssertEqual(
+            TVAppHome.rowTrailingRoom(systemScroll: true, titleLeading: 80, stripWidth: 2080, cardWidth: 400, buildRoom: 500),
+            80
+        )
+        XCTAssertEqual(
+            TVAppHome.rowTrailingRoom(systemScroll: false, titleLeading: 80, stripWidth: 2080, cardWidth: 400, buildRoom: 500),
+            2100
+        )
+        // A card wider than the strip still leaves the title's margin after it.
+        XCTAssertEqual(
+            TVAppHome.rowTrailingRoom(systemScroll: false, titleLeading: 80, stripWidth: 400, cardWidth: 400, buildRoom: 0),
+            80
+        )
+    }
+
+    func testTVAppIsAGridLayoutWithOneRowPerCatalog() {
+        XCTAssertTrue(TVHomeLayout.isGrid(TVAppHome.layout))
+        XCTAssertTrue(TVHomeLayout.showsOneRowPerCatalog(TVAppHome.layout))
+        XCTAssertEqual(TVHomeLayout.effectiveGridRows(3, layout: TVAppHome.layout), 1)
+        XCTAssertEqual(
+            TVHomeLayout.effectiveGridItemsPerRow(7, layout: TVAppHome.layout),
+            TVHomeGridLayout.seeAllItemsPerRow
+        )
+
+        // The other layouts are as they were.
+        XCTAssertFalse(TVHomeLayout.showsOneRowPerCatalog("Grid View"))
+        XCTAssertEqual(TVHomeLayout.effectiveGridRows(3, layout: "Grid View"), 3)
+        XCTAssertFalse(TVHomeLayout.isGrid("Modern"))
+        XCTAssertFalse(TVHomeLayout.isGrid("Compact"))
+    }
+
+    func testTVAppCardsHaveTheAppleTVAppSizesAndSpacing() {
+        let layout = TVAppHome.layout
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardWidth(shape: .poster, layoutMode: layout), 260)
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardHeight(layoutMode: layout, shape: .poster), 390)
+        // The Apple TV app's large landscape card, as in its MLS and Recently Watched rows.
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardWidth(shape: .landscape, layoutMode: layout), 410)
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardHeight(layoutMode: layout, shape: .landscape), 278)
+        // Continue Watching, Upcoming and Today use its smaller Continue Watching card.
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.cardWidth(shape: .landscape, layoutMode: layout, continueRow: true),
+            320
+        )
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.cardHeight(layoutMode: layout, shape: .landscape, continueRow: true),
+            226
+        )
+        XCTAssertTrue(TVAppHome.usesContinueCardSize(TVHomeSection.continueWatchingId))
+        XCTAssertTrue(TVAppHome.usesContinueCardSize(TVHomeSection.upcomingId))
+        XCTAssertTrue(TVAppHome.usesContinueCardSize(TVHomeSection.calendarTodayId))
+        XCTAssertFalse(TVAppHome.usesContinueCardSize("addon:catalog"))
+        // A poster stays a poster in a Continue Watching row.
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.cardHeight(layoutMode: layout, shape: .poster, continueRow: true),
+            390
+        )
+        XCTAssertEqual(TVCollectionFolderCardLayout.rowSpacing(layoutMode: layout), 40)
+        // The card size setting scales them as in the other layouts.
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardWidth(shape: .poster, layoutMode: layout, scale: 1.18), 307)
+        // A landscape row is shorter than a poster row.
+        XCTAssertLessThan(
+            TVCollectionFolderCardLayout.stripHeight(layoutMode: layout, showsLabels: false, shape: .landscape),
+            TVCollectionFolderCardLayout.stripHeight(layoutMode: layout, showsLabels: false, shape: .poster)
+        )
+    }
+
+    func testOtherLayoutsGiveEveryShapeThePosterHeight() {
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardHeight(layoutMode: "Modern", shape: .landscape), 315)
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardHeight(layoutMode: "Compact", shape: .landscape), 255)
+        XCTAssertEqual(TVCollectionFolderCardLayout.rowSpacing(layoutMode: "Grid View"), 28)
+    }
+
+    func testPageAppearanceChoosesTheLightOrDarkPage() {
+        XCTAssertFalse(TVAppHome.pageIsDark("Light", systemIsDark: true))
+        XCTAssertTrue(TVAppHome.pageIsDark("Dark", systemIsDark: false))
+        XCTAssertTrue(TVAppHome.pageIsDark("System", systemIsDark: true))
+        XCTAssertFalse(TVAppHome.pageIsDark("System", systemIsDark: false))
+        // An unknown stored value keeps the light page, the layout's first look.
+        XCTAssertFalse(TVAppHome.pageIsDark("", systemIsDark: true))
+        XCTAssertEqual(TVAppHome.PageAppearance.allCases.map(\.rawValue), ["Light", "Dark", "System"])
+    }
+
+    /// The System page appearance reads tvOS's setting from the window scene. Info.plist's
+    /// UIUserInterfaceStyle Dark, or a dark override on the root view controller (what
+    /// `.preferredColorScheme(.dark)` sets), makes tvOS report Dark there whatever its
+    /// setting, so Nuvio stays dark through the window's override (`DarkWindowPin`).
+    @MainActor
+    func testNuvioStaysDarkThroughTheWindowSoTheSceneKeepsTheTVOSAppearance() throws {
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "UIUserInterfaceStyle") as? String, "Automatic")
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let window = try XCTUnwrap(scene.windows.first { $0.rootViewController != nil })
+        let deadline = Date().addingTimeInterval(5)
+        while window.overrideUserInterfaceStyle != .dark, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertEqual(window.overrideUserInterfaceStyle, .dark)
+        XCTAssertEqual(window.traitCollection.userInterfaceStyle, .dark)
+        XCTAssertEqual(window.rootViewController?.overrideUserInterfaceStyle, .unspecified)
+        TVSystemAppearance.shared.refresh()
+        XCTAssertEqual(TVSystemAppearance.shared.isDark, scene.traitCollection.userInterfaceStyle == .dark)
+    }
+
+    func testRowTitlesAreDarkOnTheLightPageAndWhiteOverTheArt() {
+        XCTAssertEqual(TVAppHome.rowTitleColor(lightPage: true, onArt: false), TVAppHome.text)
+        XCTAssertEqual(TVAppHome.rowTitleColor(lightPage: true, onArt: true), .white)
+        XCTAssertEqual(TVAppHome.rowTitleColor(lightPage: false, onArt: false), .white)
+    }
+
+    func testTVAppPrefetchesGridTitlesAtTheSizeTheGridCardDecodes() throws {
+        func meta(_ id: String, posterShape: String?) -> NuvioMeta {
+            NuvioMeta(
+                id: id,
+                name: id,
+                description: nil,
+                posterUrl: "https://example.com/\(id).jpg",
+                backgroundUrl: nil,
+                logoUrl: nil,
+                imdbId: nil,
+                tmdbId: nil,
+                type: "movie",
+                year: 2026,
+                genres: [],
+                posterShape: posterShape
+            )
+        }
+        let square = meta("square", posterShape: "square")
+        let poster = meta("poster", posterShape: nil)
+
+        for option in CardSizeOption.allCases {
+            // TVHomeCatalogGridSection draws TV App's posters at the grid size times 260/210,
+            // and PosterGridCard decodes at the longer side of that frame.
+            let gridScale = option.scale
+                * (TVAppHome.cardSize(.poster).width / TVHomeGridLayout.posterWidth)
+            let gridDecodeSize = Int(ceil(max(
+                TVHomeGridLayout.scaledWidth(gridScale),
+                TVHomeGridLayout.scaledHeight(gridScale)
+            ) * 2))
+
+            for (title, tileShape) in [
+                (square, CollectionTileShape.poster),
+                (poster, .poster),
+                (poster, .square),
+            ] {
+                let request = try XCTUnwrap(PosterCard.preferredArtworkRequest(
+                    meta: title,
+                    tileShape: tileShape,
+                    homeLayout: TVAppHome.layout,
+                    cardSizeScale: option.scale,
+                    displayScale: 2
+                ))
+                XCTAssertEqual(
+                    request.maxPixelSize,
+                    gridDecodeSize,
+                    "\(title.id) in a \(tileShape) row at \(option.rawValue)"
+                )
+            }
+        }
+
+        // Default rows still draw a square title as a square.
+        let defaultSquare = try XCTUnwrap(PosterCard.preferredArtworkRequest(
+            meta: square,
+            tileShape: .poster,
+            homeLayout: "Modern",
+            displayScale: 2
+        ))
+        XCTAssertEqual(defaultSquare.maxPixelSize, 630)
+
+        // TV App's Continue Watching cards are 320 wide.
+        let backdropTitle = NuvioMeta(
+            id: "backdrop",
+            name: "backdrop",
+            description: nil,
+            posterUrl: "https://example.com/backdrop-poster.jpg",
+            backgroundUrl: "https://example.com/backdrop.jpg",
+            logoUrl: nil,
+            imdbId: nil,
+            tmdbId: nil,
+            type: "movie",
+            year: 2026,
+            genres: [],
+            posterShape: nil
+        )
+        let continueCard = try XCTUnwrap(PosterCard.preferredArtworkRequest(
+            meta: backdropTitle,
+            tileShape: .landscape,
+            homeLayout: TVAppHome.layout,
+            isContinueOrUpcomingCard: true,
+            displayScale: 2
+        ))
+        XCTAssertEqual(continueCard.maxPixelSize, 640)
+    }
+
+    /// The lookahead sizes TV App's Upcoming and Today cards like Continue Watching's, 320 wide,
+    /// and a large landscape card at 410.
+    func testTVAppLookaheadSizesUpcomingAndTodayLikeContinueWatching() {
+        func backdropMeta(_ id: String) -> NuvioMeta {
+            NuvioMeta(
+                id: id,
+                name: id,
+                posterUrl: "https://example.com/\(id)/poster.jpg",
+                backgroundUrl: "https://example.com/\(id)/backdrop.jpg",
+                type: "movie"
+            )
+        }
+        func landscapeRow(_ id: String, _ itemID: String) -> TVHomeSection {
+            TVHomeSection(id: id, title: id, items: [backdropMeta(itemID)], posterShape: "landscape")
+        }
+        func pixelSize(of itemID: String, below rows: [TVHomeSection]) -> Int? {
+            let focusedRow = TVHomeSection(id: "row0", title: "Row 0", items: [backdropMeta("a0")])
+            let sections = [focusedRow] + rows
+            var shapes: [String: CollectionTileShape] = ["row0": .poster]
+            for row in rows { shapes[row.id] = .landscape }
+            return TVHomePrefetchPlanner.posterLookaheadRequests(
+                sections: sections,
+                focusedSectionID: "row0",
+                focusedMetaID: "a0",
+                tileShapesBySectionID: shapes,
+                homeLayout: TVAppHome.layout,
+                displayScale: 2
+            )
+            .first { $0.url.absoluteString == "https://example.com/\(itemID)/backdrop.jpg" }?
+            .maxPixelSize
+        }
+
+        let continueRows = [
+            landscapeRow(TVHomeSection.upcomingId, "u0"),
+            landscapeRow(TVHomeSection.calendarTodayId, "t0"),
+        ]
+        XCTAssertEqual(pixelSize(of: "u0", below: continueRows), 640)
+        XCTAssertEqual(pixelSize(of: "t0", below: continueRows), 640)
+        XCTAssertEqual(pixelSize(of: "l0", below: [landscapeRow("addon:landscape", "l0")]), 820)
+    }
+}
+
+/// A collection folder's TV App card, chosen in its folder editor and kept on this Apple TV.
+final class TVAppFolderCardStyleTests: XCTestCase {
+    private func folder(
+        _ shape: CollectionTileShape,
+        style: TVAppHome.FolderCardStyle? = nil,
+        id: String = "f1"
+    ) -> TVCollectionFolderItem {
+        TVCollectionFolderItem(
+            collectionId: "c1",
+            folder: NuvioCollectionFolder(id: id, title: "Folder", tileShape: shape),
+            sources: [],
+            tvAppCardStyle: style
+        )
+    }
+
+    func testStylesHaveTheAppleTVAppSizes() {
+        XCTAssertEqual(TVAppHome.FolderCardStyle.poster.size, CGSize(width: 260, height: 390))
+        XCTAssertEqual(TVAppHome.FolderCardStyle.landscape.size, CGSize(width: 410, height: 278))
+        XCTAssertEqual(TVAppHome.FolderCardStyle.smallLandscape.size, CGSize(width: 320, height: 226))
+        XCTAssertEqual(TVAppHome.FolderCardStyle.featured.size, CGSize(width: 560, height: 700))
+    }
+
+    func testTVAppDrawsAFolderAtItsStyleOrElseItsTileShape() {
+        let layout = TVAppHome.layout
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardWidth(folder: folder(.landscape), layoutMode: layout), 410)
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardHeight(folder: folder(.landscape), layoutMode: layout), 278)
+        let featured = folder(.landscape, style: .featured)
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardWidth(folder: featured, layoutMode: layout), 560)
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardHeight(folder: featured, layoutMode: layout), 700)
+        // The card size setting scales a styled card like every TV App card.
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.cardWidth(folder: folder(.poster, style: .smallLandscape), layoutMode: layout, scale: 1.1),
+            352
+        )
+    }
+
+    func testTheOtherLayoutsLeaveOutTheStyle() {
+        let styled = folder(.poster, style: .featured)
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.cardWidth(folder: styled, layoutMode: "Modern"),
+            TVCollectionFolderCardLayout.cardWidth(shape: .poster, layoutMode: "Modern")
+        )
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.cardHeight(folder: styled, layoutMode: "Modern"),
+            TVCollectionFolderCardLayout.cardHeight(layoutMode: "Modern")
+        )
+    }
+
+    func testAFolderRowIsAsTallAsItsTallestCard() {
+        let layout = TVAppHome.layout
+        let row = [folder(.landscape, id: "a"), folder(.landscape, style: .featured, id: "b")]
+        // The featured card, and the room it needs when focused: 34 pt above, 46 pt below.
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.stripHeight(layoutMode: layout, showsLabels: false, folders: row),
+            700 + 34 + 46
+        )
+        // Without styles the tallest tile shape sets the height, as before.
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.stripHeight(
+                layoutMode: layout, showsLabels: false, folders: [folder(.landscape), folder(.square, id: "s")]
+            ),
+            TVCollectionFolderCardLayout.stripHeight(layoutMode: layout, showsLabels: false, shape: .square)
+        )
+        // The other layouts draw every folder card as tall as a poster.
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.stripHeight(layoutMode: "Modern", showsLabels: true, folders: row),
+            TVCollectionFolderCardLayout.stripHeight(layoutMode: "Modern", showsLabels: true)
+        )
+    }
+
+    func testAFolderRowLeavesRoomForItsFocusedTallestCard() {
+        let layout = TVAppHome.layout
+        // A focused card grows by focusScale about its centre and casts its shadow downwards.
+        let styles: [TVAppHome.FolderCardStyle?] = [nil] + TVAppHome.FolderCardStyle.allCases.map { $0 }
+        for size in CardSizeOption.allCases {
+            for style in styles {
+                for shape in CollectionTileShape.allCases {
+                    let height = TVCollectionFolderCardLayout.cardHeight(
+                        folder: folder(shape, style: style), layoutMode: layout, scale: size.scale
+                    )
+                    let padding = TVCollectionFolderCardLayout.folderStripPadding(
+                        layoutMode: layout, tallestCardHeight: height
+                    )
+                    let growth = height * (TVAppHome.focusScale - 1) / 2
+                    let context = "\(size.rawValue) \(style?.rawValue ?? "tile shape") \(shape.rawValue)"
+                    // The art itself always fits; the soft shadow edge may lose under half a point,
+                    // as the padding is in whole points.
+                    XCTAssertGreaterThanOrEqual(padding.top, growth, context)
+                    XCTAssertGreaterThanOrEqual(
+                        padding.top + 0.5, growth + TVAppHome.focusShadowRadius - TVAppHome.focusShadowY, context
+                    )
+                    XCTAssertGreaterThanOrEqual(
+                        padding.bottom + 0.5, growth + TVAppHome.focusShadowRadius + TVAppHome.focusShadowY, context
+                    )
+                    if style == nil {
+                        // Rows without a style keep the room they had.
+                        XCTAssertEqual(padding.top, TVHomeLayout.stripVerticalPadding, context)
+                        XCTAssertEqual(padding.bottom, TVCollectionFolderCardLayout.stripBottomPadding(layoutMode: layout), context)
+                    }
+                }
+            }
+        }
+        // The other layouts keep their padding.
+        let modern = TVCollectionFolderCardLayout.folderStripPadding(layoutMode: "Modern", tallestCardHeight: 700)
+        XCTAssertEqual(modern.top, TVHomeLayout.stripVerticalPadding)
+        XCTAssertEqual(modern.bottom, TVCollectionFolderCardLayout.stripBottomPadding(layoutMode: "Modern"))
+    }
+
+    func testTheStyleKeyStaysOutOfSyncedSettings() {
+        // Account sync and iCloud settings sync carry only SettingsKey.all.
+        XCTAssertFalse(SettingsKey.all.contains(CollectionTVAppCardStyles.storageKey))
+    }
+
+    func testScrollingPassesEachCardsOwnWidth() {
+        let row = [folder(.poster, style: .featured, id: "a"), folder(.poster, id: "b"), folder(.poster, id: "c")]
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.scrollOffset(to: 2, folders: row, layoutMode: TVAppHome.layout),
+            560 + 40 + 260 + 40
+        )
+    }
+
+    func testStylesAreKeptPerCollectionAndRemovedWhenEmpty() throws {
+        // One fixed suite, so runs on the shared simulator leave at most one test plist.
+        let suite = "TVAppFolderCardStyleTests"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        CollectionTVAppCardStyles.setStyles(["f1": .featured, "f2": .smallLandscape], collectionID: "c1", in: defaults)
+        CollectionTVAppCardStyles.setStyles(["f1": .poster], collectionID: "c2", in: defaults)
+        XCTAssertEqual(
+            CollectionTVAppCardStyles.styles(collectionID: "c1", in: defaults),
+            ["f1": .featured, "f2": .smallLandscape]
+        )
+        XCTAssertEqual(CollectionTVAppCardStyles.styles(collectionID: "c2", in: defaults), ["f1": .poster])
+
+        CollectionTVAppCardStyles.setStyles([:], collectionID: "c1", in: defaults)
+        XCTAssertEqual(CollectionTVAppCardStyles.styles(collectionID: "c1", in: defaults), [:])
+        XCTAssertEqual(CollectionTVAppCardStyles.styles(collectionID: "c2", in: defaults), ["f1": .poster])
+        CollectionTVAppCardStyles.setStyles([:], collectionID: "c2", in: defaults)
+        XCTAssertNil(defaults.object(forKey: CollectionTVAppCardStyles.storageKey))
+    }
+
+    @MainActor
+    func testAStyleChangeRedrawsTheCollectionRow() {
+        func section(_ style: TVAppHome.FolderCardStyle?) -> TVHomeSection {
+            TVHomeSection(
+                id: "\(TVHomeSection.collectionIdPrefix)c1",
+                title: "Spotlight",
+                items: [],
+                collectionFolders: [folder(.landscape, style: style)]
+            )
+        }
+        XCTAssertNotEqual(
+            TVHomeView.collectionSectionsSignature([section(nil)]),
+            TVHomeView.collectionSectionsSignature([section(.featured)])
+        )
+        XCTAssertNotEqual(folder(.landscape), folder(.landscape, style: .featured))
+    }
+}
+
+
+
 /// Where focus goes on Home when Details or the player closes.
 final class TVHomeOverlayReturnTests: XCTestCase {
     private let lastCard = "collection_moods\u{1}folder:cozy"
@@ -3772,6 +4381,93 @@ final class TVHomeOverlayReturnTests: XCTestCase {
             pendingCardID: nil,
             lastFocusedCardID: lastCard
         ), .card(lastCard))
+    }
+
+    func testHasGridHeroIncludesTVAppAndGridViewOnly() {
+        XCTAssertTrue(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "Grid View", heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertTrue(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "TV App", heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "TV App", heroEnabled: false, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "TV App", heroEnabled: true, hasHeroItems: false
+        ))
+        XCTAssertFalse(TVHomeOverlayReturn.hasGridHero(
+            homeLayout: "Modern", heroEnabled: true, hasHeroItems: true
+        ))
+    }
+
+    func testShouldResetToHeroOnLayoutSwitchTargetsTVAppOnly() {
+        XCTAssertTrue(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Modern", to: TVAppHome.layout, heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertTrue(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Grid View", to: TVAppHome.layout, heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: TVAppHome.layout, to: TVAppHome.layout, heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: nil, to: TVAppHome.layout, heroEnabled: true, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Modern", to: TVAppHome.layout, heroEnabled: false, hasHeroItems: true
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Modern", to: TVAppHome.layout, heroEnabled: true, hasHeroItems: false
+        ))
+        XCTAssertFalse(TVHomeLayout.shouldResetToHeroOnLayoutSwitch(
+            from: "Modern", to: "Grid View", heroEnabled: true, hasHeroItems: true
+        ))
+    }
+
+    func testTabReturnFocusesHeroOrRestoresCardCorrectly() {
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: false,
+            isGridLayout: true,
+            heroEnabled: true,
+            hasHeroItems: true,
+            lastFocusedCardID: nil
+        ), .focusHero)
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: false,
+            isGridLayout: true,
+            heroEnabled: true,
+            hasHeroItems: true,
+            lastFocusedCardID: lastCard
+        ), .restoreCard(lastCard))
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: false,
+            isGridLayout: true,
+            heroEnabled: false,
+            hasHeroItems: true,
+            lastFocusedCardID: nil
+        ), .none)
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: true,
+            isGridLayout: true,
+            heroEnabled: true,
+            hasHeroItems: true,
+            lastFocusedCardID: nil
+        ), .keepTopBarAtHero)
+        XCTAssertEqual(TVHomeTabReturn.action(
+            useTopNavigation: true,
+            isGridLayout: true,
+            heroEnabled: true,
+            hasHeroItems: true,
+            lastFocusedCardID: lastCard
+        ), .none)
+    }
+
+    func testUsesSystemVerticalScrollAppliesToTVAppOnly() {
+        XCTAssertTrue(TVAppHome.usesSystemVerticalScroll(TVAppHome.layout))
+        XCTAssertFalse(TVAppHome.usesSystemVerticalScroll("Grid View"))
+        XCTAssertFalse(TVAppHome.usesSystemVerticalScroll("Modern"))
+        XCTAssertFalse(TVAppHome.usesSystemVerticalScroll("Compact"))
     }
 }
 
@@ -3904,5 +4600,329 @@ final class TVHomeInitialFocusResolutionTests: XCTestCase {
             ),
             .accept(clearingPending: true)
         )
+    }
+}
+
+final class TVGridHeroUpwardEntryTests: XCTestCase {
+    private func section(id: String, hasItems: Bool) -> TVHomeSection {
+        TVHomeSection(
+            id: id,
+            title: id,
+            items: hasItems ? [NuvioMeta(id: "\(id)-item", name: id, type: "movie")] : []
+        )
+    }
+
+    func testAllowsUpwardEntryOnlyFromFirstContentRow() {
+        let sections = [
+            section(id: "empty-top", hasItems: false),
+            section(id: "row-1", hasItems: true),
+            section(id: "row-2", hasItems: true),
+            section(id: "row-3", hasItems: true)
+        ]
+
+        XCTAssertTrue(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: "row-1", in: sections))
+        XCTAssertNil(TVGridHeroUpwardEntry.previousRowIndex(from: "row-1", in: sections))
+
+        XCTAssertFalse(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: "row-2", in: sections))
+        XCTAssertEqual(TVGridHeroUpwardEntry.previousRowIndex(from: "row-2", in: sections), 1)
+
+        XCTAssertFalse(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: "row-3", in: sections))
+        XCTAssertEqual(TVGridHeroUpwardEntry.previousRowIndex(from: "row-3", in: sections), 2)
+    }
+
+    func testSkipsEmptyRowsWhenFindingPreviousContentRow() {
+        let sections = [
+            section(id: "row-0", hasItems: true),
+            section(id: "row-empty", hasItems: false),
+            section(id: "row-2", hasItems: true)
+        ]
+
+        XCTAssertFalse(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: "row-2", in: sections))
+        XCTAssertEqual(TVGridHeroUpwardEntry.previousRowIndex(from: "row-2", in: sections), 0)
+    }
+
+    func testAllowsUpwardEntryWhenFocusedSectionIsNilOrMissing() {
+        let sections = [
+            section(id: "row-0", hasItems: true),
+            section(id: "row-1", hasItems: true)
+        ]
+
+        XCTAssertTrue(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: nil, in: sections))
+        XCTAssertTrue(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: "missing", in: sections))
+    }
+
+    func testUsesCatalogRowInGridRespectsShapesOnlyInTVApp() {
+        // Card rows always use TVCatalogRow in both Grid View and TV App.
+        for layout in ["Grid View", TVAppHome.layout] {
+            XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.continueWatchingId, effectiveTileShape: .poster, homeLayout: layout))
+            XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.upcomingId, effectiveTileShape: .poster, homeLayout: layout))
+            XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.calendarTodayId, effectiveTileShape: .poster, homeLayout: layout))
+        }
+
+        // TV App uses TVCatalogRow for landscape, square, and Live TV rows, leaving portrait rows on the grid section.
+        XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .landscape, homeLayout: TVAppHome.layout))
+        XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .square, homeLayout: TVAppHome.layout))
+        XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.iptvLiveHomeId, effectiveTileShape: .poster, homeLayout: TVAppHome.layout))
+        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .poster, homeLayout: TVAppHome.layout))
+
+        // Grid View remains unchanged.
+        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .landscape, homeLayout: "Grid View"))
+        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .square, homeLayout: "Grid View"))
+        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.iptvLiveHomeId, effectiveTileShape: .landscape, homeLayout: "Grid View"))
+    }
+
+    func testReusesInFlightUpwardTaskOnlyForSameRowAndCard() {
+        XCTAssertTrue(
+            TVGridHeroUpwardEntry.shouldReuseInFlightTask(
+                inFlightSectionID: "row-4",
+                inFlightCardID: "row-4\u{1}a",
+                currentSectionID: "row-4",
+                currentCardID: "row-4\u{1}a"
+            )
+        )
+        XCTAssertFalse(
+            TVGridHeroUpwardEntry.shouldReuseInFlightTask(
+                inFlightSectionID: "row-4",
+                inFlightCardID: "row-4\u{1}a",
+                currentSectionID: "row-3",
+                currentCardID: "row-3\u{1}a"
+            )
+        )
+        XCTAssertFalse(
+            TVGridHeroUpwardEntry.shouldReuseInFlightTask(
+                inFlightSectionID: nil,
+                inFlightCardID: nil,
+                currentSectionID: "row-4",
+                currentCardID: "row-4\u{1}a"
+            )
+        )
+    }
+
+    func testUpwardScrollOffsetYStepsUpAndClampsToTopInset() {
+        XCTAssertEqual(
+            TVGridHeroUpwardEntry.upwardScrollOffsetY(
+                currentOffsetY: 2000,
+                minOffsetY: 0,
+                viewportHeight: 1080
+            ),
+            2000 - (1080 * 0.44),
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            TVGridHeroUpwardEntry.upwardScrollOffsetY(
+                currentOffsetY: 200,
+                minOffsetY: -80,
+                viewportHeight: 1080
+            ),
+            -80,
+            accuracy: 0.01
+        )
+        XCTAssertEqual(
+            TVGridHeroUpwardEntry.upwardScrollOffsetY(
+                currentOffsetY: 1000,
+                minOffsetY: 0,
+                viewportHeight: 600
+            ),
+            640,
+            accuracy: 0.01
+        )
+    }
+}
+
+final class TVTransientFolderNavigationTests: XCTestCase {
+    private func destination(folderID: String, depth: Int = 0) -> CollectionHomeDestination {
+        let folderJSON = #"{"id":"\#(folderID)","title":"\#(folderID)"}"#.data(using: .utf8)!
+        let folder = try! JSONDecoder().decode(NuvioCollectionFolder.self, from: folderJSON)
+        return CollectionHomeDestination(
+            id: CollectionHomeID(
+                profileID: "p1",
+                collectionID: "browse:\(depth):\(folderID)",
+                folderID: folderID
+            ),
+            collectionTitle: "Collections",
+            folder: TVCollectionFolderItem(
+                collectionId: "browse:\(depth):\(folderID)",
+                folder: folder,
+                sources: [],
+                viewMode: .followLayout,
+                showAllTab: false
+            )
+        )
+    }
+
+    func testPopTargetReturnsPreviousFolderOrHomeAndIgnoresInactiveTab() {
+        let a = destination(folderID: "a", depth: 0)
+        let b = destination(folderID: "b", depth: 1)
+
+        XCTAssertEqual(
+            TVTransientFolderNavigation.popTarget(selectedTab: .collection(a.id), stack: [a]),
+            TVTransientFolderNavigation.PopTransition(nextTab: .home, poppingID: a.id)
+        )
+        XCTAssertEqual(
+            TVTransientFolderNavigation.popTarget(selectedTab: .collection(b.id), stack: [a, b]),
+            TVTransientFolderNavigation.PopTransition(nextTab: .collection(a.id), poppingID: b.id)
+        )
+        // Duplicate Back press during deferred cleanup must not pop again.
+        XCTAssertNil(
+            TVTransientFolderNavigation.popTarget(selectedTab: .home, stack: [a])
+        )
+        XCTAssertNil(
+            TVTransientFolderNavigation.popTarget(selectedTab: .search, stack: [a])
+        )
+    }
+
+    func testPrunedStackClearsWhenLeavingTransientStackAndDropsPoppedNestedEntry() {
+        let a = destination(folderID: "a", depth: 0)
+        let b = destination(folderID: "b", depth: 1)
+        let c = destination(folderID: "c", depth: 2)
+
+        XCTAssertEqual(
+            TVTransientFolderNavigation.prunedStack([a, b], keepingSelectedTab: .home, removing: a.id),
+            []
+        )
+        XCTAssertEqual(
+            TVTransientFolderNavigation.prunedStack([a, b], keepingSelectedTab: .search, removing: nil),
+            []
+        )
+        XCTAssertEqual(
+            TVTransientFolderNavigation.prunedStack([a, b], keepingSelectedTab: .collection(a.id), removing: b.id),
+            [a]
+        )
+        XCTAssertEqual(
+            TVTransientFolderNavigation.prunedStack([a, b, c], keepingSelectedTab: .collection(a.id), removing: b.id),
+            [a]
+        )
+    }
+
+    func testStackBeforePushClearsStaleUnselectedEntriesAndKeepsActiveStack() {
+        let a = destination(folderID: "a", depth: 0)
+        let b = destination(folderID: "b", depth: 1)
+
+        XCTAssertEqual(
+            TVTransientFolderNavigation.stackBeforePush([a], selectedTab: .home),
+            []
+        )
+        XCTAssertEqual(
+            TVTransientFolderNavigation.stackBeforePush([a], selectedTab: .collection(a.id)),
+            [a]
+        )
+        XCTAssertEqual(
+            TVTransientFolderNavigation.stackBeforePush([a, b], selectedTab: .collection(b.id)),
+            [a, b]
+        )
+    }
+
+    @MainActor
+    func testTopBarContentVisibilityRepairRestoresAlphaAndHiddenSelectedView() throws {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+
+        let homeVC = UIViewController()
+        homeVC.tabBarItem = UITabBarItem(title: "Home", image: nil, tag: 0)
+        homeVC.view.backgroundColor = .red
+        let searchVC = UIViewController()
+        searchVC.tabBarItem = UITabBarItem(title: "Search", image: nil, tag: 1)
+        let tabVC = UITabBarController()
+        tabVC.viewControllers = [homeVC, searchVC]
+        tabVC.selectedIndex = 0
+        window.rootViewController = tabVC
+        window.makeKeyAndVisible()
+        tabVC.view.setNeedsLayout()
+        tabVC.view.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        let wrapper = try XCTUnwrap(homeVC.view.superview)
+        homeVC.view.alpha = 0
+        homeVC.view.isHidden = true
+        wrapper.alpha = 0
+
+        XCTAssertTrue(TVTopBarContentVisibilityRepair.repairIfNeeded(tabBarController: tabVC))
+        XCTAssertFalse(homeVC.view.isHidden)
+        XCTAssertEqual(homeVC.view.alpha, 1, accuracy: 0.001)
+        XCTAssertEqual(homeVC.view.layer.opacity, 1, accuracy: 0.001)
+        XCTAssertEqual(wrapper.alpha, 1, accuracy: 0.001)
+        XCTAssertEqual(wrapper.layer.opacity, 1, accuracy: 0.001)
+
+        // Second pass on an already healthy controller is a no-op.
+        XCTAssertFalse(TVTopBarContentVisibilityRepair.repairIfNeeded(tabBarController: tabVC))
+    }
+
+    @MainActor
+    func testTwoPhaseTransientTabPopKeepsHomeVisibleInStandardTabView() async throws {
+        enum TestTab: Hashable {
+            case home, search, settings
+            case transient(String)
+        }
+
+        @MainActor
+        final class TestState: ObservableObject {
+            @Published var selectedTab: TestTab = .home
+            @Published var transientStack: [String] = []
+        }
+
+        struct TestRoot: View {
+            @ObservedObject var state: TestState
+
+            var body: some View {
+                AnyView(
+                    TabView(selection: $state.selectedTab) {
+                        Color.red
+                            .tabItem { Label("Home", systemImage: "house") }
+                            .tag(TestTab.home)
+                        Color.blue
+                            .tabItem { Label("Search", systemImage: "magnifyingglass") }
+                            .tag(TestTab.search)
+                        Color.green
+                            .tabItem { Label("Settings", systemImage: "gear") }
+                            .tag(TestTab.settings)
+                        ForEach(state.transientStack, id: \.self) { id in
+                            Color.orange
+                                .tabItem { Label(id, systemImage: "rectangle.stack") }
+                                .tag(TestTab.transient(id))
+                        }
+                    }
+                )
+            }
+        }
+
+        func findTabBarController(in root: UIViewController) -> UITabBarController? {
+            if let tab = root as? UITabBarController { return tab }
+            for child in root.children {
+                if let found = findTabBarController(in: child) { return found }
+            }
+            return nil
+        }
+
+        let state = TestState()
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let host = UIHostingController(rootView: TestRoot(state: state))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        try await Task.sleep(nanoseconds: 250_000_000)
+        let tabVC = try XCTUnwrap(findTabBarController(in: host))
+
+        state.transientStack.append("t1")
+        state.selectedTab = .transient("t1")
+        try await Task.sleep(nanoseconds: 350_000_000)
+
+        // Phase 1: select Home first while the transient tab is still mounted.
+        state.selectedTab = .home
+        try await Task.sleep(nanoseconds: 350_000_000)
+        // Phase 2: remove the now-inactive transient tab.
+        state.transientStack.removeAll()
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let homeVC = try XCTUnwrap(tabVC.viewControllers?.first)
+        XCTAssertEqual(tabVC.selectedIndex, 0)
+        XCTAssertNotNil(homeVC.view.window)
+        XCTAssertFalse(homeVC.view.isHidden)
+        XCTAssertEqual(homeVC.view.alpha, 1.0, accuracy: 0.001)
     }
 }

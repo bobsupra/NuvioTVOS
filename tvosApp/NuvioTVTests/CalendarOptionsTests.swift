@@ -171,6 +171,79 @@ final class CalendarEntryStatusModelTests: XCTestCase {
         XCTAssertEqual(model.watched[film.id], true)
     }
 
+    /// The end of an episode changes the watched list several times in a row, while a video may be playing.
+    func testABurstOfChangesIsWorkedOutOnce() async throws {
+        let log = ProbeLog()
+        let model = CalendarEntryStatusModel(
+            loadMeta: { _, _ in nil },
+            probe: { _, _ in false },
+            isWatched: { entry, _, _ in log.asked.append(entry.id); return false },
+            availabilityDelay: .zero
+        )
+        model.updateWatched(for: [movie(7, on: day(20)), movie(8, on: day(20))])
+        XCTAssertEqual(log.asked.count, 2)
+        for _ in 0..<5 { NotificationCenter.default.post(name: WatchedStore.changedNotification, object: nil) }
+        for _ in 0..<100 where log.asked.count < 4 { try await Task.sleep(for: .milliseconds(20)) }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(log.asked.count, 4, "both titles once more")
+    }
+
+    func testChangesDuringPlaybackWaitForThePlayerToClose() async throws {
+        let log = ProbeLog()
+        let player = FullScreenPlayback()
+        var isWatched = false
+        let model = CalendarEntryStatusModel(
+            loadMeta: { _, _ in nil },
+            probe: { _, _ in false },
+            isWatched: { entry, _, _ in log.asked.append(entry.id); return isWatched },
+            player: player,
+            availabilityDelay: .zero
+        )
+        let film = movie(7, on: day(20))
+        model.updateWatched(for: [film])
+        XCTAssertEqual(model.watched[film.id], false)
+
+        player.update(isOpen: true)
+        isWatched = true
+        for _ in 0..<3 { NotificationCenter.default.post(name: WatchedStore.changedNotification, object: nil) }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(log.asked.count, 1, "nothing is worked out while a video plays")
+
+        player.update(isOpen: false)
+        for _ in 0..<100 where log.asked.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(model.watched[film.id], true, "right after it, without opening the calendar")
+
+        player.update(isOpen: true)
+        player.update(isOpen: false)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(log.asked.count, 2, "nothing changed in the player")
+    }
+
+    func testWatchedComesFromTheSnapshot() {
+        func item(_ meta: NuvioMeta, season: Int? = nil, episode: Int? = nil) -> WatchedStoreItem {
+            WatchedStoreItem(
+                meta: meta, watchedAt: Date(timeIntervalSince1970: 1), season: season, episode: episode,
+                sources: [TraktWatchProgressSource.nuvioSync.rawValue], legacyUnattributed: false
+            )
+        }
+        let video = NuvioVideo(id: "tt1:1:1", title: "E1", season: 1, episode: 1, released: nil)
+        let next = NuvioVideo(id: "tt1:1:2", title: "E2", season: 1, episode: 2, released: nil)
+        let show = NuvioMeta(id: "tt1", name: "Show", type: "series", videos: [video, next])
+        let film = NuvioMeta(id: "tt7", name: "Film", type: "movie")
+        let snapshot = WatchedSnapshot(items: [item(show, season: 1, episode: 1), item(film)], source: .nuvioSync)
+        func isWatched(_ entry: CalendarEntry, _ meta: NuvioMeta?, _ video: NuvioVideo?) -> Bool {
+            CalendarEntryStatusModel.isWatched(entry, meta, video, in: snapshot)
+        }
+        for meta in [show, nil] {
+            XCTAssertTrue(isWatched(episode(1, e: 1, on: day(19)), meta, video))
+            XCTAssertFalse(isWatched(episode(1, e: 2, on: day(20)), meta, next))
+        }
+        XCTAssertFalse(isWatched(episode(1, e: 1, on: day(19)), show, nil))
+        XCTAssertTrue(isWatched(movie(7, on: day(20)), film, nil))
+        XCTAssertTrue(isWatched(movie(7, on: day(20)), nil, nil))
+        XCTAssertFalse(isWatched(movie(8, on: day(20)), nil, nil))
+    }
+
     func testAvailabilityAsksOnlyReleasedEntriesAndRemembersTheAnswer() async {
         let meta = NuvioMeta(id: "tt1", name: "Show", type: "series", videos: [
             NuvioVideo(id: "tt1:1:1", title: "E1", season: 1, episode: 1, released: "2026-10-20T00:00:00.000Z"),

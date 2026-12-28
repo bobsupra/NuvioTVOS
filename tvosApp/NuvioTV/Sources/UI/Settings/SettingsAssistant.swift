@@ -124,7 +124,9 @@ actor SettingsAssistantGuideStore {
                 return current.guides
             }
             let guides = await download(changed.index)
-            let fresh = Cache(fetchedAt: Date(), guides: guides, etag: changed.etag)
+            // Without every guide the ETag isn't kept, so the next check downloads them again.
+            let complete = guides.count == changed.index.guides.count
+            let fresh = Cache(fetchedAt: Date(), guides: guides, etag: complete ? changed.etag : nil)
             cache = fresh
             save(fresh)
             lastCheck = Date()
@@ -343,40 +345,7 @@ enum SettingsAssistantPrompt {
     }
 
     static func request(for prompt: String, configuration: SurpriseMeAIConfiguration) -> URLRequest? {
-        let url: URL?
-        var body: [String: Any]
-        switch configuration.provider {
-        case .off:
-            return nil
-        case .gemini:
-            url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(configuration.model):generateContent")
-            body = [
-                "contents": [["parts": [["text": prompt]]]],
-                "generationConfig": ["responseMimeType": "application/json", "temperature": 0.2],
-            ]
-        case .deepSeek, .openRouter:
-            url = URL(string: configuration.provider == .deepSeek
-                      ? "https://api.deepseek.com/chat/completions"
-                      : "https://openrouter.ai/api/v1/chat/completions")
-            body = [
-                "model": configuration.model,
-                "messages": [["role": "user", "content": prompt]],
-                "temperature": 0.2,
-                "response_format": ["type": "json_object"],
-            ]
-        }
-        guard let url, let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 45
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if configuration.provider == .gemini {
-            request.setValue(configuration.apiKey, forHTTPHeaderField: "x-goog-api-key")
-        } else {
-            request.setValue("Bearer \(configuration.apiKey)", forHTTPHeaderField: "Authorization")
-        }
-        request.httpBody = data
-        return request
+        SurpriseMeAI.request(for: prompt, configuration: configuration, temperature: 0.2, timeoutInterval: 45)
     }
 }
 

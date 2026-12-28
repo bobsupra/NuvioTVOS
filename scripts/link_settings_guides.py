@@ -5,7 +5,7 @@ A setting's name in bold, `**Always Use My Servers**`, becomes a link Nuvio open
 button that goes to that setting: `[Always Use My Servers](setting:usenet_prefer_own_title)`.
 On GitHub the link reads as its text. The link names the setting's title key from
 SettingsSearchIndex.json (`=Title` for a title without a key), and when several settings
-share that key, as many of `;group=`, `;page=`, `;editor=`, `;focus=` and `;category=` as tell it
+share that key, as many of `;group=`, `;leaf=`, `;page=`, `;editor=`, `;focus=` and `;category=` as tell it
 apart (keys, or `=Text`; pages joined with `>`; values percent-encoded).
 
 A name several settings share is linked only when the paragraph, its chapter or the
@@ -54,6 +54,8 @@ def qualifiers(entry):
     focus = entry.get("focus") or {}
     return [
         ("group", text_key(entry.get("group"), entry.get("groupText"))),
+        # Grouped Settings' page, such as each tracker's account page.
+        ("leaf", entry.get("leaf") or ""),
         ("page", quote(">".join(entry.get("pages", [])))),
         ("editor", text_key(editor.get("title"), editor.get("titleText"))),
         ("focus", text_key(focus.get("group"), focus.get("groupText"))),

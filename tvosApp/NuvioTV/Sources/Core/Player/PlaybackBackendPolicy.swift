@@ -1,3 +1,4 @@
+import AetherEngine
 import Foundation
 
 /// Playback backends after the AetherEngine migration.
@@ -123,6 +124,24 @@ enum PlaybackBackendPolicy {
         guard isRemoteHTTP(urlString) else { return true }
         return PlaybackEngineCapabilities.mpv.supportsDirectHTTPS
             && (!isHLSPlaylist(urlString) || PlaybackEngineCapabilities.mpv.supportsRemoteHLS)
+    }
+
+    /// Whether MPV may play the source AetherEngine failed on. A refused, metered or unreachable link
+    /// fails there too, and a full disk is not the source's fault. A refused certificate stays with
+    /// MPV, which accepts it.
+    static func mpvMayRecover(from error: PlaybackErrorInfo?) -> Bool {
+        switch error?.kind {
+        case .sourceRefused?, .sourceRateLimited?, .storageExhausted?:
+            return false
+        case .sourceOpenFailed?, .liveSourceUnavailable?:
+            guard error?.underlyingDomain == NSURLErrorDomain, let code = error?.underlyingCode else { return true }
+            let unreachable: [URLError.Code] = [
+                .notConnectedToInternet, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed
+            ]
+            return !unreachable.contains(URLError.Code(rawValue: code))
+        default:
+            return true
+        }
     }
 
     static func resolve(_ input: Input) -> Result {

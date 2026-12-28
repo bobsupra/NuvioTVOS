@@ -99,6 +99,143 @@ final class TopShelfHomeCardsTests: XCTestCase {
         XCTAssertTrue(decoded.showsEpisodeLabels)
     }
 
+    func testTopShelfResumeKeepsNewestCardWhenAccountAndLedgerRowsAreStale() {
+        let item = shelfItem(position: 420, watchedAt: date(300))
+        let remote = progress(position: 350, watchedAt: date(200))
+        let local = progress(position: 300, watchedAt: date(100))
+
+        XCTAssertEqual(
+            TopShelfContinueWatchingResumeSelection.select(
+                item: item,
+                remoteRecords: [remote],
+                localRecords: [local]
+            ),
+            .resume(420)
+        )
+    }
+
+    func testTopShelfResumeUsesNewerSameEpisodePositionIncludingRewindAndNewerLocalProgress() {
+        let item = shelfItem(position: 420, watchedAt: date(300))
+        let remoteRewind = progress(position: 180, watchedAt: date(500))
+        XCTAssertEqual(
+            TopShelfContinueWatchingResumeSelection.select(
+                item: item,
+                remoteRecords: [remoteRewind],
+                localRecords: [progress(position: 350, watchedAt: date(400))]
+            ),
+            .resume(180)
+        )
+
+        XCTAssertEqual(
+            TopShelfContinueWatchingResumeSelection.select(
+                item: item,
+                remoteRecords: [remoteRewind],
+                localRecords: [progress(position: 360, watchedAt: date(600))]
+            ),
+            .resume(360)
+        )
+    }
+
+    func testTopShelfResumeOpensDetailsForNewestCompletedEpisode() {
+        let item = shelfItem(position: 420, watchedAt: date(300))
+        let completed = progress(position: 950, watchedAt: date(500))
+
+        XCTAssertEqual(
+            TopShelfContinueWatchingResumeSelection.select(
+                item: item,
+                remoteRecords: [completed],
+                localRecords: []
+            ),
+            .openDetails
+        )
+    }
+
+    func testTopShelfResumeIgnoresMismatchedEpisodeAndTitle() {
+        let item = shelfItem(position: 420, watchedAt: date(300))
+        let differentEpisode = progress(episode: 3, position: 800, watchedAt: date(500))
+        let differentTitle = progress(contentId: "tt9999999", position: 700, watchedAt: date(600))
+
+        XCTAssertEqual(
+            TopShelfContinueWatchingResumeSelection.select(
+                item: item,
+                remoteRecords: [differentEpisode, differentTitle],
+                localRecords: []
+            ),
+            .resume(420)
+        )
+    }
+
+    func testTopShelfResumeFallsBackToLocalCardAndIgnoresPreSeedNextUpRows() {
+        let item = shelfItem(position: 230, watchedAt: date(300))
+        XCTAssertEqual(
+            TopShelfContinueWatchingResumeSelection.select(item: item, remoteRecords: [], localRecords: []),
+            .resume(230)
+        )
+        XCTAssertEqual(
+            TopShelfContinueWatchingResumeSelection.select(
+                item: item,
+                remoteRecords: [],
+                localRecords: [progress(position: 190, watchedAt: date(400))]
+            ),
+            .resume(190)
+        )
+
+        let nextUp = shelfItem(position: 1, watchedAt: date(300), isUpNext: true)
+        XCTAssertEqual(
+            TopShelfContinueWatchingResumeSelection.select(
+                item: nextUp,
+                remoteRecords: [progress(position: 200, watchedAt: date(200))],
+                localRecords: []
+            ),
+            .resume(nil)
+        )
+    }
+
+    private func shelfItem(
+        position: Double,
+        watchedAt: Date,
+        season: Int = 1,
+        episode: Int = 2,
+        isUpNext: Bool = false
+    ) -> ContinueWatchingItem {
+        ContinueWatchingItem(
+            meta: NuvioMeta(id: "tt1234567", name: "Shelf Series", type: "series"),
+            streamUrl: "",
+            position: position,
+            duration: 1_000,
+            lastWatchedAt: watchedAt,
+            season: season,
+            episode: episode,
+            isUpNext: isUpNext,
+            upNextSeedSeason: isUpNext ? season : nil
+        )
+    }
+
+    private func progress(
+        contentId: String = "tt1234567",
+        season: Int = 1,
+        episode: Int = 2,
+        position: Double,
+        duration: Double = 1_000,
+        watchedAt: Date
+    ) -> WatchProgressRecord {
+        WatchProgressRecord(
+            progressKey: "\(contentId)_s\(season)e\(episode)",
+            contentId: contentId,
+            contentType: "series",
+            videoId: "\(contentId):\(season):\(episode)",
+            season: season,
+            episode: episode,
+            position: position,
+            duration: duration,
+            lastWatchedAt: watchedAt
+        )
+    }
+
+    private func date(_ seconds: TimeInterval) -> Date {
+        Date(timeIntervalSince1970: seconds)
+    }
+
     private func makeFeeds() -> [TopShelfSection: TopShelfFeed] {
         [
             .continueWatching: TopShelfFeed(entries: entries("cw", count: 4), title: "Continue Watching"),

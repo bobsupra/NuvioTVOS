@@ -107,6 +107,28 @@ enum ProfileSettingsSnapshot {
     }
 }
 
+/// Starts the account pull an idle refresh asks for, or holds it until the player closes.
+@MainActor
+final class IdleAccountRefresh {
+    private let player: FullScreenPlayback
+    private var playerClosed: AnyCancellable?
+
+    init(player: FullScreenPlayback = .shared) {
+        self.player = player
+    }
+
+    func request(isDue: @escaping (_ isPlayerOpen: Bool) -> Bool, pull: @escaping () -> Void) {
+        if isDue(player.isOpen) {
+            pull()
+        } else if isDue(false) {
+            // Asked again then: the account may have been pulled or changed meanwhile.
+            playerClosed = player.$isOpen.first { !$0 }.sink { _ in
+                if isDue(false) { pull() }
+            }
+        }
+    }
+}
+
 /// A flag one thread sets and another clears, for coalescing work that is queued across threads.
 final class PendingSettingsChangeCheck: @unchecked Sendable {
     private let lock = NSLock()
@@ -177,6 +199,7 @@ final class NuvioSyncManager: ObservableObject {
     /// and custom names that tvOS doesn't render. `sync_push_addons` replaces
     /// the whole set, so a reorder must round-trip these untouched.
     private var lastPulledAddonRows: [RemoteAddon] = []
+    private var providerCredentialPushTask: Task<Void, Never>?
 
     // These are lifetime dependencies, not callbacks. Retaining them guarantees
     // that a delayed sync always sees the same live profile storage attached by
@@ -193,10 +216,33 @@ final class NuvioSyncManager: ObservableObject {
         static let all: SyncPushScope = [.settings, .library, .watched, .progress]
     }
 
+    /// What each account+profile was asked to push and has not sent. It outlives
+    /// `pendingPushScopes`, which a push empties before it succeeds and a profile switch drops.
+    struct UnsentPushes {
+        private var scopes: [String: SyncPushScope] = [:]
+
+        mutating func add(_ scope: SyncPushScope, for key: String) {
+            scopes[key, default: []].formUnion(scope)
+        }
+
+        /// A part `queued` again during its upload stays unsent.
+        mutating func markSent(_ scope: SyncPushScope, for key: String, queued: SyncPushScope) {
+            scopes[key]?.subtract(scope.subtracting(queued))
+        }
+
+        /// What a complete pull leaves to push: everything the first time, then only what is unsent.
+        func scopesToPush(afterPullFor key: String, isFirst: Bool) -> SyncPushScope {
+            isFirst ? .all : scopes[key] ?? []
+        }
+    }
+
     static let defaultPushDelay: TimeInterval = 1.5
     static let progressHeartbeatInterval: TimeInterval = 30.0
 
     var pendingPushScopes: SyncPushScope = []
+    private var unsentPushes = UnsentPushes()
+    /// How many times a profile switch dropped `pendingPushScopes`.
+    private var droppedQueueCount = 0
     var isPushExecuting = false
     private var observers: [NSObjectProtocol] = []
     private var pullTask: Task<Void, Never>?
@@ -224,6 +270,7 @@ final class NuvioSyncManager: ObservableObject {
     private var activePullKey: String?
     /// A refresh that arrived while a pull was running, replayed on completion.
     private var pendingResyncRequested = false
+    private let idleRefresh = IdleAccountRefresh()
     /// Explicit force requests must replay without the passive refresh floor.
     private var pendingForcedResyncKey: String?
     private var automaticAccountPullRetryCount = 0
@@ -252,6 +299,19 @@ final class NuvioSyncManager: ObservableObject {
     private let settingsChangeCheck = PendingSettingsChangeCheck()
     private var lastObservedNuvioWatchedGeneration = WatchedStore.nuvioSyncChangeGeneration
 
+    /// Off by default under XCTest (see `attach`). A test of the pull turns on the pull and
+    /// the upload of local snapshots; the other uploads stay off there.
+    private let isEnabled: Bool
+    private let bootstrapRetryDelays: [UInt64]
+
+    init(
+        isEnabled: Bool = NSClassFromString("XCTestCase") == nil,
+        bootstrapRetryDelays: [UInt64] = [0, 1, 2, 3, 4, 5]
+    ) {
+        self.isEnabled = isEnabled
+        self.bootstrapRetryDelays = bootstrapRetryDelays
+    }
+
     private func snapshotSettingsKeys(for profileId: String?) -> [String: Any] {
         ProfileSettingsSnapshot.capture(for: profileId)
     }
@@ -272,7 +332,7 @@ final class NuvioSyncManager: ObservableObject {
         // Never attach the live app's sync manager to a signed-in account during
         // XCTest runs, where unit tests mutate UserDefaults / ProfileSettings on
         // the active profile in the same test-host process.
-        guard NSClassFromString("XCTestCase") == nil else { return }
+        guard isEnabled else { return }
         // `onAppear` may run again after SwiftUI rebuilds the root. Refresh the
         // dependencies even though notification observers only attach once.
         self.authManager = authManager
@@ -451,6 +511,15 @@ final class NuvioSyncManager: ObservableObject {
         scheduleHomeCatalogPush()
     }
 
+    /// Marks Show Catalog Type as changed on this Apple TV, so the next
+    /// catalog push sends it.
+    static let showCatalogTypePendingKey = "nuvio.tv.sync.showCatalogTypePending"
+
+    func noteShowCatalogTypeChangedLocally() {
+        ProfileSettings.current.set(true, forKey: Self.showCatalogTypePendingKey)
+        noteHomeCatalogSettingsChangedLocally()
+    }
+
     /// Debounces Home layout edits so moving a row several times only sends the
     /// final order. The initial account pull must finish first; otherwise a
     /// local snapshot could replace remote settings that tvOS has not loaded.
@@ -484,13 +553,23 @@ final class NuvioSyncManager: ObservableObject {
               let key = currentSyncKey(),
               completedInitialPullKeys.contains(key) else { return }
         let items = TVHomeCatalogOrder.syncItems()
+        // Sent only after the row was changed on this Apple TV. Any other
+        // catalog push leaves the account's value alone, so it cannot put
+        // back a value another device has since changed.
+        let settings = ProfileSettings.current
+        let showCatalogTypePending = settings.bool(forKey: Self.showCatalogTypePendingKey)
+        let showCatalogType = showCatalogTypePending
+            ? settings.object(forKey: SettingsKey.homeCatalogShowType) as? Bool
+            : nil
         do {
             try ensureStillSyncing()
             try await client.pushHomeCatalogSettings(
                 session: target.session,
                 remoteProfileId: target.remoteProfileId,
-                items: items
+                items: items,
+                showCatalogType: showCatalogType
             )
+            if showCatalogTypePending { settings.removeObject(forKey: Self.showCatalogTypePendingKey) }
             Self.catalogSettingsSyncDiagnostic = "pushed \(items.count) item(s)"
         } catch is CancellationError {
             return
@@ -590,8 +669,12 @@ final class NuvioSyncManager: ObservableObject {
     /// whatever the last pull left behind, and a title deleted elsewhere stayed
     /// until the app was backgrounded or the profile switched.
     ///
-    /// Startup already owns its initial pull, so only refresh an account/profile
-    /// whose bootstrap completed, and never replace an in-flight pull.
+    /// Startup already owns its initial pull, so an account/profile whose bootstrap
+    /// has not completed is refreshed only once that pull has failed without a
+    /// visible error (the error has its own Retry). Never replace an in-flight pull.
+    ///
+    /// Under the player, a refresh that comes due waits until it closes: playback must
+    /// not compete with a sync nobody sees.
     ///
     /// Rate-limited per account+profile, matching the Android client's
     /// `FORCE_RESYNC_MIN_INTERVAL_MS`. Returning to Home is a hint that the row
@@ -601,13 +684,36 @@ final class NuvioSyncManager: ObservableObject {
     /// window the row keeps rendering from the local ledger, which a local edit
     /// updates immediately anyway.
     func refreshAccountIfIdle() {
-        guard let key = currentSyncKey(), completedInitialPullKeys.contains(key) else { return }
-        guard pullTask == nil else { return }
-        if let lastPulledAt = lastCompletedPullAt[key],
-           Date().timeIntervalSince(lastPulledAt) < Self.minimumRefreshInterval {
-            return
-        }
-        schedulePull(force: true)
+        idleRefresh.request(isDue: { [weak self] isPlayerOpen in
+            guard let self, let key = self.currentSyncKey() else { return false }
+            return Self.shouldRefreshIdleAccount(
+                completedInitialPull: self.completedInitialPullKeys.contains(key),
+                // The profile picker's own recovery holds the gate without a `pullTask`.
+                isPulling: self.pullTask != nil || self.isPullingAccountProfiles,
+                hasVisibleError: self.profileSyncError != nil,
+                isPlayerOpen: isPlayerOpen,
+                lastPulledAt: self.lastCompletedPullAt[key],
+                now: Date()
+            )
+        }, pull: { [weak self] in
+            self?.schedulePull(force: true)
+        })
+    }
+
+    nonisolated static func shouldRefreshIdleAccount(
+        completedInitialPull: Bool,
+        isPulling: Bool,
+        hasVisibleError: Bool,
+        isPlayerOpen: Bool,
+        lastPulledAt: Date?,
+        now: Date
+    ) -> Bool {
+        guard !isPulling else { return false }
+        if !completedInitialPull, hasVisibleError { return false }
+        // A failed first pull is retried even then: a film must not leave the account unsynced.
+        if completedInitialPull, isPlayerOpen { return false }
+        guard let lastPulledAt else { return completedInitialPull }
+        return now.timeIntervalSince(lastPulledAt) >= minimumRefreshInterval
     }
 
     /// Retries the complete account bootstrap, not just the profile list. This
@@ -717,6 +823,7 @@ final class NuvioSyncManager: ObservableObject {
         // by reading the newly-active profile's global stores.
         pushTask?.cancel()
         pendingPushScopes = []
+        droppedQueueCount += 1
         isPushExecuting = false
         homeCatalogPushTask?.cancel()
 
@@ -732,7 +839,7 @@ final class NuvioSyncManager: ObservableObject {
         schedulePull(force: true)
     }
 
-    private func verifyRemoteProfilePin(profileId: String, pin: String) async throws -> Bool {
+    private func verifyRemoteProfilePin(profileId: String, pin: String) async throws -> ProfilePinCheck {
         guard let authManager,
               let profileViewModel,
               let profile = profileViewModel.profiles.first(where: { $0.id == profileId }),
@@ -749,12 +856,12 @@ final class NuvioSyncManager: ObservableObject {
             remoteProfileId: remoteProfileId,
             pin: pin
         )
-        return result.unlocked
+        return result.check
     }
 
     func verifyProfilePin(profileId: String, pin: String) async -> Bool {
         do {
-            return try await verifyRemoteProfilePin(profileId: profileId, pin: pin)
+            return try await verifyRemoteProfilePin(profileId: profileId, pin: pin) == .unlocked
         } catch {
             print("Remote profile PIN verification failed: \(error.localizedDescription)")
             return false
@@ -1025,7 +1132,7 @@ final class NuvioSyncManager: ObservableObject {
     }
 
     private func schedulePull(force: Bool = false) {
-        guard NSClassFromString("XCTestCase") == nil else { return }
+        guard isEnabled else { return }
         guard AuthConfig.isConfigured else {
             Self.accountSyncDiagnostic = "backend not configured"
             return
@@ -1148,6 +1255,58 @@ final class NuvioSyncManager: ObservableObject {
         }
     }
 
+    /// Reads a short-lived account snapshot for a Top Shelf resume. This does
+    /// not reconcile or mutate the local ledger; the caller selects the newest
+    /// matching item-local, ledger, or account checkpoint.
+    func pullTopShelfResumeWatchProgress(profileId: String) async -> [WatchProgressRecord]? {
+        guard canReadTopShelfResumeWatchProgress(profileId: profileId) else { return nil }
+
+        do {
+            return try await withThrowingTaskGroup(of: [WatchProgressRecord]?.self) { group in
+                group.addTask {
+                    try await self.fetchTopShelfResumeWatchProgress(profileId: profileId)
+                }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                    return nil
+                }
+
+                let result = try await group.next() ?? nil
+                group.cancelAll()
+                return result
+            }
+        } catch {
+            return nil
+        }
+    }
+
+    private func fetchTopShelfResumeWatchProgress(profileId: String) async throws -> [WatchProgressRecord]? {
+        guard canReadTopShelfResumeWatchProgress(profileId: profileId),
+              let target = await currentSyncTarget(for: profileId) else { return nil }
+
+        try ensureStillSyncing(profileId: profileId, accountId: target.session.userId)
+        guard canReadTopShelfResumeWatchProgress(profileId: profileId) else { return nil }
+
+        let records = try await client.pullWatchProgress(
+            session: target.session,
+            remoteProfileId: target.remoteProfileId
+        )
+
+        try ensureStillSyncing(profileId: profileId, accountId: target.session.userId)
+        guard canReadTopShelfResumeWatchProgress(profileId: profileId) else { return nil }
+        return records
+    }
+
+    private func canReadTopShelfResumeWatchProgress(profileId: String) -> Bool {
+        guard WatchedStore.activeProfileId == profileId,
+              ProfileSettings.activeProfileID == profileId,
+              Self.watchStateSyncEnabled(for: profileId),
+              TraktSettingsStore.watchProgressSource(in: ProfileSettings.store(for: profileId)) == .nuvioSync else {
+            return false
+        }
+        return true
+    }
+
     /// Retires specific progress rows on the account.
     ///
     /// Deleting locally is not enough once rows have been uploaded — the next
@@ -1240,6 +1399,7 @@ final class NuvioSyncManager: ObservableObject {
         guard let key = currentSyncKey(), completedInitialPullKeys.contains(key) else { return }
 
         pendingPushScopes.insert(scope)
+        unsentPushes.add(scope, for: key)
         guard !isApplyingRemote else { return }
         guard !isPushExecuting else {
             // An upload is already in flight. Do not cancel active URLSession tasks.
@@ -1335,6 +1495,31 @@ final class NuvioSyncManager: ObservableObject {
         await pushLocalSnapshots(scopes: scopesToPush)
     }
 
+    /// What the stores themselves keep until the account has taken it: removed marks until a pull
+    /// confirms them, marks put off after a failure, progress saved without an announcement, and
+    /// titles resumed here that the account still lists as removed from Continue Watching.
+    private static func scopesKeptByStores(profileId: String, accountID: String) -> SyncPushScope {
+        var scopes: SyncPushScope = []
+        if !WatchedStore.tombstones(profileId: profileId).isEmpty
+            || WatchedStore.pendingLibraryMutations(provider: .nuvioSync, profileId: profileId)
+                .contains(where: { $0.accountID == accountID }) {
+            scopes.insert(.watched)
+        }
+        if WatchProgressLedger.records(profileId: profileId).contains(where: \.isPendingPush) {
+            scopes.insert(.progress)
+        }
+        if ContinueWatchingDismissStore.hasResumedTitles(profileId: profileId) {
+            scopes.insert(.settings)
+        }
+        return scopes
+    }
+
+    private func markSent(_ scope: SyncPushScope, for key: String, droppedQueueCount: Int) {
+        // The queue was dropped during the upload, maybe with a newer change of the same part.
+        guard droppedQueueCount == self.droppedQueueCount else { return }
+        unsentPushes.markSent(scope, for: key, queued: pendingPushScopes)
+    }
+
     /// Task cancellation is cooperative, so a pull that is mid-flight when the
     /// user signs out would otherwise finish and pour account data back into
     /// the freshly wiped local stores. Call between every network step and the
@@ -1394,7 +1579,7 @@ final class NuvioSyncManager: ObservableObject {
     private func bootstrapAccount(
         authManager: AuthManager
     ) async throws -> (session: AuthSession, profiles: [RemoteProfile]) {
-        let delays: [UInt64] = [0, 1, 2, 3, 4, 5]
+        let delays = bootstrapRetryDelays
         var lastError: Error = AuthError(message: "The account session is not ready yet.")
         var attemptedDeviceRegistration = false
 
@@ -1824,7 +2009,13 @@ final class NuvioSyncManager: ObservableObject {
                 print("Nuvio watch progress sync failed: \(error.localizedDescription)")
             }
             isApplyingRemote = false
-            self.lastKnownSettingsSnapshot = self.snapshotSettingsKeys(for: activeProfile.id)
+            let settingsSnapshot = self.snapshotSettingsKeys(for: activeProfile.id)
+            // A setting edited while the pull was applied is not observed: any difference counts.
+            if let key = currentSyncKey(),
+               !ProfileSettingsSnapshot.areEqual(settingsSnapshot, self.lastKnownSettingsSnapshot) {
+                unsentPushes.add(.settings, for: key)
+            }
+            self.lastKnownSettingsSnapshot = settingsSnapshot
 
             // Keep a successful progress snapshot's derived row rebuild even
             // when a later retry fails; a subsequent success coalesces it.
@@ -1881,14 +2072,17 @@ final class NuvioSyncManager: ObservableObject {
             if let key = currentSyncKey() {
                 lastCompletedPullAt[key] = Date()
                 if !pullWasIncomplete {
-                    completedInitialPullKeys.insert(key)
+                    unsentPushes.add(Self.scopesKeptByStores(profileId: activeProfile.id, accountID: key), for: key)
+                    let isFirst = completedInitialPullKeys.insert(key).inserted
+                    let scopes = unsentPushes.scopesToPush(afterPullFor: key, isFirst: isFirst)
+                    pendingPushScopes.formUnion(scopes)
+                    unsentPushes.add(scopes, for: key)
                 }
             }
 
             // Enable pushes only after a complete pull; pushing a snapshot built
             // from a partial pull could overwrite remote state we never saw.
             guard !pullWasIncomplete else { return }
-            pendingPushScopes.formUnion(.all)
             // Collection visibility can be edited while isApplyingRemote blocks
             // scheduling, or before the first Home snapshot/initial pull exists.
             let configuredCollectionIds = Set(CollectionsStore.collections().map(\.id))
@@ -2070,8 +2264,9 @@ final class NuvioSyncManager: ObservableObject {
         return nil
     }
 
-    /// Applies the account's MDBList and TMDB keys (non-empty ones only).
-    /// A failure leaves the stored keys as they are.
+    /// Applies the account's provider credentials (MDBList, TMDB, debrid,
+    /// Trakt app, and Simkl app — non-empty values only).
+    /// A failure leaves the stored values as they are.
     private func pullProviderCredentials(session: AuthSession, remoteProfileId: Int, localProfileId: String) async {
         do {
             let rows = try await client.pullProviderCredentials(session: session, remoteProfileId: remoteProfileId)
@@ -2093,46 +2288,66 @@ final class NuvioSyncManager: ObservableObject {
     /// Sends a key saved on this Apple TV to the account, merged into the
     /// rows the account already has.
     func pushProviderCredential(_ provider: ProviderCredentialSync.Provider) {
+        pushProviderCredentials([provider])
+    }
+
+    /// Sends one or more provider credentials saved on this Apple TV in a
+    /// single serialized pull-merge-push so concurrent or multi-field saves
+    /// never overwrite each other.
+    func pushProviderCredentials(_ providers: [ProviderCredentialSync.Provider]) {
         guard NSClassFromString("XCTestCase") == nil else { return }
-        guard provider.isPushed else { return }
-        Task { @MainActor in
+        let pushable = providers.filter(\.isPushed)
+        guard !pushable.isEmpty else { return }
+        let previousTask = providerCredentialPushTask
+        let task = Task { @MainActor in
+            await previousTask?.value
             guard let authManager, let profileViewModel,
                   let key = currentSyncKey(), completedInitialPullKeys.contains(key),
                   let session = await authManager.validSessionForSync(),
                   let activeProfile = profileViewModel.activeProfile ?? profileViewModel.profiles.first else { return }
             let remoteProfileId = ProfileSyncIndexStore.remoteId(for: activeProfile, in: profileViewModel.profiles)
-            let value = ProviderCredentialStore.string(
-                forKey: provider.localKey,
-                in: ProfileSettings.store(for: activeProfile.id),
-                profileScope: activeProfile.id
-            )?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            // An empty field never clears the account's key: leaving the field
-            // without typing commits it too.
-            guard !value.isEmpty else { return }
+            let store = ProfileSettings.store(for: activeProfile.id)
+            var valuesToPush: [ProviderCredentialSync.Provider: String] = [:]
+            for provider in pushable {
+                let value = ProviderCredentialSync.localValue(
+                    for: provider,
+                    in: store,
+                    profileScope: activeProfile.id
+                )
+                // An empty field never clears the account's key: leaving the field
+                // without typing commits it too.
+                guard !value.isEmpty else { continue }
+                valuesToPush[provider] = value
+            }
+            guard !valuesToPush.isEmpty else { return }
             do {
                 try ensureStillSyncing(profileId: activeProfile.id, accountId: session.userId)
                 let rows = try await client.pullProviderCredentials(session: session, remoteProfileId: remoteProfileId)
-                guard ProviderCredentialSync.remoteKeys(in: rows)[provider] != value else { return }
+                let remoteKeys = ProviderCredentialSync.remoteKeys(in: rows)
+                let changed = valuesToPush.filter { remoteKeys[$0.key] != $0.value }
+                guard !changed.isEmpty else { return }
                 try ensureStillSyncing(profileId: activeProfile.id, accountId: session.userId)
                 try await client.pushProviderCredentials(
                     session: session,
                     remoteProfileId: remoteProfileId,
-                    rows: ProviderCredentialSync.pushRows(merging: provider, value: value, into: rows)
+                    rows: ProviderCredentialSync.pushRows(merging: changed, into: rows)
                 )
-                print("Nuvio sync pushed provider credential: \(provider.rawValue)")
+                let pushedNames = changed.keys.map(\.rawValue).sorted().joined(separator: ", ")
+                print("Nuvio sync pushed provider credentials: \(pushedNames)")
             } catch is CancellationError {
                 return
             } catch {
                 print("Nuvio provider credential push failed: \(error.localizedDescription)")
             }
         }
+        providerCredentialPushTask = task
     }
 
     private func pushLocalSnapshots(scopes: SyncPushScope = .all) async {
-        guard NSClassFromString("XCTestCase") == nil else { return }
+        guard isEnabled else { return }
         guard let authManager, let profileViewModel else { return }
         guard let key = currentSyncKey(), completedInitialPullKeys.contains(key) else { return }
+        let droppedQueueCount = self.droppedQueueCount
         guard let session = await authManager.validSessionForSync() else { return }
         guard let activeProfile = profileViewModel.activeProfile ?? profileViewModel.profiles.first else { return }
 
@@ -2157,6 +2372,7 @@ final class NuvioSyncManager: ObservableObject {
                     localProfileId: activeProfile.id
                 )
                 self.lastKnownSettingsSnapshot = self.snapshotSettingsKeys(for: activeProfile.id)
+                markSent(.settings, for: key, droppedQueueCount: droppedQueueCount)
             }
 
             guard Self.watchStateSyncEnabled(for: activeProfile.id) else { return }
@@ -2186,6 +2402,7 @@ final class NuvioSyncManager: ObservableObject {
                     remoteProfileId: remoteProfileId,
                     localProfileId: activeProfile.id
                 )
+                markSent(.library, for: key, droppedQueueCount: droppedQueueCount)
             }
 
             let ownsWatchState = Self.ownsWatchState(for: activeProfile.id)
@@ -2198,6 +2415,7 @@ final class NuvioSyncManager: ObservableObject {
                         remoteProfileId: remoteProfileId,
                         profileId: activeProfile.id
                     )
+                    markSent(.watched, for: key, droppedQueueCount: droppedQueueCount)
                 }
                 if scopes.contains(.progress) {
                     try ensureStillSyncing(profileId: activeProfile.id)
@@ -2206,6 +2424,7 @@ final class NuvioSyncManager: ObservableObject {
                         remoteProfileId: remoteProfileId,
                         profileId: activeProfile.id
                     )
+                    markSent(.progress, for: key, droppedQueueCount: droppedQueueCount)
                 }
             }
 
@@ -2528,7 +2747,7 @@ final class NuvioSyncManager: ObservableObject {
     }
 }
 
-private enum ProfileSyncIndexStore {
+enum ProfileSyncIndexStore {
     private static let prefix = "nuvio.tv.sync.profileIndex."
 
     static func eraseAll() {
@@ -2596,7 +2815,8 @@ private enum ProfileSyncIndexStore {
                     usesPrimaryAddons: remote.usesPrimaryAddons,
                     usesPrimaryPlugins: remote.usesPrimaryPlugins,
                     profileBackgroundId: remote.profileBackgroundId,
-                    profileBackgroundUrl: remote.profileBackgroundUrl
+                    profileBackgroundUrl: remote.profileBackgroundUrl,
+                    avatarColorHex: remote.avatarColorHex
                 )
             }
     }
@@ -2910,7 +3130,9 @@ enum ContinueWatchingSyncMapper {
         upNextFromFurthestEpisode: Bool,
         showUnairedNextUp: Bool,
         continueWatchingSort: String?,
-        existingPayload: String?
+        useEpisodeThumbnails: Bool? = nil,
+        existingPayload: String?,
+        mobilePayload: String? = nil
     ) -> String {
         var existingDict: [String: Any] = [:]
         if let payload = existingPayload?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -2922,13 +3144,14 @@ enum ContinueWatchingSyncMapper {
 
         let resolvedIsVisible = isVisible ?? (existingDict["isVisible"] as? Bool ?? true)
         let style = existingDict["style"] as? String ?? "Card"
-        let useEpisodeThumbnails = existingDict["use_episode_thumbnails_in_cw"] as? Bool ?? true
+        let useEpisodeThumbnails = useEpisodeThumbnails
+            ?? (existingDict["use_episode_thumbnails_in_cw"] as? Bool ?? true)
         let blurNextUp = existingDict["blur_continue_watching_next_up"] as? Bool ?? false
         let localDismissed = ContinueWatchingDismissStore.keysForExport(profileId: localProfileId)
         let showResumePromptOnLaunch = existingDict["showResumePromptOnLaunch"] as? Bool ?? true
         let sortMode = sortModeToWire(continueWatchingSort)
 
-        let payloadDict: [String: Any] = [
+        var payloadDict: [String: Any] = [
             "isVisible": resolvedIsVisible,
             "style": style,
             "upNextFromFurthestEpisode": upNextFromFurthestEpisode,
@@ -2939,6 +3162,15 @@ enum ContinueWatchingSyncMapper {
             "showResumePromptOnLaunch": showResumePromptOnLaunch,
             "sort_mode": sortMode
         ]
+        // The Apple TV keeps its own On Select choice, because its default
+        // differs from the other apps'. Theirs is passed through unchanged.
+        // This row is shared with Android TV, so its own value comes first
+        // and the mobile row's only fills a gap.
+        let mobileDict = mobilePayload?.data(using: .utf8)
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        if let clickAction = existingDict["click_action"] ?? mobileDict?["click_action"] {
+            payloadDict["click_action"] = clickAction
+        }
 
         if let data = try? JSONSerialization.data(withJSONObject: payloadDict, options: [.sortedKeys]),
            let jsonString = String(data: data, encoding: .utf8) {
@@ -2969,6 +3201,17 @@ enum ContinueWatchingSyncMapper {
         let dismissedKeys = (dict["dismissedNextUpKeys"] as? [String]).map { Set($0) }
 
         return (isVisible, upNext, showUnaired, sortMode, dismissedKeys)
+    }
+
+    /// "Prefer Episode Thumbnails in Continue Watching" from the account's
+    /// payload, or nil when it has none.
+    static func useEpisodeThumbnails(from remote: Any?) -> Bool? {
+        if let jsonString = remote as? String,
+           let data = jsonString.data(using: .utf8),
+           let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            return parsed["use_episode_thumbnails_in_cw"] as? Bool
+        }
+        return (remote as? [String: Any])?["use_episode_thumbnails_in_cw"] as? Bool
     }
 }
 
@@ -3028,7 +3271,11 @@ enum PlayerSettingsSyncMapper {
         ("secondary_preferred_subtitle_language", SettingsKey.subtitleLanguageSecondary),
         ("subtitle_use_forced_subtitles", SettingsKey.forcedSubtitles),
         ("stream_auto_play_next_episode_enabled", SettingsKey.autoPlayNext),
-        ("stream_auto_play_timeout_seconds", SettingsKey.autoPlayNextCountdown),
+        // "stream_auto_play_timeout_seconds" is not read. On the other apps
+        // it is how long auto-select waits for add-ons, with a default of 3,
+        // and the Apple TV's own wait (Stream Selection Timeout) defaults to
+        // a different rule, so it stays in the Apple TV's own settings. It
+        // used to be read into the Next Episode countdown, which it is not.
         ("stream_auto_play_prefer_binge_group", SettingsKey.streamAutoPlayPreferBingeGroup),
         ("stream_auto_play_reuse_binge_group", SettingsKey.streamAutoPlayReuseBingeGroup),
         ("stream_cached_only", SettingsKey.cachedOnlyStreams),
@@ -3061,7 +3308,9 @@ enum PlayerSettingsSyncMapper {
         (SettingsKey.subtitleLanguageSecondary, "secondary_preferred_subtitle_language"),
         (SettingsKey.forcedSubtitles, "subtitle_use_forced_subtitles"),
         (SettingsKey.autoPlayNext, "stream_auto_play_next_episode_enabled"),
-        (SettingsKey.autoPlayNextCountdown, "stream_auto_play_timeout_seconds"),
+        // The Next Episode countdown is not sent as
+        // "stream_auto_play_timeout_seconds": see the note above. The
+        // account's value for that key is carried over as it is.
         (SettingsKey.streamAutoPlayPreferBingeGroup, "stream_auto_play_prefer_binge_group"),
         (SettingsKey.streamAutoPlayReuseBingeGroup, "stream_auto_play_reuse_binge_group"),
         (SettingsKey.cachedOnlyStreams, "stream_cached_only"),
@@ -3216,6 +3465,9 @@ enum ThemeSettingsSyncMapper {
     static let featureKey = "theme_settings"
 
     static func themeToWire(_ theme: String?) -> String? {
+        // A custom accent exists only on the Apple TV. Nothing is sent for
+        // it, so the account keeps the theme it has.
+        if let theme, SettingsAccent.isCustom(theme) { return nil }
         guard let theme = theme?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !theme.isEmpty else {
             return nil
         }
@@ -3282,7 +3534,11 @@ enum ThemeSettingsSyncMapper {
         let defaults = ProfileSettings.store(for: localProfileId)
 
         let rawTheme = (remote["selectedTheme"] as? [String: Any])?["value"] as? String ?? remote["selectedTheme"] as? String
-        if let localTheme = wireToTheme(rawTheme) {
+        // The account never holds this Apple TV's custom accent (see
+        // `themeToWire`), so its theme does not replace one. Picking a
+        // built-in accent here follows the account again.
+        let hasCustomAccent = SettingsAccent.isCustom(defaults.string(forKey: SettingsKey.theme) ?? "")
+        if !hasCustomAccent, let localTheme = wireToTheme(rawTheme) {
             defaults.setIfChanged(localTheme, forKey: SettingsKey.theme)
         }
 
@@ -3366,7 +3622,7 @@ final class NuvioAPIClient {
         )
     }
 
-    fileprivate func pullProfiles(session: AuthSession) async throws -> [RemoteProfile] {
+    func pullProfiles(session: AuthSession) async throws -> [RemoteProfile] {
         let rows: LossyRows<RemoteProfile> = try await rpcRows(
             "sync_pull_profiles",
             session: session,
@@ -3559,7 +3815,8 @@ final class NuvioAPIClient {
     func pushHomeCatalogSettings(
         session: AuthSession,
         remoteProfileId: Int,
-        items: [[String: Any]]
+        items: [[String: Any]],
+        showCatalogType: Bool? = nil
     ) async throws {
         // Match Android's shared-payload merge: catalog edits replace only the
         // items while preserving standalone Home settings owned by other apps.
@@ -3573,6 +3830,11 @@ final class NuvioAPIClient {
             local: items,
             remote: remoteItems
         )
+        // The pull applies this field, so the local choice has to be sent
+        // or the next pull puts the old value back.
+        if let showCatalogType {
+            settingsJSON["show_catalog_type"] = showCatalogType
+        }
         try await rpcVoid(
             "sync_push_home_catalog_settings",
             session: session,
@@ -3808,7 +4070,9 @@ final class NuvioAPIClient {
             var payload: [String: Any] = [
                 "profile_index": ProfileSyncIndexStore.remoteId(for: profile, in: profiles),
                 "name": profile.name,
-                "avatar_color_hex": "#1E88E5",
+                // The server stores whatever is sent, even a missing key as
+                // the default blue, so return the color the account holds.
+                "avatar_color_hex": profile.avatarColorHex ?? "#1E88E5",
                 "uses_primary_addons": profile.usesPrimaryAddons,
                 "uses_primary_plugins": profile.usesPrimaryPlugins
             ]
@@ -3821,6 +4085,9 @@ final class NuvioAPIClient {
                 payload["avatar_url"] = avatarURL
             } else if !avatarValue.isEmpty {
                 payload["avatar_id"] = avatarValue
+                // A stored custom link wins over avatar_id on pull, so a
+                // catalog choice has to clear it or the old link comes back.
+                payload["avatar_url"] = NSNull()
             }
             if let bgId = profile.profileBackgroundId?.trimmingCharacters(in: .whitespacesAndNewlines), !bgId.isEmpty {
                 payload["profile_background_id"] = bgId
@@ -3916,6 +4183,7 @@ final class NuvioAPIClient {
             return false
         }
 
+        let badgeDisplay = StreamBadgeSettingsStore.displaySettings(for: localProfileId)
         if let tvosFeature {
             importSettings(tvosFeature, localProfileId: localProfileId)
         }
@@ -3924,6 +4192,10 @@ final class NuvioAPIClient {
         importDebridSettings(debridFeature, localProfileId: localProfileId)
         importTmdbSettings(tmdbFeature, localProfileId: localProfileId)
         importStreamBadgeSettings(streamBadgeFeature, localProfileId: localProfileId)
+        // An open source list reads these again only when told; the same rules tell it nothing.
+        if StreamBadgeSettingsStore.displaySettings(for: localProfileId) != badgeDisplay {
+            StreamBadgeSettingsStore.postChanged()
+        }
         importPosterCardStyleSettings(posterCardStyleFeature, localProfileId: localProfileId)
         importPlayerSettings(playerFeature, localProfileId: localProfileId)
         importContinueWatchingSettings(
@@ -4083,11 +4355,12 @@ final class NuvioAPIClient {
         )
         features[Self.playerSettingsFeature] = playerPayload
 
-        let existingCW = (features[Self.continueWatchingSettingsFeature] as? String)
-            ?? (latestMobileSettingsJSON["features"] as? [String: Any])?[Self.continueWatchingSettingsFeature] as? String
+        let mobileCW = (latestMobileSettingsJSON["features"] as? [String: Any])?[Self.continueWatchingSettingsFeature] as? String
+        let existingCW = (features[Self.continueWatchingSettingsFeature] as? String) ?? mobileCW
         let cwPayload = exportContinueWatchingSettings(
             localProfileId: localProfileId,
-            existingPayload: existingCW
+            existingPayload: existingCW,
+            mobilePayload: mobileCW
         )
         features[Self.continueWatchingSettingsFeature] = cwPayload
 
@@ -4256,7 +4529,9 @@ final class NuvioAPIClient {
         return allItems.map { remote in
             LibraryStoreItem(
                 meta: remote.meta,
-                addedAt: Self.date(fromMilliseconds: remote.addedAt)
+                addedAt: Self.date(fromMilliseconds: remote.addedAt),
+                status: LibraryListStatus.fromWireValue(remote.status),
+                statusUpdatedAt: remote.statusUpdatedAt.map(Self.date(fromMilliseconds:))
             )
         }
     }
@@ -4283,6 +4558,10 @@ final class NuvioAPIClient {
             ]
             if let rating = item.meta.rating {
                 row["imdb_rating"] = rating
+            }
+            if let status = item.status {
+                row["status"] = status.rawValue
+                row["status_updated_at"] = Self.milliseconds(from: item.statusUpdatedAt ?? item.addedAt)
             }
             return row
         }
@@ -4743,6 +5022,9 @@ final class NuvioAPIClient {
                   let encoded = Self.encodeSettingValue(value) else {
                 return
             }
+            // A custom accent stays on this Apple TV. An older build would
+            // read it as an unknown theme and send it on as the account's.
+            if key == SettingsKey.theme, SettingsAccent.isCustomStorageValue(value) { return }
             exported[key] = encoded
         }
         return exported
@@ -4774,6 +5056,18 @@ final class NuvioAPIClient {
             guard key != SettingsKey.streamBadgeRules else { return }
             guard let encoded = remote[key] as? [String: Any],
                   let value = Self.decodeSettingValue(encoded) else {
+                return
+            }
+            // The account may still hold a countdown that was copied from the
+            // other apps' add-on wait. It is not brought back.
+            if key == SettingsKey.autoPlayNextCountdown,
+               !ProfileSettings.isNextEpisodeCountdownRowValue(value) {
+                return
+            }
+            // The custom accent is not sent, so the stored theme is an older
+            // one. It does not replace the custom accent chosen here.
+            if key == SettingsKey.theme,
+               SettingsAccent.isCustomStorageValue(defaults.object(forKey: key)) {
                 return
             }
             defaults.setIfChanged(value, forKey: key)
@@ -5124,20 +5418,25 @@ final class NuvioAPIClient {
 
     private func exportContinueWatchingSettings(
         localProfileId: String,
-        existingPayload: String?
+        existingPayload: String?,
+        mobilePayload: String? = nil
     ) -> String {
         let defaults = ProfileSettings.store(for: localProfileId)
         let isVisible = defaults.object(forKey: SettingsKey.continueWatchingVisible) as? Bool ?? true
         let upNext = defaults.object(forKey: SettingsKey.upNextFromFurthestEpisode) as? Bool ?? true
         let showUnaired = defaults.object(forKey: SettingsKey.showUnairedNextUp) as? Bool ?? true
         let sort = defaults.string(forKey: SettingsKey.continueWatchingSort)
+        // Nil keeps the account's value until the row is first used here.
+        let useEpisodeThumbnails = defaults.object(forKey: SettingsKey.continueWatchingEpisodeThumbnails) as? Bool
         return ContinueWatchingSyncMapper.exportPayload(
             localProfileId: localProfileId,
             isVisible: isVisible,
             upNextFromFurthestEpisode: upNext,
             showUnairedNextUp: showUnaired,
             continueWatchingSort: sort,
-            existingPayload: existingPayload
+            useEpisodeThumbnails: useEpisodeThumbnails,
+            existingPayload: existingPayload,
+            mobilePayload: mobilePayload
         )
     }
 
@@ -5156,6 +5455,13 @@ final class NuvioAPIClient {
         }
         if let showUnaired {
             defaults.setIfChanged(showUnaired, forKey: SettingsKey.showUnairedNextUp)
+        }
+        // Only once the row has been used on this Apple TV. Until then the
+        // cards keep the episode still they always showed, whatever another
+        // device stored.
+        if defaults.object(forKey: SettingsKey.continueWatchingEpisodeThumbnails) != nil,
+           let useEpisodeThumbnails = ContinueWatchingSyncMapper.useEpisodeThumbnails(from: remote) {
+            defaults.setIfChanged(useEpisodeThumbnails, forKey: SettingsKey.continueWatchingEpisodeThumbnails)
         }
         if let sortMode {
             let currentLocal = defaults.string(forKey: SettingsKey.continueWatchingSort)
@@ -5455,6 +5761,7 @@ struct RemoteProfile: Decodable {
     let name: String
     let avatarId: String?
     let avatarUrl: String?
+    let avatarColorHex: String?
     let profileBackgroundId: String?
     let profileBackgroundUrl: String?
     let usesPrimaryAddons: Bool
@@ -5471,6 +5778,7 @@ struct RemoteProfile: Decodable {
         case name
         case avatarId
         case avatarUrl
+        case avatarColorHex
         case profileBackgroundId
         case profileBackgroundUrl
         case usesPrimaryAddons
@@ -5484,6 +5792,7 @@ struct RemoteProfile: Decodable {
         name = (try? container.decode(String.self, forKey: .name)) ?? ""
         avatarId = try? container.decodeIfPresent(String.self, forKey: .avatarId)
         avatarUrl = try? container.decodeIfPresent(String.self, forKey: .avatarUrl)
+        avatarColorHex = try? container.decodeIfPresent(String.self, forKey: .avatarColorHex)
         profileBackgroundId = try? container.decodeIfPresent(String.self, forKey: .profileBackgroundId)
         profileBackgroundUrl = try? container.decodeIfPresent(String.self, forKey: .profileBackgroundUrl)
         usesPrimaryAddons = (try? container.decode(Bool.self, forKey: .usesPrimaryAddons)) ?? false
@@ -5496,6 +5805,7 @@ struct RemoteProfile: Decodable {
         name = profile.name
         avatarId = profile.avatarId
         avatarUrl = profile.avatarUrl
+        avatarColorHex = profile.avatarColorHex
         profileBackgroundId = profile.profileBackgroundId
         profileBackgroundUrl = profile.profileBackgroundUrl
         usesPrimaryAddons = profile.usesPrimaryAddons
@@ -5513,9 +5823,14 @@ private struct RemoteProfileLockState: Decodable {
     let pinEnabled: Bool
 }
 
-private struct RemoteProfilePinVerification: Decodable {
+struct RemoteProfilePinVerification: Decodable {
     let unlocked: Bool
     let retryAfterSeconds: Int
+
+    var check: ProfilePinCheck {
+        if unlocked { return .unlocked }
+        return retryAfterSeconds > 0 ? .locked(retryAfterSeconds: retryAfterSeconds) : .incorrect
+    }
 }
 
 /// The account's Home catalog layout blob (`sync_pull_home_catalog_settings`).
@@ -5628,6 +5943,8 @@ private struct RemoteLibraryItem: Decodable {
     let imdbRating: Double?
     let genres: [String]
     let addedAt: Int64
+    let status: String?
+    let statusUpdatedAt: Int64?
 
     var meta: NuvioMeta {
         let parsedYear = releaseInfo.flatMap { Int(String($0.prefix(4))) }
@@ -5666,6 +5983,8 @@ private struct RemoteLibraryItem: Decodable {
         case imdbRating
         case genres
         case addedAt
+        case status
+        case statusUpdatedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -5680,6 +5999,8 @@ private struct RemoteLibraryItem: Decodable {
         imdbRating = try? container.decodeIfPresent(Double.self, forKey: .imdbRating)
         genres = (try? container.decode([String].self, forKey: .genres)) ?? []
         addedAt = (try? container.decode(Int64.self, forKey: .addedAt)) ?? 0
+        status = try? container.decodeIfPresent(String.self, forKey: .status)
+        statusUpdatedAt = try? container.decodeIfPresent(Int64.self, forKey: .statusUpdatedAt)
     }
 }
 

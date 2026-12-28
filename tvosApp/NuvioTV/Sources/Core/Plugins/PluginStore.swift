@@ -442,16 +442,18 @@ final class PluginStore: ObservableObject {
 
         var scrapers: [PluginScraperRecord] = []
         var failures: [String] = []
+        var downloaded = false
         for info in manifest.scrapers where info.isSupportedOnAppleTV {
             guard let codeURL = codeURL(repositoryURL: manifestURL, filename: info.filename) else {
                 failures.append(info.name)
                 continue
             }
+            let id = PluginScraperRecord.makeID(repositoryURL: manifestURL, scraperID: info.id)
+            let old = previousByID[id]
             do {
                 let code = try await downloadText(codeURL)
-                let id = PluginScraperRecord.makeID(repositoryURL: manifestURL, scraperID: info.id)
                 writeCode(code, scope: scope, scraperID: id)
-                let old = previousByID[id]
+                downloaded = true
                 scrapers.append(PluginScraperRecord(
                     id: id,
                     repositoryURL: manifestURL,
@@ -479,9 +481,11 @@ final class PluginStore: ObservableObject {
                 ))
             } catch {
                 failures.append(info.name)
+                // Only its update failed: the provider installed here stays, with the user's switch.
+                if let old { scrapers.append(old) }
             }
         }
-        guard !scrapers.isEmpty else {
+        guard downloaded else {
             if manifest.scrapers.contains(where: \.isSupportedOnAppleTV) {
                 throw PluginStoreError.download("The providers' code could not be downloaded.")
             }

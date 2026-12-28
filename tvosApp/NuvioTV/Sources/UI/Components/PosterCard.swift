@@ -221,6 +221,7 @@ struct PosterCard: View {
     /// Set only when this Up Next item is the one eligible successor in the
     /// watched series guide; Calendar cards never receive this evidence.
     var continueEpisodeSpoilerRevealable: Bool = false
+    var continueIsPremiere = false
     var continueUpNextBadgeText: String? = nil
     var collectionOrigin: CollectionOriginPresentation? = nil
     /// Continue Watching: AniList's mark on an AniList title (as in Search) when no collection
@@ -274,6 +275,12 @@ struct PosterCard: View {
 
     @Environment(\.cardAppearance) private var cardAppearance
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    /// TV App's light page: no ring, the focused card grows and casts a shadow, and the label is dark.
+    @Environment(\.tvAppLightPage) private var tvAppLightPage
+    @Environment(\.tvAppPage) private var tvAppPage
+    /// TV App: in Continue Watching, Upcoming or Today a landscape card is the smaller
+    /// Continue Watching card.
+    @Environment(\.tvAppContinueRow) private var tvAppContinueRow
     private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
     private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
@@ -512,6 +519,20 @@ struct PosterCard: View {
             // trailer is ready to draw, avoiding a black frame on slow links.
             .opacity(isTrailerPreviewVisible ? 0 : 1)
             .overlay {
+                // Settings → Poster Card Style → Animated artwork. Only the
+                // focused card plays, once focus has rested on it, and only
+                // when the picture it shows is a GIF. Other cards add nothing.
+                // Not over a blurred Next Up picture, which it would reveal.
+                if cardAppearance.animatedArtworkOnFocus, isFocused, landscapePreloadArmed,
+                   !isTrailerPreviewVisible, !shouldBlurNextUpArtwork,
+                   let animatedURL = imageUrl, AnimatedArtworkMode.isAnimatedImageURL(animatedURL) {
+                    AnimatedRemoteGIFView(urlString: animatedURL, isActive: true, maxPixelSize: 640)
+                        .frame(width: cardWidth, height: cardHeight)
+                        .clipped()
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay {
                 // Prepare during the delay, but keep playback and visibility
                 // gated by isTrailerPreviewActive until the timer completes.
                 if isFocused && effectiveLandscape && trailersEnabled && meta.supportsTrailerLookup
@@ -551,7 +572,9 @@ struct PosterCard: View {
                             .frame(
                                 maxWidth: .infinity,
                                 maxHeight: .infinity,
-                                alignment: effectiveLandscape ? .topTrailing : .top
+                                alignment: isTVAppBottomAirsBadge
+                                    ? .bottom
+                                    : (effectiveLandscape ? .topTrailing : .top)
                             )
                     }
                     if let origin = shownOrigin {
@@ -581,6 +604,14 @@ struct PosterCard: View {
                     amoledSurfaces: cardAppearance.amoled && cardAppearance.amoledSurfaces
                 )
             )
+            // Settings → Poster Card Style → Card depth effect. Drawn under the focus outline.
+            .modifier(
+                CardDepthEffect(
+                    style: cardAppearance.cardDepth,
+                    surface: isContinueOrUpcomingCard ? .continueWatching : .posters,
+                    shape: RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
+                )
+            )
             .overlay {
                 if focusedBorderWidth > 0 {
                     RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
@@ -588,6 +619,11 @@ struct PosterCard: View {
                 }
             }
             .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius)
+            .modifier(TVAppFocusLift(
+                isFocused: showsFocusedAppearance,
+                isActive: tvAppPage,
+                animates: smoothFocusAnimations
+            ))
 
             if showsPosterTitle {
                 MarqueeText(
@@ -616,7 +652,9 @@ struct PosterCard: View {
         if shouldShowLandscapeOverlay && !usesLoadedCustomLandscapeArtwork {
             ZStack(alignment: .bottomLeading) {
                 if shouldShowLandscapeGradient {
-                    if liquidGlassCards {
+                    if isTVAppLayout && !reduceTransparency {
+                        tvAppLandscapeBottomBlur
+                    } else if liquidGlassCards {
                         LinearGradient(
                             stops: [
                                 .init(color: .clear, location: 0.0),
@@ -639,10 +677,11 @@ struct PosterCard: View {
                 if continueEpisodeText != nil {
                     continueLandscapeSummary
                 } else if continueProgress != nil || continueRemainingText != nil {
-                    MarqueeText(meta.name, size: 28, weight: .semibold, color: .white,
+                    let scale = landscapeOverlayScale
+                    MarqueeText(meta.name, size: 28 * scale, weight: .semibold, color: .white,
                                 isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
                         .frame(maxWidth: cardWidth * 0.82, alignment: .leading)
-                        .padding(EdgeInsets(top: 22, leading: 22, bottom: 54, trailing: 22))
+                        .padding(EdgeInsets(top: 22 * scale, leading: 22 * scale, bottom: 54 * scale, trailing: 22 * scale))
                 } else if let logoURL = landscapeLogoURL {
                     CachedRemoteImage(
                         url: logoURL,
@@ -665,27 +704,55 @@ struct PosterCard: View {
         }
     }
 
+    /// Apple TV-style frosted bottom blur replacing the heavy black scrim on TV App landscape cards.
+    private var tvAppLandscapeBottomBlur: some View {
+        ZStack {
+            Rectangle()
+                .fill(.thinMaterial)
+                .environment(\.colorScheme, .dark)
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.18)],
+                startPoint: .init(x: 0.5, y: 0.55),
+                endPoint: .bottom
+            )
+        }
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .black.opacity(0.32), location: 0.32),
+                    .init(color: .black.opacity(0.84), location: 0.68),
+                    .init(color: .black, location: 1.0)
+                ],
+                startPoint: .init(x: 0.5, y: 0.34),
+                endPoint: .bottom
+            )
+        )
+        .allowsHitTesting(false)
+    }
+
     private var continueLandscapeSummary: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let scale = landscapeOverlayScale
+        return VStack(alignment: .leading, spacing: 3) {
             if showsContinueWatchingLabels, let continueEpisodeText {
-                MarqueeText(continueEpisodeText, size: 25, weight: .medium, color: .white,
+                MarqueeText(continueEpisodeText, size: 25 * scale, weight: .medium, color: .white,
                             isActive: showsFocusedAppearance)
             }
 
-            MarqueeText(meta.name, size: 28, weight: .semibold, color: .white,
+            MarqueeText(meta.name, size: 28 * scale, weight: .semibold, color: .white,
                         isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
 
             if showsContinueWatchingLabels, let continueEpisodeTitleText, !continueEpisodeTitleText.isEmpty {
                 if !(hideUnwatchedEpisodeTitles
                     && continueIsUpNext
                     && !(revealNextEpisodeSpoilers && continueEpisodeSpoilerRevealable)) {
-                    MarqueeText(continueEpisodeTitleText, size: 23, weight: .medium, color: .white.opacity(0.66),
+                    MarqueeText(continueEpisodeTitleText, size: 23 * scale, weight: .medium, color: .white.opacity(0.66),
                                 isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
                 }
             }
         }
         .frame(maxWidth: cardWidth * 0.70, alignment: .leading)
-        .padding(EdgeInsets(top: 22, leading: 22, bottom: 54, trailing: 22))
+        .padding(EdgeInsets(top: 22 * scale, leading: 22 * scale, bottom: 54 * scale, trailing: 22 * scale))
     }
 
     private var fallbackTitle: some View {
@@ -721,42 +788,68 @@ struct PosterCard: View {
     @ViewBuilder
     private var continueBadge: some View {
         if showsContinueWatchingLabels, let continueBadgeDisplayText {
-            let badgeRadius = AppCardStyle.badgeCornerRadius(for: cardCornerRadiusSetting, base: 10)
-            Text(continueBadgeDisplayText)
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundColor(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background {
-                    if reduceTransparency {
-                        // Solid, so the poster doesn't show through: black under the fill.
-                        RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
-                            .fill(Color.black)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
-                                    .fill(continueBadgeFill)
-                            )
-                    } else if liquidGlassCards {
-                        RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
-                            .fill(continueBadgeFill.opacity(0.75))
-                            .modifier(
-                                LiquidGlassBadgeModifier(
-                                    cornerRadius: badgeRadius,
-                                    isFocused: showsBadgeGlass
+            if isTVAppBottomAirsBadge {
+                let scale = landscapeOverlayScale
+                Text(continueBadgeDisplayText)
+                    .font(.system(size: 19 * scale, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 18 * scale)
+                    .padding(.bottom, 14 * scale)
+            } else {
+                let badgeRadius = AppCardStyle.badgeCornerRadius(for: cardCornerRadiusSetting, base: 10)
+                Text(continueBadgeDisplayText)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background {
+                        if reduceTransparency {
+                            // Solid, so the poster doesn't show through: black under the fill.
+                            RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                                .fill(Color.black)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                                        .fill(continueBadgeFill)
                                 )
-                            )
-                    } else {
-                        RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
-                            .fill(continueBadgeFill)
+                        } else if liquidGlassCards {
+                            RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                                .fill(continueBadgeFill.opacity(0.75))
+                                .modifier(
+                                    LiquidGlassBadgeModifier(
+                                        cornerRadius: badgeRadius,
+                                        isFocused: showsBadgeGlass
+                                    )
+                                )
+                        } else {
+                            RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                                .fill(continueBadgeFill)
+                        }
                     }
-                }
-                .padding(.top, continueBadgeTopInset)
-                .padding(.bottom, 16)
-                .padding(.horizontal, effectiveLandscape ? 16 : 8)
+                    .padding(.top, continueBadgeTopInset)
+                    .padding(.bottom, 16)
+                    .padding(.horizontal, effectiveLandscape ? 16 : 8)
+            }
         }
+    }
+
+    /// TV App places Upcoming `AIRS …` / `COMING SOON` labels centered at the bottom
+    /// over the frosted blur with no pill behind them.
+    private var isTVAppBottomAirsBadge: Bool {
+        guard isTVAppLayout, continueIsUpNext, effectiveLandscape else { return false }
+        let badge = (continueUpNextBadgeText ?? "").uppercased()
+        let airsPrefix = L10n.format("cw_badge_airs_date", fallback: "AIRS %@")
+            .replacingOccurrences(of: "%@", with: "")
+            .trimmingCharacters(in: .whitespaces)
+            .uppercased()
+        return badge.hasPrefix("AIRS ")
+            || badge == "COMING SOON"
+            || (!airsPrefix.isEmpty && badge.hasPrefix(airsPrefix))
     }
 
     /// Art from Settings → Custom Poster URL often has its own tags printed
@@ -772,6 +865,7 @@ struct PosterCard: View {
     private var continueBadgeFill: Color {
         guard continueIsUpNext else { return Color.black.opacity(0.72) }
         let badge = (continueUpNextBadgeText ?? "Next Up").uppercased()
+        if continueIsPremiere { return Color(red: 0x7C / 255, green: 0x3A / 255, blue: 0xED / 255) }
         if badge == "NEW SEASON" {
             return Color(red: 0xB4 / 255, green: 0x53 / 255, blue: 0x09 / 255)
         } else if badge == "NEW EPISODE" {
@@ -790,6 +884,10 @@ struct PosterCard: View {
     private var continueBadgeDisplayText: String? {
         if continueIsUpNext { return continueUpNextBadgeText ?? "Next Up" }
         guard let continueRemainingText else { return nil }
+        if isTVAppLayout {
+            // TV App shows remaining time beside the progress bar and keeps S# E# in the bottom-left summary.
+            return continueProgress == nil ? continueRemainingText : nil
+        }
         if let continueEpisodeText {
             return "\(continueEpisodeText) • \(continueRemainingText)"
         }
@@ -820,21 +918,55 @@ struct PosterCard: View {
     private var continueProgressOverlay: some View {
         if let continueProgress, !continueIsUpNext {
             let progress = CGFloat(min(max(continueProgress, 0), 1))
-            let width = max(0, cardWidth - 44)
+            let scale = landscapeOverlayScale
+            let inset = 22 * scale
+            let barHeight = 8 * scale
+            let showsRemainingBesideBar = isTVAppLayout
+                && showsContinueWatchingLabels
+                && continueRemainingText != nil
 
             VStack {
                 Spacer(minLength: 0)
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.38))
-                        .frame(width: width, height: 8)
+                if showsRemainingBesideBar, let continueRemainingText {
+                    HStack(alignment: .center, spacing: 10 * scale) {
+                        GeometryReader { barProxy in
+                            let barWidth = max(barHeight, barProxy.size.width)
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.38))
+                                    .frame(width: barWidth, height: barHeight)
 
-                    Capsule()
-                        .fill(Color.white)
-                        .frame(width: max(8, width * progress), height: 8)
+                                Capsule()
+                                    .fill(Color.white)
+                                    .frame(width: max(barHeight, barWidth * progress), height: barHeight)
+                            }
+                            .frame(maxHeight: .infinity, alignment: .center)
+                        }
+                        .frame(height: 20 * scale)
+
+                        Text(continueRemainingText)
+                            .font(.system(size: 20 * scale, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundColor(.white.opacity(0.88))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, inset)
+                    .padding(.bottom, 14 * scale)
+                } else {
+                    let width = max(0, cardWidth - inset * 2)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.38))
+                            .frame(width: width, height: barHeight)
+
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: max(barHeight, width * progress), height: barHeight)
+                    }
+                    .padding(.leading, inset)
+                    .padding(.bottom, 16 * scale)
                 }
-                .padding(.leading, 22)
-                .padding(.bottom, 16)
             }
             .frame(width: cardWidth, height: cardHeight, alignment: .bottomLeading)
         }
@@ -875,7 +1007,9 @@ struct PosterCard: View {
     }
 
     private var isUsingAddonLandscapePoster: Bool {
-        Self.isUsingAddonLandscapePoster(
+        // With "Always backdrop with logo" the add-on's landscape poster is not used.
+        guard !cardAppearance.landscapeAlwaysBackdropLogo else { return false }
+        return Self.isUsingAddonLandscapePoster(
             meta: meta,
             isEffectivelyAlwaysLandscape: isEffectivelyAlwaysLandscape,
             hasCustomLandscapeArtwork: customLandscapeArtworkURL != nil
@@ -939,7 +1073,19 @@ struct PosterCard: View {
         return isLandscape && (landscapeArtworkPrepared || landscapeArtworkURL == nil)
     }
 
+    /// TV App: the Apple TV app's sizes, where each shape has a height of its own.
+    private var isTVAppLayout: Bool { TVAppHome.isActive(effectiveHomeLayout) }
+
+    /// The card's shape as drawn, for TV App's sizes.
+    private var drawnShape: CollectionTileShape {
+        if effectiveLandscape { return .landscape }
+        return tileShape == .square || meta.tileShape == .square ? .square : .poster
+    }
+
     private var cardWidth: CGFloat {
+        if isTVAppLayout {
+            return round(TVAppHome.cardSize(drawnShape, continueRow: tvAppContinueRow).width * cardSizeScale)
+        }
         if effectiveLandscape {
             return round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale)
         }
@@ -953,29 +1099,38 @@ struct PosterCard: View {
     /// when a landscape card is displayed. The artwork remains landscape,
     /// but tvOS should use the leading edge for vertical row matching.
     private var layoutWidth: CGFloat {
-        if effectiveLandscape {
-            return round((effectiveHomeLayout == "Compact" ? 170 : 210) * cardSizeScale)
-        }
-        if tileShape == .square || meta.tileShape == .square {
+        if tileShape == .square || meta.tileShape == .square, !effectiveLandscape {
             return cardWidth
+        }
+        if isTVAppLayout {
+            return round(TVAppHome.cardSize(.poster).width * cardSizeScale)
         }
         return round((effectiveHomeLayout == "Compact" ? 170 : 210) * cardSizeScale)
     }
 
     private var cardHeight: CGFloat {
-        round((effectiveHomeLayout == "Compact" ? 255 : 315) * cardSizeScale)
+        if isTVAppLayout {
+            return round(TVAppHome.cardSize(drawnShape, continueRow: tvAppContinueRow).height * cardSizeScale)
+        }
+        return round((effectiveHomeLayout == "Compact" ? 255 : 315) * cardSizeScale)
     }
 
     private var totalCardHeight: CGFloat {
         cardHeight + (showsPosterTitle ? 36 : 0)
     }
 
+    /// TV App's landscape cards are 320 or 410 wide instead of 560, so the text, logo and
+    /// progress bar drawn over them are smaller too.
+    private var landscapeOverlayScale: CGFloat {
+        isTVAppLayout ? 0.8 : 1
+    }
+
     private var landscapeLogoWidth: CGFloat {
-        275
+        275 * landscapeOverlayScale
     }
 
     private var landscapeLogoHeight: CGFloat {
-        84
+        84 * landscapeOverlayScale
     }
 
     private var cardCornerRadius: CGFloat {
@@ -996,7 +1151,8 @@ struct PosterCard: View {
             meta: meta,
             isEffectivelyAlwaysLandscape: isEffectivelyAlwaysLandscape,
             continueEpisodeText: continueEpisodeText,
-            continueEpisodeArtworkURL: continueEpisodeArtworkURL
+            continueEpisodeArtworkURL: continueEpisodeArtworkURL,
+            alwaysBackdrop: cardAppearance.landscapeAlwaysBackdropLogo
         )
     }
 
@@ -1014,13 +1170,26 @@ struct PosterCard: View {
         displayScale: CGFloat = 2.0
     ) -> PosterArtworkCache.PrefetchRequest? {
         let effectiveLayout = homeLayout == "Classic" ? "Modern" : homeLayout
-        let cardHeight: CGFloat = round((effectiveLayout == "Compact" ? 255 : 315) * cardSizeScale)
+        // TV App: a landscape tile asks for TV App's Continue Watching size, at which PosterCard
+        // draws Continue Watching, Upcoming and Today (`isContinueOrUpcomingCard`). Any other
+        // tile asks for the poster size: Home passes .poster for its grid rows, and
+        // PosterGridCard draws every title there at that size, square ones too.
+        let isTVApp = TVAppHome.isActive(effectiveLayout)
+        let tvAppSize = TVAppHome.cardSize(
+            tileShape == .landscape ? .landscape : .poster,
+            continueRow: isContinueOrUpcomingCard
+        )
+        let cardHeight: CGFloat = isTVApp
+            ? round(tvAppSize.height * cardSizeScale)
+            : round((effectiveLayout == "Compact" ? 255 : 315) * cardSizeScale)
         let isAlwaysLandscape = tileShape == .landscape
         let width: CGFloat
         let rawURL: String?
 
         if isAlwaysLandscape {
-            width = round((effectiveLayout == "Compact" ? 454 : 560) * cardSizeScale)
+            width = isTVApp
+                ? round(tvAppSize.width * cardSizeScale)
+                : round((effectiveLayout == "Compact" ? 454 : 560) * cardSizeScale)
             if continueEpisodeText != nil,
                let continueEpisodeArtworkURL, !continueEpisodeArtworkURL.isEmpty {
                 rawURL = continueEpisodeArtworkURL
@@ -1039,7 +1208,7 @@ struct PosterCard: View {
                 )
             }
         } else if tileShape == .square || meta.tileShape == .square {
-            width = cardHeight
+            width = isTVApp ? round(tvAppSize.width * cardSizeScale) : cardHeight
             rawURL = CustomPosterURLResolver.resolve(
                 pattern: customPosterURLPattern,
                 meta: meta,
@@ -1048,7 +1217,9 @@ struct PosterCard: View {
                 shape: "square"
             ) ?? meta.posterUrl
         } else {
-            width = round((effectiveLayout == "Compact" ? 170 : 210) * cardSizeScale)
+            width = isTVApp
+                ? round(tvAppSize.width * cardSizeScale)
+                : round((effectiveLayout == "Compact" ? 170 : 210) * cardSizeScale)
             rawURL = CustomPosterURLResolver.resolve(
                 pattern: customPosterURLPattern,
                 meta: meta,
@@ -1071,13 +1242,16 @@ struct PosterCard: View {
         meta: NuvioMeta,
         isEffectivelyAlwaysLandscape: Bool,
         continueEpisodeText: String? = nil,
-        continueEpisodeArtworkURL: String? = nil
+        continueEpisodeArtworkURL: String? = nil,
+        alwaysBackdrop: Bool = false
     ) -> String? {
         if continueEpisodeText != nil,
            let continueEpisodeArtworkURL, !continueEpisodeArtworkURL.isEmpty {
             return continueEpisodeArtworkURL
         }
-        if isEffectivelyAlwaysLandscape {
+        // "Always backdrop with logo" skips the landscape posters, so the
+        // card shows the backdrop with the logo drawn over it.
+        if isEffectivelyAlwaysLandscape, !alwaysBackdrop {
             if let customLandscape = meta.landscapePosterUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !customLandscape.isEmpty {
                 return customLandscape
             }
@@ -1099,7 +1273,8 @@ struct PosterCard: View {
     }
 
     private var customLandscapeArtworkURL: String? {
-        CustomPosterURLResolver.resolve(
+        guard !cardAppearance.landscapeAlwaysBackdropLogo else { return nil }
+        return CustomPosterURLResolver.resolve(
             pattern: customPosterURLPattern,
             meta: meta,
             screen: customPosterScreen,
@@ -1138,15 +1313,20 @@ struct PosterCard: View {
     }
 
     private var artworkDecodeWidth: CGFloat {
-        effectiveLandscape ? round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale) : cardWidth
+        effectiveLandscape ? landscapeArtworkDecodeWidth : cardWidth
     }
 
     private var landscapeArtworkDecodeWidth: CGFloat {
-        round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale)
+        if isTVAppLayout {
+            return round(TVAppHome.cardSize(.landscape, continueRow: tvAppContinueRow).width * cardSizeScale)
+        }
+        return round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale)
     }
 
+    /// No ring on TV App's page: the focused card grows instead (`TVAppFocusLift`).
     private var focusedBorderWidth: CGFloat {
-        showsFocusedAppearance ? (effectiveFocusHighlighter ? AppFocusOutline.emphasizedWidth : AppFocusOutline.width) : 0
+        guard showsFocusedAppearance, !tvAppPage else { return 0 }
+        return effectiveFocusHighlighter ? AppFocusOutline.emphasizedWidth : AppFocusOutline.width
     }
 
     private func reportNativeFocus(_ focused: Bool) {
@@ -1155,17 +1335,18 @@ struct PosterCard: View {
 
     // Only the focused card casts a shadow. A shadow is drawn in a pass of its own for each
     // card, every frame a row moves, and the faint one under resting cards barely shows on
-    // the dark background.
+    // the dark background. On TV App's page `TVAppFocusLift` draws the shadow instead.
     private var shadowOpacity: Double {
-        showsFocusedAppearance ? 0.24 : 0
+        showsFocusedAppearance && !tvAppPage ? 0.24 : 0
     }
 
     private var shadowRadius: CGFloat {
-        showsFocusedAppearance ? 10 : 0
+        showsFocusedAppearance && !tvAppPage ? 10 : 0
     }
 
     private var titleColor: Color {
-        showsFocusedAppearance ? .white : .white.opacity(0.55)
+        let base: Color = tvAppLightPage ? TVAppHome.text : .white
+        return showsFocusedAppearance ? base : base.opacity(tvAppLightPage ? 0.7 : 0.55)
     }
 
     private var showsFocusedAppearance: Bool {
@@ -1308,6 +1489,7 @@ extension PosterCard: Equatable {
             && lhs.continueIsUpNext == rhs.continueIsUpNext
             && lhs.continueEpisodeSpoilerRevealable == rhs.continueEpisodeSpoilerRevealable
             && lhs.revealNextEpisodeSpoilers == rhs.revealNextEpisodeSpoilers
+            && lhs.continueIsPremiere == rhs.continueIsPremiere
             && lhs.continueUpNextBadgeText == rhs.continueUpNextBadgeText
             && lhs.showsWatchedBadge == rhs.showsWatchedBadge
             && lhs.shouldRequestInitialFocus == rhs.shouldRequestInitialFocus
@@ -1356,6 +1538,7 @@ final class TrailerPlayerLayerView: UIView {
 
 struct TrailerPlayerSurface: UIViewRepresentable {
     let player: AVPlayer
+    var currentItem: AVPlayerItem? = nil
     var videoGravity: AVLayerVideoGravity = .resizeAspectFill
     var onLayerAvailable: ((AVPlayerLayer) -> Void)? = nil
     let onReadyForDisplay: () -> Void
@@ -1368,7 +1551,7 @@ struct TrailerPlayerSurface: UIViewRepresentable {
         let view = TrailerPlayerLayerView()
         view.playerLayer.videoGravity = videoGravity
         view.playerLayer.player = player
-        context.coordinator.observe(layer: view.playerLayer, player: player)
+        context.coordinator.observe(layer: view.playerLayer, player: player, currentItem: currentItem)
         if let onLayerAvailable {
             let layer = view.playerLayer
             DispatchQueue.main.async {
@@ -1384,15 +1567,17 @@ struct TrailerPlayerSurface: UIViewRepresentable {
         }
         if uiView.playerLayer.player !== player {
             uiView.playerLayer.player = player
-            context.coordinator.observe(layer: uiView.playerLayer, player: player)
+            context.coordinator.observe(layer: uiView.playerLayer, player: player, currentItem: currentItem)
             if let onLayerAvailable {
                 let layer = uiView.playerLayer
                 DispatchQueue.main.async {
                     onLayerAvailable(layer)
                 }
             }
+        } else if context.coordinator.needsReobserve(currentItem: currentItem) {
+            context.coordinator.observe(layer: uiView.playerLayer, player: player, currentItem: currentItem)
         } else {
-            context.coordinator.checkReadiness(layer: uiView.playerLayer, player: player)
+            context.coordinator.checkReadiness(layer: uiView.playerLayer)
         }
     }
 
@@ -1402,24 +1587,45 @@ struct TrailerPlayerSurface: UIViewRepresentable {
     }
 
     final class Coordinator {
+        private static let observerQueue = DispatchQueue(
+            label: "tv.nuvio.trailer-surface.observer",
+            qos: .userInitiated
+        )
+
+        private final class TimeObserverBox: @unchecked Sendable {
+            var token: Any?
+            weak var player: AVPlayer?
+            var activeGeneration: UInt64 = 0
+        }
+
         private let onReadyForDisplay: () -> Void
         private var readyObserver: NSKeyValueObservation?
-        private var timeObserver: Any?
         private var currentItemObserver: NSKeyValueObservation?
         private var itemStatusObserver: NSKeyValueObservation?
         private weak var observedPlayer: AVPlayer?
         private weak var observedLayer: AVPlayerLayer?
+        private weak var observedItem: AVPlayerItem?
+        private let timeObserverBox = TimeObserverBox()
+        private var observerGeneration: UInt64 = 0
         private var didNotify = false
 
         init(onReadyForDisplay: @escaping () -> Void) {
             self.onReadyForDisplay = onReadyForDisplay
         }
 
-        func observe(layer: AVPlayerLayer, player: AVPlayer) {
+        func needsReobserve(currentItem: AVPlayerItem?) -> Bool {
+            guard let currentItem else { return false }
+            return currentItem !== observedItem
+        }
+
+        func observe(layer: AVPlayerLayer, player: AVPlayer, currentItem: AVPlayerItem? = nil) {
             cleanup()
             self.observedPlayer = player
             self.observedLayer = layer
+            self.observedItem = currentItem
             self.didNotify = false
+            self.observerGeneration &+= 1
+            let expectedGeneration = self.observerGeneration
 
             if layer.isReadyForDisplay {
                 notifyReady()
@@ -1432,23 +1638,58 @@ struct TrailerPlayerSurface: UIViewRepresentable {
                 }
             }
 
-            currentItemObserver = player.observe(\.currentItem, options: [.new, .initial]) { [weak self] player, _ in
+            currentItemObserver = player.observe(\.currentItem, options: [.new]) { [weak self] _, change in
                 guard let self else { return }
-                self.observeCurrentItem(player.currentItem)
+                let newItem = change.newValue ?? nil
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.observerGeneration == expectedGeneration, !self.didNotify else { return }
+                    self.observedItem = newItem
+                    self.observeCurrentItem(newItem)
+                }
             }
 
-            timeObserver = player.addPeriodicTimeObserver(
-                forInterval: CMTime(value: 1, timescale: 30),
-                queue: .main
-            ) { [weak self] time in
-                if time.seconds > 0 {
-                    self?.notifyReady()
+            if let currentItem {
+                observeCurrentItem(currentItem)
+            } else {
+                Self.observerQueue.async { [weak self, weak player] in
+                    guard let player else { return }
+                    let item = player.currentItem
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.observerGeneration == expectedGeneration, !self.didNotify, let item else { return }
+                        self.observedItem = item
+                        self.observeCurrentItem(item)
+                    }
+                }
+            }
+
+            let box = timeObserverBox
+            Self.observerQueue.async { [weak self, weak player] in
+                guard let player, box.activeGeneration < expectedGeneration else { return }
+                box.activeGeneration = expectedGeneration
+                if let oldToken = box.token, let oldPlayer = box.player {
+                    oldPlayer.removeTimeObserver(oldToken)
+                    box.token = nil
+                    box.player = nil
+                }
+                let token = player.addPeriodicTimeObserver(
+                    forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
+                    queue: Self.observerQueue
+                ) { [weak self] time in
+                    if time.seconds > 0 {
+                        self?.notifyReady()
+                    }
+                }
+                if box.activeGeneration == expectedGeneration {
+                    box.player = player
+                    box.token = token
+                } else {
+                    player.removeTimeObserver(token)
                 }
             }
         }
 
-        func checkReadiness(layer: AVPlayerLayer, player: AVPlayer) {
-            if layer.isReadyForDisplay || (player.currentItem?.status == .readyToPlay && player.currentTime().seconds > 0) {
+        func checkReadiness(layer: AVPlayerLayer) {
+            if !didNotify && layer.isReadyForDisplay {
                 notifyReady()
             }
         }
@@ -1469,26 +1710,37 @@ struct TrailerPlayerSurface: UIViewRepresentable {
         }
 
         private func notifyReady() {
-            guard !didNotify else { return }
-            didNotify = true
             DispatchQueue.main.async { [weak self] in
-                self?.onReadyForDisplay()
+                guard let self, !self.didNotify, self.observedLayer != nil else { return }
+                self.didNotify = true
+                self.cleanup()
+                self.onReadyForDisplay()
             }
         }
 
         func cleanup() {
+            observerGeneration &+= 1
+            let clearedGeneration = observerGeneration
             readyObserver?.invalidate()
             readyObserver = nil
             itemStatusObserver?.invalidate()
             itemStatusObserver = nil
             currentItemObserver?.invalidate()
             currentItemObserver = nil
-            if let timeObserver, let observedPlayer {
-                observedPlayer.removeTimeObserver(timeObserver)
-            }
-            timeObserver = nil
             observedPlayer = nil
             observedLayer = nil
+            observedItem = nil
+            let box = timeObserverBox
+            Self.observerQueue.async {
+                if clearedGeneration > box.activeGeneration {
+                    box.activeGeneration = clearedGeneration
+                }
+                if let token = box.token, let oldPlayer = box.player {
+                    oldPlayer.removeTimeObserver(token)
+                }
+                box.token = nil
+                box.player = nil
+            }
         }
 
         deinit {
@@ -1499,27 +1751,46 @@ struct TrailerPlayerSurface: UIViewRepresentable {
 
 /// Holds an `AVPlayer` for SwiftUI trailer surfaces so body rebuilds never
 /// eagerly allocate and discard a throwaway `AVPlayer` (and its `PlayerRemoteXPC`
-/// connection) on the main thread, tracks playback time from a periodic observer
-/// instead of synchronous `currentTime()` calls, and detaches/releases active
-/// `AVPlayerItem` instances off the main thread.
-// Main-actor confined for all UI/layer state; only `releasePlayerOffMain` touches `teardownQueue`.
+/// connection) on the main thread, prepares/loads `AVPlayerItem` instances and
+/// drives playback/observer operations off the main thread, and detaches/releases
+/// active players off the main thread.
+// Main-actor confined for all UI/layer state; `AVPlayer` lifecycle/control run on dedicated queues.
 class TrailerPlayerHolder: ObservableObject, @unchecked Sendable {
+    enum PrepareResult {
+        case invalidItem
+        case cancelled
+        case ready(AVPlayer, AVPlayerItem)
+    }
+
+    private final class ObserverState: @unchecked Sendable {
+        var token: Any?
+        weak var player: AVPlayer?
+    }
+
     private static let teardownQueue = DispatchQueue(
         label: "tv.nuvio.trailer-preview.teardown",
         qos: .utility
     )
+    private static let preparationQueue = DispatchQueue(
+        label: "tv.nuvio.trailer-preview.prepare",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+    private let controlQueue = DispatchQueue(
+        label: "tv.nuvio.trailer-preview.control",
+        qos: .userInitiated
+    )
 
     @Published private(set) var player: AVPlayer?
+    @MainActor private(set) var currentItem: AVPlayerItem?
     weak var attachedLayer: AVPlayerLayer?
     var latestPlaybackSeconds: Double = 0
     var latestPlaybackSource: TrailerPlaybackSource?
 
-    private var timeObserverToken: Any?
-    private weak var timeObserverPlayer: AVPlayer?
+    private let observerState = ObserverState()
+    private var loadGeneration: UInt64 = 0
 
-    init() {
-        player = AVPlayer()
-    }
+    init() {}
 
     @MainActor
     @discardableResult
@@ -1533,72 +1804,178 @@ class TrailerPlayerHolder: ObservableObject, @unchecked Sendable {
     }
 
     @MainActor
+    func prepareAndLoad(
+        itemBuilder: @escaping () -> AVPlayerItem?,
+        soundEnabled: Bool,
+        shouldPlay: Bool
+    ) async -> PrepareResult {
+        if currentItem != nil {
+            detachAndReleasePlayer()
+        }
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        let reusableEmptyPlayer = (currentItem == nil) ? player : nil
+
+        let result: (AVPlayer, AVPlayerItem)? = await withCheckedContinuation { continuation in
+            Self.preparationQueue.async {
+                guard let item = itemBuilder() else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let targetPlayer = reusableEmptyPlayer ?? AVPlayer()
+                targetPlayer.isMuted = !soundEnabled
+                targetPlayer.volume = soundEnabled ? 1 : 0
+                targetPlayer.replaceCurrentItem(with: item)
+                if shouldPlay {
+                    targetPlayer.play()
+                }
+                continuation.resume(returning: (targetPlayer, item))
+            }
+        }
+
+        guard let (preparedPlayer, item) = result else {
+            return .invalidItem
+        }
+        if Task.isCancelled || loadGeneration != generation {
+            if preparedPlayer !== player {
+                Self.releasePlayerOffMain(preparedPlayer)
+            }
+            return .cancelled
+        }
+        currentItem = item
+        if player !== preparedPlayer {
+            player = preparedPlayer
+        }
+        return .ready(preparedPlayer, item)
+    }
+
+    @MainActor
+    func play() {
+        guard let target = player else { return }
+        controlQueue.async {
+            target.play()
+        }
+    }
+
+    @MainActor
+    func pause() {
+        guard let target = player else { return }
+        controlQueue.async {
+            target.pause()
+        }
+    }
+
+    @MainActor
+    func setSoundEnabled(_ soundEnabled: Bool, activateAudioSession: Bool = false) {
+        if let target = player {
+            controlQueue.async {
+                target.isMuted = !soundEnabled
+                target.volume = soundEnabled ? 1 : 0
+            }
+        }
+        if soundEnabled && activateAudioSession {
+            PlaybackAudioSession.activateMoviePlayback()
+        }
+    }
+
+    @MainActor
     func trackPlaybackTime(
         on player: AVPlayer,
+        item: AVPlayerItem? = nil,
         interval: CMTime = CMTime(seconds: 0.25, preferredTimescale: 600),
         onTick: ((Double, Double) -> Void)? = nil
     ) {
-        cleanupTimeObserver()
-        timeObserverPlayer = player
-        timeObserverToken = player.addPeriodicTimeObserver(
-            forInterval: interval,
-            queue: .main
-        ) { [weak self, weak player] time in
-            let seconds = time.seconds
-            let duration = onTick == nil
-                ? .nan
-                : player?.currentItem?.duration.seconds ?? .nan
-            guard seconds.isFinite && seconds >= 0 else { return }
-            MainActor.assumeIsolated {
-                if seconds > 0.1 {
-                    self?.latestPlaybackSeconds = seconds
-                }
-                onTick?(seconds, duration)
+        let trackedItem = item ?? currentItem
+        let observerState = self.observerState
+        let queue = self.controlQueue
+        queue.async { [weak self, weak player, weak trackedItem] in
+            if let token = observerState.token, let observerPlayer = observerState.player {
+                observerPlayer.removeTimeObserver(token)
+                observerState.token = nil
+                observerState.player = nil
             }
+            guard let player else { return }
+            let token = player.addPeriodicTimeObserver(
+                forInterval: interval,
+                queue: queue
+            ) { [weak self, weak player, weak trackedItem] time in
+                let seconds = time.seconds
+                let duration = onTick == nil
+                    ? .nan
+                    : (trackedItem ?? player?.currentItem)?.duration.seconds ?? .nan
+                guard seconds.isFinite && seconds >= 0 else { return }
+                DispatchQueue.main.async {
+                    if seconds > 0.1 {
+                        self?.latestPlaybackSeconds = seconds
+                    }
+                    onTick?(seconds, duration)
+                }
+            }
+            observerState.player = player
+            observerState.token = token
         }
     }
 
     @MainActor
     func cleanupTimeObserver() {
-        if let token = timeObserverToken, let observerPlayer = timeObserverPlayer {
-            observerPlayer.removeTimeObserver(token)
+        let observerState = self.observerState
+        controlQueue.async {
+            if let token = observerState.token, let observerPlayer = observerState.player {
+                observerPlayer.removeTimeObserver(token)
+            }
+            observerState.token = nil
+            observerState.player = nil
         }
-        timeObserverToken = nil
-        timeObserverPlayer = nil
     }
 
     @MainActor
     func detachAndReleasePlayer() {
-        cleanupTimeObserver()
+        loadGeneration &+= 1
         attachedLayer?.player = nil
         attachedLayer = nil
+        currentItem = nil
         latestPlaybackSeconds = 0
         latestPlaybackSource = nil
-        guard let oldPlayer = player else { return }
+        let oldPlayer = player
         player = nil
-        Self.releasePlayerOffMain(oldPlayer)
+        let observerState = self.observerState
+        controlQueue.async {
+            if let token = observerState.token, let observerPlayer = observerState.player {
+                observerPlayer.removeTimeObserver(token)
+            }
+            observerState.token = nil
+            observerState.player = nil
+            if let oldPlayer {
+                Self.releasePlayerOffMain(oldPlayer)
+            }
+        }
     }
 
     private static func releasePlayerOffMain(_ oldPlayer: AVPlayer) {
-        oldPlayer.pause()
-        guard oldPlayer.currentItem != nil else { return }
         teardownQueue.async {
+            oldPlayer.pause()
             oldPlayer.replaceCurrentItem(with: nil)
         }
     }
 
     deinit {
         if Thread.isMainThread {
-            if let token = timeObserverToken, let observerPlayer = timeObserverPlayer {
-                observerPlayer.removeTimeObserver(token)
-            }
             attachedLayer?.player = nil
         }
-        timeObserverToken = nil
-        timeObserverPlayer = nil
         attachedLayer = nil
-        guard let oldPlayer = player else { return }
-        Self.releasePlayerOffMain(oldPlayer)
+        let oldPlayer = player
+        let observerState = self.observerState
+        let controlQueue = self.controlQueue
+        controlQueue.async {
+            if let token = observerState.token, let observerPlayer = observerState.player {
+                observerPlayer.removeTimeObserver(token)
+            }
+            observerState.token = nil
+            observerState.player = nil
+            if let oldPlayer {
+                Self.releasePlayerOffMain(oldPlayer)
+            }
+        }
     }
 }
 
@@ -1623,6 +2000,7 @@ struct TrailerPreviewPlayer: View {
     @State private var didReportUnavailable = false
     @State private var isPlaybackUnavailable = false
     @State private var playbackActiveOverride: Bool?
+    @Environment(\.cardAppearance) private var cardAppearance
     private let resolver = YouTubeTrailerResolver.shared
 
     var body: some View {
@@ -1630,6 +2008,7 @@ struct TrailerPreviewPlayer: View {
             if let player = playerHolder.player {
                 TrailerPlayerSurface(
                     player: player,
+                    currentItem: playerHolder.currentItem,
                     onLayerAvailable: { layer in
                         playerHolder.attachedLayer = layer
                     }
@@ -1651,36 +2030,35 @@ struct TrailerPreviewPlayer: View {
         .allowsHitTesting(false)
         .onAppear {
             playbackActiveOverride = isActive
-            playerHolder.ensurePlayer()
         }
         .task(id: previewIdentity) {
             await startPreview()
         }
         .onChange(of: isActive) { _, active in
             playbackActiveOverride = active
-            guard let player = playerHolder.player else { return }
+            guard playerHolder.player != nil else { return }
             if active {
                 if isPlaybackUnavailable {
                     reportPlaybackUnavailable()
                     return
                 }
-                applySoundPreference(soundEnabled, to: player)
-                player.play()
+                playerHolder.setSoundEnabled(soundEnabled, activateAudioSession: true)
+                playerHolder.play()
                 if isRenderReady { onPlaybackReady() }
             } else {
-                player.pause()
+                playerHolder.pause()
             }
         }
         .onChange(of: soundEnabled) { _, soundEnabled in
-            guard let player = playerHolder.player else { return }
-            applySoundPreference(soundEnabled, to: player)
+            guard playerHolder.player != nil else { return }
+            playerHolder.setSoundEnabled(soundEnabled, activateAudioSession: wantsPlayback)
         }
         .onReceive(
             NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime).receive(on: RunLoop.main)
         ) { notification in
             guard let item = notification.object as? AVPlayerItem,
-                  let player = playerHolder.player,
-                  item == player.currentItem else {
+                  let currentItem = playerHolder.currentItem,
+                  item === currentItem else {
                 return
             }
             onPlaybackFinished()
@@ -1726,9 +2104,6 @@ struct TrailerPreviewPlayer: View {
         diagnosticObserver = nil
         playerHolder.cleanupTimeObserver()
         cleanupFailureObservers()
-        if playerHolder.player?.currentItem != nil {
-            playerHolder.detachAndReleasePlayer()
-        }
 
         let playbackSource = await resolver.resolvePreview(for: meta)
         guard !Task.isCancelled else { return }
@@ -1746,30 +2121,57 @@ struct TrailerPreviewPlayer: View {
         playerHolder.latestPlaybackSource = playbackSource
         playerHolder.latestPlaybackSeconds = 0
 
-        guard let item = playbackSource.makePlayerItem(preferredForwardBufferDuration: 2.0) else {
+        let initialSound = soundEnabled
+        let initialWantsPlayback = wantsPlayback
+        // Settings → Focus Preview → Trailer Start Time.
+        let startSeconds = min(max(cardAppearance.trailerStartSeconds, 0), 5)
+        let result = await playerHolder.prepareAndLoad(
+            itemBuilder: {
+                let item = playbackSource.makePlayerItem(preferredForwardBufferDuration: 2.0)
+                if startSeconds > 0 {
+                    // No completion handler: AVFoundation raises an exception for
+                    // one on an item that is not ready yet. Without one the seek is
+                    // held until the item loads.
+                    item?.seek(to: CMTime(seconds: Double(startSeconds), preferredTimescale: 600), completionHandler: nil)
+                }
+                return item
+            },
+            soundEnabled: initialSound,
+            shouldPlay: initialWantsPlayback
+        )
+        switch result {
+        case .invalidItem:
             TrailerPlaybackDiagnostics.shared.recordPlaybackFailed(token: diagToken, errorDescription: "Invalid trailer URL")
             guard !Task.isCancelled else { return }
             reportPlaybackUnavailable()
             return
-        }
-        guard !Task.isCancelled else { return }
+        case .cancelled:
+            return
+        case .ready(let player, let item):
+            diagnosticObserver = TrailerAVPlayerDiagnosticObserver(item: item, token: diagToken)
+            observePlaybackFailure(for: item)
+            setupTimeObserver(for: player, item: item)
 
-        let player = playerHolder.ensurePlayer()
-        diagnosticObserver = TrailerAVPlayerDiagnosticObserver(item: item, token: diagToken)
-        player.replaceCurrentItem(with: item)
-        observePlaybackFailure(for: item, player: player)
-        applySoundPreference(soundEnabled, to: player)
-        setupTimeObserver(for: player)
-        if wantsPlayback {
-            player.play()
+            let currentSound = soundEnabled
+            let currentWantsPlayback = wantsPlayback
+            if currentSound != initialSound || (currentSound && currentWantsPlayback) {
+                playerHolder.setSoundEnabled(currentSound, activateAudioSession: currentWantsPlayback)
+            }
+            if currentWantsPlayback != initialWantsPlayback {
+                if currentWantsPlayback {
+                    playerHolder.play()
+                } else {
+                    playerHolder.pause()
+                }
+            }
         }
     }
 
-    private func setupTimeObserver(for player: AVPlayer) {
+    private func setupTimeObserver(for player: AVPlayer, item: AVPlayerItem) {
         let metaId = meta.id
         let source = currentPlaybackSource
         let progressCallback = onPlaybackProgress
-        playerHolder.trackPlaybackTime(on: player) { seconds, duration in
+        playerHolder.trackPlaybackTime(on: player, item: item) { seconds, duration in
             if let progressCallback, duration.isFinite, duration > 0 {
                 progressCallback(seconds, duration)
             }
@@ -1783,13 +2185,13 @@ struct TrailerPreviewPlayer: View {
         }
     }
 
-    private func observePlaybackFailure(for item: AVPlayerItem, player: AVPlayer) {
+    private func observePlaybackFailure(for item: AVPlayerItem) {
         guard onPlaybackUnavailable != nil else { return }
         itemStatusObserver?.invalidate()
-        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak player] observedItem, _ in
+        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { observedItem, _ in
             guard observedItem.status == .failed else { return }
             Task { @MainActor in
-                guard let player, observedItem == player.currentItem else { return }
+                guard observedItem === self.playerHolder.currentItem else { return }
                 self.reportPlaybackUnavailable()
             }
         }
@@ -1797,10 +2199,10 @@ struct TrailerPreviewPlayer: View {
             forName: .AVPlayerItemFailedToPlayToEndTime,
             object: item,
             queue: .main
-        ) { [weak player] notification in
+        ) { notification in
             guard let failedItem = notification.object as? AVPlayerItem else { return }
             Task { @MainActor in
-                guard let player, failedItem == player.currentItem else { return }
+                guard failedItem === self.playerHolder.currentItem else { return }
                 self.reportPlaybackUnavailable()
             }
         }
@@ -1823,16 +2225,6 @@ struct TrailerPreviewPlayer: View {
         guard wantsPlayback, let onPlaybackUnavailable, !didReportUnavailable else { return }
         didReportUnavailable = true
         onPlaybackUnavailable()
-    }
-
-    private func applySoundPreference(_ soundEnabled: Bool, to player: AVPlayer) {
-        player.isMuted = !soundEnabled
-        player.volume = soundEnabled ? 1 : 0
-        guard soundEnabled, wantsPlayback else { return }
-
-        // Home previews do not pass through PlayerView, which normally
-        // activates the movie-playback audio session for full-screen video.
-        PlaybackAudioSession.activateMoviePlayback()
     }
 }
 
@@ -1869,11 +2261,17 @@ struct PosterGridCard: View {
     /// Optional directional-command hook used by grid search views to transfer
     /// focus to their keyboard controls at a grid boundary.
     var onMove: ((MoveCommandDirection) -> Void)? = nil
+    /// Told of each redraw of the card, so that a test can count them.
+    var onRedraw: ((String) -> Void)? = nil
     let action: () -> Void
 
     @FocusState private var focused: Bool
     @State private var didRequestInitialFocus = false
     @Environment(\.cardAppearance) private var cardAppearance
+    /// TV App's light page: dark labels and placeholders.
+    @Environment(\.tvAppLightPage) private var tvAppLightPage
+    /// TV App's page, light or dark: no ring, and a larger lift with a softer shadow.
+    @Environment(\.tvAppPage) private var tvAppPage
     private var posterLabels: Bool { cardAppearance.posterLabels }
     private var smoothFocus: Bool { cardAppearance.smoothFocus }
     private var focusHighlighter: Bool { cardAppearance.focusHighlighter }
@@ -1903,6 +2301,7 @@ struct PosterGridCard: View {
     }
 
     var body: some View {
+        let _ = onRedraw?(meta.id)
         let cardContent = VStack(alignment: .leading, spacing: 12) {
             CachedPosterArtwork(
                 urlString: customPosterArtworkURL ?? meta.posterUrl,
@@ -1917,6 +2316,18 @@ struct PosterGridCard: View {
                 placeholder
             }
             .frame(width: width, height: height)
+            #if os(tvOS)
+            .overlay {
+                // Settings → Poster Card Style → Animated artwork.
+                if cardAppearance.animatedArtworkOnFocus,
+                   let animatedURL = customPosterArtworkURL ?? meta.posterUrl,
+                   AnimatedArtworkMode.isAnimatedImageURL(animatedURL) {
+                    FocusedAnimatedArtwork(urlString: animatedURL, isFocused: focused)
+                        .frame(width: width, height: height)
+                        .clipped()
+                }
+            }
+            #endif
             .clipShape(shape)
             .modifier(
                 LiquidGlassCardModifier(
@@ -1926,6 +2337,8 @@ struct PosterGridCard: View {
                     coveredByArtwork: true
                 )
             )
+            // Settings → Poster Card Style → Card depth effect.
+            .modifier(CardDepthEffect(style: cardAppearance.cardDepth, surface: .posters, shape: shape))
             .overlay(alignment: .topTrailing) {
                 WatchedCheckmarkBadge(meta: meta)
             }
@@ -1942,24 +2355,28 @@ struct PosterGridCard: View {
             }
             .overlay(
                 shape.stroke(
-                    showsFocusedAppearance ? AppFocusOutline.color : .clear,
+                    showsFocusedAppearance && !tvAppPage ? AppFocusOutline.color : .clear,
                     lineWidth: focusHighlighter ? AppFocusOutline.emphasizedWidth : AppFocusOutline.width
                 )
             )
             // Only the focused card casts a shadow (see PosterCard).
             .shadow(
-                color: .black.opacity(showsFocusedAppearance ? 0.5 : 0),
-                radius: showsFocusedAppearance ? 16 : 0
+                color: .black.opacity(
+                    showsFocusedAppearance ? (tvAppPage ? TVAppHome.focusShadowOpacity : 0.5) : 0
+                ),
+                radius: showsFocusedAppearance ? (tvAppPage ? TVAppHome.focusShadowRadius : 16) : 0,
+                y: showsFocusedAppearance && tvAppPage ? TVAppHome.focusShadowY : 0
             )
 
             if posterLabels || forceShowLabels {
+                let labelColor: Color = tvAppLightPage ? TVAppHome.text : .white
                 VStack(alignment: .leading, spacing: 3) {
                     MarqueeText(meta.name, size: 20, weight: .semibold,
-                                color: showsFocusedAppearance ? .white : .white.opacity(0.78),
+                                color: showsFocusedAppearance ? labelColor : labelColor.opacity(0.78),
                                 isActive: showsFocusedAppearance)
                     Text(subtitle)
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(.white.opacity(0.45))
+                        .foregroundColor(labelColor.opacity(tvAppLightPage ? 0.6 : 0.45))
                         .lineLimit(1)
                 }
                 .frame(width: width, alignment: .leading)
@@ -1967,7 +2384,7 @@ struct PosterGridCard: View {
         }
         Button(action: action) {
             cardContent
-                .scaleEffect(showsFocusedAppearance ? 1.06 : 1.0)
+                .scaleEffect(showsFocusedAppearance ? (tvAppPage ? TVAppHome.focusScale : 1.06) : 1.0)
         }
         .buttonStyle(PosterCardButtonStyle(onNativeFocusChange: { focused in
             if focused { onFocus?(meta) } else { onBlur?(meta) }
@@ -2008,11 +2425,13 @@ struct PosterGridCard: View {
     }
 
     private var placeholder: some View {
-        ZStack {
-            Rectangle().fill(Color.white.opacity(0.07))
+        // Dark on TV App's light page, where a faint white card would not show.
+        let ink: Color = tvAppLightPage ? TVAppHome.text : .white
+        return ZStack {
+            Rectangle().fill(ink.opacity(tvAppLightPage ? 0.1 : 0.07))
             Image(systemName: meta.type == "series" ? "tv" : "film")
                 .font(.system(size: 40))
-                .foregroundColor(.white.opacity(0.25))
+                .foregroundColor(ink.opacity(tvAppLightPage ? 0.35 : 0.25))
         }
     }
 
@@ -2394,8 +2813,11 @@ struct LoadingPosterCard: View {
 struct ArtworkPlaceholder: View {
     let hasArtworkURL: Bool
     let cornerRadius: CGFloat
+    /// TV App's light page: a faint white card would not show on it, so it is drawn dark.
+    @Environment(\.tvAppLightPage) private var tvAppLightPage
 
     var body: some View {
+        let ink: Color = tvAppLightPage ? TVAppHome.text : .white
         ZStack {
             Color.clear
 
@@ -2404,12 +2826,12 @@ struct ArtworkPlaceholder: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 42, height: 42)
-                    .foregroundColor(.white.opacity(0.38))
+                    .foregroundColor(ink.opacity(tvAppLightPage ? 0.35 : 0.38))
             }
         }
         .background(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Color.white.opacity(0.07))
+                .fill(ink.opacity(tvAppLightPage ? 0.1 : 0.07))
         )
     }
 }
@@ -2791,7 +3213,7 @@ actor PosterArtworkCache {
         tracker.metrics()
     }
 
-    private struct MemoryEntryRecord {
+    struct MemoryEntryRecord {
         let maxPixelSize: Int
         var metadata: PosterHTTPCacheMetadata?
         var lastRevalidatedAt: Date?
@@ -2801,7 +3223,10 @@ actor PosterArtworkCache {
     nonisolated(unsafe) private let cache = NSCache<NSString, UIImage>()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
     private var memoryKeysByURL: [URL: Set<NSString>] = [:]
-    private var memoryRecordsByURL: [URL: MemoryEntryRecord] = [:]
+    /// Weak: an image counts as in memory while the cache or a mounted card keeps it. A card
+    /// does not ask again for a poster the cache dropped under it.
+    private var memoryImagesByURL: [URL: NSHashTable<UIImage>] = [:]
+    private(set) var memoryRecordsByURL: [URL: MemoryEntryRecord] = [:]
     private var activeRevalidations: Set<URL> = []
 
     private nonisolated static func memoryKey(for url: URL, maxPixelSize: Int) -> NSString {
@@ -2865,6 +3290,7 @@ actor PosterArtworkCache {
         cache.removeAllObjects()
         Self.tracker.reset()
         memoryKeysByURL.removeAll()
+        memoryImagesByURL.removeAll()
         memoryRecordsByURL.removeAll()
         activeRevalidations.removeAll()
     }
@@ -2881,6 +3307,9 @@ actor PosterArtworkCache {
         cache.setObject(image, forKey: key, cost: cost)
         Self.tracker.recordInsertion(cost: cost)
         memoryKeysByURL[url, default: []].insert(key)
+        let images = memoryImagesByURL[url] ?? NSHashTable(options: [.weakMemory, .objectPointerPersonality])
+        images.add(image)
+        memoryImagesByURL[url] = images
     }
 
     private func evictMemoryImages(for url: URL) {
@@ -3024,9 +3453,16 @@ actor PosterArtworkCache {
         }
     }
 
-    func revalidateStaleEntries(forceCooldownReset: Bool) async {
-        let now = Date()
-        let candidates: [(url: URL, record: MemoryEntryRecord)] = memoryRecordsByURL.compactMap { url, record in
+    /// The stale posters to re-check with their host. A return to the app leaves out those no
+    /// longer in memory: `image(for:maxPixelSize:)` re-checks them when their card is shown
+    /// again. A Home refresh asks for every one.
+    static func revalidationCandidates(
+        records: [URL: MemoryEntryRecord],
+        now: Date,
+        forceCooldownReset: Bool,
+        isInMemory: (URL) -> Bool
+    ) -> [(url: URL, record: MemoryEntryRecord)] {
+        records.compactMap { url, record in
             guard PosterArtworkCachePolicy.shouldTrackRevalidation(url: url, metadata: record.metadata) else {
                 return nil
             }
@@ -3043,8 +3479,18 @@ actor PosterArtworkCache {
             ) else {
                 return nil
             }
+            guard forceCooldownReset || isInMemory(url) else { return nil }
             return (url, record)
         }
+    }
+
+    func revalidateStaleEntries(forceCooldownReset: Bool, now: Date = Date()) async {
+        let candidates = Self.revalidationCandidates(
+            records: memoryRecordsByURL,
+            now: now,
+            forceCooldownReset: forceCooldownReset,
+            isInMemory: { memoryImagesByURL[$0]?.allObjects.isEmpty == false }
+        )
         guard !candidates.isEmpty else { return }
 
         await withTaskGroup(of: Void.self) { group in
@@ -3338,19 +3784,23 @@ actor PosterDiskCache {
     static let shared = PosterDiskCache()
 
     private let directory: URL
-    private let maximumBytes = 200 * 1024 * 1024
+    private let maximumBytes: Int
     private let fileManager = FileManager.default
     /// Walking the directory on every write would cost more than the eviction
     /// saves, so the sweep runs once per batch of new artwork.
     private var bytesWrittenSinceTrim = 0
     private let trimInterval = 20 * 1024 * 1024
+    /// The count restarts with the process, so launches that each write less
+    /// than a batch never swept: the first write of a launch sweeps too.
+    private var hasTrimmedSinceLaunch = false
     static let freshnessTTL: TimeInterval = 24 * 60 * 60
     static let volatileFreshnessTTL: TimeInterval = 15 * 60
     /// Refresh artwork cached by releases that treated generated poster bytes
     /// as immutable. Future freshness is governed by `freshnessTTL` and HTTP validators.
     private static let storageVersion = "v2"
 
-    init(directory: URL? = nil) {
+    init(directory: URL? = nil, maximumBytes: Int = 200 * 1024 * 1024) {
+        self.maximumBytes = maximumBytes
         if let directory {
             self.directory = directory
         } else {
@@ -3406,8 +3856,9 @@ actor PosterDiskCache {
         }
 
         bytesWrittenSinceTrim += data.count
-        guard bytesWrittenSinceTrim >= trimInterval else { return }
+        guard bytesWrittenSinceTrim >= trimInterval || !hasTrimmedSinceLaunch else { return }
         bytesWrittenSinceTrim = 0
+        hasTrimmedSinceLaunch = true
         trim()
     }
 

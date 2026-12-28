@@ -46,13 +46,25 @@ final class SMBLibraryIndex: ObservableObject {
     static let changedNotification = Notification.Name("nuvio.tv.smb.library.changed")
 
     @Published private(set) var titlesByServerID: [String: [SMBIndexedTitle]] = [:]
+    private var loadedProfileID: String
 
     private init() {
+        loadedProfileID = ProfileSettings.activeProfileID ?? "default"
         titlesByServerID = Self.load()
     }
 
     func reload() {
+        loadedProfileID = ProfileSettings.activeProfileID ?? "default"
         titlesByServerID = Self.load()
+    }
+
+    /// Home and Library can read the index before the profile switch reloads
+    /// it: the previous profile's titles would show, then be saved under the
+    /// new profile's key by the next write.
+    private func ensureActiveProfile() {
+        let profileID = ProfileSettings.activeProfileID ?? "default"
+        guard loadedProfileID != profileID else { return }
+        reload()
     }
 
     /// All indexed titles across every server, ordered by
@@ -62,6 +74,7 @@ final class SMBLibraryIndex: ObservableObject {
     /// normal operation (`SMBServerStore.remove` clears the matching index
     /// entry), but a title must never simply vanish if they ever diverge.
     func titles() -> [SMBIndexedTitle] {
+        ensureActiveProfile()
         let orderedServerIDs = SMBServerStore.shared.servers.map(\.id)
         let ordered = orderedServerIDs.flatMap { titlesByServerID[$0] ?? [] }
         let knownIDs = Set(orderedServerIDs)
@@ -82,11 +95,13 @@ final class SMBLibraryIndex: ObservableObject {
     }
 
     func replace(titles: [SMBIndexedTitle], forServerID serverID: String) {
+        ensureActiveProfile()
         titlesByServerID[serverID] = titles
         persist()
     }
 
     func removeAll(forServerID serverID: String) {
+        ensureActiveProfile()
         titlesByServerID.removeValue(forKey: serverID)
         persist()
     }

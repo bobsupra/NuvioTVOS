@@ -9,4 +9,4 @@ SRC=${SRC:?SRC=<FFmpeg tree with every build.sh patch applied>}
   --enable-decoder=rawvideo,mpeg2video --enable-parser=mpegvideo \
   --enable-encoder=wrapped_avframe,rawvideo \
   --enable-muxer=framemd5,null,rawvideo \
-  --enable-filter=bwdecomb,bwdecomb_videotoolbox,bwdif,bwdif_videotoolbox,hwupload,hwdownload,format,null,setfield,testsrc2
+  --enable-filter=bwdecomb,bwdecomb_videotoolbox,bwdif,bwdif_videotoolbox,hwupload,hwdownload,format,null,setfield,testsrc2,scale

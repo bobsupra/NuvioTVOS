@@ -12,6 +12,9 @@ extension AetherEngine {
     /// The audio shaping in force for this session, as clamped by the engine.
     public var audioShaping: AudioShaping { loadedOptions.audioShaping }
 
+    /// True while an audio-shaping rebuild temporarily tears down the active backend.
+    public var isAudioShapingRebuildInFlight: Bool { audioShapingReanchorInFlight && state == .loading }
+
     /// Change the audio shaping while playback runs.
     ///
     /// The value is clamped (`AudioShaping.clamped`) and stored in the options every rebuild replays,

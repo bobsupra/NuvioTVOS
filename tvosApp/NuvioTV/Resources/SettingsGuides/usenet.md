@@ -49,7 +49,7 @@ Always check your indexer's rules: some forbid streaming tools whatever the addr
 4. [Connections](setting:usenet_connections) (up to 100, at most what your plan allows): a good start is one per 10 Mbit/s of your internet line: 20 for 200 Mbit/s, 50 for 500 Mbit/s. More only helps until the line is full.
 5. [Priority](setting:usenet_priority): 1 is asked first. Servers with the same priority share the downloading; a lower one is a backup for articles the others lack (a block account). [Use This Server](setting:usenet_enabled) turns a server on or off.
 6. Run [Tune](setting:usenet_tune) on the server's row (below).
-7. Add something that searches: the Usenet Direct plugin (Settings › Integrations › Plugins) or AIOStreams with Newznab add-ons and the NNTP service.
+7. Add something that searches: the Usenet Direct plugin ([Usenet Direct](setting:usenet_direct_title) on the same page installs it) or AIOStreams with Newznab add-ons and the NNTP service.
 8. Open a movie or an episode: Usenet streams are in the stream list. Select one to play.
 
 ## Tune
@@ -64,7 +64,7 @@ Always check your indexer's rules: some forbid streaming tools whatever the addr
 
 An add-on can send its own servers with each stream (AIOStreams' NNTP service does: the servers entered there, with their connection count, 5 by default). Nuvio then uses the add-on's servers first and yours as the fallback; the same server (host and username) is used once, with the add-on's settings. [Always Use My Servers](setting:usenet_prefer_own_title) ignores the add-on's servers and uses only yours, with your connections, priorities and Tune result. Turn it on when the same provider is in AIOStreams and in Nuvio.
 
-## Settings (Settings › Integrations › Usenet)
+## Settings (Settings › Integrations › Usenet › [More Settings](setting:usenet_more_settings))
 
 ![Settings › Integrations › Usenet › Performance Profile](images/integrations-usenet-performance-profile.jpg)
 
@@ -75,6 +75,7 @@ An add-on can send its own servers with each stream (AIOStreams' NNTP service do
 - [Requests per Connection](setting:usenet_pipeline_title) (default 1; 2 or 4): asks each connection for several articles at once. Helps with few connections or a distant server.
 - [Check Availability on Usenet](setting:usenet_auto_check_title) (default Off; first 3, 5, 10 or All): when the stream list opens, those Usenet streams are checked on your servers and each card shows the result. Each check downloads the NZB, which counts against the indexer's download limit.
 - [Played Releases First](setting:usenet_played_first_title): releases that played on your servers lately come first among their add-on's streams; incomplete ones always go last.
+- [Automatic Usenet Fallback](setting:usenet_auto_fallback_title) (off): when an NZB fails during preparation or playback, tries up to 5 following Usenet sources in displayed order.
 - [Always Use My Servers](setting:usenet_prefer_own_title): see Servers from an add-on.
 - [Save to Nuvio Account](setting:usenet_sync_title): keeps the servers and their passwords in this profile of the Nuvio account, so a reinstall or another Apple TV gets them back. Turning it off removes them from the account.
 
@@ -85,6 +86,8 @@ An add-on can send its own servers with each stream (AIOStreams' NNTP service do
 - Password-protected RAR and 7z when the NZB carries the password.
 - Blu-ray and DVD disc images (.iso, .img) and Blu-ray folders (BDMV): they play as a disc, with the main title, chapters and track languages. For an episode, a disc plays only when its name is that episode.
 - Subtitle files posted with the video (.srt, .ass, .ssa, .vtt, .sub) are offered in the player with the stream's subtitles.
+- Releases can also be downloaded to watch later: hold Select on the source and choose **Download**. It runs while Nuvio is open; while the Apple TV sleeps it comes in parts (see the guide Downloads and recordings).
+
 Not playable: zip archives, files compressed inside their archive, and passworded releases whose NZB has no password. Pick another release.
 
 ## Starting time

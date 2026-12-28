@@ -28,6 +28,8 @@ public class LibraryViewModel: ObservableObject {
     @Published public var groupOption: GroupOption = .none
     @Published public var contentTypeFilter: String?
     @Published public var genreFilter: String?
+    @Published public var statusFilter: LibraryListStatus?
+    @Published private(set) var statusMap: [String: LibraryListStatus] = LibraryStore.statusMap()
     @Published private(set) var mdbListLists: [MdbListUserList] = []
     @Published private(set) var selectedMdbListListID: Int?
     @Published private(set) var displayedWatchedContext: LibraryWatchedContext?
@@ -295,10 +297,29 @@ public class LibraryViewModel: ObservableObject {
         }
         invalidatePendingCachedLibraryLoad()
         displayedSource = source
-        displayedWatchedContext = watchedContext
-        self.items = items
+        showWatchedContext(watchedContext)
+        if self.items != items {
+            self.items = items
+        }
+        let statusMap = LibraryStore.statusMap(forProfileId: watchedContext.profileId)
+        if self.statusMap != statusMap {
+            self.statusMap = statusMap
+            itemsRevision &+= 1
+        }
         validateFilters()
         return true
+    }
+
+    /// An unchanged context is not published again: the whole page would be evaluated again.
+    private func showWatchedContext(_ context: LibraryWatchedContext) {
+        if displayedWatchedContext != context {
+            displayedWatchedContext = context
+        }
+    }
+
+    private func clearMdbListLists() {
+        if !mdbListLists.isEmpty { mdbListLists = [] }
+        if selectedMdbListListID != nil { selectedMdbListListID = nil }
     }
 
     deinit {
@@ -374,12 +395,11 @@ public class LibraryViewModel: ObservableObject {
             validateFilters()
         }
         displayedSource = source
-        displayedWatchedContext = watchedContext
+        showWatchedContext(watchedContext)
         isLoadingCachedLibrary = items.isEmpty
         updateLoadingState()
         if source != .mdblist {
-            mdbListLists = []
-            selectedMdbListListID = nil
+            clearMdbListLists()
         }
 
         if !forceReload,
@@ -447,8 +467,11 @@ public class LibraryViewModel: ObservableObject {
             return
         }
         displayedSource = currentContext.source
-        displayedWatchedContext = currentContext
-        items = snapshot.items
+        showWatchedContext(currentContext)
+        // An unchanged library is not published again: it would be filtered and sorted again too.
+        if items != snapshot.items {
+            items = snapshot.items
+        }
         isLoadingCachedLibrary = false
         updateLoadingState()
         validateFilters()
@@ -614,8 +637,10 @@ public class LibraryViewModel: ObservableObject {
                     return
                 }
                 self.mdbListLists = lists ?? []
+                // A list switched off in Settings → Tracking → Library lists
+                // is no longer offered, so it cannot stay selected.
                 if let selectedMdbListListID = self.selectedMdbListListID,
-                   self.mdbListLists.contains(where: { $0.id == selectedMdbListListID }) {
+                   self.visibleMdbListLists.contains(where: { $0.id == selectedMdbListListID }) {
                     await self.loadMdbListListItems(
                         selectedMdbListListID,
                         generation: generation,
@@ -626,8 +651,7 @@ public class LibraryViewModel: ObservableObject {
                     self.selectedMdbListListID = nil
                 }
             } else {
-                self.mdbListLists = []
-                self.selectedMdbListListID = nil
+                self.clearMdbListLists()
             }
             self.validateFilters()
         }
@@ -693,6 +717,12 @@ public class LibraryViewModel: ObservableObject {
             && watchedContext.isCurrentScope
             && source != .local
             && SelectedLibraryService.isSelectedAndAuthenticated
+    }
+
+    /// The MDBList lists the Library offers: the account's lists without
+    /// those switched off in Settings → Tracking → Library lists.
+    var visibleMdbListLists: [MdbListUserList] {
+        MdbListLibraryLists.visible(mdbListLists, in: ProfileSettings.current)
     }
 
     public func selectMdbListList(_ listID: Int?) async {
@@ -895,12 +925,23 @@ public class LibraryViewModel: ObservableObject {
         }
     }
     
+    public func status(for item: StremioMeta) -> LibraryListStatus {
+        statusMap[item.id] ?? .planToWatch
+    }
+
+    public func setStatus(_ status: LibraryListStatus, for item: StremioMeta) {
+        LibraryStore.setStatus(status, for: item.asNuvioMeta)
+        statusMap[item.id] = status
+        itemsRevision &+= 1
+    }
+
     private struct GroupedItemsKey: Equatable {
         let itemsRevision: UInt64
         let sortOption: SortOption
         let groupOption: GroupOption
         let contentTypeFilter: String?
         let genreFilter: String?
+        let statusFilter: LibraryListStatus?
     }
 
     /// The library filtered, sorted and grouped for the grid.
@@ -914,7 +955,8 @@ public class LibraryViewModel: ObservableObject {
             sortOption: sortOption,
             groupOption: groupOption,
             contentTypeFilter: contentTypeFilter,
-            genreFilter: genreFilter
+            genreFilter: genreFilter,
+            statusFilter: statusFilter
         )
         if let memo = groupedItemsMemo, memo.key == key { return memo.value }
         let value = computeSortedAndGroupedItems()
@@ -930,7 +972,8 @@ public class LibraryViewModel: ObservableObject {
             let matchesGenre = genreFilter == nil || item.genres?.contains(where: {
                 $0.caseInsensitiveCompare(genreFilter ?? "") == .orderedSame
             }) == true
-            return matchesType && matchesGenre
+            let matchesStatus = statusFilter == nil || (statusMap[item.id] ?? .planToWatch) == statusFilter
+            return matchesType && matchesGenre && matchesStatus
         }
 
         let sorted: [StremioMeta]

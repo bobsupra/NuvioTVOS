@@ -20,14 +20,15 @@ struct ScenePanelView: View {
         FocusState<String?>.Binding,
         ScenePanelWatchPartyFocusContext
     ) -> AnyView)?
-    let watchPartyFocusTarget: String
+    /// Read when the panel updates: a room or the playhead can change without the player publishing.
+    let watchPartyFocusTarget: () -> String
     /// The Chapters tab's row, given the card focus and how to leave it (like Watch Party).
     let chaptersContent: ((
         FocusState<String?>.Binding,
         ScenePanelWatchPartyFocusContext
     ) -> AnyView)?
     /// The card the Chapters tab enters on: the playing chapter's.
-    let chaptersFocusTarget: String
+    let chaptersFocusTarget: () -> String
     /// The AutoSubSync tab: its buttons and diagnostics.
     let autoSyncContent: ((
         FocusState<String?>.Binding,
@@ -60,12 +61,12 @@ struct ScenePanelView: View {
             FocusState<String?>.Binding,
             ScenePanelWatchPartyFocusContext
         ) -> AnyView)? = nil,
-        watchPartyFocusTarget: String = "party.start",
+        watchPartyFocusTarget: @escaping () -> String = { "party.start" },
         chaptersContent: ((
             FocusState<String?>.Binding,
             ScenePanelWatchPartyFocusContext
         ) -> AnyView)? = nil,
-        chaptersFocusTarget: String = "chapter-0",
+        chaptersFocusTarget: @escaping () -> String = { "chapter-0" },
         autoSyncContent: ((
             FocusState<String?>.Binding,
             ScenePanelWatchPartyFocusContext
@@ -235,7 +236,7 @@ struct ScenePanelView: View {
         .onChange(of: viewModel.nextEpisode?.id) { _, _ in
             reconcileActiveContentFocus()
         }
-        .onChange(of: watchPartyFocusTarget) { _, _ in
+        .onChange(of: watchPartyFocusTarget()) { _, _ in
             reconcileActiveContentFocus()
         }
     }
@@ -348,8 +349,8 @@ struct ScenePanelView: View {
                             || activeFocusSection != .content
                             || pendingCardFocusTarget != nil,
                         entryFocusTarget: pendingCardFocusTarget
-                            ?? contentFocusAnchor(for: .chapters) ?? chaptersFocusTarget,
-                        entryFallbackTarget: chaptersFocusTarget,
+                            ?? contentFocusAnchor(for: .chapters) ?? chaptersFocusTarget(),
+                        entryFallbackTarget: chaptersFocusTarget(),
                         onFocusChanged: rememberChapterFocus,
                         onMoveUpFromContent: focusSelectedTabFromContent,
                         focusTab: requestTabFocus,
@@ -388,8 +389,8 @@ struct ScenePanelView: View {
                     $focusedCardID,
                     ScenePanelWatchPartyFocusContext(
                         entryLocked: viewModel.isDetailVisible || activeFocusSection != .content,
-                        entryFocusTarget: contentFocusAnchor(for: .watchParty) ?? watchPartyFocusTarget,
-                        entryFallbackTarget: watchPartyFocusTarget,
+                        entryFocusTarget: contentFocusAnchor(for: .watchParty) ?? watchPartyFocusTarget(),
+                        entryFallbackTarget: watchPartyFocusTarget(),
                         onFocusChanged: rememberWatchPartyFocus,
                         onMoveUpFromContent: focusSelectedTabFromContent,
                         focusTab: requestTabFocus,
@@ -547,9 +548,19 @@ struct ScenePanelView: View {
                 
                 // Section 3: AUDIO STREAM
                 telemetryCard(title: "AUDIO STREAM", width: 540, height: 256) {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
                         infoRow(label: "Codec", value: info.audioCodec)
                         infoRow(label: "Channels", value: info.audioChannels)
+                        if let outputFormat = info.audioOutputFormat, !outputFormat.isEmpty {
+                            infoRow(
+                                label: "App output",
+                                value: outputFormat,
+                                valueColor: info.audioStereoFoldedWarning ? .yellow : .white
+                            )
+                        }
+                        if let shapingDetail = info.audioShapingDetail, !shapingDetail.isEmpty {
+                            infoRow(label: "Audio shaping", value: shapingDetail)
+                        }
                         infoRow(label: "Language", value: info.audioLanguage)
                         infoRow(label: "Bitrate", value: info.audioBitrate)
                         infoRow(label: "A/V producer gap", value: formattedAVSyncGap(info.avSyncGapMs))
@@ -614,7 +625,7 @@ struct ScenePanelView: View {
         }
     }
 
-    private func infoRow(label: String, value: String, lineLimit: Int = 1) -> some View {
+    private func infoRow(label: String, value: String, lineLimit: Int = 1, valueColor: Color = .white) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             Text(label)
                 .font(.system(size: 15, weight: .regular))
@@ -626,7 +637,7 @@ struct ScenePanelView: View {
             
             Text(value)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(valueColor)
                 .lineLimit(lineLimit)
                 .truncationMode(.tail)
                 .multilineTextAlignment(.trailing)
@@ -642,7 +653,9 @@ struct ScenePanelView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let next = viewModel.nextEpisode {
                 let isPlayable = viewModel.isNextEpisodePlayable
-                let airDateText = EpisodeReleasePolicy.airDateText(for: next.released).map { "Airs \($0)" } ?? "Upcoming"
+                let airDateText = EpisodeReleasePolicy.airDateText(for: next.released).map {
+                    L10n.format("details_airs_date", fallback: "Airs %@", $0)
+                } ?? L10n.string("details_upcoming", fallback: "Upcoming")
                 
                 Button(action: {
                     guard isPlayable else { return }
@@ -947,7 +960,7 @@ struct ScenePanelView: View {
         let anchors: [String]
         switch tab {
         case .chapters:
-            anchors = [contentFocusAnchors[.chapters] ?? chaptersFocusTarget]
+            anchors = [contentFocusAnchors[.chapters] ?? chaptersFocusTarget()]
         case .autoSync:
             anchors = [contentFocusAnchors[.autoSync] ?? autoSyncFocusTarget]
         case .scene:
@@ -959,7 +972,7 @@ struct ScenePanelView: View {
         case .upNext:
             anchors = viewModel.nextEpisode == nil ? [] : ["upNext"]
         case .watchParty:
-            anchors = [contentFocusAnchors[.watchParty] ?? watchPartyFocusTarget]
+            anchors = [contentFocusAnchors[.watchParty] ?? watchPartyFocusTarget()]
         }
         if let remembered = contentFocusAnchors[tab], anchors.contains(remembered) {
             return remembered

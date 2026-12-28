@@ -284,7 +284,6 @@ enum IPTVCatchupURLBuilder {
             ("${start}", startEpoch),
             ("{start}", startEpoch),
             ("{utc}", startEpoch),
-            ("${timestamp}", startEpoch),
             ("${end}", endEpoch),
             ("{end}", endEpoch),
             ("{utcend}", endEpoch),
@@ -293,6 +292,9 @@ enum IPTVCatchupURLBuilder {
             ("${offset}", offsetStr),
             ("{offset}", offsetStr),
             ("{lutc}", nowEpoch),
+            // Kodi IPTV Simple, which these templates are written for, defines both as `{lutc}`.
+            ("${now}", nowEpoch),
+            ("${timestamp}", nowEpoch),
             ("{Y}", String(format: "%04d", sComp.year ?? 1970)),
             ("{m}", String(format: "%02d", sComp.month ?? 1)),
             ("{d}", String(format: "%02d", sComp.day ?? 1)),
@@ -311,7 +313,11 @@ enum IPTVCatchupURLBuilder {
         for (token, value) in replacements {
             output = output.replacingOccurrences(of: token, with: value)
         }
-        return output
+        // `{duration:N}` / `{offset:N}` ask for the value in units of N seconds (60 for minutes).
+        return output.replacing(#/\{(duration|offset):([0-9]+)\}/#) { match in
+            guard let divider = Int(match.2), divider > 0 else { return String(match.0) }
+            return String((match.1 == "duration" ? durationSeconds : offsetSeconds) / divider)
+        }
     }
 
     private static func extractXtreamStreamID(from url: URL) -> String? {

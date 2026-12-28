@@ -1,6 +1,43 @@
 import XCTest
 @testable import NuvioTV
 
+private final class RecapITunesStubURLProtocol: URLProtocol {
+    nonisolated(unsafe) static var requestedURLs: [String] = []
+    private static let lock = NSLock()
+
+    static func reset() {
+        lock.lock()
+        requestedURLs = []
+        lock.unlock()
+    }
+
+    static func recordedURLs() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return requestedURLs
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        Self.lock.lock()
+        Self.requestedURLs.append(url.absoluteString)
+        Self.lock.unlock()
+        let payload = #"{"results":[{"trackName":"Main Title","previewUrl":"https://audio-ssl.itunes.apple.com/preview.m4a"}]}"#
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
 final class YearRecapTests: XCTestCase {
     private var utcCalendar: Calendar {
         var cal = Calendar(identifier: .gregorian)
@@ -426,5 +463,48 @@ final class YearRecapTests: XCTestCase {
         XCTAssertEqual(parsed?.artist, "Theodore Shapiro")
         XCTAssertEqual(parsed?.previewURL?.absoluteString, "https://audio-ssl.itunes.apple.com/severance.m4a")
         XCTAssertEqual(parsed?.artworkURL?.absoluteString, "https://is1-ssl.mzstatic.com/image/thumb/b/600x600bb.jpg")
+    }
+
+    func testRecapSoundtrackSearchSendsWholeTitleContainingAmpersand() async {
+        RecapITunesStubURLProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RecapITunesStubURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer {
+            session.invalidateAndCancel()
+            RecapITunesStubURLProtocol.reset()
+        }
+
+        let recap = YearRecapBuilder.build(
+            year: 2026,
+            watchedItems: [
+                WatchedStoreItem(
+                    meta: makeMeta(id: "tt0356910", name: "Mr. & Mrs. Smith", type: "movie", year: 2005, runtime: "120 min"),
+                    watchedAt: date("2026-05-02T22:00:00Z"),
+                    sources: [TraktWatchProgressSource.nuvioSync.rawValue]
+                ),
+                WatchedStoreItem(
+                    meta: makeMeta(id: "tt2543164", name: "Arrival", type: "movie", year: 2016, runtime: "116 min"),
+                    watchedAt: date("2026-06-02T22:00:00Z"),
+                    sources: [TraktWatchProgressSource.nuvioSync.rawValue]
+                )
+            ],
+            ledgerRecords: [],
+            sessionEvents: [],
+            activeSource: .nuvioSync,
+            now: date("2026-12-10T17:00:00Z"),
+            calendar: utcCalendar
+        )
+
+        let tracks = await RecapSoundtrackService(urlSession: session).resolveSoundtracks(for: recap)
+
+        XCTAssertEqual(tracks["movies"]?.sourceTitle, "Mr. & Mrs. Smith")
+        XCTAssertEqual(
+            RecapITunesStubURLProtocol.recordedURLs().sorted(),
+            [
+                "https://itunes.apple.com/search?term=Arrival%20soundtrack&entity=song&limit=6",
+                "https://itunes.apple.com/search?term=Mr.%20%26%20Mrs.%20Smith%20soundtrack&entity=song&limit=6"
+            ]
+        )
     }
 }

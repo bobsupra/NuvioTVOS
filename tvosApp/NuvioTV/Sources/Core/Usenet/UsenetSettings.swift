@@ -103,6 +103,18 @@ enum UsenetSettings {
         store.set(value, forKey: playedFirstKey)
     }
 
+    /// Automatic Usenet Fallback: when an NZB fails during preparation or playback, try up to
+    /// 5 following Usenet sources in displayed order (`UsenetFallbackSession`). Off by default.
+    static let autoFallbackKey = "nuvio.tv.settings.integrations.usenetAutoFallback"
+
+    static func autoFallback(store: UserDefaults = ProfileSettings.current) -> Bool {
+        store.bool(forKey: autoFallbackKey)
+    }
+
+    static func setAutoFallback(_ value: Bool, store: UserDefaults = ProfileSettings.current) {
+        store.set(value, forKey: autoFallbackKey)
+    }
+
     static let pipelineKey = "nuvio.tv.settings.integrations.usenetPipeline"
     /// Read-ahead requests on one connection at once; 1 is off (the next one goes after the answer).
     static let pipelineOptions = [1, 2, 4]

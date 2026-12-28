@@ -79,12 +79,15 @@ struct UsenetServerConfig: Sendable, Equatable, Hashable {
 
 /// What an add-on asked to play: the NZB, optionally its own servers, and how
 /// to pick the video file inside a multi-file NZB (Stremio stream fields
-/// `nzbUrl`, `servers`, `fileMustInclude`, `fileIdx`).
+/// `nzbUrl`, `servers`, `fileMustInclude`, `fileIdx`, and `behaviorHints.filename`).
 struct UsenetStreamSpec: Sendable, Equatable {
     var nzbURL: URL
     var servers: [UsenetServerConfig]
     var fileMustInclude: String?
     var fileIdx: Int?
+    /// The video file the add-on named (`behaviorHints.filename`). AIOStreams passes a
+    /// pack's episode only this way: it keeps the hint but drops `fileMustInclude`.
+    var filename: String?
 
     static let scheme = "nuvio-usenet"
 
@@ -99,15 +102,25 @@ struct UsenetStreamSpec: Sendable, Equatable {
         items += servers.map { URLQueryItem(name: "server", value: $0.urlString) }
         if let fileMustInclude, !fileMustInclude.isEmpty { items.append(URLQueryItem(name: "must", value: fileMustInclude)) }
         if let fileIdx { items.append(URLQueryItem(name: "idx", value: String(fileIdx))) }
+        if let filename, !filename.isEmpty { items.append(URLQueryItem(name: "file", value: filename)) }
         components.queryItems = items
         return components.url!
     }
 
-    init(nzbURL: URL, servers: [UsenetServerConfig] = [], fileMustInclude: String? = nil, fileIdx: Int? = nil) {
+    init(nzbURL: URL, servers: [UsenetServerConfig] = [], fileMustInclude: String? = nil, fileIdx: Int? = nil,
+         filename: String? = nil) {
         self.nzbURL = nzbURL
         self.servers = servers
         self.fileMustInclude = fileMustInclude
         self.fileIdx = fileIdx
+        self.filename = filename
+    }
+
+    /// What narrows a pack to the wanted file where a miss only widens it again (the
+    /// health check's samples, subtitles beside it): the add-on's pattern, else its file name.
+    var filePattern: String? {
+        if let fileMustInclude, !fileMustInclude.isEmpty { return fileMustInclude }
+        return UsenetReleaseResolver.pattern(forFilename: filename)
     }
 
     init?(url: URL) {
@@ -118,7 +131,8 @@ struct UsenetStreamSpec: Sendable, Equatable {
             nzbURL: nzb,
             servers: items.filter { $0.name == "server" }.compactMap { $0.value.flatMap(UsenetServerConfig.init(url:)) },
             fileMustInclude: items.first { $0.name == "must" }?.value,
-            fileIdx: items.first { $0.name == "idx" }?.value.flatMap { Int($0) }
+            fileIdx: items.first { $0.name == "idx" }?.value.flatMap { Int($0) },
+            filename: items.first { $0.name == "file" }?.value
         )
     }
 

@@ -73,4 +73,50 @@ struct SubtitleDrainCatchUpTests {
         let due = engine.subtitleCues.filter { $0.startTime < Self.horizon }.count
         #expect(due == Int(Self.horizon * 24) * 60, "every line up to the horizon is published")
     }
+
+    /// Nuvio: a landing among lines the harvest has not read yet, without the loop's 0.5 s beats.
+    @Test("a landed seek drains at once and again until it reaches the picture", .timeLimit(.minutes(3)))
+    func landingCatchesUpWithTheHarvest() async throws {
+        let format = try #require(avformat_alloc_context())
+        defer { avformat_free_context(format) }
+        let stream = try #require(avformat_new_stream(format, nil))
+        stream.pointee.time_base = AVRational(num: 1, den: 1_000)
+        stream.pointee.codecpar.pointee.codec_type = AVMEDIA_TYPE_SUBTITLE
+        stream.pointee.codecpar.pointee.codec_id = AV_CODEC_ID_SUBRIP
+
+        let engine = try AetherEngine()
+        defer { engine.clearSubtitle() }
+        engine.loadedURL = URL(string: "https://example.invalid/movie.mkv")!
+        let store = SubtitlePacketStore()
+        engine.softwareSubtitlePacketStore = store
+        engine.subtitleDrainDecoderFactoryForTesting = { index in
+            index == 0 ? EmbeddedSubtitleDecoder(stream: stream, sourceVideoWidth: 1920,
+                                                 sourceVideoHeight: 1080) : nil
+        }
+        store.append(streamIndex: 0, ptsSeconds: 0, durationSeconds: 1, payload: Data("start".utf8))
+        store.noteHarvestAnchor(.prefetch, at: 0)
+        store.noteHarvestProgress(.prefetch, through: 1)
+        engine.clock.sourceTime = 0
+        engine.selectSubtitleTrack(index: 0)
+        engine.subtitleDrainerTask?.cancel()
+        try await waitFor { engine.subtitleDrainTickInFlight == nil }
+
+        engine.clock.sourceTime = 100
+        engine.programmaticSeekTicket = AetherEngine.SeekTicket(id: 1, target: 100, origin: .programmatic)
+        engine.closeSeekTicket(&engine.programmaticSeekTicket, with: .landed(renderedTime: 100))
+        // The first tick finds nothing; the harvest arrives after it.
+        try await Task.sleep(nanoseconds: 120_000_000)
+        store.noteHarvestAnchor(.prefetch, at: 85)
+        for second in 85..<110 {
+            store.append(streamIndex: 0, ptsSeconds: Double(second), durationSeconds: 1,
+                         payload: Data("line \(second)".utf8))
+        }
+        store.noteHarvestProgress(.prefetch, through: 110)
+        try await waitFor { engine.subtitleCues.contains { $0.startTime == 100 } }
+        #expect(engine.subtitleCues.contains { $0.startTime == 100 }, "the landing's line is published")
+
+        // Having reached the picture it stops ticking.
+        await engine.subtitleLandingCatchUpTask?.value
+        #expect(engine.subtitleDrainCursors[.primary]?.lastDecodedPts ?? 0 >= 100)
+    }
 }

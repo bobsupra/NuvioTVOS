@@ -32,9 +32,22 @@ final class PlaybackStreamCacheIOReader: IOReader, @unchecked Sendable {
     private var cancellationGeneration: UInt64 = 0
     private var retainedChunkIndex: Int?
     private var retainedChunkData: Data?
+    private var missedChunk = false
 
     init(source: PlaybackStreamThumbnailSource) {
         self.source = source
+    }
+
+    var didMissCachedChunk: Bool {
+        cursorLock.lock()
+        defer { cursorLock.unlock() }
+        return missedChunk
+    }
+
+    func resetCachedChunkMiss() {
+        cursorLock.lock()
+        missedChunk = false
+        cursorLock.unlock()
     }
 
     var discImageProbeEnabled: Bool { false }
@@ -55,8 +68,13 @@ final class PlaybackStreamCacheIOReader: IOReader, @unchecked Sendable {
         while copied < requested {
             guard !wasCancelled(since: operationGeneration) else { return copied > 0 ? Int32(copied) : -1 }
             let chunkIndex = Int(position / source.chunkSize)
-            guard let data = chunkData(for: chunkIndex),
-                  !wasCancelled(since: operationGeneration) else {
+            guard let data = chunkData(for: chunkIndex) else {
+                if !closed && !wasCancelled(since: operationGeneration) {
+                    missedChunk = true
+                }
+                return copied > 0 ? Int32(copied) : -1
+            }
+            guard !wasCancelled(since: operationGeneration) else {
                 return copied > 0 ? Int32(copied) : -1
             }
             let chunkOffset = Int(position % source.chunkSize)

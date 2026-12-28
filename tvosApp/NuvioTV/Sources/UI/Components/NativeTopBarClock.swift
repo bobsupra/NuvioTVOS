@@ -511,3 +511,420 @@ private struct NativeTopBarClockMarker: UIViewRepresentable {
         }
     }
 }
+
+/// Observes `UIFocusSystem` transitions from the native tvOS top `UITabBar`
+/// downward into a tab's content so split sidebar views can redirect focus
+/// into their left rail instead of dropping into the right-hand content pane.
+struct TopBarEntryFocusObserver: UIViewRepresentable {
+    let isEnabled: Bool
+    let onEnterFromTopBar: () -> Void
+
+    static func shouldRedirect(
+        previousIsTabBar: Bool,
+        nextIsTabBar: Bool,
+        hasNextFocusItem: Bool,
+        focusHeading: UIFocusHeading,
+        isEnabled: Bool
+    ) -> Bool {
+        isEnabled
+            && previousIsTabBar
+            && !nextIsTabBar
+            && hasNextFocusItem
+            && focusHeading.contains(.down)
+    }
+
+    func makeUIView(context: Context) -> TopBarEntryFocusObserverView {
+        let view = TopBarEntryFocusObserverView()
+        view.isUserInteractionEnabled = false
+        view.isEnabled = isEnabled
+        view.onEnterFromTopBar = onEnterFromTopBar
+        return view
+    }
+
+    func updateUIView(_ uiView: TopBarEntryFocusObserverView, context: Context) {
+        uiView.isEnabled = isEnabled
+        uiView.onEnterFromTopBar = onEnterFromTopBar
+        uiView.syncObserver()
+    }
+}
+
+final class TopBarEntryFocusObserverView: UIView {
+    var isEnabled = false
+    var onEnterFromTopBar: (() -> Void)?
+    private var focusObserver: NSObjectProtocol?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncObserver()
+    }
+
+    deinit {
+        stopObserving()
+    }
+
+    func syncObserver() {
+        if isEnabled, window != nil {
+            guard focusObserver == nil else { return }
+            focusObserver = NotificationCenter.default.addObserver(
+                forName: UIFocusSystem.didUpdateNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let context = note.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext
+                MainActor.assumeIsolated {
+                    self?.handleFocusUpdate(context)
+                }
+            }
+        } else {
+            stopObserving()
+        }
+    }
+
+    private func stopObserving() {
+        if let focusObserver {
+            NotificationCenter.default.removeObserver(focusObserver)
+            self.focusObserver = nil
+        }
+    }
+
+    private func handleFocusUpdate(_ context: UIFocusUpdateContext?) {
+        guard isEnabled,
+              window?.isKeyWindow == true,
+              let context,
+              TopBarEntryFocusObserver.shouldRedirect(
+                  previousIsTabBar: Self.isInsideTabBar(context.previouslyFocusedItem),
+                  nextIsTabBar: Self.isInsideTabBar(context.nextFocusedItem),
+                  hasNextFocusItem: context.nextFocusedItem != nil,
+                  focusHeading: context.focusHeading,
+                  isEnabled: isEnabled
+              ) else { return }
+        onEnterFromTopBar?()
+    }
+
+    private static func isInsideTabBar(_ item: UIFocusItem?) -> Bool {
+        var env: UIFocusEnvironment? = item
+        while let current = env {
+            if current is UITabBar { return true }
+            env = current.parentFocusEnvironment
+        }
+        return false
+    }
+}
+
+/// Pure policy deciding whether an upward focus transition out of a vertical
+/// scroll view should be blocked until focus reaches the top row and scroll offset.
+enum TopBarUpwardScrollPolicy {
+    static let defaultTopOffsetTolerance: CGFloat = 8
+    static let defaultTopRowMaxY: CGFloat = 48
+
+    static func shouldBlockUpwardExit(
+        isEnabled: Bool,
+        isUpwardHeading: Bool,
+        previousInScrollView: Bool,
+        nextOutsideScrollView: Bool,
+        isScrollViewVerticallyScrollable: Bool,
+        scrollOffsetFromTop: CGFloat,
+        previousMinYInContent: CGFloat?,
+        topOffsetTolerance: CGFloat = defaultTopOffsetTolerance,
+        topRowMaxY: CGFloat = defaultTopRowMaxY
+    ) -> Bool {
+        guard isEnabled,
+              isUpwardHeading,
+              previousInScrollView,
+              nextOutsideScrollView,
+              isScrollViewVerticallyScrollable else {
+            return false
+        }
+        if scrollOffsetFromTop > topOffsetTolerance {
+            return true
+        }
+        if let previousMinYInContent, previousMinYInContent > topRowMaxY {
+            return true
+        }
+        return false
+    }
+}
+
+/// Wraps a top-bar tab's SwiftUI content in a `UIHostingController` so fast Up
+/// holds and double-taps cannot leap past unbuilt `LazyVGrid`/`LazyVStack` rows
+/// straight to filters or the native top `UITabBar` before reaching the top row.
+struct TopBarUpwardScrollGuard<Content: View>: View {
+    let isEnabled: Bool
+    let profileID: String?
+    @ViewBuilder let content: () -> Content
+
+    @Environment(\.cardAppearance) private var cardAppearance
+    @Environment(\.isEnabled) private var viewIsEnabled
+    @Environment(\.tvTopBarScrollEnabled) private var tvTopBarScrollEnabled
+    @Environment(\.onGlassPanel) private var onGlassPanel
+
+    var body: some View {
+        TopBarUpwardScrollGuardHost(
+            isGuardEnabled: isEnabled,
+            content: content()
+                .environment(\.cardAppearance, cardAppearance)
+                .environment(\.isEnabled, viewIsEnabled)
+                .environment(\.tvTopBarScrollEnabled, tvTopBarScrollEnabled)
+                .environment(\.onGlassPanel, onGlassPanel)
+                .defaultAppStorage(ProfileSettings.store(for: profileID))
+                .appliesAppLocale()
+        )
+        .ignoresSafeArea()
+    }
+}
+
+private struct TopBarUpwardScrollGuardHost<Content: View>: UIViewControllerRepresentable {
+    let isGuardEnabled: Bool
+    let content: Content
+
+    func makeUIViewController(context: Context) -> TopBarUpwardScrollGuardController<Content> {
+        TopBarUpwardScrollGuardController(rootView: content, isGuardEnabled: isGuardEnabled)
+    }
+
+    func updateUIViewController(
+        _ controller: TopBarUpwardScrollGuardController<Content>,
+        context: Context
+    ) {
+        controller.update(rootView: content, isGuardEnabled: isGuardEnabled)
+    }
+}
+
+private final class TopBarUpwardScrollGuardController<Content: View>: UIHostingController<Content> {
+    private var isGuardEnabled: Bool
+    private var lastBlockedScrollTime: CFTimeInterval = 0
+
+    init(rootView: Content, isGuardEnabled: Bool) {
+        self.isGuardEnabled = isGuardEnabled
+        super.init(rootView: rootView)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+    }
+
+    func update(rootView: Content, isGuardEnabled: Bool) {
+        self.isGuardEnabled = isGuardEnabled
+        self.rootView = rootView
+    }
+
+    override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+        if isGuardEnabled,
+           context.focusHeading.contains(.up),
+           let previous = context.previouslyFocusedItem,
+           let next = context.nextFocusedItem,
+           let scrollView = Self.enclosingScrollView(of: previous),
+           scrollView.isDescendant(of: view),
+           scrollView.contentSize.height > scrollView.bounds.height + 1 {
+            let nextOutsideScrollView = !Self.isDescendantFocusItem(next, of: scrollView)
+            let scrollOffsetFromTop = max(0, scrollView.contentOffset.y + scrollView.adjustedContentInset.top)
+            let previousMinY = Self.minYInContent(of: previous, in: scrollView)
+            if TopBarUpwardScrollPolicy.shouldBlockUpwardExit(
+                isEnabled: isGuardEnabled,
+                isUpwardHeading: true,
+                previousInScrollView: true,
+                nextOutsideScrollView: nextOutsideScrollView,
+                isScrollViewVerticallyScrollable: true,
+                scrollOffsetFromTop: scrollOffsetFromTop,
+                previousMinYInContent: previousMinY
+            ) {
+                nudgeScrollUpIfNeeded(scrollView, scrollOffsetFromTop: scrollOffsetFromTop)
+                return false
+            }
+        }
+        return super.shouldUpdateFocus(in: context)
+    }
+
+    private func nudgeScrollUpIfNeeded(_ scrollView: UIScrollView, scrollOffsetFromTop: CGFloat) {
+        guard scrollOffsetFromTop > TopBarUpwardScrollPolicy.defaultTopOffsetTolerance,
+              !scrollView.isDragging else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastBlockedScrollTime >= 0.10 else { return }
+        lastBlockedScrollTime = now
+        let minOffsetY = -scrollView.adjustedContentInset.top
+        let step = min(max(140, scrollView.bounds.height * 0.28), scrollOffsetFromTop)
+        let targetY = max(minOffsetY, scrollView.contentOffset.y - step)
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: targetY), animated: true)
+    }
+
+    private static func enclosingScrollView(of item: UIFocusItem?) -> UIScrollView? {
+        var env: UIFocusEnvironment? = item
+        while let current = env {
+            if let scrollView = current as? UIScrollView {
+                return scrollView
+            }
+            env = current.parentFocusEnvironment
+        }
+        return nil
+    }
+
+    private static func isDescendantFocusItem(_ item: UIFocusItem, of container: UIFocusEnvironment) -> Bool {
+        var env: UIFocusEnvironment? = item
+        while let current = env {
+            if current === container { return true }
+            env = current.parentFocusEnvironment
+        }
+        return false
+    }
+
+    private static func minYInContent(of item: UIFocusItem, in scrollView: UIScrollView) -> CGFloat? {
+        if let view = item as? UIView, let superview = view.superview {
+            let y = scrollView.convert(view.frame, from: superview).minY
+            return y.isFinite ? y : nil
+        }
+        guard let coordSpace = item.parentFocusEnvironment?.focusItemContainer?.coordinateSpace else {
+            return nil
+        }
+        let y = scrollView.convert(item.frame, from: coordSpace).minY
+        return y.isFinite ? y : nil
+    }
+}
+
+/// Repairs a `UITabBarController` whose selected view or wrapper container was left
+/// hidden, transparent, or detached after an interrupted or dynamic tab removal.
+enum TVTopBarContentVisibilityRepair {
+    @MainActor
+    static func repairIfNeeded(tabBarController: UITabBarController) -> Bool {
+        guard tabBarController.view.window != nil,
+              tabBarController.transitionCoordinator == nil,
+              let selectedVC = tabBarController.selectedViewController,
+              let selectedView = selectedVC.view else {
+            return false
+        }
+
+        var repaired = false
+        if selectedView.isHidden {
+            selectedView.isHidden = false
+            repaired = true
+        }
+        if selectedView.alpha < 0.99 {
+            selectedView.alpha = 1
+            repaired = true
+        }
+        if selectedView.layer.opacity < 0.99 {
+            selectedView.layer.opacity = 1
+            repaired = true
+        }
+
+        var current = selectedView.superview
+        while let view = current, view !== tabBarController.view, view !== tabBarController.tabBar {
+            if view.isHidden {
+                view.isHidden = false
+                repaired = true
+            }
+            if view.alpha < 0.99 {
+                view.alpha = 1
+                repaired = true
+            }
+            if view.layer.opacity < 0.99 {
+                view.layer.opacity = 1
+                repaired = true
+            }
+            current = view.superview
+        }
+
+        if selectedView.window == nil,
+           let idx = tabBarController.viewControllers?.firstIndex(where: { $0 === selectedVC }) {
+            tabBarController.selectedIndex = idx
+            tabBarController.view.setNeedsLayout()
+            tabBarController.view.layoutIfNeeded()
+            repaired = true
+        }
+        return repaired
+    }
+}
+
+struct NativeTopBarSelectedContentGuard: UIViewRepresentable {
+    let enabled: Bool
+    let selectionSignature: String
+
+    func makeUIView(context: Context) -> GuardView { GuardView() }
+
+    func updateUIView(_ view: GuardView, context: Context) {
+        view.configure(enabled: enabled, selectionSignature: selectionSignature)
+    }
+
+    static func dismantleUIView(_ view: GuardView, coordinator: ()) {
+        view.dismantle()
+    }
+
+    final class GuardView: UIView {
+        private var isGuardEnabled = false
+        private var lastSelectionSignature = ""
+        private var generation: UInt = 0
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil {
+                generation &+= 1
+                return
+            }
+            if isGuardEnabled {
+                scheduleRepair()
+            }
+        }
+
+        func configure(enabled: Bool, selectionSignature: String) {
+            let enabledChanged = isGuardEnabled != enabled
+            let signatureChanged = lastSelectionSignature != selectionSignature
+            isGuardEnabled = enabled
+            lastSelectionSignature = selectionSignature
+            if !enabled {
+                generation &+= 1
+                return
+            }
+            if enabledChanged || signatureChanged {
+                scheduleRepair()
+            }
+        }
+
+        func dismantle() {
+            isGuardEnabled = false
+            generation &+= 1
+        }
+
+        private func scheduleRepair() {
+            generation &+= 1
+            let currentGeneration = generation
+            DispatchQueue.main.async { [weak self] in
+                self?.runRepair(generation: currentGeneration)
+            }
+            for delay in [0.15, 0.45] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.runRepair(generation: currentGeneration)
+                }
+            }
+        }
+
+        private func runRepair(generation: UInt) {
+            guard self.generation == generation,
+                  isGuardEnabled,
+                  let window,
+                  let root = window.rootViewController else { return }
+            var visited = Set<ObjectIdentifier>()
+            func visit(_ controller: UIViewController) {
+                guard visited.insert(ObjectIdentifier(controller)).inserted else { return }
+                if let tab = controller as? UITabBarController,
+                   tab.view.window === window,
+                   !tab.tabBar.isHidden {
+                    _ = TVTopBarContentVisibilityRepair.repairIfNeeded(tabBarController: tab)
+                }
+                for child in controller.children { visit(child) }
+                if let presented = controller.presentedViewController { visit(presented) }
+            }
+            visit(root)
+        }
+    }
+}

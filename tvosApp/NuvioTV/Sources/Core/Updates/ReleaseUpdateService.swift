@@ -164,6 +164,8 @@ final class ReleaseUpdateService: ObservableObject {
     static let cachedReleaseKey = "releaseUpdatesCachedRelease"
     static let skippedTagKey = "releaseUpdatesSkippedTag"
     static let latestReleaseEndpoint = URL(string: "https://api.github.com/repos/bobsupra/NuvioTVOS/releases/latest")!
+    /// The same release as a web page (its assets hold the IPA).
+    static let latestReleasePage = URL(string: "https://github.com/bobsupra/NuvioTVOS/releases/latest")!
 
     private struct GitHubRelease: Decodable {
         let tagName: String

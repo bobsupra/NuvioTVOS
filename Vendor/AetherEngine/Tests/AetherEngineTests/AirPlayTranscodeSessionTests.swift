@@ -475,6 +475,23 @@ struct AirPlayTranscodeCarryTests {
             sessionCodec: nil, optionOn: true, preferenceRoutesSoftware: false, receiverRefusesCodec: false) == nil)
     }
 
+    @Test("an audio switch keeps the receiver answer, so the title still follows a receiver picked later")
+    func audioSwitchKeepsTheReceiverAnswer() {
+        func carried(_ answer: Bool?, session: VideoTranscodeCodec? = nil, codec: VideoTranscodeCodec? = nil,
+                     on: Bool = true, software: Bool = false, title: Bool = false) -> Bool? {
+            AetherEngine.transcodeReceiverAnswerCarriedByRebuild(
+                answer: answer, sessionCodec: session, carriedCodec: codec, optionOn: on,
+                hostAskedForSoftware: software, titleChanges: title)
+        }
+        #expect(carried(false) == false)
+        #expect(carried(nil) == nil)
+        #expect(carried(true, session: .hevc, codec: .hevc) == true)
+        #expect(carried(true, session: .hevc) == nil, "the rebuild dropped the route")
+        #expect(carried(false, on: false) == nil)
+        #expect(carried(false, software: true) == nil)
+        #expect(carried(false, title: true) == nil)
+    }
+
     @Test("AE#1217 review: only the GPU deinterlacer at field rate doubles the encoder's rate")
     func onlyFieldRateOnTheGPUDoubles() {
         #expect(VideoTranscoder.Configuration.deinterlaceMayDoubleRate(DeinterlaceConfig(mode: .auto, fieldRate: .field)))
@@ -510,18 +527,15 @@ struct AirPlayTranscodeLoadTests {
         try await waitFor { engine.currentTime > 9.5 && engine.currentTime < 13 }
         engine.pause()
         #expect(engine.state == .paused)
-        // The clock publishes from a 100 ms observer that hops onto the main actor, so under a loaded
-        // run its value at the pause can be a few hundred ms old, and the tick after it then reports
-        // where the player really stopped. Take the position once the clock has held still for 300 ms.
-        var pausedAt = engine.currentTime
-        let settleDeadline = ContinuousClock.now + .seconds(3)
-        while ContinuousClock.now < settleDeadline {
-            try await Task.sleep(for: .milliseconds(300))
-            if engine.currentTime == pausedAt { break }
-            pausedAt = engine.currentTime
-        }
-        let moved = try await waitFor(upTo: .milliseconds(600)) { abs(engine.currentTime - pausedAt) >= 0.2 }
-        #expect(!moved, "a paused session kept moving: \(engine.currentTime) from \(pausedAt)")
+        // Read off the player, not `currentTime`: that publishes from a 100 ms observer that hops onto
+        // the main actor, and under a loaded full run the main actor went quiet for over 300 ms, so a
+        // stale 9.52 looked settled and the real 10.08 arrived after it.
+        let player = try #require(engine.currentAVPlayer)
+        try await waitFor { player.rate == 0 }
+        let pausedAt = player.currentTime().seconds
+        try await Task.sleep(for: .milliseconds(600))
+        let now = player.currentTime().seconds
+        #expect(abs(now - pausedAt) < 0.2, "a paused session kept moving: \(now) from \(pausedAt)")
 
         // Back before the start of the forward window.
         await engine.seek(to: 2)

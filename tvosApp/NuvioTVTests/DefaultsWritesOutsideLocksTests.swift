@@ -9,6 +9,7 @@ import XCTest
 final class DefaultsWritesOutsideLocksTests: XCTestCase {
     private var profiles: [String] = []
     private var logoutMarkerKeys: [String] = []
+    private var credentialMarkerKeys: [String] = []
 
     override func tearDown() {
         for id in profiles {
@@ -16,6 +17,7 @@ final class DefaultsWritesOutsideLocksTests: XCTestCase {
             ProfileSettings.store(for: id).removePersistentDomain(forName: "nuvio.tv.profile.settings.\(id)")
         }
         logoutMarkerKeys.forEach(UserDefaults.standard.removeObject(forKey:))
+        credentialMarkerKeys.forEach(UserDefaults.standard.removeObject(forKey:))
         ProfileSettings.clearActiveProfile()
         super.tearDown()
     }
@@ -62,6 +64,46 @@ final class DefaultsWritesOutsideLocksTests: XCTestCase {
         XCTAssertEqual(storage.refreshToken(for: scope), "refresh")
     }
 
+    // MARK: - ProviderCredentialStore
+
+    /// An account sync clearing a key in the background (an empty debrid key from another
+    /// device) while Home's hero reads one on the main thread.
+    func testCredentialClearWritesMarkersOutsideLock() {
+        let profile = newProfile()
+        let store = ProfileSettings.store(for: profile)
+        let keychain = FakeKeychain()
+        let key = SettingsKey.debridApiKey
+        XCTAssertTrue(ProviderCredentialStore.set("secret", forKey: key, in: store, profileScope: profile, keychain: keychain))
+        let clearMarker = "nuvio.tv.security.providerCredentialExplicitlyCleared.\(profile):\(key)"
+        let deletionMarker = "nuvio.tv.security.providerCredentialDeletionPending.\(profile):\(key)"
+        credentialMarkerKeys += [clearMarker, deletionMarker]
+
+        let observed = observeDefaultsChanges(probe: Self.probeCredentialLock) {
+            XCTAssertTrue(ProviderCredentialStore.set(nil, forKey: key, in: store, profileScope: profile, keychain: keychain))
+        }
+
+        XCTAssertGreaterThan(observed, 0, "the clear markers should have been observed")
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: clearMarker))
+        XCTAssertNil(UserDefaults.standard.object(forKey: deletionMarker))
+        XCTAssertNil(ProviderCredentialStore.string(forKey: key, in: store, profileScope: profile, keychain: keychain))
+    }
+
+    func testCredentialSaveRemovesLegacyMirrorOutsideLock() {
+        let profile = newProfile()
+        let store = ProfileSettings.store(for: profile)
+        let keychain = FakeKeychain()
+        let key = SettingsKey.debridApiKey
+        store.set("legacy", forKey: key)
+
+        let observed = observeDefaultsChanges(probe: Self.probeCredentialLock) {
+            XCTAssertTrue(ProviderCredentialStore.set("new", forKey: key, in: store, profileScope: profile, keychain: keychain))
+        }
+
+        XCTAssertGreaterThan(observed, 0, "the legacy mirror's removal should have been observed")
+        XCTAssertNil(store.object(forKey: key))
+        XCTAssertEqual(ProviderCredentialStore.string(forKey: key, in: store, profileScope: profile, keychain: keychain), "new")
+    }
+
     // MARK: - RemoteLibraryStore
 
     func testRemoteLibraryTracksKeysOutsideLock() {
@@ -106,6 +148,15 @@ final class DefaultsWritesOutsideLocksTests: XCTestCase {
     /// Each takes the store's lock.
     private static func probeTokenLock() {
         _ = SimklKeychainTokenStorage(keychain: FakeKeychain()).accessToken(for: "probe-\(UUID().uuidString)")
+    }
+
+    private static func probeCredentialLock() {
+        _ = ProviderCredentialStore.keychainReadIsAvailable(
+            forKey: SettingsKey.debridApiKey,
+            in: .standard,
+            profileScope: "probe-\(UUID().uuidString)",
+            keychain: FakeKeychain()
+        )
     }
 
     private static func probeRemoteLibraryLock() {

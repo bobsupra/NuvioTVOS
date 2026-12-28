@@ -67,10 +67,17 @@ struct CalendarAniList: Sendable {
     /// The key a followed AniList title is listed under, matching its entries' "series:<tmdbId>".
     static func followKey(mediaID: Int) -> String { "series:\(-mediaID)" }
 
+    struct Title: Sendable, Equatable {
+        let name: String
+        let posterURL: String?
+    }
+
     struct Found: Sendable {
         var entries: [CalendarEntry] = []
         /// Per followed library item ("anilist:21"): the key of the season whose episodes stand for it.
         var followKeys: [String: String] = [:]
+        /// Per followed library item: AniList's title and cover, for one known only by its id.
+        var titles: [String: Title] = [:]
         /// AniList didn't answer: nothing was added.
         var failed = false
     }
@@ -144,6 +151,12 @@ struct CalendarAniList: Sendable {
                 .compactMap { season in firstAiring[season].map { (season, $0) } }
                 .min { $0.1 < $1.1 }?.0
             found.followKeys[item.id] = Self.followKey(mediaID: shown ?? id)
+            if let known = media[id] {
+                found.titles[item.id] = Title(
+                    name: AniListMetaBuilder.title(known.title, language: language),
+                    posterURL: known.coverImage?.extraLarge ?? known.coverImage?.large
+                )
+            }
         }
         return found
     }

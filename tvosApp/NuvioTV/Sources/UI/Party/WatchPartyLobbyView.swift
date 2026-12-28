@@ -6,7 +6,7 @@ struct WatchPartyLobbyView: View {
     @ObservedObject var owner: WatchPartyAppOwner
     @ObservedObject var service: WatchPartyService
     var onChooseSharedSource: (WatchPartyStream) -> Void = { _ in }
-    var onReturnToPlayer: () -> Void = {}
+    var onReturnToPlayer: () -> Bool = { false }
     let canUseAccount: Bool
     let isChoosing: Bool
     let onCreate: () -> Void
@@ -1101,7 +1101,12 @@ struct WatchPartyLobbyView: View {
     private func primaryRoomAction(_ room: WatchPartySession, party: WatchPartyInfo) -> some View {
         if owner.presentation?.mount.isCurrent == true {
             Button {
-                onReturnToPlayer()
+                if !onReturnToPlayer() {
+                    owner.message = L10n.string(
+                        "party_return_to_player_unavailable",
+                        fallback: "Playback isn't active right now. Choose your source to rejoin the player."
+                    )
+                }
             } label: {
                 roomActionLabel(
                     symbol: "play.rectangle.fill",

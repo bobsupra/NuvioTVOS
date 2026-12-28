@@ -23,7 +23,7 @@ Where: choose any title. The page of a movie or a series: what you can do with i
 
 ## Sections
 Below the buttons, in the order set in Layout & Discovery › Details Page:
-- **Ratings**: IMDb, TMDB, Rotten Tomatoes and more from MDBList, and the anime sites' scores, in the order of Rating Providers & Order (see the metadata guide).
+- **Ratings**: IMDb's from the title itself, more (TMDB, Rotten Tomatoes…) from MDBList and ratings add-ons, and the anime sites' scores, in the order of Rating Providers & Order (see the metadata guide).
 - **Parental Guide**: IMDb's parental guide advisories (violence, profanity, nudity…) as small pills, when IMDb Parental Guide is on in Layout & Discovery › Details Page.
 - **Cast & Crew** ("Director and Cast", "Creator and Cast"): choose a person to open their page with their other titles. Cast photos come from TMDB when TMDB is set up. In an AniList anime the cast are characters, which open their voice actor's AniList page.
 - **Trailer**: trailers and clips, with audio and subtitle choices.
@@ -31,7 +31,7 @@ Below the buttons, in the order set in Layout & Discovery › Details Page:
 
 ![Settings › Integrations › TMDB › Modules › Collections](images/integrations-tmdb-modules-collections.jpg)
 
-- **Related** (anime: AniList's related entries, such as sequels, prequels and side stories), [Collections](setting:settings_tmdb_module_collections) (the other films of the same collection, in release order), **More Like This** (TMDB's, Trakt's or Simkl's recommendations).
+- **Related** (anime: AniList's related entries, such as sequels, prequels and side stories), [Collections](setting:settings_tmdb_module_collections) (the other films of the same collection, in release order), [More Like This](setting:settings_tmdb_module_more_like_this) (TMDB's, Trakt's or Simkl's recommendations).
 - **Network** and **Production**: choose a TV network or studio to browse its titles.
 
 ![Settings › Integrations › Anime Integrations › AniList › AniList Reviews](images/integrations-anime-integrations-anilist-anilist-anilist-reviews.jpg)
@@ -53,5 +53,5 @@ Which of these show depends on your integrations: TMDB (cast photos, collections
 
 ![Settings › Integrations › MDBList Ratings & Badges (API Key) › MDBList Setup › MDBList API Key](images/integrations-mdblist-ratings-badges-api-key-mdblist-setup-mdblist-api-key.jpg)
 
-- **No ratings**: add an [MDBList API Key](setting:settings_mdblist_api_key) (Settings › Integrations › Metadata Providers › MDBList Ratings & Badges).
+- **Only the IMDb rating, or none**: add an [MDBList API Key](setting:settings_mdblist_api_key) (Settings › Integrations › Metadata Providers › MDBList Ratings & Badges).
 - **No comments**: connect Trakt.

@@ -140,4 +140,48 @@ final class ICloudSettingsSyncTests: XCTestCase {
 
         XCTAssertTrue(changed.isEmpty)
     }
+
+    func testICloudPayloadRoundTripsHomeCatalogOrderAndSkipsOversizedOrder() throws {
+        let sourceID = "icloud-order-src-\(UUID().uuidString)"
+        let targetID = "icloud-order-dst-\(UUID().uuidString)"
+        let source = ProfileSettings.store(for: sourceID)
+        let target = ProfileSettings.store(for: targetID)
+        defer {
+            HomeCatalogPayloadStore.removeAll(in: source, profileID: sourceID)
+            HomeCatalogPayloadStore.removeAll(in: target, profileID: targetID)
+            source.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(sourceID)")
+            target.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(targetID)")
+        }
+
+        let orderData = try JSONEncoder().encode(["example.addon_series_two", "example.addon_movie_one"])
+        XCTAssertTrue(HomeCatalogPayloadStore.write(
+            orderData,
+            forKey: SettingsKey.homeCatalogOrder,
+            in: source,
+            profileID: sourceID
+        ))
+
+        let extracted = ICloudSettingsSyncManager.shared.extractSettingsPayload(from: source, profileID: sourceID)
+        XCTAssertEqual(extracted[SettingsKey.homeCatalogOrder] as? Data, orderData)
+
+        let didChange = ICloudSettingsSyncManager.shared.applySettingsPayload(extracted, to: target, profileID: targetID)
+        XCTAssertTrue(didChange)
+        XCTAssertEqual(
+            HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogOrder, in: target, profileID: targetID),
+            orderData
+        )
+        XCTAssertFalse(ICloudSettingsSyncManager.shared.applySettingsPayload(extracted, to: target, profileID: targetID))
+
+        let oversizedOrder = (0..<1_000).map { "oversized.addon_\($0)_movie_catalog_\($0)" }
+        let oversizedData = try JSONEncoder().encode(oversizedOrder)
+        XCTAssertGreaterThan(oversizedData.count, ICloudSettingsSyncManager.maxCatalogOrderPayloadBytes)
+        XCTAssertTrue(HomeCatalogPayloadStore.write(
+            oversizedData,
+            forKey: SettingsKey.homeCatalogOrder,
+            in: source,
+            profileID: sourceID
+        ))
+        let oversizedPayload = ICloudSettingsSyncManager.shared.extractSettingsPayload(from: source, profileID: sourceID)
+        XCTAssertNil(oversizedPayload[SettingsKey.homeCatalogOrder])
+    }
 }

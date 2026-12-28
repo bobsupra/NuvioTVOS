@@ -1278,10 +1278,17 @@ struct ProfileAvatarPickerSheet: View {
     }
 
     private var avatarToSave: String? {
+        Self.avatarToSave(selectedAvatarId: selectedAvatarId, customAvatarURL: customAvatarURL)
+    }
+
+    static func avatarToSave(selectedAvatarId: String, customAvatarURL: String) -> String? {
         let customURL = customAvatarURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if !customURL.isEmpty {
             return Self.validCustomAvatarURL(customURL)
         }
+        // Emptying the field leaves its link in `selectedAvatarId`; a link is
+        // only saved while it is still in the field.
+        guard Self.validCustomAvatarURL(selectedAvatarId) == nil else { return nil }
         return selectedAvatarId.isEmpty ? nil : selectedAvatarId
     }
 

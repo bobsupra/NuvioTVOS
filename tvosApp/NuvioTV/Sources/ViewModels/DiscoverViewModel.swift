@@ -121,6 +121,8 @@ final class DiscoverViewModel: ObservableObject {
 
     private let repository: CatalogRepository
     private(set) var page = 1
+    /// Items the add-on has returned so far: the `skip` of the next page, whatever its page size.
+    private var nextSkip = 0
     private(set) var hasMore = true
     private var loadTask: Task<Void, Never>?
     private var paginationTask: Task<Void, Never>?
@@ -233,6 +235,7 @@ final class DiscoverViewModel: ObservableObject {
         loadTask?.cancel()
         paginationTask?.cancel()
         page = 1
+        nextSkip = 0
         hasMore = true
         isLoading = true
         isLoadingMore = false
@@ -285,6 +288,7 @@ final class DiscoverViewModel: ObservableObject {
             let result = try await repository.browseDiscover(
                 option: catalog,
                 page: page,
+                skip: nextSkip,
                 genre: selectedGenre
             )
             guard !Task.isCancelled, self.requestGeneration == generation else { return }
@@ -296,6 +300,7 @@ final class DiscoverViewModel: ObservableObject {
             }
             hasMore = result.hasMore
             page = result.page + 1
+            nextSkip = result.nextSkip ?? (nextSkip + result.items.count)
             isLoading = false
             isLoadingMore = false
         } catch {

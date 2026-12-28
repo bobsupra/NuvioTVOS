@@ -75,7 +75,7 @@ struct LibraryWatchedDisplayOwner: Equatable {
 }
 
 @MainActor
-struct LibraryWatchedContext {
+struct LibraryWatchedContext: Equatable {
     let source: TraktLibrarySourceMode
     let profileId: String?
     let displayOwner: LibraryWatchedDisplayOwner
@@ -290,11 +290,13 @@ public struct LibraryView: View {
     /// Card to actively re-focus after a full-screen overlay returns.
     @State private var overlayRestoreItemID: String?
     @State private var overlayRestoreGeneration = 0
-    @State private var showingRecap = false
     @Environment(\.isEnabled) private var isEnabled
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @AppStorage(SettingsKey.debridProvider) private var debridProvider = "None"
+    /// Settings → Tracking → Library lists. Read here so the list menu
+    /// follows a change made while the Library is kept alive.
+    @AppStorage(SettingsKey.mdbListHiddenLibraryLists) private var mdbListHiddenLibraryLists = ""
 
     init(
         viewModel: LibraryViewModel,
@@ -345,18 +347,9 @@ public struct LibraryView: View {
             Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea()
 
             VStack(alignment: .leading, spacing: 24) {
-                HStack(alignment: .center, spacing: 20) {
-                    Text(L10n.string("library_title", fallback: "Library"))
-                        .font(.system(size: 46, weight: .bold))
-                        .foregroundColor(.white)
-
-                    Spacer()
-
-                    LibraryRecapBannerButton(year: YearRecapBuilder.defaultTargetYear()) {
-                        showingRecap = true
-                    }
-                    .disabled(overlayRestoreItemID != nil || overlayRestoreCloudItemID != nil)
-                }
+                Text(L10n.string("library_title", fallback: "Library"))
+                    .font(.system(size: 46, weight: .bold))
+                    .foregroundColor(.white)
 
                 // Source switch: Saved | Cloud | Servers
                 if availableSourceModes.count > 1 {
@@ -425,6 +418,25 @@ public struct LibraryView: View {
                         }
 
                         FilterMenu(
+                            label: "\(L10n.string("library_filter_status", fallback: "Status")): \(viewModel.statusFilter?.localizedTitle ?? L10n.string("library_type_all", fallback: "All"))"
+                        ) {
+                            Button { viewModel.statusFilter = nil } label: {
+                                menuItem(
+                                    L10n.string("library_type_all", fallback: "All"),
+                                    selected: viewModel.statusFilter == nil
+                                )
+                            }
+                            ForEach(LibraryListStatus.allCases) { status in
+                                Button { viewModel.statusFilter = status } label: {
+                                    menuItem(
+                                        status.localizedTitle,
+                                        selected: viewModel.statusFilter == status
+                                    )
+                                }
+                            }
+                        }
+
+                        FilterMenu(
                             label: "\(L10n.string("library_filter_genre", fallback: "Genre")): \(viewModel.genreFilter ?? L10n.string("library_type_all", fallback: "All"))"
                         ) {
                             Button { viewModel.genreFilter = nil } label: {
@@ -441,7 +453,7 @@ public struct LibraryView: View {
                         }
 
                         if TraktSettingsStore.librarySourceMode == .mdblist,
-                           !viewModel.mdbListLists.isEmpty {
+                           !viewModel.visibleMdbListLists.isEmpty {
                             FilterMenu(
                                 label: "MDBList: \(selectedMdbListListLabel)"
                             ) {
@@ -453,7 +465,7 @@ public struct LibraryView: View {
                                         selected: viewModel.selectedMdbListListID == nil
                                     )
                                 }
-                                ForEach(viewModel.mdbListLists) { list in
+                                ForEach(viewModel.visibleMdbListLists) { list in
                                     Button {
                                         Task { await viewModel.selectMdbListList(list.id) }
                                     } label: {
@@ -590,6 +602,12 @@ public struct LibraryView: View {
                 await cloudViewModel.load()
             }
         }
+        .onChange(of: mdbListHiddenLibraryLists, initial: true) { _, hidden in
+            // A list that is no longer offered goes back to the Library.
+            guard let selected = viewModel.selectedMdbListListID,
+                  MdbListLibraryLists.hiddenIDs(from: hidden).contains(selected) else { return }
+            Task { await viewModel.selectMdbListList(nil) }
+        }
         .onChange(of: cloudLibraryAvailable) { _, available in
             if !available && sourceMode == .cloud {
                 sourceMode = .saved
@@ -601,11 +619,6 @@ public struct LibraryView: View {
                 sourceMode = .saved
             }
         }
-        #if os(tvOS)
-        .fullScreenCover(isPresented: $showingRecap) {
-            YearRecapView(accentColor: AppFocusOutline.color, profileId: LibraryStore.activeProfileId)
-        }
-        #endif
     }
 
     // MARK: - Servers tab
@@ -695,7 +708,7 @@ public struct LibraryView: View {
                             .foregroundColor(.white.opacity(0.85))
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: LibraryGridMetrics.posterGap) {
+                        LazyVGrid(columns: gridColumns, alignment: .center, spacing: LibraryGridMetrics.posterGap) {
                             ForEach(group.items, id: \.id) { meta in
                                 LibraryItemButton(
                                     item: LibraryStoreItem(meta: meta, addedAt: .distantPast).stremioMeta,
@@ -754,7 +767,7 @@ public struct LibraryView: View {
 
     private var selectedMdbListListLabel: String {
         guard let selected = viewModel.selectedMdbListListID,
-              let list = viewModel.mdbListLists.first(where: { $0.id == selected }) else {
+              let list = viewModel.visibleMdbListLists.first(where: { $0.id == selected }) else {
             return "Library"
         }
         return list.name
@@ -814,7 +827,7 @@ public struct LibraryView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: LibraryGridMetrics.posterGap) {
+                        LazyVGrid(columns: gridColumns, alignment: .center, spacing: LibraryGridMetrics.posterGap) {
                             ForEach(viewModel.sortedAndGroupedItems[group] ?? [], id: \.id) { item in
                                 LibraryItemButton(
                                     item: item,
@@ -846,6 +859,18 @@ public struct LibraryView: View {
                                     (overlayRestoreItemID != nil && overlayRestoreItemID != item.id)
                                         || !watchedContextIsCurrent
                                 )
+                                .contextMenu {
+                                    ForEach(LibraryListStatus.available(for: item.contentType)) { status in
+                                        Button {
+                                            viewModel.setStatus(status, for: item)
+                                        } label: {
+                                            Label(
+                                                status.localizedTitle,
+                                                systemImage: viewModel.status(for: item) == status ? "checkmark" : status.symbolName
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1191,14 +1216,14 @@ struct LibraryItemButton: View {
     let action: () -> Void
 
     @FocusState private var isFocused: Bool
-    @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
-    @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
-    @AppStorage(SettingsKey.focusHighlighter) private var focusHighlighter = false
-    @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
-    @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
-    @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
-    @AppStorage(SettingsKey.customPosterEnabledScreens) private var customPosterEnabledScreens = "all"
     @Environment(\.cardAppearance) private var cardAppearance
+    private var posterLabels: Bool { cardAppearance.posterLabels }
+    private var smoothFocus: Bool { cardAppearance.smoothFocus }
+    private var focusHighlighter: Bool { cardAppearance.focusHighlighter }
+    private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
+    private var liquidGlassCards: Bool { cardAppearance.liquidGlassCards }
+    private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
+    private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
     private var customPosterArtworkURL: String? {
@@ -1239,6 +1264,8 @@ struct LibraryItemButton: View {
                         coveredByArtwork: true
                     )
                 )
+                // Settings → Poster Card Style → Card depth effect.
+                .modifier(CardDepthEffect(style: cardAppearance.cardDepth, surface: .posters, shape: RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)))
                 .overlay(alignment: .topTrailing) {
                     WatchedCheckmarkBadge(
                         meta: item.asNuvioMeta,
@@ -1375,56 +1402,5 @@ struct SourceModeChip: View {
         .focusEffectDisabledIfAvailable()
         .scaleEffect(focused ? 1.05 : 1.0)
         .animation(.easeOut(duration: 0.14), value: focused)
-    }
-}
-
-private struct LibraryRecapBannerButton: View {
-    let year: Int
-    let action: () -> Void
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: "sparkles.tv.fill")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundColor(focused ? .black : Color(red: 0.56, green: 0.72, blue: 1.0))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(String(format: L10n.string("recap_banner_title", fallback: "%d Recap"), year))
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(focused ? .black : .white)
-                    Text(L10n.string("recap_banner_subtitle", fallback: "Movies, Series & Live TV"))
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(focused ? .black.opacity(0.72) : .white.opacity(0.68))
-                }
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 12)
-            .background(
-                Capsule()
-                    .fill(
-                        focused
-                            ? AnyShapeStyle(Color.white)
-                            : AnyShapeStyle(LinearGradient(
-                                colors: [
-                                    Color(red: 0.35, green: 0.45, blue: 1.0).opacity(0.28),
-                                    Color(red: 0.72, green: 0.32, blue: 0.96).opacity(0.24)
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            ))
-                    )
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(focused ? AppFocusOutline.color : Color.white.opacity(0.20), lineWidth: focused ? AppFocusOutline.width : 1)
-            )
-            .scaleEffect(focused ? 1.05 : 1.0)
-            .animation(.easeOut(duration: 0.14), value: focused)
-        }
-        .buttonStyle(PosterCardButtonStyle())
-        .focused($focused)
-        .focusEffectDisabledIfAvailable()
     }
 }

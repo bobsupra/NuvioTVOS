@@ -9,7 +9,7 @@ final class LoopbackAudioReaderTests: XCTestCase {
     /// Mutable stub world shared with the closures. Single-threaded in these tests.
     final class World: @unchecked Sendable {
         var playhead: Double? = 0
-        var shift: Double = 0
+        var shift: (Int) -> Double = { _ in 0 }   // by segment index
         var segments: Set<Int> = []          // resident segment indices
         var highestStored = -1
         var decoded: [Int] = []              // one entry per decode call
@@ -18,13 +18,14 @@ final class LoopbackAudioReaderTests: XCTestCase {
         var chunkSeconds: Double = 1.0
     }
 
-    private func makeReader(_ w: World) -> LoopbackAudioReader {
+    private func makeReader(_ w: World, leadSeconds: Double = AudioTapDefaults.leadSeconds) -> LoopbackAudioReader {
         let deps = LoopbackAudioReader.Dependencies(
             playhead: { w.playhead },
-            shiftSeconds: { w.shift },
             anchorIndex: { Int($0 / w.segmentSeconds) },
             initData: { _ in Data([0]) },
-            segmentData: { w.segments.contains($0) ? Data(String($0).utf8) : nil },
+            segment: {
+                w.segments.contains($0) ? .init(data: Data(String($0).utf8), shiftSeconds: w.shift($0)) : nil
+            },
             highestStoredIndex: { w.highestStored },
             decodeSegment: { _, segment in
                 let idx = Int(String(decoding: segment, as: UTF8.self))!
@@ -42,7 +43,7 @@ final class LoopbackAudioReaderTests: XCTestCase {
             },
             emit: { w.emitted.append($0) }
         )
-        return LoopbackAudioReader(deps: deps)
+        return LoopbackAudioReader(deps: deps, leadSeconds: leadSeconds)
     }
 
     func testDecodesForwardWithinLeadThenSleeps() {
@@ -58,13 +59,66 @@ final class LoopbackAudioReaderTests: XCTestCase {
         XCTAssertFalse(w.emitted[1].discontinuity)
     }
 
+    func testALongLeadGoesAsFarAsSegmentsAreReady() {
+        let w = World()
+        w.segments = Set(0...39); w.highestStored = 39
+        let reader = makeReader(w, leadSeconds: 120)
+        for _ in 0..<40 { XCTAssertEqual(reader.runOnce(), .decoded) }
+        XCTAssertEqual(reader.runOnce(), .slept, "not produced yet")
+        XCTAssertEqual(w.emitted.count, 40)
+
+        // More is ready, the playhead has moved: on from there, nothing twice.
+        w.segments = Set(0...200); w.highestStored = 200
+        w.playhead = 5
+        for _ in 0..<85 { XCTAssertEqual(reader.runOnce(), .decoded) }
+        XCTAssertEqual(reader.runOnce(), .slept, "the whole lead")
+        XCTAssertEqual(w.decoded, Array(0..<125))
+        XCTAssertEqual(w.emitted.filter(\.discontinuity).count, 1)
+    }
+
+    func testALongLeadGrowsWithoutABurst() {
+        let w = World()
+        w.segments = Set(0...100); w.highestStored = 100
+        w.segmentSeconds = 4
+        let reader = makeReader(w, leadSeconds: 120)
+        for _ in 0..<2 {
+            XCTAssertEqual(reader.runOnce(), .decoded)
+            XCTAssertEqual(reader.catchUpPause, 0, "the default lead comes at once")
+        }
+        XCTAssertEqual(reader.runOnce(), .decoded)
+        XCTAssertEqual(reader.catchUpPause, 4 / LoopbackAudioReader.catchUpRate, accuracy: 0.001)
+    }
+
     func testSourceTimeFoldsShift() {
         let w = World()
         w.segments = Set(0...5); w.highestStored = 5
-        w.shift = 42.0
+        w.shift = { _ in 42.0 }
         let reader = makeReader(w)
         XCTAssertEqual(reader.runOnce(), .decoded)
         XCTAssertEqual(w.emitted[0].sourceTime, 42.0, accuracy: 0.001)
+    }
+
+    /// A jump ahead restarts the producer, which lands 28 s off and writes everything from segment 40 on
+    /// with another shift. A jump back plays what the first one left in the cache: those segments keep
+    /// theirs, although the newest shift is the other one.
+    func testSegmentsOfTwoProducersKeepTheirOwnShift() {
+        let w = World()
+        w.segments = Set(0...20).union(40...60); w.highestStored = 60
+        w.shift = { $0 < 40 ? 0 : -28 }
+        let reader = makeReader(w)
+        XCTAssertEqual(reader.runOnce(), .decoded)
+        XCTAssertEqual(w.emitted.last!.sourceTime, 0, accuracy: 0.001)
+
+        w.playhead = 45
+        XCTAssertEqual(reader.runOnce(), .reanchored)
+        for _ in 0..<3 { XCTAssertEqual(reader.runOnce(), .decoded) }
+        XCTAssertEqual(w.emitted.suffix(3).map(\.sourceTime), [17, 18, 19])
+
+        w.playhead = 5
+        XCTAssertEqual(reader.runOnce(), .reanchored)
+        for _ in 0..<3 { XCTAssertEqual(reader.runOnce(), .decoded) }
+        XCTAssertEqual(w.emitted.suffix(3).map(\.sourceTime), [5, 6, 7])
+        XCTAssertEqual(w.emitted.suffix(3).map(\.discontinuity), [true, false, false])
     }
 
     func testNotYetProducedSleepsInsteadOfSkipping() {

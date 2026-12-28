@@ -35,8 +35,8 @@ swift test --enable-all-traits --scratch-path .build-alltraits
 says nothing about the XCTest half, and an XCTest failure still ends the process with 1. Never judge
 a run through a pipe (`| tail` returns tail's exit code); read the real exit code.
 
-Five package traits (`TrueHDObjectAudio`, `DTSXObjectAudio`, `DualLayerDolbyVision`,
-`DolbyVisionStillReshaping`, `DolbyVisionFelCurves`) are off by default. Code behind a trait must compile both ways; CI
+Six package traits (`TrueHDObjectAudio`, `DTSXObjectAudio`, `DualLayerDolbyVision`,
+`DolbyVisionStillReshaping`, `DolbyVisionFelCurves`, `BitstreamMediaClock`) are off by default. Code behind a trait must compile both ways; CI
 builds and tests the default and the all-traits configuration, and builds tvOS + visionOS
 simulators. The simulator has no hardware video decoders, so a `-12906` there is not a device finding.
 
@@ -73,7 +73,9 @@ draws them. The engine draws no UI.
 - **Codec routing is "software unless native really carries it".** Two lists that do not cover each
   other are a hole, not a fallback. `AV_CODEC_ID_NONE` (an audio-only source) stays native.
 - **`.ended` is terminal.** Seek and play are no-ops there by contract; replay is a reload. Do not
-  soften this in the engine.
+  soften this in the engine. The one exception: a seek made on the AVPlayer itself (AVKit, native PiP,
+  `currentAVPlayer`) that moves the item off its end puts the state back on the transport (AE#1353),
+  because AVPlayer really is playable again there.
 - **The engine is one instance per host session and gets reused.** Stale state between two loads
   almost always traces back to teardown (`stopInternal`).
 - **Text subtitles arrive as ASS** (libavcodec converts SRT, WebVTT and teletext). Never write a

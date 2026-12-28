@@ -262,6 +262,23 @@ final class WatchPartyLaunchTests: XCTestCase {
         )
     }
 
+    func testEndedPlaybackReportsPlaybackStartedSoAFailedNextEpisodeReleasesTheRemote() {
+        XCTAssertTrue(
+            PlayerStartupPresentationPolicy.shouldReportPlaybackStarted(
+                status: .ended,
+                hasRenderedFirstFrame: true,
+                isLiveStream: false,
+                isAwaitingStreamStart: false,
+                isSwitchingSource: false,
+                isReloadingStream: false,
+                didDetectReplacementStream: false,
+                isAdvancingEpisode: false,
+                didReportPlaybackStarted: false,
+                isWatchPartyControlled: false
+            )
+        )
+    }
+
     @MainActor
     func testInPlayerCanonicalMediaUsesSeriesTypeAndCanonicalStreamID() throws {
         let meta = NuvioMeta(

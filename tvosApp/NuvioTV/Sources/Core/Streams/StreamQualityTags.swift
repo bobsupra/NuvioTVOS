@@ -420,6 +420,15 @@ enum LastStreamQualityStore {
     private static let storageDirectoryName = "lastStreamQuality"
     private static let maxEntries = 200
     private static let lock = NSLock()
+    /// The records of one profile as its file holds them, guarded by `lock`.
+    ///
+    /// While a title's sources arrive, each add-on answer asks for the title's last quality,
+    /// and each time the whole file was read and decoded on the main thread, or the profile's
+    /// whole settings walked when it has no file. Kept under the profile's storage key, which
+    /// every call works out again: what was read for one profile is never served to another.
+    private static var cached: (key: String, records: [String: StreamQualityTags])?
+    /// Called with the storage key each time the records are read from storage.
+    static var onStorageReadForTesting: ((String) -> Void)?
 
     static func save(metaId: String, tags: StreamQualityTags, profileId: String? = nil) {
         // Never persist low-resolution (< 720p), unknown, or ticket streams as the title's preferred quality
@@ -434,10 +443,13 @@ enum LastStreamQualityStore {
         records[trimmedId] = tags
         persistRecords(records, profileId: profileId)
 
-        // Clear legacy UserDefaults key if present
-        defaults(for: profileId).removeObject(forKey: prefix + trimmedId)
+        // Clear legacy UserDefaults key if present: removing an absent key still tells
+        // every observer of the profile's settings that they changed.
+        defaults(for: profileId).setIfChanged(nil, forKey: prefix + trimmedId)
     }
 
+    /// Saves the quality only. Every place that starts a source saves its group itself
+    /// (`BingeGroupStore.save`), which also keeps the group of a source under 720p.
     static func save(metaId: String, stream: NuvioStream, profileId: String? = nil) {
         if SmartPlaybackSelector.isLowQualityOrTicketStream(stream) { return }
         var tags = StreamQualityTags.parse(stream: stream)
@@ -446,7 +458,6 @@ enum LastStreamQualityStore {
         }
         guard tags.resolution >= 720 else { return }
         save(metaId: metaId, tags: tags, profileId: profileId)
-        BingeGroupStore.save(seriesId: metaId, stream: stream, profileId: profileId)
     }
 
     static func save(
@@ -521,8 +532,11 @@ enum LastStreamQualityStore {
 
     private static func loadRecords(profileId: String?) -> [String: StreamQualityTags] {
         let key = storageKey(for: profileId)
+        if let cached, cached.key == key { return cached.records }
+        onStorageReadForTesting?(key)
         if let data = LargePayloadStore.read(key: key, directory: storageDirectoryName),
            let decoded = try? JSONDecoder().decode([String: StreamQualityTags].self, from: data) {
+            cached = (key, decoded)
             return decoded
         }
 
@@ -538,6 +552,7 @@ enum LastStreamQualityStore {
             }
             store.removeObject(forKey: k)
         }
+        cached = (key, migrated)
         if !migrated.isEmpty {
             persistRecords(migrated, profileId: profileId)
         }
@@ -546,13 +561,17 @@ enum LastStreamQualityStore {
 
     private static func persistRecords(_ records: [String: StreamQualityTags], profileId: String?) {
         let key = storageKey(for: profileId)
+        // Every writer comes through here with `lock` held: only a finished write is kept.
+        cached = nil
         if records.isEmpty {
             LargePayloadStore.remove(key: key, directory: storageDirectoryName)
             return
         }
         let bounded = Dictionary(uniqueKeysWithValues: records.prefix(maxEntries).map { ($0.key, $0.value) })
         guard let data = try? JSONEncoder().encode(bounded) else { return }
-        LargePayloadStore.write(data, key: key, directory: storageDirectoryName)
+        if LargePayloadStore.write(data, key: key, directory: storageDirectoryName) {
+            cached = (key, bounded)
+        }
     }
 
     private static func defaults(for profileId: String?) -> UserDefaults {
@@ -570,7 +589,7 @@ enum LastStreamQualityStore {
 enum LastPlaybackStreamStore {
     private static let prefix = "nuvio.tv.lastPlaybackStream."
     private static let storageDirectoryName = "lastPlaybackStream"
-    private static let maxEntries = 300
+    static let maxEntries = 300
     private static let lock = NSLock()
     /// What the last `save` wrote and when, guarded by `lock`.
     ///
@@ -684,7 +703,7 @@ enum LastPlaybackStreamStore {
 
         let record = Record(
             url: cleanUrl,
-            httpHeaders: httpHeaders.isEmpty ? nil : httpHeaders,
+            httpHeaders: httpHeaders.isEmpty || NASFolder.has(cleanUrl) ? nil : httpHeaders,
             season: season,
             episode: episode,
             savedAt: savedAt,
@@ -762,7 +781,9 @@ enum LastPlaybackStreamStore {
                         return nil
                     }
                 }
-                return (record.url, record.httpHeaders ?? [:])
+                // A download is played from its file for as long as that is there.
+                guard let url = DownloadFiles.current(record.url) else { return nil }
+                return (url, record.httpHeaders ?? (NASFolder.has(url) ? NASFolder.saved?.headers() : nil) ?? [:])
             }
         }
 
@@ -899,7 +920,13 @@ enum LastPlaybackStreamStore {
             LargePayloadStore.remove(key: key, directory: storageDirectoryName)
             return
         }
-        let bounded = Dictionary(uniqueKeysWithValues: records.prefix(maxEntries).map { ($0.key, $0.value) })
+        // One save writes the same `savedAt` under every id of a title: the key settles the order.
+        let bounded = Dictionary(
+            uniqueKeysWithValues: records
+                .sorted { ($0.value.savedAt ?? .distantPast, $0.key) > ($1.value.savedAt ?? .distantPast, $1.key) }
+                .prefix(maxEntries)
+                .map { ($0.key, $0.value) }
+        )
         guard let data = try? JSONEncoder().encode(bounded) else { return }
         LargePayloadStore.write(data, key: key, directory: storageDirectoryName)
     }
@@ -1600,6 +1627,7 @@ enum StreamBadgeSettingsStore {
         let defaults = ProfileSettings.store(for: profileScope)
         guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let data = raw.data(using: .utf8) else {
+            guard readRulesData(for: profileScope) != nil else { return }
             LargePayloadStore.remove(key: storageKey(for: profileScope), directory: storageDirectoryName)
             defaults.removeObject(forKey: SettingsKey.streamBadgeRules)
             postChanged()
@@ -1607,7 +1635,7 @@ enum StreamBadgeSettingsStore {
         }
         if let decoded = try? JSONDecoder().decode(StreamBadgeRules.self, from: data) {
             saveRules(decoded, for: profileScope)
-        } else {
+        } else if data != readRulesData(for: profileScope) {
             LargePayloadStore.write(data, key: storageKey(for: profileScope), directory: storageDirectoryName)
             defaults.removeObject(forKey: SettingsKey.streamBadgeRules)
             postChanged()
@@ -1623,6 +1651,13 @@ enum StreamBadgeSettingsStore {
 
     static func saveRules(_ rules: StreamBadgeRules, for profileScope: String = ProfileSettings.activeProfileScope) {
         let rules = rules.normalized()
+        // The badge images come down now, not the first time a stream list shows them. Asked for
+        // even when the rules are already stored: the system may have cleared some since.
+        StreamBadgeImageStore.shared.prefetch(rules)
+        // Compared decoded: the same rules are not always encoded to the same text.
+        let storedData = readRulesData(for: profileScope)
+        let stored = storedData.flatMap { try? JSONDecoder().decode(StreamBadgeRules.self, from: $0) }
+        guard rules.imports.isEmpty ? storedData != nil : stored?.imports != rules.imports else { return }
         let defaults = ProfileSettings.store(for: profileScope)
         if rules.imports.isEmpty {
             LargePayloadStore.remove(key: storageKey(for: profileScope), directory: storageDirectoryName)
@@ -1632,8 +1667,15 @@ enum StreamBadgeSettingsStore {
             defaults.removeObject(forKey: SettingsKey.streamBadgeRules)
         }
         postChanged()
-        // The badge images come down now, not the first time a stream list shows them.
-        StreamBadgeImageStore.shared.prefetch(rules)
+    }
+
+    /// The settings kept beside the rules that `snapshot` reads, to tell whether a pull changed one.
+    static func displaySettings(for profileScope: String) -> [NSObject?] {
+        let defaults = ProfileSettings.store(for: profileScope)
+        return [
+            SettingsKey.showFileSizeBadges, SettingsKey.showAddonLogo,
+            SettingsKey.streamBadgePlacement, SettingsKey.streamNuvioBadges
+        ].map { defaults.object(forKey: $0) as? NSObject }
     }
 
     static func setPlacement(_ placement: StreamBadgePlacement) {

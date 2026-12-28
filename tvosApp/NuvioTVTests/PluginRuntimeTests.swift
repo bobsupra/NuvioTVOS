@@ -116,6 +116,89 @@ final class PluginRuntimeTests: XCTestCase {
         XCTAssertEqual(fields[2].defaultBool, true)
         XCTAssertNil(fields[2].defaultText)
         XCTAssertEqual(fields[3].kind, .info)
+        XCTAssertEqual(fields[3].id, "info-Note")
+        XCTAssertFalse(fields.contains(where: \.refreshOnChange))
+    }
+
+    func testSettingsLayoutReadsRefreshOnChangeAndKeepsInfoIDs() {
+        let fields = PluginSettingField.parseLayout([
+            ["type": "select", "key": "count", "label": "Count", "options": ["0", "1", "3"], "refreshOnChange": true],
+            ["type": "toggle", "key": "more", "label": "More", "refreshOnChange": true],
+            ["type": "text", "key": "name", "label": "Name", "refreshOnChange": true],
+            ["type": "select", "key": "plain", "label": "Plain", "options": ["a"], "refreshOnChange": "yes"],
+            ["type": "info", "label": "Note"],
+            ["type": "info", "label": "Note"],
+            ["type": "info", "label": "", "description": "Only a description"]
+        ] as [Any])
+        // Selects and toggles only; a text field or a non-Bool value doesn't count.
+        XCTAssertEqual(fields.map(\.refreshOnChange), [true, true, false, false, false, false, false])
+        XCTAssertEqual(fields.suffix(3).map(\.id), ["info-Note", "info-Note-2", "info-Only a description"])
+
+        // More fields above an info row leave its id as it was, so the row isn't drawn anew.
+        let longer = PluginSettingField.parseLayout([
+            ["type": "text", "key": "item1", "label": "Item 1"],
+            ["type": "text", "key": "item2", "label": "Item 2"],
+            ["type": "info", "label": "Note"]
+        ] as [Any])
+        XCTAssertEqual(longer.last?.id, "info-Note")
+    }
+
+    /// A form like Usenet Direct's: a count, and that many text fields under it.
+    private let countingSettingsPlugin = """
+    function onSettings() {
+      var count = parseInt(SCRAPER_SETTINGS.count || '1', 10);
+      var fields = [{ type: 'select', key: 'count', label: 'Count', options: ['0', '1', '2', '3'], defaultValue: '1', refreshOnChange: true }];
+      for (var i = 1; i <= count; i++) fields.push({ type: 'text', key: 'item' + i, label: 'Item ' + i });
+      fields.push({ type: 'info', label: 'Note', description: 'Below the items' });
+      return fields;
+    }
+    module.exports = { onSettings };
+    """
+
+    func testSettingsLayoutRunsWithTheGivenValues() async throws {
+        let saved = try await PluginSettingsService.layout(code: countingSettingsPlugin, scraperID: "t", settings: [:])
+        XCTAssertEqual(saved.map(\.key), ["count", "item1", ""])
+        XCTAssertTrue(saved[0].refreshOnChange)
+
+        let typed = try await PluginSettingsService.layout(code: countingSettingsPlugin, scraperID: "t", settings: ["count": "3"])
+        XCTAssertEqual(typed.map(\.key), ["count", "item1", "item2", "item3", ""])
+        XCTAssertEqual(typed.last?.id, saved.last?.id)
+
+        let none = try await PluginSettingsService.layout(code: countingSettingsPlugin, scraperID: "t", settings: ["count": "0"])
+        XCTAssertEqual(none.map(\.key), ["count", ""])
+    }
+
+    func testWebSettingsKeepFieldsThatAppearAfterAChange() async throws {
+        let code = countingSettingsPlugin
+        let saved: [String: Any] = ["count": "1", "item1": "a", "other": 7]
+        var runs = 0
+        let form = try await PluginSettingsService.layout(input: ["count": "3", "item1": "a", "item3": "x"], saved: saved) { settings in
+            runs += 1
+            return try await PluginSettingsService.layout(code: code, scraperID: "t", settings: settings)
+        }
+        XCTAssertEqual(form.fields.map(\.key), ["count", "item1", "item2", "item3", ""])
+        XCTAssertEqual(form.values["count"] as? String, "3")
+        XCTAssertEqual(form.values["item3"] as? String, "x")
+        XCTAssertEqual(form.values["other"] as? Int, 7)
+        XCTAssertLessThanOrEqual(runs, 3)
+
+        // Fewer fields: the hidden ones keep what was saved.
+        let fewer = try await PluginSettingsService.layout(input: ["count": "0"], saved: ["count": "2", "item2": "b"]) { settings in
+            try await PluginSettingsService.layout(code: code, scraperID: "t", settings: settings)
+        }
+        XCTAssertEqual(fewer.fields.map(\.key), ["count", ""])
+        XCTAssertEqual(fewer.values["count"] as? String, "0")
+        XCTAssertEqual(fewer.values["item2"] as? String, "b")
+
+        // A form without refreshOnChange is asked for once, as before.
+        var plainRuns = 0
+        let plain = try await PluginSettingsService.layout(input: ["a": " 1 ", "b": "2"], saved: [:]) { _ in
+            plainRuns += 1
+            return PluginSettingField.parseLayout([["type": "text", "key": "a", "label": "A"]] as [Any])
+        }
+        XCTAssertEqual(plainRuns, 1)
+        XCTAssertEqual(plain.values["a"] as? String, "1")
+        XCTAssertNil(plain.values["b"])
     }
 
     // MARK: - Runtime

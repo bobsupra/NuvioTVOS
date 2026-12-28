@@ -1,5 +1,7 @@
 // Only with the DolbyVisionStillReshaping trait: the still converter is not built without it.
 #if DolbyVisionStillReshaping
+import Foundation
+import CoreGraphics
 import Testing
 import AetherLibavutil
 @testable import AetherEngine
@@ -171,6 +173,166 @@ struct DolbyVisionColorTests {
         let ord2 = mmr(order: 2, const: 0,
                        coef: [[1, 0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 0], zero])
         #expect(abs(ord2.map(0, (0.3, 0.2, 0.1)) - 0.39) < 1e-12)
+    }
+
+    // MARK: - P010LE parity with YUV420P10LE
+
+    private func populateDoViMetadata(
+        on frame: UnsafeMutablePointer<AVFrame>,
+        bitDepth: UInt8 = 10
+    ) throws {
+        var metaSize = 0
+        guard let allocated = av_dovi_metadata_alloc(&metaSize) else {
+            Issue.record("av_dovi_metadata_alloc failed")
+            return
+        }
+        defer {
+            av_free(UnsafeMutableRawPointer(allocated))
+        }
+        let sd = try #require(av_frame_new_side_data(frame, AV_FRAME_DATA_DOVI_METADATA, metaSize))
+        let base = UnsafeMutableRawPointer(try #require(sd.pointee.data))
+        base.copyMemory(from: allocated, byteCount: metaSize)
+
+        let meta = base.assumingMemoryBound(to: AVDOVIMetadata.self)
+        let header = base.advanced(by: Int(meta.pointee.header_offset))
+            .assumingMemoryBound(to: AVDOVIRpuDataHeader.self)
+        header.pointee.bl_bit_depth = bitDepth
+        header.pointee.coef_log2_denom = 10
+
+        let mapping = base.advanced(by: Int(meta.pointee.mapping_offset))
+            .assumingMemoryBound(to: AVDOVIDataMapping.self)
+        let maxPivot = UInt16((1 << Int(bitDepth)) - 1)
+        let unitCoef = Int64(1 << 10)
+        withUnsafeMutablePointer(to: &mapping.pointee.curves) { tuplePtr in
+            tuplePtr.withMemoryRebound(to: AVDOVIReshapingCurve.self, capacity: 3) { curves in
+                for i in 0..<3 {
+                    curves[i].num_pivots = 2
+                    withUnsafeMutableBytes(of: &curves[i].pivots) { raw in
+                        let p = raw.bindMemory(to: UInt16.self)
+                        p[0] = 0
+                        p[1] = maxPivot
+                    }
+                    withUnsafeMutableBytes(of: &curves[i].mapping_idc) { raw in
+                        raw.bindMemory(to: Int32.self)[0] = Int32(AV_DOVI_MAPPING_POLYNOMIAL.rawValue)
+                    }
+                    withUnsafeMutableBytes(of: &curves[i].poly_order) { raw in
+                        raw.bindMemory(to: UInt8.self)[0] = 1
+                    }
+                    withUnsafeMutableBytes(of: &curves[i].poly_coef) { raw in
+                        let p = raw.bindMemory(to: Int64.self)
+                        p[0] = 0
+                        p[1] = unitCoef
+                        p[2] = 0
+                    }
+                }
+            }
+        }
+
+        let color = base.advanced(by: Int(meta.pointee.color_offset))
+            .assumingMemoryBound(to: AVDOVIColorMetadata.self)
+        color.pointee.source_min_pq = 62
+        color.pointee.source_max_pq = 3696
+        let identity: [AVRational] = [
+            AVRational(num: 1, den: 1), AVRational(num: 0, den: 1), AVRational(num: 0, den: 1),
+            AVRational(num: 0, den: 1), AVRational(num: 1, den: 1), AVRational(num: 0, den: 1),
+            AVRational(num: 0, den: 1), AVRational(num: 0, den: 1), AVRational(num: 1, den: 1),
+        ]
+        withUnsafeMutableBytes(of: &color.pointee.ycc_to_rgb_matrix) { raw in
+            let p = raw.bindMemory(to: AVRational.self)
+            for i in 0..<9 { p[i] = identity[i] }
+        }
+        withUnsafeMutableBytes(of: &color.pointee.rgb_to_lms_matrix) { raw in
+            let p = raw.bindMemory(to: AVRational.self)
+            for i in 0..<9 { p[i] = identity[i] }
+        }
+        withUnsafeMutableBytes(of: &color.pointee.ycc_to_rgb_offset) { raw in
+            let p = raw.bindMemory(to: AVRational.self)
+            p[0] = AVRational(num: 0, den: 1)
+            p[1] = AVRational(num: 1, den: 2)
+            p[2] = AVRational(num: 1, den: 2)
+        }
+    }
+
+    @Test("P010LE decodes byte-identically to YUV420P10LE and rejects non-10-bit or short stride")
+    func p010MatchesPlanar10Bit() throws {
+        let width = 4
+        let height = 4
+        let ySamples: [UInt16] = [
+            120, 280, 440, 600,
+            200, 360, 520, 680,
+            300, 460, 620, 780,
+            400, 560, 720, 880,
+        ]
+        let uSamples: [UInt16] = [420, 610, 480, 540]
+        let vSamples: [UInt16] = [590, 390, 515, 455]
+
+        var planar = av_frame_alloc()
+        defer { av_frame_free(&planar) }
+        let planarFrame = try #require(planar)
+        planarFrame.pointee.format = AV_PIX_FMT_YUV420P10LE.rawValue
+        planarFrame.pointee.width = Int32(width)
+        planarFrame.pointee.height = Int32(height)
+        try #require(av_frame_get_buffer(planarFrame, 32) == 0)
+        try populateDoViMetadata(on: planarFrame, bitDepth: 10)
+
+        var semiPlanar = av_frame_alloc()
+        defer { av_frame_free(&semiPlanar) }
+        let p010Frame = try #require(semiPlanar)
+        p010Frame.pointee.format = AV_PIX_FMT_P010LE.rawValue
+        p010Frame.pointee.width = Int32(width)
+        p010Frame.pointee.height = Int32(height)
+        try #require(av_frame_get_buffer(p010Frame, 32) == 0)
+        try populateDoViMetadata(on: p010Frame, bitDepth: 10)
+
+        let pY = UnsafeMutableRawPointer(try #require(planarFrame.pointee.data.0)).assumingMemoryBound(to: UInt16.self)
+        let pU = UnsafeMutableRawPointer(try #require(planarFrame.pointee.data.1)).assumingMemoryBound(to: UInt16.self)
+        let pV = UnsafeMutableRawPointer(try #require(planarFrame.pointee.data.2)).assumingMemoryBound(to: UInt16.self)
+        let pYStride = Int(planarFrame.pointee.linesize.0) / 2
+        let pUStride = Int(planarFrame.pointee.linesize.1) / 2
+        let pVStride = Int(planarFrame.pointee.linesize.2) / 2
+
+        let sY = UnsafeMutableRawPointer(try #require(p010Frame.pointee.data.0)).assumingMemoryBound(to: UInt16.self)
+        let sUV = UnsafeMutableRawPointer(try #require(p010Frame.pointee.data.1)).assumingMemoryBound(to: UInt16.self)
+        let sYStride = Int(p010Frame.pointee.linesize.0) / 2
+        let sUVStride = Int(p010Frame.pointee.linesize.1) / 2
+
+        for row in 0..<height {
+            for col in 0..<width {
+                let sample = ySamples[row * width + col]
+                pY[row * pYStride + col] = sample
+                sY[row * sYStride + col] = sample << 6
+            }
+        }
+        for row in 0..<(height / 2) {
+            for col in 0..<(width / 2) {
+                let u = uSamples[row * (width / 2) + col]
+                let v = vSamples[row * (width / 2) + col]
+                pU[row * pUStride + col] = u
+                pV[row * pVStride + col] = v
+                sUV[row * sUVStride + col * 2] = u << 6
+                sUV[row * sUVStride + col * 2 + 1] = v << 6
+            }
+        }
+
+        let sar = AVRational(num: 1, den: 1)
+        let planarImage = try #require(DolbyVisionStillConverter.makeImage(frame: planarFrame, targetWidth: width, sar: sar))
+        let p010Image = try #require(DolbyVisionStillConverter.makeImage(frame: p010Frame, targetWidth: width, sar: sar))
+        #expect(planarImage.width == p010Image.width)
+        #expect(planarImage.height == p010Image.height)
+        let planarBytes = try #require(planarImage.dataProvider?.data as Data?)
+        let p010Bytes = try #require(p010Image.dataProvider?.data as Data?)
+        #expect(planarBytes == p010Bytes)
+
+        // Short chroma linesize must fail closed.
+        let savedStride = p010Frame.pointee.linesize.1
+        p010Frame.pointee.linesize.1 = Int32((width - 1) * 2)
+        #expect(DolbyVisionStillConverter.makeImage(frame: p010Frame, targetWidth: width, sar: sar) == nil)
+        p010Frame.pointee.linesize.1 = savedStride
+
+        // Non-10-bit metadata must not be unpacked with a 10-bit P010 shift.
+        av_frame_remove_side_data(p010Frame, AV_FRAME_DATA_DOVI_METADATA)
+        try populateDoViMetadata(on: p010Frame, bitDepth: 12)
+        #expect(DolbyVisionStillConverter.makeImage(frame: p010Frame, targetWidth: width, sar: sar) == nil)
     }
 }
 #endif

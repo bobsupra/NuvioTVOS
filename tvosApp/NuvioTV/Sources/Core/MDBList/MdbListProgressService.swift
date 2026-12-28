@@ -27,6 +27,26 @@ enum MdbListProgressService {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
     }
 
+    /// Server action returned by MDBList `/scrobble/*` endpoints.
+    /// `"skip"` indicates the server ignored the event (e.g. below account `min_progress`);
+    /// `"scrobble"` indicates the server recorded a watched completion.
+    enum ScrobbleServerAction: String, Equatable {
+        case start
+        case pause
+        case stop
+        case scrobble
+        case skip
+    }
+
+    static func decodeScrobbleServerAction(from data: Data) -> ScrobbleServerAction? {
+        guard !data.isEmpty,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let raw = object["action"] as? String else {
+            return nil
+        }
+        return ScrobbleServerAction(rawValue: raw.lowercased())
+    }
+
     static func reportPlayback(
         meta: NuvioMeta,
         position: Double,
@@ -74,6 +94,9 @@ enum MdbListProgressService {
             )
             guard (200..<300).contains(response.statusCode),
                   ProfileSettings.isActiveStore(store) else { return false }
+            if decodeScrobbleServerAction(from: response.data) == .skip {
+                return true
+            }
             invalidateWatchedSnapshot(for: profileScope ?? MdbListRuntimeSession.profileScope())
             NotificationCenter.default.post(
                 name: TraktSettingsStore.continueWatchingChangedNotification,
@@ -120,7 +143,9 @@ enum MdbListProgressService {
             }
             let watchedDates = WatchedStore.newestWatchedDatesByIdentity(watchedItems)
             let seeds = rows.compactMap(playbackSeed)
-                .filter { $0.progress > 0 && $0.progress < completionPercent }
+                // Keep paused rows at any percentage: with custom min_progress, a paused stop
+                // can sit above 80% and is superseded when a watched history row arrives.
+                .filter { $0.progress > 0 }
                 .filter { seed in cutoff.map { seed.updatedAt >= $0 } ?? true }
                 .filter { !isRetiredByWatchedMark($0, watchedDates: watchedDates) }
                 .sorted { $0.updatedAt > $1.updatedAt }
@@ -1073,24 +1098,16 @@ enum MdbListProgressService {
         }
         guard let next else { return nil }
 
-        let seriesHasDated = EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
-        if next.released != nil {
-            guard EpisodeReleasePolicy.shouldSurfaceNextEpisode(
-                watchedSeason: seed.season,
-                candidateSeason: next.season,
-                released: next.released,
-                seriesHasDatedEpisodes: seriesHasDated
-            ) else {
-                return nil
-            }
-        }
-
         let enriched = await EpisodeMetadataEnrichment.fetch(
             meta: meta,
             season: next.season,
             episode: next.episode
         )
-        let effectiveReleased = enriched?.released ?? next.released
+        let effectiveReleased = EpisodeReleasePolicy.firstValidRelease(
+            enriched?.released,
+            next.released
+        )
+        let seriesHasDated = EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
         guard EpisodeReleasePolicy.shouldSurfaceNextEpisode(
             watchedSeason: seed.season,
             candidateSeason: next.season,
@@ -1101,8 +1118,13 @@ enum MdbListProgressService {
         }
 
         let duration = max(runtimeSeconds(for: meta) ?? 45 * 60, 120)
+        let resolvedMeta = meta.updatingEpisodeReleaseDate(
+            season: next.season,
+            episode: next.episode,
+            released: effectiveReleased
+        )
         return ContinueWatchingItem(
-            meta: meta,
+            meta: resolvedMeta,
             streamUrl: "",
             position: 1,
             duration: duration,

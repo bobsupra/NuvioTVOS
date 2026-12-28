@@ -82,9 +82,10 @@ enum BingeGroupStore {
 
         // The legacy value is the recovery copy until the replacement has
         // reached durable storage. Keep it if encoding or the file write fails.
+        // Removing an absent key still tells every observer that settings changed.
         if didPersist {
             let store = defaults(for: profileId)
-            store.removeObject(forKey: prefix + trimmedId)
+            store.setIfChanged(nil, forKey: prefix + trimmedId)
         }
     }
 

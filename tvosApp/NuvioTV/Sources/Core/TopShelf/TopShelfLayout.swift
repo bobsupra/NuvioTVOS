@@ -93,6 +93,8 @@ public struct TopShelfConfiguration: Codable, Equatable, Sendable {
     /// string catalog of its own.
     public var starringLabel: String?
     public var directorLabel: String?
+    /// Localized title above the featured card (Featured Card & Posters style).
+    public var featuredLabel: String?
     /// Which library source Top Shelf pulls from (.active by default).
     public var librarySource: LibrarySource
     /// Shuffle / randomize the order of titles in the Up Next row.
@@ -112,6 +114,7 @@ public struct TopShelfConfiguration: Codable, Equatable, Sendable {
         playsTrailers: Bool = true,
         starringLabel: String? = nil,
         directorLabel: String? = nil,
+        featuredLabel: String? = nil,
         librarySource: LibrarySource = .active,
         shufflesUpNext: Bool = false
     ) {
@@ -128,6 +131,7 @@ public struct TopShelfConfiguration: Codable, Equatable, Sendable {
         self.playsTrailers = playsTrailers
         self.starringLabel = starringLabel
         self.directorLabel = directorLabel
+        self.featuredLabel = featuredLabel
         self.librarySource = librarySource
         self.shufflesUpNext = shufflesUpNext
     }
@@ -137,7 +141,7 @@ public struct TopShelfConfiguration: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case isEnabled, homeScreenRowID, showsEpisodeLabels
         case style, includesContinueWatching, includesUpNext, mergesUpNext, includesToday, includesLibrary
-        case catalogRowIDs, playsTrailers, starringLabel, directorLabel
+        case catalogRowIDs, playsTrailers, starringLabel, directorLabel, featuredLabel
         case librarySource, shufflesUpNext
     }
 
@@ -167,6 +171,7 @@ public struct TopShelfConfiguration: Codable, Equatable, Sendable {
             ?? fallback.playsTrailers
         starringLabel = (try? container.decodeIfPresent(String.self, forKey: .starringLabel)) ?? nil
         directorLabel = (try? container.decodeIfPresent(String.self, forKey: .directorLabel)) ?? nil
+        featuredLabel = (try? container.decodeIfPresent(String.self, forKey: .featuredLabel)) ?? nil
         librarySource = (try? container.decodeIfPresent(LibrarySource.self, forKey: .librarySource))
             ?? fallback.librarySource
         shufflesUpNext = (try? container.decodeIfPresent(Bool.self, forKey: .shufflesUpNext))
@@ -214,10 +219,12 @@ public enum TopShelfConfigurationStore {
         var legacyDefault = TopShelfConfiguration()
         legacyDefault.starringLabel = configuration.starringLabel
         legacyDefault.directorLabel = configuration.directorLabel
+        legacyDefault.featuredLabel = configuration.featuredLabel
         guard configuration == legacyDefault else { return configuration }
         var updated = TopShelfConfiguration.default
         updated.starringLabel = configuration.starringLabel
         updated.directorLabel = configuration.directorLabel
+        updated.featuredLabel = configuration.featuredLabel
         return updated
     }
 
@@ -245,13 +252,16 @@ public enum TopShelfConfigurationStore {
         TopShelfFeedStore.refreshArtwork()
     }
 
-    /// Keeps the carousel's attribute names in the app's language. No redraw:
-    /// the app calls this right before writing a feed, which redraws.
-    public static func setLabels(starring: String, director: String) {
+    /// Keeps the carousel's attribute names and the featured card's title in the
+    /// app's language. No redraw: the app calls this right before writing a
+    /// feed, which redraws.
+    public static func setLabels(starring: String, director: String, featured: String) {
         var configuration = load()
-        guard configuration.starringLabel != starring || configuration.directorLabel != director else { return }
+        guard configuration.starringLabel != starring || configuration.directorLabel != director
+            || configuration.featuredLabel != featured else { return }
         configuration.starringLabel = starring
         configuration.directorLabel = director
+        configuration.featuredLabel = featured
         if let data = try? JSONEncoder().encode(configuration) {
             UserDefaults.standard.set(data, forKey: defaultsKey)
         }
@@ -386,10 +396,13 @@ public enum TopShelfComposer {
 
     /// One hero plus posters from the same chosen row, without repeating the hero.
     /// Multiple rows are retained for users who choose the advanced source mix.
-    public static func featuredSections(from rows: [TopShelfRow]) -> [TopShelfRow] {
+    /// `title` is the app's localized label; a configuration saved by an older
+    /// app has none, so the card keeps the English title until the app writes it.
+    public static func featuredSections(from rows: [TopShelfRow], title: String? = nil) -> [TopShelfRow] {
         guard let first = rows.first, let hero = first.entries.first else { return [] }
+        let heroTitle = title.flatMap { $0.isEmpty ? nil : $0 } ?? "Featured"
         var sections = [TopShelfRow(id: "featured:\(first.id)", section: first.section,
-                                    title: "Featured", entries: [hero])]
+                                    title: heroTitle, entries: [hero])]
         for (index, row) in rows.enumerated() {
             let entries = index == 0 ? Array(row.entries.dropFirst()) : row.entries
             guard !entries.isEmpty else { continue }

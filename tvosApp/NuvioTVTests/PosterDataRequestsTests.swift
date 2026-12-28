@@ -257,6 +257,41 @@ final class PosterArtworkRevalidationTests: XCTestCase {
         XCTAssertNil(thirdRead)
     }
 
+    func testPosterDiskCacheTrimsFolderLeftAboveCapOnFirstStore() async throws {
+        let fileManager = FileManager.default
+        let tempDir = fileManager.temporaryDirectory
+            .appendingPathComponent("PosterDiskCacheTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fileManager.removeItem(at: tempDir) }
+        try fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        // Earlier launches each wrote less than the trim interval and left 5 KB, oldest first.
+        let poster = Data(repeating: 7, count: 1024)
+        let oldest = Date().addingTimeInterval(-3600)
+        let left = (0..<5).map { tempDir.appendingPathComponent("left-\($0)") }
+        for (index, file) in left.enumerated() {
+            try poster.write(to: file)
+            try fileManager.setAttributes(
+                [.modificationDate: oldest.addingTimeInterval(Double(index) * 60)],
+                ofItemAtPath: file.path
+            )
+        }
+
+        let cache = PosterDiskCache(directory: tempDir, maximumBytes: 4 * 1024)
+        let url = URL(string: "https://example.invalid/poster.jpg")!
+        await cache.store(poster, for: url)
+
+        XCTAssertEqual(left.map { fileManager.fileExists(atPath: $0.path) }, [false, false, true, true, true])
+        let stored = await cache.data(for: url)
+        XCTAssertEqual(stored?.data, poster)
+
+        // Only the first write sweeps: the next one waits for a full batch, as before.
+        let late = tempDir.appendingPathComponent("late")
+        try poster.write(to: late)
+        try fileManager.setAttributes([.modificationDate: oldest], ofItemAtPath: late.path)
+        await cache.store(poster, for: URL(string: "https://example.invalid/other.jpg")!)
+        XCTAssertTrue(fileManager.fileExists(atPath: late.path))
+    }
+
     @MainActor
     func testAutomaticRefreshItemsMatchPrefixDetectsPosterURLChanges() {
         func makeMeta(id: String, poster: String?, landscape: String? = nil) -> NuvioMeta {

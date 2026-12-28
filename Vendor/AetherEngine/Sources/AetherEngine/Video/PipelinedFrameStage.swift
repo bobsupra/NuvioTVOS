@@ -93,6 +93,12 @@ final class PipelinedFrameStage: @unchecked Sendable {
     /// so `settle()` gave up first and the test read the timeout as an early return.
     let settleTimeout: Double
     private let deliver: DecodedFrameHandler
+    /// What a frame the stage passed through becomes before it is delivered: the copy out of FFmpeg's
+    /// pool for a frame the decoder handed over uncopied (`PoolFrameCopier`). Nil drops the frame.
+    private let passThroughCopy: (CVPixelBuffer) -> CVPixelBuffer?
+    /// What keeps a submitted buffer from being reused until the frame is delivered (`PoolFrameCopier`'s
+    /// hold for a deinterlace graph frame); kept by the frame's entry and let go in `hand`.
+    private let takeHold: (CVPixelBuffer) -> AnyObject?
     private let begin: (CVPixelBuffer, CMTime, Data?) -> Begun
     private let stamp: @Sendable () -> UInt64
     private let isCurrent: @Sendable (UInt64) -> Bool
@@ -109,6 +115,8 @@ final class PipelinedFrameStage: @unchecked Sendable {
         let pts: CMTime
         let hdr10Plus: Data?
         let generation: UInt64
+        /// Let go in `hand`, once the frame was delivered or dropped; only `submit` and `hand` touch it.
+        var hold: AnyObject?
         var output: CVPixelBuffer?
         var done = false
         /// Set by `.drop`: the frame frees its slot without reaching `deliver`.
@@ -130,8 +138,12 @@ final class PipelinedFrameStage: @unchecked Sendable {
          stamp: @escaping @Sendable () -> UInt64 = { 0 },
          isCurrent: @escaping @Sendable (UInt64) -> Bool = { _ in true },
          deliver: @escaping DecodedFrameHandler,
+         passThroughCopy: @escaping (CVPixelBuffer) -> CVPixelBuffer? = { $0 },
+         takeHold: @escaping (CVPixelBuffer) -> AnyObject? = { _ in nil },
          begin: @escaping (CVPixelBuffer, CMTime, Data?) -> Begun) {
         self.depth = max(1, depth)
+        self.passThroughCopy = passThroughCopy
+        self.takeHold = takeHold
         self.settleTimeout = settleTimeout
         self.deliver = deliver
         self.begin = begin
@@ -153,6 +165,7 @@ final class PipelinedFrameStage: @unchecked Sendable {
         slots.wait()
         undelivered.enter()
         let entry = Entry(original: buffer, pts: pts, hdr10Plus: hdr10Plus, generation: generation)
+        entry.hold = takeHold(buffer)
         lock.lock()
         // Nothing ahead of it: a frame that needs no GPU goes out on this thread, as without the pipeline.
         let alone = entries.isEmpty && !delivering
@@ -240,9 +253,12 @@ final class PipelinedFrameStage: @unchecked Sendable {
     private func hand(_ entry: Entry) {
         // A seek since `submit` makes the frame stale, and a dropped frame has no picture: either frees its
         // slot without reaching the renderer.
-        if !entry.dropped, isCurrent(entry.generation) {
-            deliver(entry.output ?? entry.original, entry.pts, entry.hdr10Plus)
+        if !entry.dropped, isCurrent(entry.generation),
+           let buffer = entry.output ?? passThroughCopy(entry.original) {
+            deliver(buffer, entry.pts, entry.hdr10Plus)
         }
+        // Nothing reads the original after this: a closure that still holds the entry must not keep it.
+        entry.hold = nil
         slots.signal()
         undelivered.leave()
     }

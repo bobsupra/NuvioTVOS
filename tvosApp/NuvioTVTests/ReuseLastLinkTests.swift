@@ -432,4 +432,50 @@ final class ReuseLastLinkTests: XCTestCase {
         )
         XCTAssertNil(LastPlaybackStreamStore.sourceID(metaId: metaId, season: 2, episode: 6, profileId: testProfileID))
     }
+
+    // MARK: - LastPlaybackStreamStore limit
+
+    func testFullStoreEvictsTheLinkSavedLongestAgo() {
+        defer { removeSavedLinks() }
+        let limit = LastPlaybackStreamStore.maxEntries
+        for title in 0..<limit { saveLink(title, at: title) }
+        XCTAssertEqual(evictedLinks(among: limit), [], "nothing is evicted at the limit")
+
+        // The first title is watched again: the second one is now the oldest.
+        saveLink(0, at: limit)
+        saveLink(limit, at: limit + 1)
+
+        XCTAssertEqual(evictedLinks(among: limit + 1), [1])
+    }
+
+    func testFullStoreEvictsTheSameLinkWhenSavedAtTheSameMoment() {
+        defer { removeSavedLinks() }
+        let limit = LastPlaybackStreamStore.maxEntries
+        for title in 0...limit { saveLink(title, at: 0) }
+
+        XCTAssertEqual(evictedLinks(among: limit + 1), [0])
+    }
+
+    private func linkID(_ title: Int) -> String { String(format: "tt-reuse-limit-%04d", title) }
+
+    private func saveLink(_ title: Int, at second: Int) {
+        LastPlaybackStreamStore.save(
+            metaId: linkID(title),
+            url: "smb://192.168.1.100/media/\(title).mkv",
+            season: nil,
+            episode: nil,
+            profileId: testProfileID,
+            savedAt: Date(timeIntervalSince1970: TimeInterval(second))
+        )
+    }
+
+    private func evictedLinks(among count: Int) -> [Int] {
+        (0..<count).filter {
+            LastPlaybackStreamStore.load(metaId: linkID($0), season: nil, episode: nil, profileId: testProfileID) == nil
+        }
+    }
+
+    private func removeSavedLinks() {
+        LargePayloadStore.remove(key: "lastPlaybackStream.\(testProfileID!)", directory: "lastPlaybackStream")
+    }
 }

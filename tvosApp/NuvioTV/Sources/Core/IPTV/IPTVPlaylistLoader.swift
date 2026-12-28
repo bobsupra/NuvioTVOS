@@ -123,17 +123,20 @@ final class IPTVBoundedDataDownloader: NSObject, URLSessionDataDelegate, @unchec
     private var data = Data()
     private var httpResponse: HTTPURLResponse?
     private var finished = false
+    private let redirectObserver: (@Sendable (Int, Bool, String?) -> Void)?
 
-    private init(maximumBytes: Int) {
+    private init(maximumBytes: Int, redirectObserver: (@Sendable (Int, Bool, String?) -> Void)?) {
         self.maximumBytes = maximumBytes
+        self.redirectObserver = redirectObserver
     }
 
     static func download(
         _ request: URLRequest,
         in session: URLSession,
-        maximumBytes: Int
+        maximumBytes: Int,
+        redirectObserver: (@Sendable (Int, Bool, String?) -> Void)? = nil
     ) async throws -> IPTVBoundedDownloadResponse {
-        let receiver = IPTVBoundedDataDownloader(maximumBytes: maximumBytes)
+        let receiver = IPTVBoundedDataDownloader(maximumBytes: maximumBytes, redirectObserver: redirectObserver)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 receiver.start(request, in: session, continuation: continuation)
@@ -141,6 +144,12 @@ final class IPTVBoundedDataDownloader: NSObject, URLSessionDataDelegate, @unchec
         } onCancel: {
             DispatchQueue.global(qos: .utility).async { receiver.cancel() }
         }
+    }
+
+    /// Called by the authenticated session's redirect guard so observation
+    /// does not replace or bypass the existing redirect policy.
+    func recordRedirect(status: Int, followed: Bool, detail: String? = nil) {
+        redirectObserver?(status, followed, detail)
     }
 
     private func start(

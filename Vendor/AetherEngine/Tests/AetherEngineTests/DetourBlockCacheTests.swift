@@ -9,6 +9,48 @@ import Foundation
 /// copy + eviction math the cache is responsible for; the network fetch path is exercised on device.
 struct DetourBlockCacheTests {
 
+    @Test("Spills keep the nearest eight complete blocks and count no network fetches")
+    func nearestSpill() {
+        let size: Int64 = 4 * 1024 * 1024
+        let fileSize = 20 * size + 17
+        func blocks(_ cursor: Int64, end: Int64) -> Range<Int64> {
+            AVIOReader.spillBlockIndices(start: 1, count: Int(end - 1), fileSize: fileSize, position: cursor)
+        }
+        #expect(blocks(0, end: fileSize) == 1..<9)
+        #expect(blocks(12 * size, end: fileSize) == 8..<16)
+        #expect(blocks(fileSize, end: fileSize - 1) == 12..<20)
+        #expect(blocks(fileSize, end: fileSize) == 13..<21)
+
+        let cache = DetourBlockCache(blockSize: 16, maxBlocks: 2, ceilingBlocks: 4)
+        cache.insertSpilled(1, patternBlock(base: 16))
+        cache.insertSpilled(2, patternBlock(base: 32))
+        #expect(cache.block(1) == patternBlock(base: 16))
+        cache.insertSpilled(3, patternBlock(base: 48))
+        #expect(cache.block(2) == nil)
+        #expect(cache.capacity == 2)
+        #expect(cache.fetchedResidentCount == 0)
+        cache.insert(1, patternBlock(base: 16))
+        #expect(cache.fetchedResidentCount == 1)
+    }
+
+    @Test("A spill takes free room or an older spill's place, never a fetched block's")
+    func spillKeepsFetchedBlocks() {
+        let cache = DetourBlockCache(blockSize: 16, maxBlocks: 2)
+        cache.insert(7, patternBlock(base: 112))
+        cache.insertSpilled(1, patternBlock(base: 16))
+        cache.insertSpilled(2, patternBlock(base: 32))
+        #expect(cache.block(7) == patternBlock(base: 112))
+        #expect(cache.block(1) == nil)
+        #expect(cache.block(2) == patternBlock(base: 32))
+
+        let full = DetourBlockCache(blockSize: 16, maxBlocks: 2)
+        full.insert(7, patternBlock(base: 112))
+        full.insert(8, patternBlock(base: 128))
+        full.insertSpilled(3, patternBlock(base: 48))
+        #expect(full.block(3) == nil)
+        #expect(full.fetchedResidentCount == 2)
+    }
+
     /// A 16-byte block whose byte i holds (base + i) & 0xFF, so a copied range is identifiable.
     private func patternBlock(base: Int, count: Int = 16) -> Data {
         Data((0..<count).map { UInt8((base + $0) & 0xFF) })

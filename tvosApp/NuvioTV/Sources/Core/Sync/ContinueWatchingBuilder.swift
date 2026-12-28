@@ -581,8 +581,10 @@ enum ContinueWatchingBuilder {
             let season: Int?
             let episode: Int?
             let video: NuvioVideo?
+            let seedCandidates: [NuvioVideo]
             let isSeed: Bool
             let currentSeedSeason: Int?
+            let currentSeedEpisode: Int?
         }
 
         var specs: [ItemSpec] = []
@@ -608,8 +610,10 @@ enum ContinueWatchingBuilder {
                     season: nil,
                     episode: nil,
                     video: nil,
+                    seedCandidates: [],
                     isSeed: entry.isSeed,
-                    currentSeedSeason: nil
+                    currentSeedSeason: nil,
+                    currentSeedEpisode: nil
                 ))
                 continue
             }
@@ -625,12 +629,13 @@ enum ContinueWatchingBuilder {
                         watchedAt: record.lastWatchedAt
                     )
                 }
-                let next: NuvioVideo?
+                let candidates: [NuvioVideo]
                 if let current {
-                    next = nextEpisode(after: current, in: meta, seedWatchedAt: record.lastWatchedAt)
+                    candidates = nextEpisodes(after: current, in: meta, seedWatchedAt: record.lastWatchedAt)
                 } else {
-                    next = firstReleasedEpisode(in: meta, seedWatchedAt: record.lastWatchedAt)
+                    candidates = firstEpisodeCandidates(in: meta, seedWatchedAt: record.lastWatchedAt)
                 }
+                let next = candidates.first
                 guard let next else {
                     specs.append(ItemSpec(
                         entry: entry,
@@ -639,8 +644,10 @@ enum ContinueWatchingBuilder {
                         season: nil,
                         episode: nil,
                         video: nil,
+                        seedCandidates: [],
                         isSeed: true,
-                        currentSeedSeason: nil
+                        currentSeedSeason: current?.season,
+                        currentSeedEpisode: current?.episode
                     ))
                     continue
                 }
@@ -652,9 +659,11 @@ enum ContinueWatchingBuilder {
                     existing: existing,
                     season: next.season,
                     episode: next.episode,
-                    video: next,
+                    video: nil,
+                    seedCandidates: candidates,
                     isSeed: true,
-                    currentSeedSeason: current?.season ?? next.season
+                    currentSeedSeason: current?.season ?? next.season,
+                    currentSeedEpisode: current?.episode
                 ))
                 enrichmentRequests.append(EnrichmentRequest(
                     specIndex: specIndex,
@@ -674,8 +683,10 @@ enum ContinueWatchingBuilder {
                 season: record.season,
                 episode: record.episode,
                 video: video,
+                seedCandidates: [],
                 isSeed: false,
-                currentSeedSeason: nil
+                currentSeedSeason: nil,
+                currentSeedEpisode: nil
             ))
             if let season = record.season, let ep = record.episode {
                 enrichmentRequests.append(EnrichmentRequest(
@@ -741,40 +752,75 @@ enum ContinueWatchingBuilder {
             let record = spec.entry.record
 
             if spec.isSeed {
-                guard let season = spec.season, let ep = spec.episode, let next = spec.video else {
+                guard let season = spec.season, let ep = spec.episode, !spec.seedCandidates.isEmpty else {
                     if let existing, existing.isUpNextEntry { page.append(existing) }
                     continue
                 }
+                let selectedVideo = nextSurfacingEpisode(
+                    in: spec.seedCandidates,
+                    metadata: meta,
+                    watchedSeason: spec.currentSeedSeason,
+                    hasCurrentSeedEpisode: spec.currentSeedEpisode != nil,
+                    enrichedSeason: season,
+                    enrichedEpisode: ep,
+                    enrichedReleased: tmdbEpisode?.released
+                )
+                guard let selectedVideo else { continue }
+
+                let selectedEnrichment = selectedVideo.season == season && selectedVideo.episode == ep
+                    ? tmdbEpisode
+                    : nil
+                let effectiveReleased = EpisodeReleasePolicy.firstValidRelease(
+                    selectedEnrichment?.released,
+                    selectedVideo.released
+                )
+                let resolvedMeta = meta.updatingEpisodeReleaseDate(
+                    season: selectedVideo.season,
+                    episode: selectedVideo.episode,
+                    released: effectiveReleased
+                )
                 page.append(
                     ContinueWatchingItem(
-                        meta: meta,
+                        meta: resolvedMeta,
                         streamUrl: "",
                         position: 1,
                         duration: max(record.duration, 120),
                         lastWatchedAt: record.lastWatchedAt,
-                        season: season,
-                        episode: ep,
-                        released: tmdbEpisode?.released ?? next.released,
-                        episodeTitleOverride: tmdbEpisode?.title ?? nonPlaceholder(next.title),
-                        episodeOverviewOverride: tmdbEpisode?.overview ?? nonEmpty(next.overview),
-                        episodeThumbnailOverride: tmdbEpisode?.thumbnail ?? next.thumbnail,
+                        season: selectedVideo.season,
+                        episode: selectedVideo.episode,
+                        released: effectiveReleased,
+                        episodeTitleOverride: selectedEnrichment?.title ?? nonPlaceholder(selectedVideo.title),
+                        episodeOverviewOverride: selectedEnrichment?.overview ?? nonEmpty(selectedVideo.overview),
+                        episodeThumbnailOverride: selectedEnrichment?.thumbnail ?? selectedVideo.thumbnail,
                         isUpNext: true,
-                        upNextSeedSeason: spec.currentSeedSeason ?? season
+                        upNextSeedSeason: spec.currentSeedEpisode != nil
+                            ? spec.currentSeedSeason
+                            : selectedVideo.season
                     )
                 )
             } else {
                 let sameEpisode = existing?.season == record.season && existing?.episode == record.episode
                 let video = spec.video
+                let effectiveReleased = EpisodeReleasePolicy.firstValidRelease(
+                    tmdbEpisode?.released,
+                    video?.released,
+                    sameEpisode ? existing?.released : nil
+                )
+                let resolvedMeta = meta.updatingEpisodeReleaseDate(
+                    season: record.season,
+                    episode: record.episode,
+                    released: effectiveReleased
+                )
                 page.append(
                     ContinueWatchingItem(
-                        meta: meta,
+                        meta: resolvedMeta,
                         streamUrl: sameEpisode ? (existing?.streamUrl ?? "") : "",
                         position: record.position,
                         duration: record.duration,
                         lastWatchedAt: record.lastWatchedAt,
                         season: record.season,
                         episode: record.episode,
-                        released: tmdbEpisode?.released ?? video?.released ?? (sameEpisode ? existing?.released : nil),
+                        released: effectiveReleased,
                         episodeTitleOverride: tmdbEpisode?.title
                             ?? nonPlaceholder(video?.title)
                             ?? (sameEpisode ? existing?.episodeTitleOverride : nil),
@@ -991,22 +1037,23 @@ enum ContinueWatchingBuilder {
 
     // MARK: - Helpers
 
-    /// The next episode worth surfacing, honouring the same release policy the
-    /// rest of the app uses. Without this check the row filled with Next Up cards
-    /// for episodes that have not aired, which then consumed slots in the capped
-    /// list and — with "hide unreleased" on — were dropped again before display,
-    /// leaving far fewer visible entries than the account actually had.
-    private static func nextEpisode(
+    /// Future guide candidates that have not already been watched since the
+    /// seed. Release eligibility is evaluated after the first candidate's
+    /// enrichment so stale guide dates cannot discard it prematurely.
+    private static func nextEpisodes(
         after current: (season: Int, episode: Int),
         in meta: NuvioMeta,
         seedWatchedAt: Date
-    ) -> NuvioVideo? {
+    ) -> [NuvioVideo] {
         let allVideos = (meta.videos ?? []).sorted { ($0.season, $0.episode) < ($1.season, $1.episode) }
         let mainSeasonVideos = allVideos.filter { $0.season > 0 }
         let videos = mainSeasonVideos.isEmpty ? allVideos : mainSeasonVideos
 
         return videos
             .filter { candidate in
+                guard (candidate.season, candidate.episode) > (current.season, current.episode) else {
+                    return false
+                }
                 guard let watchedAt = WatchedStore.watchedAt(
                     meta: meta,
                     season: candidate.season,
@@ -1014,18 +1061,43 @@ enum ContinueWatchingBuilder {
                 ) else { return true }
                 return watchedAt < seedWatchedAt
             }
-            .first { candidate in
-                guard (candidate.season, candidate.episode) > (current.season, current.episode) else {
-                    return false
-                }
-                let seriesHasDatedEpisodes = EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
+    }
+
+    /// Applies release eligibility only after the selected episode has had its
+    /// one enrichment request. If that episode remains unavailable, later guide
+    /// candidates are checked without additional TMDB requests.
+    static func nextSurfacingEpisode(
+        in candidates: [NuvioVideo],
+        metadata: NuvioMeta,
+        watchedSeason: Int?,
+        hasCurrentSeedEpisode: Bool,
+        enrichedSeason: Int?,
+        enrichedEpisode: Int?,
+        enrichedReleased: String?
+    ) -> NuvioVideo? {
+        let seriesHasDatedEpisodes = EpisodeReleasePolicy.hasDatedEpisodes(in: metadata.videos)
+            || EpisodeReleasePolicy.releaseDate(for: enrichedReleased) != nil
+        return candidates.first { candidate in
+            let isEnrichedCandidate = candidate.season == enrichedSeason && candidate.episode == enrichedEpisode
+            let released = isEnrichedCandidate
+                ? EpisodeReleasePolicy.firstValidRelease(enrichedReleased, candidate.released)
+                : EpisodeReleasePolicy.firstValidRelease(candidate.released)
+
+            if hasCurrentSeedEpisode {
                 return EpisodeReleasePolicy.shouldSurfaceNextEpisode(
-                    watchedSeason: current.season,
+                    watchedSeason: watchedSeason,
                     candidateSeason: candidate.season,
-                    released: candidate.released,
+                    released: released,
                     seriesHasDatedEpisodes: seriesHasDatedEpisodes
                 )
             }
+            return EpisodeReleasePolicy.hasAired(
+                released,
+                seriesHasDatedEpisodes: seriesHasDatedEpisodes
+            )
+                || EpisodeReleasePolicy.isAiringToday(released)
+                || EpisodeReleasePolicy.showUnairedNextUp
+        }
     }
 
     /// A manually watched episode has no playback row to seed Next Up. Keep the
@@ -1213,9 +1285,9 @@ enum ContinueWatchingBuilder {
         return meta.videos?.first { $0.season == season && $0.episode == episode }
     }
 
-    private static func firstReleasedEpisode(in meta: NuvioMeta, seedWatchedAt: Date) -> NuvioVideo? {
+    private static func firstEpisodeCandidates(in meta: NuvioMeta, seedWatchedAt: Date) -> [NuvioVideo] {
         if let titleWatchedAt = WatchedStore.watchedAt(meta: meta), titleWatchedAt >= seedWatchedAt {
-            return nil
+            return []
         }
         let allVideos = (meta.videos ?? []).sorted { ($0.season, $0.episode) < ($1.season, $1.episode) }
         let mainSeasonVideos = allVideos.filter { $0.season > 0 }
@@ -1229,11 +1301,6 @@ enum ContinueWatchingBuilder {
                     episode: candidate.episode
                 ) else { return true }
                 return watchedAt < seedWatchedAt
-            }
-            .first { video in
-                EpisodeReleasePolicy.hasAired(video.released, in: meta.videos)
-                    || EpisodeReleasePolicy.isAiringToday(video.released)
-                    || EpisodeReleasePolicy.showUnairedNextUp
             }
     }
 

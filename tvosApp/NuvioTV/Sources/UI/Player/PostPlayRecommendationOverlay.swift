@@ -58,9 +58,7 @@ struct PostPlayRecommendationOverlay: View {
                 onBack()
             }
             .onChange(of: trailerSound) { _, soundEnabled in
-                if let player = trailerPlayerHolder.player {
-                    applyTrailerSound(soundEnabled, to: player)
-                }
+                trailerPlayerHolder.setSoundEnabled(soundEnabled)
             }
             .sheet(isPresented: $showSynopsisModal) {
                 if let desc = recommendation.description, !desc.isEmpty {
@@ -98,8 +96,8 @@ struct PostPlayRecommendationOverlay: View {
                 NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime).receive(on: RunLoop.main)
             ) { notification in
                 guard let item = notification.object as? AVPlayerItem,
-                      let player = trailerPlayerHolder.player,
-                      item == player.currentItem else {
+                      let currentItem = trailerPlayerHolder.currentItem,
+                      item === currentItem else {
                     return
                 }
                 onStopTrailer()
@@ -135,6 +133,7 @@ struct PostPlayRecommendationOverlay: View {
             if state.isTrailerPlaying, let player = trailerPlayerHolder.player {
                 TrailerPlayerSurface(
                     player: player,
+                    currentItem: trailerPlayerHolder.currentItem,
                     onLayerAvailable: { layer in
                         trailerPlayerHolder.attachedLayer = layer
                     }
@@ -436,7 +435,18 @@ struct PostPlayRecommendationOverlay: View {
         let videoAsset = trailerAsset(url: url, headers: recommendation.trailerHeaders)
         guard let audioUrl = recommendation.trailerAudioUrl,
               let audioURL = URL(string: audioUrl) else {
-            playTrailerItem(AVPlayerItem(asset: videoAsset))
+            trailerLoadTask = Task { @MainActor in
+                defer {
+                    if trailerPlaybackGeneration == generation {
+                        trailerLoadTask = nil
+                    }
+                }
+                guard !Task.isCancelled,
+                      trailerPlaybackGeneration == generation,
+                      state.isTrailerPlaying,
+                      state.recommendation?.id == recommendation.id else { return }
+                await playTrailerItem(itemBuilder: { AVPlayerItem(asset: videoAsset) }, generation: generation, recommendationId: recommendation.id)
+            }
             return
         }
 
@@ -457,7 +467,7 @@ struct PostPlayRecommendationOverlay: View {
                       state.recommendation?.id == recommendation.id else { return }
                 guard let videoTrack = videoTracks.first,
                       let audioTrack = audioTracks.first else {
-                    playTrailerItem(AVPlayerItem(asset: videoAsset))
+                    await playTrailerItem(itemBuilder: { AVPlayerItem(asset: videoAsset) }, generation: generation, recommendationId: recommendation.id)
                     return
                 }
 
@@ -470,7 +480,7 @@ struct PostPlayRecommendationOverlay: View {
                 guard videoDuration.isNumeric, audioDuration.isNumeric,
                       CMTimeCompare(videoDuration, .zero) > 0,
                       CMTimeCompare(audioDuration, .zero) > 0 else {
-                    playTrailerItem(AVPlayerItem(asset: videoAsset))
+                    await playTrailerItem(itemBuilder: { AVPlayerItem(asset: videoAsset) }, generation: generation, recommendationId: recommendation.id)
                     return
                 }
                 let composition = AVMutableComposition()
@@ -481,7 +491,7 @@ struct PostPlayRecommendationOverlay: View {
                     withMediaType: .audio,
                     preferredTrackID: kCMPersistentTrackID_Invalid
                 ) else {
-                    playTrailerItem(AVPlayerItem(asset: videoAsset))
+                    await playTrailerItem(itemBuilder: { AVPlayerItem(asset: videoAsset) }, generation: generation, recommendationId: recommendation.id)
                     return
                 }
 
@@ -502,7 +512,7 @@ struct PostPlayRecommendationOverlay: View {
                       state.recommendation?.id == recommendation.id else {
                     return
                 }
-                playTrailerItem(AVPlayerItem(asset: composition))
+                await playTrailerItem(itemBuilder: { AVPlayerItem(asset: composition) }, generation: generation, recommendationId: recommendation.id)
             } catch {
                 guard !Task.isCancelled,
                       trailerPlaybackGeneration == generation,
@@ -512,7 +522,7 @@ struct PostPlayRecommendationOverlay: View {
                 }
                 // A separate audio representation can fail independently; keep
                 // the established video-only preview available in that case.
-                playTrailerItem(AVPlayerItem(asset: videoAsset))
+                await playTrailerItem(itemBuilder: { AVPlayerItem(asset: videoAsset) }, generation: generation, recommendationId: recommendation.id)
             }
         }
     }
@@ -532,20 +542,33 @@ struct PostPlayRecommendationOverlay: View {
         return AVURLAsset(url: url, options: [AVURLAssetHTTPUserAgentKey: userAgent])
     }
 
-    private func playTrailerItem(_ item: AVPlayerItem) {
-        item.preferredForwardBufferDuration = 2.0
-        if trailerPlayerHolder.player?.currentItem != nil {
+    @MainActor
+    private func playTrailerItem(
+        itemBuilder: @escaping () -> AVPlayerItem?,
+        generation: UInt64,
+        recommendationId: String
+    ) async {
+        let initialSound = trailerSound
+        let result = await trailerPlayerHolder.prepareAndLoad(
+            itemBuilder: {
+                guard let item = itemBuilder() else { return nil }
+                item.preferredForwardBufferDuration = 2.0
+                return item
+            },
+            soundEnabled: initialSound,
+            shouldPlay: true
+        )
+        guard case .ready = result else { return }
+        guard !Task.isCancelled,
+              trailerPlaybackGeneration == generation,
+              state.isTrailerPlaying,
+              state.recommendation?.id == recommendationId else {
             trailerPlayerHolder.detachAndReleasePlayer()
+            return
         }
-        let player = trailerPlayerHolder.ensurePlayer()
-        player.replaceCurrentItem(with: item)
-        applyTrailerSound(trailerSound, to: player)
-        player.play()
-    }
-
-    private func applyTrailerSound(_ soundEnabled: Bool, to player: AVPlayer) {
-        player.isMuted = !soundEnabled
-        player.volume = soundEnabled ? 1.0 : 0.0
+        if trailerSound != initialSound {
+            trailerPlayerHolder.setSoundEnabled(trailerSound)
+        }
     }
 }
 

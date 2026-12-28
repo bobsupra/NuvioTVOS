@@ -418,12 +418,13 @@ extension HLSVideoEngine {
     static func buildKeyframeSegmentPlan(
         keyframes: [Int64],
         videoTimeBase: AVRational,
-        sourceDurationSeconds: Double
+        sourceDurationSeconds: Double,
+        targetSeconds: Double = HLSVideoEngine.targetSegmentDuration
     ) -> [Segment] {
         guard keyframes.count >= 2 else { return [] }
         let tb = Double(videoTimeBase.num) / Double(videoTimeBase.den)
         guard tb > 0 else { return [] }
-        let target = Self.targetSegmentDuration
+        let target = targetSeconds
 
         let sorted = keyframes.sorted()
         let startPts0 = sorted[0]
@@ -500,7 +501,7 @@ extension HLSVideoEngine {
     /// sub-frame segments whose narrow [start,end) window can miss every demuxed keyframe, so the producer
     /// never cuts that index and the advertised-but-unproduced segment wedges playback. Well above a single
     /// frame (~40 ms) and well below a normal ~`targetSegmentDuration` segment, so only degenerate cluster
-    /// segments are affected.
+    /// segments are affected. A cut shorter than 2 s lowers it (`VODSegmentCut.shortSegmentFloorSeconds`).
     static let minSegmentDurationSeconds: Double = 1.0
 
     /// Fold every plan segment shorter than `minDurationSeconds` into a neighbour so no advertised segment
@@ -1006,65 +1007,18 @@ extension HLSVideoEngine {
     /// (init forwarded unchanged) when the init is not parseable, has no `moov`/video track, or the video
     /// `stbl` carries no zero-sample `sdtp`.
     static func stripEmptyVideoSampleDependencyBox(fromInit initBytes: [UInt8]) -> [UInt8]? {
-        let b = initBytes
-        let n = b.count
-        guard n >= 8 else { return nil }
-
-        func u32(_ o: Int) -> UInt32? {
-            guard o >= 0, o + 4 <= n else { return nil }
-            return (UInt32(b[o]) << 24) | (UInt32(b[o + 1]) << 16) | (UInt32(b[o + 2]) << 8) | UInt32(b[o + 3])
-        }
-        func fourcc(_ o: Int) -> String? {
-            guard o >= 0, o + 4 <= n else { return nil }
-            return String(bytes: b[o..<o + 4], encoding: .ascii)
-        }
-        func boxes(in start: Int, _ end: Int) -> [(boxStart: Int, type: String, payloadStart: Int, boxEnd: Int)] {
-            var out: [(Int, String, Int, Int)] = []
-            var o = start
-            while o + 8 <= end {
-                guard let size = u32(o), size != 1, let t = fourcc(o + 4) else { break }
-                let boxSize = size == 0 ? (end - o) : Int(size)
-                guard boxSize >= 8, o + boxSize <= end else { break }
-                out.append((o, t, o + 8, o + boxSize))
-                o += boxSize
-            }
-            return out.map { (boxStart: $0.0, type: $0.1, payloadStart: $0.2, boxEnd: $0.3) }
-        }
-
-        guard let moov = boxes(in: 0, n).first(where: { $0.type == "moov" }) else { return nil }
-        let moovChildren = boxes(in: moov.payloadStart, moov.boxEnd)
-
-        for trak in moovChildren where trak.type == "trak" {
-            let trakChildren = boxes(in: trak.payloadStart, trak.boxEnd)
-            guard let mdia = trakChildren.first(where: { $0.type == "mdia" }) else { continue }
-            let mdiaChildren = boxes(in: mdia.payloadStart, mdia.boxEnd)
-            guard let hdlr = mdiaChildren.first(where: { $0.type == "hdlr" }),
-                  fourcc(hdlr.payloadStart + 8) == "vide" else { continue }   // hdlr: v/flags(4)+pre_defined(4)+handler_type(4)
-            guard let minf = mdiaChildren.first(where: { $0.type == "minf" }) else { continue }
-            let minfChildren = boxes(in: minf.payloadStart, minf.boxEnd)
-            guard let stbl = minfChildren.first(where: { $0.type == "stbl" }) else { continue }
-            let stblChildren = boxes(in: stbl.payloadStart, stbl.boxEnd)
-            // A fragmented init's stbl holds no samples; a zero-sample sdtp (box size 12 = 8 header +
-            // 4 version/flags, no per-sample bytes) is the anomaly Apple TV rejects. Leave any sdtp that
-            // actually describes samples (a non-fragmented init) untouched.
-            guard let sdtp = stblChildren.first(where: { $0.type == "sdtp" && ($0.boxEnd - $0.boxStart) == 12 })
+        guard initBytes.count >= 8 else { return nil }
+        let walk = InitSegmentBoxes(initBytes)
+        guard let moov = walk.moov else { return nil }
+        for (trak, mdia) in walk.videoTracks(in: moov) {
+            guard let minf = walk.child(mdia, "minf"),
+                  let stbl = walk.child(minf, "stbl"),
+                  // A fragmented init's stbl holds no samples; a zero-sample sdtp (box size 12 = 8 header +
+                  // 4 version/flags, no per-sample bytes) is the anomaly Apple TV rejects. Leave any sdtp that
+                  // actually describes samples (a non-fragmented init) untouched.
+                  let sdtp = walk.boxes(stbl.payload, stbl.end).first(where: { $0.type == "sdtp" && ($0.end - $0.start) == 12 })
             else { continue }
-
-            var out = Array(b[0..<sdtp.boxStart]) + Array(b[sdtp.boxEnd..<n])
-            let removed = sdtp.boxEnd - sdtp.boxStart
-            // sdtp is nested stbl>minf>mdia>trak>moov; every ancestor header precedes sdtp.boxStart (so its
-            // offset is unchanged in `out`), and each ancestor shrinks by the removed box's size.
-            func patchSize(at boxStart: Int, sub: Int) {
-                let old = (UInt32(out[boxStart]) << 24) | (UInt32(out[boxStart + 1]) << 16)
-                        | (UInt32(out[boxStart + 2]) << 8) | UInt32(out[boxStart + 3])
-                let new = old - UInt32(sub)
-                out[boxStart] = UInt8(new >> 24 & 0xFF); out[boxStart + 1] = UInt8(new >> 16 & 0xFF)
-                out[boxStart + 2] = UInt8(new >> 8 & 0xFF); out[boxStart + 3] = UInt8(new & 0xFF)
-            }
-            for ancestor in [stbl.boxStart, minf.boxStart, mdia.boxStart, trak.boxStart, moov.boxStart] {
-                patchSize(at: ancestor, sub: removed)
-            }
-            return out
+            return walk.spliceBytes(sdtp.start..<sdtp.end, with: [], ancestors: [stbl, minf, mdia, trak, moov])
         }
         return nil
     }
