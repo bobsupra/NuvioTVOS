@@ -1247,12 +1247,9 @@ struct TVCatalogRow: View {
     @State private var scrollIndex: Int?
     @FocusState private var ownCardFocus: String?
     @ObservedObject private var cardDisintegration = CardDisintegration.shared
-    /// True from a dissolved card's removal until the row has closed its gap.
-    @State private var closesRemovedCardGap = false
-    /// Counts removals, so an earlier removal's timer doesn't end a later one's slide.
-    @State private var removedCardGapGeneration = 0
-    /// The card that takes focus once a dissolved card has left the row.
-    @State private var focusKeyAfterRemoval: String?
+    /// How much of a dissolving card shows under its dust: too little to see, enough to keep
+    /// focus. tvOS takes focus off a fully transparent card.
+    private static let dissolvingCardOpacity = 0.011
     @State private var stagedCardCount = 0
     @State private var cardStaging = TVRowCardStaging()
     @AppStorage(SettingsKey.homeLayout) private var homeLayoutSetting = "Modern"
@@ -1388,12 +1385,8 @@ struct TVCatalogRow: View {
         .onChange(of: focusRequest) { _, request in
             applyFocusRequest(request)
         }
-        .onChange(of: items.count) { _, _ in
-            // A dissolved card has left: focus goes to the card in its place, not to
-            // whichever neighbour tvOS would pick.
-            guard ownsCardFocus, let key = focusKeyAfterRemoval else { return }
-            focusKeyAfterRemoval = nil
-            ownCardFocus = key
+        .onChange(of: removableCardKeys) { before, after in
+            followRemovedCard(from: before, to: after)
         }
         .onAppear {
             if let focusRequest, focusRequest.isFresh {
@@ -1473,6 +1466,38 @@ struct TVCatalogRow: View {
     /// only disappears from the row it was removed from.
     private func dissolveKey(_ item: NuvioMeta) -> String {
         "\(id)|\(item.id)"
+    }
+
+    /// The cards of a row they can be removed from, in order. Empty for every other row.
+    private var removableCardKeys: [String] {
+        guard id == TVHomeSection.continueWatchingId || id == TVHomeSection.upcomingId else { return [] }
+        return items.map { TVHomeCardIdentity.key(rowID: id, item: $0) }
+    }
+
+    /// True once a dissolved card has left the row, until `CardDisintegration` forgets it.
+    private var closesDissolvedCardGap: Bool {
+        cardDisintegration.hiddenContentIds.contains { hidden in
+            hidden.hasPrefix("\(id)|") && !items.contains { dissolveKey($0) == hidden }
+        }
+    }
+
+    /// If the focused card has left the row, the card in its place gets focus, or the one before
+    /// it when it was the last. A viewer who moved on while the card dissolved keeps their focus.
+    /// After a dissolve the row also stays with the focused card, whose place may have changed,
+    /// or, with focus elsewhere, with the card under its title.
+    private func followRemovedCard(from before: [String], to after: [String]) {
+        let focused = cardFocusBinding?.wrappedValue
+        let focusedPlace = focused.flatMap { before.firstIndex(of: $0) }
+        let focusedCardLeft = focusedPlace.map { !after.contains(before[$0]) } ?? false
+        guard focusedCardLeft || closesDissolvedCardGap,
+              let place = focusedPlace ?? scrollIndex, before.indices.contains(place),
+              let key = before[place...].first(where: after.contains) ?? before[..<place].last(where: after.contains),
+              let index = after.firstIndex(of: key) else { return }
+        if focusedCardLeft { cardFocusBinding?.wrappedValue = key }
+        if scrollIndex != index {
+            scrollIndex = index
+            onScrollIndexChange(index)
+        }
     }
 
     /// One card of the row.
@@ -1584,22 +1609,7 @@ struct TVCatalogRow: View {
             onRemoveFromContinueWatching: ((id == TVHomeSection.continueWatchingId || id == TVHomeSection.upcomingId) && progressItem != nil) ? {
                 guard let p = progressItem, !isDissolving(item) else { return }
                 cardDisintegration.dissolveCard(contentId: dissolveKey(item)) {
-                    // The cards after it slide into the gap instead of jumping, and focus
-                    // goes to the card that takes its place: the next one, or the one
-                    // before it when it was the last.
-                    removedCardGapGeneration &+= 1
-                    let generation = removedCardGapGeneration
-                    closesRemovedCardGap = true
-                    if let index = items.firstIndex(where: { $0.id == item.id }) {
-                        let successor = index + 1 < items.count ? items[index + 1] : (index > 0 ? items[index - 1] : nil)
-                        focusKeyAfterRemoval = successor.map { TVHomeCardIdentity.key(rowID: id, item: $0) }
-                    }
                     onRemoveFromContinueWatching?(p)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                        guard removedCardGapGeneration == generation else { return }
-                        closesRemovedCardGap = false
-                        focusKeyAfterRemoval = nil
-                    }
                 }
             } : nil,
             onRefreshCatalog: onRefreshCatalog,
@@ -1676,7 +1686,7 @@ struct TVCatalogRow: View {
                         // A dissolving card keeps focus and its place, hidden under its
                         // dust: moving focus now would scroll the row and close the gap
                         // while the dust is still over it.
-                        .opacity(isDissolving(card.item) ? 0 : 1)
+                        .opacity(isDissolving(card.item) ? Self.dissolvingCardOpacity : 1)
                         .id(card.id)
                 }
             }
@@ -1695,7 +1705,7 @@ struct TVCatalogRow: View {
                 value: landscapeFocusedId
             )
             .animation(
-                closesRemovedCardGap && smoothFocus ? TVHomeLayout.backdropCollapseAnimation : nil,
+                closesDissolvedCardGap && smoothFocus ? TVHomeLayout.backdropCollapseAnimation : nil,
                 value: cards.count
             )
             .background {
