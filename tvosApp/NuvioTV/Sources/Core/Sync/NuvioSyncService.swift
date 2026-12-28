@@ -150,6 +150,35 @@ final class PendingSettingsChangeCheck: @unchecked Sendable {
     }
 }
 
+/// What a push asks of `UIApplication` to keep running once the app has left the front.
+protocol BackgroundTaskHost: AnyObject {
+    func beginBackgroundTask(
+        withName taskName: String?,
+        expirationHandler handler: (@MainActor @Sendable () -> Void)?
+    ) -> UIBackgroundTaskIdentifier
+    func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier)
+}
+
+extension UIApplication: BackgroundTaskHost {}
+
+/// One background task, ended once: by the push it covers or by the system, whichever comes first.
+@MainActor
+private final class PushBackgroundTask {
+    private let host: BackgroundTaskHost
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+
+    init(host: BackgroundTaskHost) {
+        self.host = host
+        identifier = host.beginBackgroundTask(withName: "NuvioSync.push") { self.end() }
+    }
+
+    func end() {
+        guard identifier != .invalid else { return }
+        host.endBackgroundTask(identifier)
+        identifier = .invalid
+    }
+}
+
 @MainActor
 final class NuvioSyncManager: ObservableObject {
     /// Posted by the Settings add-on list after an order/enabled-state change.
@@ -244,6 +273,7 @@ final class NuvioSyncManager: ObservableObject {
     /// How many times a profile switch dropped `pendingPushScopes`.
     private var droppedQueueCount = 0
     var isPushExecuting = false
+    lazy var backgroundTasks: BackgroundTaskHost = UIApplication.shared
     private var observers: [NSObjectProtocol] = []
     private var pullTask: Task<Void, Never>?
     private var pushTask: Task<Void, Never>?
@@ -260,7 +290,7 @@ final class NuvioSyncManager: ObservableObject {
     var completedAddonPullKeys: Set<String> = []
     /// When each account+profile last finished a pull, so a screen re-entry can
     /// tell "the user came back" from "the data is old".
-    private var lastCompletedPullAt: [String: Date] = [:]
+    var lastCompletedPullAt: [String: Date] = [:]
     /// Mirrors the Android client's force-resync floor. Short enough that a
     /// change made on a phone shows up on the next screen change, long enough
     /// that walking between tabs costs nothing.
@@ -670,8 +700,9 @@ final class NuvioSyncManager: ObservableObject {
     /// until the app was backgrounded or the profile switched.
     ///
     /// Startup already owns its initial pull, so an account/profile whose bootstrap
-    /// has not completed is refreshed only once that pull has failed without a
-    /// visible error (the error has its own Retry). Never replace an in-flight pull.
+    /// has not completed is refreshed only once that pull has failed. While the account's
+    /// profiles have never loaded, a visible error is left to its own Retry. Never replace
+    /// an in-flight pull.
     ///
     /// Under the player, a refresh that comes due waits until it closes: playback must
     /// not compete with a sync nobody sees.
@@ -691,6 +722,7 @@ final class NuvioSyncManager: ObservableObject {
                 // The profile picker's own recovery holds the gate without a `pullTask`.
                 isPulling: self.pullTask != nil || self.isPullingAccountProfiles,
                 hasVisibleError: self.profileSyncError != nil,
+                hasAccountProfiles: self.profileViewModel?.profiles.allSatisfy(Self.isPlaceholderProfile) == false,
                 isPlayerOpen: isPlayerOpen,
                 lastPulledAt: self.lastCompletedPullAt[key],
                 now: Date()
@@ -704,12 +736,14 @@ final class NuvioSyncManager: ObservableObject {
         completedInitialPull: Bool,
         isPulling: Bool,
         hasVisibleError: Bool,
+        hasAccountProfiles: Bool,
         isPlayerOpen: Bool,
         lastPulledAt: Date?,
         now: Date
     ) -> Bool {
         guard !isPulling else { return false }
-        if !completedInitialPull, hasVisibleError { return false }
+        // With real profiles the viewer can be on Home, where neither the error nor its Retry shows.
+        if !completedInitialPull, hasVisibleError, !hasAccountProfiles { return false }
         // A failed first pull is retried even then: a film must not leave the account unsynced.
         if completedInitialPull, isPlayerOpen { return false }
         guard let lastPulledAt else { return completedInitialPull }
@@ -1441,8 +1475,11 @@ final class NuvioSyncManager: ObservableObject {
     /// Flushes any debounced push tasks immediately (settings, home catalogs, watch state).
     func flushPendingPushes() {
         guard !isApplyingRemote else { return }
+        // Once the app has left the front, tvOS may suspend it while the push is still under way.
+        let backgroundTask = PushBackgroundTask(host: backgroundTasks)
         Task { @MainActor in
             await self.flushPendingPushesNow()
+            backgroundTask.end()
         }
     }
 
@@ -1723,7 +1760,6 @@ final class NuvioSyncManager: ObservableObject {
             guard profilesApplied else {
                 throw AuthError(message: "The downloaded profiles could not be applied on this Apple TV.")
             }
-            profileSyncError = nil
             print("Nuvio sync pulled \(remoteProfiles.count) account profile(s).")
 
             guard let activeProfile = profileViewModel.activeProfile ?? profileViewModel.profiles.first else {
@@ -2040,6 +2076,7 @@ final class NuvioSyncManager: ObservableObject {
                 Self.accountSyncDiagnostic = "account data partially loaded"
             } else {
                 automaticAccountPullRetryCount = 0
+                // Not before the end: during a passive retry the picker keeps its message and focus.
                 profileSyncError = nil
             }
 
@@ -3618,7 +3655,8 @@ final class NuvioAPIClient {
                 "p_client_version": clientVersion,
                 "p_platform": platform,
                 "p_device_name": deviceName.isEmpty ? "Apple TV" : deviceName
-            ]
+            ],
+            timeout: 20
         )
     }
 
@@ -3626,7 +3664,8 @@ final class NuvioAPIClient {
         let rows: LossyRows<RemoteProfile> = try await rpcRows(
             "sync_pull_profiles",
             session: session,
-            params: [:]
+            params: [:],
+            timeout: 20
         )
         if rows.rawCount > 0, rows.elements.isEmpty {
             throw AuthError(message: "The profile response was not in a supported format.")
@@ -4841,22 +4880,24 @@ final class NuvioAPIClient {
     private func rpcRows<T: Decodable>(
         _ name: String,
         session authSession: AuthSession,
-        params: [String: Any]
+        params: [String: Any],
+        timeout: TimeInterval? = nil
     ) async throws -> LossyRows<T> {
-        let data = try await rpcData(name, session: authSession, params: params)
+        let data = try await rpcData(name, session: authSession, params: params, timeout: timeout)
         return try Self.makeDecoder().decode(LossyRows<T>.self, from: data)
     }
 
     private func rpcVoid(
         _ name: String,
         session authSession: AuthSession,
-        params: [String: Any]
+        params: [String: Any],
+        timeout: TimeInterval? = nil
     ) async throws {
         var resolvedParams = params
         if name.hasPrefix("sync_push_") || name.hasPrefix("sync_delete_") {
             resolvedParams["p_origin_client_id"] = SyncClientIdentity.current()
         }
-        _ = try await rpcData(name, session: authSession, params: resolvedParams)
+        _ = try await rpcData(name, session: authSession, params: resolvedParams, timeout: timeout)
     }
 
     private func rpcJSONObject(
@@ -4908,16 +4949,18 @@ final class NuvioAPIClient {
     private func rpcData(
         _ name: String,
         session authSession: AuthSession,
-        params: [String: Any]
+        params: [String: Any],
+        timeout: TimeInterval? = nil
     ) async throws -> Data {
         let body = try JSONSerialization.data(withJSONObject: params)
-        return try await rpcData(name, session: authSession, encodedBody: body)
+        return try await rpcData(name, session: authSession, encodedBody: body, timeout: timeout)
     }
 
     private func rpcData(
         _ name: String,
         session authSession: AuthSession,
-        encodedBody: Data
+        encodedBody: Data,
+        timeout: TimeInterval? = nil
     ) async throws -> Data {
         guard AuthConfig.isConfigured else {
             throw AuthError(message: "Account backend is not configured.")
@@ -4932,6 +4975,7 @@ final class NuvioAPIClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = encodedBody
+        if let timeout { request.timeoutInterval = timeout }
 
         let (data, response) = try await executeWithConnectionRetry(request)
         guard let http = response as? HTTPURLResponse else {
@@ -5081,6 +5125,13 @@ final class NuvioAPIClient {
             // Older account payloads know only Card Trailer Sound. Import it
             // once, including over the local migration fallback if present.
             ProfileSettings.importLegacyTrailerSoundIfNeeded(legacyValue, in: defaults)
+        }
+        // The stores live on the main thread; the pull runs off it.
+        Task { @MainActor in
+            SMBServerStore.shared.reloadIfChanged()
+            JellyfinServerStore.shared.reloadIfChanged()
+            PlexServerStore.shared.reloadIfChanged()
+            PlexCollectionStore.shared.reloadIfChanged()
         }
     }
 

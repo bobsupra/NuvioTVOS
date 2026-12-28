@@ -143,8 +143,32 @@ final class PlexCollectionStore: ObservableObject {
         itemsByCollectionID = Self.loadItems()
     }
 
+    /// Re-reads the list when a settings sync wrote another one under this store. The items come
+    /// with it: a profile may have just been picked, and the ones held belong to the last one.
+    func reloadIfChanged() {
+        let latest = storedCollections()
+        guard latest != collections else { return }
+        Self.waitForPendingWrites()
+        itemsByCollectionID = Self.loadItems()
+        collections = latest
+        NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+    }
+
+    /// The stored list, where every change here starts: a settings sync may have just written it.
+    /// The markers and the date say what this Apple TV has cached, so they stay its own.
+    private func storedCollections() -> [PlexHomeCollectionConfig] {
+        Self.loadCollections().map { stored in
+            guard let held = config(forID: stored.id) else { return stored }
+            var merged = stored
+            merged.lastKnownChangeMarker = held.lastKnownChangeMarker
+            merged.lastLibraryChangeMarker = held.lastLibraryChangeMarker
+            merged.lastSyncDate = held.lastSyncDate
+            return merged
+        }
+    }
+
     private func reloadCollectionsOnly() {
-        let latest = Self.loadCollections()
+        let latest = storedCollections()
         let activeIDs = Set(latest.map(\.id))
         let staleItemIDs = Set(itemsByCollectionID.keys).subtracting(activeIDs)
         if !staleItemIDs.isEmpty {
@@ -202,7 +226,7 @@ final class PlexCollectionStore: ObservableObject {
     // MARK: - Mutations
 
     func add(_ collection: PlexCollection, serverID: String) {
-        var updated = collections
+        var updated = storedCollections()
         let id = PlexHomeCollectionConfig.configID(serverID: serverID, ratingKey: collection.ratingKey)
         let sectionID = TVHomeSection.plexCollectionId(serverID: serverID, ratingKey: collection.ratingKey)
         TVHomeCatalogOrder.clearDeletedFlag(forSectionID: sectionID)
@@ -243,10 +267,10 @@ final class PlexCollectionStore: ObservableObject {
     }
 
     func remove(id: String) {
-        let updatedConfigs = collections.filter { $0.id != id }
+        let updatedConfigs = storedCollections().filter { $0.id != id }
         var updatedItems = itemsByCollectionID
         let itemsChanged = updatedItems.removeValue(forKey: id) != nil
-        guard updatedConfigs.count != collections.count || itemsChanged else { return }
+        guard updatedConfigs != collections || itemsChanged else { return }
         if itemsChanged {
             persistItems(updatedItems)
         }
@@ -260,7 +284,7 @@ final class PlexCollectionStore: ObservableObject {
 
     func removeAll(forServerID serverID: String) {
         let removedIDs = Set(collections.filter { $0.serverID == serverID }.map(\.id))
-        let updatedConfigs = collections.filter { $0.serverID != serverID }
+        let updatedConfigs = storedCollections().filter { $0.serverID != serverID }
         var updatedItems = itemsByCollectionID
         var itemsChanged = false
         for id in removedIDs {
@@ -270,7 +294,7 @@ final class PlexCollectionStore: ObservableObject {
             updatedItems.removeValue(forKey: key)
             itemsChanged = true
         }
-        guard updatedConfigs.count != collections.count || itemsChanged else { return }
+        guard updatedConfigs != collections || itemsChanged else { return }
         if itemsChanged {
             persistItems(updatedItems)
         }
@@ -278,7 +302,7 @@ final class PlexCollectionStore: ObservableObject {
     }
 
     func clearItems(forServerID serverID: String) {
-        var updatedConfigs = collections
+        var updatedConfigs = storedCollections()
         var configsChanged = false
         for index in updatedConfigs.indices where updatedConfigs[index].serverID == serverID {
             updatedConfigs[index].lastKnownChangeMarker = nil
@@ -301,11 +325,11 @@ final class PlexCollectionStore: ObservableObject {
     }
 
     func setCustomTitle(_ customTitle: String?, forID id: String) {
-        guard let index = collections.firstIndex(where: { $0.id == id }) else { return }
+        var updated = storedCollections()
+        guard let index = updated.firstIndex(where: { $0.id == id }) else { return }
         let trimmed = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
-        guard collections[index].customTitle != normalized else { return }
-        var updated = collections
+        guard updated[index].customTitle != normalized else { return }
         updated[index].customTitle = normalized
         persistCollections(updated, notifyOrder: true)
         NotificationCenter.default.post(name: TVHomeCatalogOrder.snapshotChangedNotification, object: nil)
@@ -317,12 +341,12 @@ final class PlexCollectionStore: ObservableObject {
     }
 
     func setEnabledOnHome(_ enabled: Bool, forID id: String) {
-        guard let index = collections.firstIndex(where: { $0.id == id }) else { return }
+        var updated = storedCollections()
+        guard let index = updated.firstIndex(where: { $0.id == id }) else { return }
         if enabled {
-            TVHomeCatalogOrder.clearDeletedFlag(forSectionID: collections[index].homeSectionID)
+            TVHomeCatalogOrder.clearDeletedFlag(forSectionID: updated[index].homeSectionID)
         }
-        guard collections[index].isEnabledOnHome != enabled else { return }
-        var updated = collections
+        guard updated[index].isEnabledOnHome != enabled else { return }
         updated[index].isEnabledOnHome = enabled
         persistCollections(updated, notifyOrder: true)
     }
@@ -335,10 +359,13 @@ final class PlexCollectionStore: ObservableObject {
     func move(at index: Int, up: Bool) {
         let target = up ? index - 1 : index + 1
         guard collections.indices.contains(index), collections.indices.contains(target) else { return }
-        var updated = collections
-        let sourceSectionID = updated[index].homeSectionID
-        let targetSectionID = updated[target].homeSectionID
-        updated.swapAt(index, target)
+        // The indices are the caller's, from the list held here; the stored one may differ.
+        var updated = storedCollections()
+        guard let source = updated.firstIndex(where: { $0.id == collections[index].id }),
+              let destination = updated.firstIndex(where: { $0.id == collections[target].id }) else { return }
+        let sourceSectionID = updated[source].homeSectionID
+        let targetSectionID = updated[destination].homeSectionID
+        updated.swapAt(source, destination)
         syncOrderSwapInHomeCatalogOrder(sourceSectionID, targetSectionID)
         persistCollections(updated, notifyOrder: true)
     }
@@ -350,9 +377,9 @@ final class PlexCollectionStore: ObservableObject {
 
     func updateMetadata(from remote: PlexCollection, serverID: String) {
         let id = PlexHomeCollectionConfig.configID(serverID: serverID, ratingKey: remote.ratingKey)
-        guard let index = collections.firstIndex(where: { $0.id == id }) else { return }
-        var updated = collections
-        let oldDisplay = updated[index].displayTitle
+        var updated = storedCollections()
+        guard let index = updated.firstIndex(where: { $0.id == id }) else { return }
+        let old = updated[index]
         updated[index].libraryName = remote.libraryName
         updated[index].plexTitle = remote.title
         updated[index].key = remote.key
@@ -363,8 +390,8 @@ final class PlexCollectionStore: ObservableObject {
         if let count = remote.childCount {
             updated[index].itemCount = count
         }
-        guard updated[index] != collections[index] else { return }
-        let titleChanged = updated[index].displayTitle != oldDisplay
+        guard updated[index] != old else { return }
+        let titleChanged = updated[index].displayTitle != old.displayTitle
         persistCollections(updated, notifyOrder: titleChanged)
     }
 
@@ -375,8 +402,8 @@ final class PlexCollectionStore: ObservableObject {
         libraryChangeMarker: String?,
         remote: PlexCollection? = nil
     ) {
-        guard let index = collections.firstIndex(where: { $0.id == id }) else { return }
-        var updatedConfigs = collections
+        var updatedConfigs = storedCollections()
+        guard let index = updatedConfigs.firstIndex(where: { $0.id == id }) else { return }
         if let remote {
             updatedConfigs[index].libraryName = remote.libraryName
             updatedConfigs[index].plexTitle = remote.title

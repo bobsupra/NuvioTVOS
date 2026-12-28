@@ -22,12 +22,18 @@ final class SMBServerStore: ObservableObject {
         servers = Self.load()
     }
 
+    /// Re-reads the list when a settings sync wrote another one under this store.
+    func reloadIfChanged() {
+        if Self.load() != servers { reload() }
+    }
+
     func server(id: String) -> SMBServerConfig? {
         servers.first { $0.id == id }
     }
 
+    /// Starts from the stored list, like every change here: a settings sync may have just written it.
     func upsert(_ server: SMBServerConfig) {
-        var updated = servers
+        var updated = Self.load()
         if let index = updated.firstIndex(where: { $0.id == server.id }) {
             updated[index] = server
         } else {
@@ -37,7 +43,7 @@ final class SMBServerStore: ObservableObject {
     }
 
     func remove(_ serverID: String) {
-        var updated = servers
+        var updated = Self.load()
         updated.removeAll { $0.id == serverID }
         persist(updated)
         SMBCredentialStore.remove(forServerID: serverID)

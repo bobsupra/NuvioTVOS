@@ -91,14 +91,18 @@ public struct ProfilePinView: View {
         }
     }
 
-    private var instructions: String {
+    var instructions: String {
         guard
             let profileID = viewModel.pendingProfileId,
             let profile = viewModel.profiles.first(where: { $0.id == profileID })
         else {
-            return "Enter the 4-digit profile PIN."
+            return L10n.string("profile_pin_unlock_subtitle", fallback: "Enter the 4-digit PIN to continue.")
         }
-        return "Enter the 4-digit PIN for \(profile.name)."
+        return L10n.format(
+            "profile_pin_overlay_unlock_heading",
+            fallback: "Enter your PIN to access %1$s.",
+            profile.name
+        )
     }
 
     private func addPinDigit(_ digit: String) {
