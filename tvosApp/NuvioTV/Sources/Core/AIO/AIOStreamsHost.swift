@@ -311,9 +311,9 @@ final class AIOStreamsHost: ObservableObject {
 
     private func publishAddon() {
         let url = (phase == .running && addonEnabled && configurationVerified) ? manifestURL.flatMap(URL.init(string:)) : nil
-        let coming = url == nil && addonEnabled && (phase == .starting || (phase == .running && checkingConfiguration))
+        let coming = url == nil && addonEnabled && runKind == .aio && (phase == .starting || (phase == .running && checkingConfiguration))
         let pending = coming ? manifestURL.flatMap(URL.init(string:)) : nil
-        let serving = addonEnabled && (phase == .starting || phase == .running)
+        let serving = addonEnabled && runKind == .aio && (phase == .starting || phase == .running)
         Self.addonLock.lock()
         let changed = Self.currentAddonURL != url || Self.servingAddon != serving
         Self.currentAddonURL = url

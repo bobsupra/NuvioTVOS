@@ -8436,6 +8436,13 @@ enum TvDetailsBlurredBackdrop {
     private static let cache: NSCache<NSURL, UIImage> = {
         let cache = NSCache<NSURL, UIImage>()
         cache.countLimit = 12
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            cache.removeAllObjects()
+        }
         return cache
     }()
     private static let context = CIContext(options: [.cacheIntermediates: false])

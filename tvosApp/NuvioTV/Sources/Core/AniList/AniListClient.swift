@@ -162,6 +162,8 @@ actor AniListClient {
 
     func clearCache() {
         cache.removeAll()
+        // Notes this build again: without it, the next launch would drop what is saved from here on.
+        cache.removeAllIfWritten(byAnotherBuildThan: AniListDiskCache.currentBuild)
     }
 
     /// How long whether a picture exists is remembered.
@@ -393,6 +395,9 @@ struct AniListDiskCache {
     /// Raised when what is saved has to be read differently, so older answers are dropped.
     static let formatVersion = 2
     private static let buildMarker = ".build"
+    /// Answers older than this go when a client opens its folder, once per launch. Well past the
+    /// longest `ttl` (a week), so an old answer can still stand in while a service is down.
+    private static let longestKept: TimeInterval = 30 * 24 * 3600
 
     init(directory: URL? = nil) {
         if let directory {
@@ -402,6 +407,7 @@ struct AniListDiskCache {
                 ?? FileManager.default.temporaryDirectory
             self.directory = caches.appendingPathComponent("AniList", isDirectory: true)
         }
+        removeAnswers(olderThan: Self.longestKept)
     }
 
     /// This copy of the app: its version and build, and when it was installed. Test builds can
@@ -441,6 +447,20 @@ struct AniListDiskCache {
 
     func removeAll() {
         try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// Leaves the build marker (hidden) and the folder another client keeps inside this one.
+    private func removeAnswers(olderThan age: TimeInterval) {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles
+        )) ?? []
+        let limit = Date().addingTimeInterval(-age)
+        for file in files {
+            guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true,
+                  let modified = values.contentModificationDate, modified < limit else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     func remove(key: String) {

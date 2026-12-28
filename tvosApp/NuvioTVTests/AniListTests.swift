@@ -384,6 +384,54 @@ final class AniListTests: XCTestCase {
         XCTAssertTrue(AniListDiskCache.currentBuild.hasPrefix("\(AniListDiskCache.formatVersion)|"))
     }
 
+    func testAnswersSavedAfterAClearAreKeptAtTheNextLaunch() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AniListTests-\(UUID().uuidString)")
+        let cache = AniListDiskCache(directory: directory)
+        defer { cache.removeAll() }
+        let client = AniListClient(cache: cache, dropsAnswersFromOtherBuilds: true)
+        cache.write(Data("before".utf8), key: "before")
+        await client.clearCache()
+        XCTAssertNil(cache.read(key: "before", maxAge: .infinity))
+        cache.write(Data("after".utf8), key: "after")
+
+        _ = AniListClient(cache: cache, dropsAnswersFromOtherBuilds: true)
+
+        XCTAssertEqual(cache.read(key: "after", maxAge: .infinity), Data("after".utf8))
+    }
+
+    func testAnswersPastTheAgeLimitAreDroppedWhenTheFolderIsFirstUsed() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AniListTests-\(UUID().uuidString)")
+        let earlier = AniListDiskCache(directory: directory)
+        defer { earlier.removeAll() }
+        func age(_ name: String, days: Double) throws {
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(-days * 24 * 3600)],
+                ofItemAtPath: directory.appendingPathComponent(name).path
+            )
+        }
+        for index in 0..<50 {
+            earlier.write(Data("old".utf8), key: "old\(index)")
+            try age("old\(index)", days: 31)
+        }
+        earlier.write(Data("kept".utf8), key: "kept")
+        try age("kept", days: 29)
+        // Neither the noted build nor another client's folder inside this one is an answer.
+        earlier.write(Data("build".utf8), key: ".build")
+        try age(".build", days: 31)
+        let inner = AniListDiskCache(directory: directory.appendingPathComponent("Official"))
+        inner.write(Data("inner".utf8), key: "k")
+        try age("Official", days: 31)
+
+        let cache = AniListDiskCache(directory: directory)
+
+        XCTAssertEqual(
+            Set(try FileManager.default.contentsOfDirectory(atPath: directory.path)),
+            ["kept", ".build", "Official"]
+        )
+        XCTAssertEqual(cache.read(key: "kept", maxAge: .infinity), Data("kept".utf8))
+        XCTAssertEqual(inner.read(key: "k", maxAge: .infinity), Data("inner".utf8))
+    }
+
     // MARK: Pictures
 
     private let aniZipJSON = """

@@ -746,7 +746,85 @@ final class ExternalRatingsTests: XCTestCase {
         XCTAssertEqual(fallbackRatings.first?.value, 9.5)
     }
 
+    func testEpisodeRatingsCacheDropsTheOldestEntryPastItsLimit() async {
+        let cache = AddonEpisodeRatingsCache(limit: 3)
+        let start = Date()
+        let rating = NuvioExternalRating(source: "imdb", value: 8, max: 10)
+        for episode in 1...3 {
+            await cache.setRatings([rating], for: "tt1:1:\(episode)", now: start.addingTimeInterval(Double(episode)))
+        }
+        let atLimit = await cache.cachedRatings(for: "tt1:1:1", now: start.addingTimeInterval(4))
+        XCTAssertEqual(atLimit, [rating])
+
+        await cache.setRatings([rating], for: "tt1:1:4", now: start.addingTimeInterval(4))
+
+        let oldest = await cache.cachedRatings(for: "tt1:1:1", now: start.addingTimeInterval(4))
+        XCTAssertNil(oldest)
+        for episode in 2...4 {
+            let kept = await cache.cachedRatings(for: "tt1:1:\(episode)", now: start.addingTimeInterval(4))
+            XCTAssertEqual(kept, [rating])
+        }
+    }
+
+    func testEpisodeRatingsCacheDropsExpiredEntriesAtAWrite() async {
+        let cache = AddonEpisodeRatingsCache()
+        let start = Date()
+        let rating = NuvioExternalRating(source: "imdb", value: 8, max: 10)
+        await cache.setRatings([rating], for: "tt1:1:1", now: start)
+        let withinAge = await cache.cachedRatings(for: "tt1:1:1", now: start.addingTimeInterval(29 * 60))
+        XCTAssertEqual(withinAge, [rating])
+        let pastAge = await cache.cachedRatings(for: "tt1:1:1", now: start.addingTimeInterval(31 * 60))
+        XCTAssertNil(pastAge)
+
+        await cache.setRatings([rating], for: "tt1:1:2", now: start.addingTimeInterval(31 * 60))
+
+        // Read at the time it was stored: only the write can have removed it.
+        let expired = await cache.cachedRatings(for: "tt1:1:1", now: start)
+        XCTAssertNil(expired)
+    }
+
     // MARK: - SeriesGraph Tests
+
+    func testSeriesGraphRatingsServiceDropsTheOldestSeriesPastItsLimit() async {
+        let seriesGraph = SeriesGraphRatingsService(limit: 3)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockRatingsTestURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let seasons = Data(#"[{"season_number": 1, "episodes": [{"episode_number": 1, "vote_average": 7.8}]}]"#.utf8)
+        MockRatingsTestURLProtocol.requestHandler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, seasons)
+        }
+
+        for tmdbId in 1...3 {
+            _ = await seriesGraph.fetchRatings(forTmdbId: tmdbId, session: session)
+        }
+        let atLimit = await seriesGraph.cachedRatings(forTmdbId: 1)
+        XCTAssertEqual(atLimit?["1:1"]?.rating, 7.8)
+
+        _ = await seriesGraph.fetchRatings(forTmdbId: 4, session: session)
+
+        let oldest = await seriesGraph.cachedRatings(forTmdbId: 1)
+        XCTAssertNil(oldest)
+        for tmdbId in 2...4 {
+            let kept = await seriesGraph.cachedRatings(forTmdbId: tmdbId)
+            XCTAssertEqual(kept?["1:1"]?.rating, 7.8)
+        }
+    }
+
+    func testSeriesGraphRatingsServiceDropsExpiredSeriesAtAWrite() async {
+        let seriesGraph = SeriesGraphRatingsService()
+        let start = Date()
+        let rating = SeriesGraphEpisodeRating(season: 1, episode: 1, rating: 7.8, imdbEpisodeId: "tt9000001")
+        await seriesGraph.setCachedRatings(["1:1": rating], forTmdbId: 1, now: start.addingTimeInterval(-31 * 60))
+        // The lookup by the episode's own IMDb id reads every series kept, whatever its age.
+        let beforeWrite = await seriesGraph.rating(forEpisodeIdentifier: "tt9000001")
+        XCTAssertEqual(beforeWrite, rating)
+
+        await seriesGraph.setCachedRatings([:], forTmdbId: 2, now: start)
+
+        let expired = await seriesGraph.rating(forEpisodeIdentifier: "tt9000001")
+        XCTAssertNil(expired)
+    }
 
     func testSeriesGraphRatingsServiceParsesAndResolvesRatings() async throws {
         let seriesGraph = SeriesGraphRatingsService()

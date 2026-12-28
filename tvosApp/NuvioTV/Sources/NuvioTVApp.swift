@@ -21360,6 +21360,7 @@ enum AppCacheManager {
         BackdropImageCache.shared.purge()
         HomeHeroRatingsCache.shared.clear()
         await PersonProfileImageCache.shared.purge()
+        StreamBadgeImageStore.shared.clear()
 
         // 2. Wipe catalog order & snapshots
         TVHomeCatalogOrder.clearOrder()
@@ -21376,6 +21377,7 @@ enum AppCacheManager {
         await CalendarTitleCache.shared.clear()
         await CalendarTvmazeCache.shared.clear()
         await CalendarSimklCache.shared.clear()
+        await AniListService.clearCache()
 
         // 4. Notify Home to reset loaded rows and reload
         NotificationCenter.default.post(name: didClearCacheNotification, object: nil)

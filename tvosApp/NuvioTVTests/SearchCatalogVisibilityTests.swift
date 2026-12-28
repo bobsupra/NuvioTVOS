@@ -53,4 +53,28 @@ final class SearchCatalogVisibilityTests: XCTestCase {
         XCTAssertFalse(mixedCaseSearchName.supportsSearch)
         XCTAssertTrue(malformedLegacyExtraSupported.supportsSearch)
     }
+
+    func testOptionsThatAreNotTextAreSkipped() throws {
+        let mixed = try catalog(
+            #"{"type":"movie","id":"mixed","extra":[{"name":"genre","isRequired":true,"options":[2026,"Drama",null,{"name":"War"},"Comedy"]}]}"#
+        )
+        let onlyNumbers = try catalog(
+            #"{"type":"movie","id":"years","extra":[{"name":"genre","isRequired":true,"options":[2025,2026]}]}"#
+        )
+
+        XCTAssertEqual(mixed.extra?.first?.options, ["Drama", "Comedy"])
+        XCTAssertTrue(mixed.supportsDiscover)
+        XCTAssertEqual(onlyNumbers.extra?.first?.options, [])
+        XCTAssertFalse(onlyNumbers.supportsDiscover)
+    }
+
+    func testAValidCatalogKeepsEveryExtraAndOption() throws {
+        let valid = try catalog(
+            #"{"type":"movie","id":"top","extra":[{"name":"genre","isRequired":true,"options":["Drama","","Drama"]},{"name":"skip"},{"name":"search","isRequired":false,"options":null}]}"#
+        )
+
+        XCTAssertEqual(valid.extra?.map(\.name), ["genre", "skip", "search"])
+        XCTAssertEqual(valid.extra?.map(\.isRequired), [true, nil, false])
+        XCTAssertEqual(valid.extra?.map(\.options), [["Drama", "", "Drama"], nil, nil])
+    }
 }

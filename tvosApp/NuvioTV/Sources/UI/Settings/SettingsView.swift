@@ -26754,7 +26754,7 @@ private struct TrackingAddonsSettingsGroup: View {
     }
 }
 
-private struct AddonsSettingsSection: View {
+struct AddonsSettingsSection: View {
     let accentColor: Color
     var onSyncedAddonsChange: (([SyncedAddon]) -> Void)? = nil
     /// Drawn as the Add-ons page, with section headings, rather than as a group.
@@ -27646,7 +27646,7 @@ private struct AddonsSettingsSection: View {
 /// One add-on synced from the account (or entered manually), shown in the
 /// Add-ons section. Starts with just the manifest URL; name/version/description
 /// arrive once the manifest is fetched.
-private struct SyncedAddon: Identifiable {
+struct SyncedAddon: Identifiable {
     let url: URL
     var name: String
     var customName: String?
@@ -27709,6 +27709,22 @@ struct StremioManifest: Decodable {
     let logo: String?
     let icon: String?
     let behaviorHints: StremioManifestBehaviorHints?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, version, description, catalogs, logo, icon, behaviorHints
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id)
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+        version = try container.decodeIfPresent(String.self, forKey: .version)
+        description = try container.decodeIfPresent(String.self, forKey: .description)
+        catalogs = try container.decodeValidElementsIfPresent(of: StremioManifestCatalog.self, forKey: .catalogs)
+        logo = try container.decodeIfPresent(String.self, forKey: .logo)
+        icon = try container.decodeIfPresent(String.self, forKey: .icon)
+        behaviorHints = try container.decodeIfPresent(StremioManifestBehaviorHints.self, forKey: .behaviorHints)
+    }
 
     /// Absolute artwork URL, preferring the logo. A manifest may give a path
     /// relative to its own location ("/logo.png"), which has to be resolved
@@ -27789,6 +27805,17 @@ struct StremioManifestCatalogExtra: Decodable {
     let name: String
     let isRequired: Bool?
     let options: [String]?
+
+    private enum CodingKeys: String, CodingKey {
+        case name, isRequired, options
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        isRequired = try container.decodeIfPresent(Bool.self, forKey: .isRequired)
+        options = try container.decodeValidElementsIfPresent(of: String.self, forKey: .options)
+    }
 }
 
 

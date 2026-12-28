@@ -1080,6 +1080,39 @@ final class HomeLayoutSettingsTests: XCTestCase {
         XCTAssertTrue(ProfileSettings.current.bool(forKey: SettingsKey.fastNavigation))
     }
 
+    @MainActor
+    func testClearCacheEmptiesTheAnimeAnswersAndTheBadgeImages() async throws {
+        let caches = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
+        let name = "ClearCacheTests-\(UUID().uuidString)"
+        let answers = [
+            AniListDiskCache().directory,
+            TenraiClient.cacheDirectory,
+            TenraiClient.cacheDirectory.appendingPathComponent("Official", isDirectory: true),
+            KitsuClient.cacheDirectory
+        ].map { folder in
+            AniListDiskCache(directory: folder).write(Data("answer".utf8), key: name)
+            return folder.appendingPathComponent(name)
+        }
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).png")
+        defer { try? FileManager.default.removeItem(at: source) }
+        let pixel = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { $0.fill(CGRect(x: 0, y: 0, width: 4, height: 4)) }
+        try XCTUnwrap(pixel.pngData()).write(to: source)
+        let badge = await StreamBadgeImageStore.shared.image(for: source)
+        XCTAssertNotNil(badge)
+        let files = answers + [caches.appendingPathComponent("StreamBadgeImages/\(StreamBadgeImageStore.fileName(for: source))")]
+        defer { files.forEach { try? FileManager.default.removeItem(at: $0) } }
+        for file in files {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), file.path)
+        }
+
+        await AppCacheManager.clearCache()
+
+        for file in files {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), file.path)
+        }
+        XCTAssertNil(StreamBadgeImageStore.shared.cachedImage(for: source))
+    }
+
     func testCacheLocalizationStrings() {
         L10n.reload(languageTag: "en")
         XCTAssertEqual(L10n.string("settings_cache_title", fallback: "Cache"), "Cache")
