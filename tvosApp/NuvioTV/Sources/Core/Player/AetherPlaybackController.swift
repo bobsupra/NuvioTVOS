@@ -6161,6 +6161,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let isTorrentStream = TorrentStreamServer.isStreamURL(request.videoURL)
         self.isLocalPlaybackCache = isLocalPlaybackCache
         self.isRemoteStream = isRemote || isLocalPlaybackCache || isUsenetStream || isTorrentStream
+            || PluginLoopbackServer.isResolveURL(request.videoURL)
 
         let streamKey = request.canonicalMediaKey
             ?? TrickplayDiskCache.streamKey(for: request.videoURL.absoluteString)
@@ -6308,6 +6309,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let isTorrentStream = TorrentStreamServer.isStreamURL(request.videoURL)
         self.isLocalPlaybackCache = isLocalPlaybackCache
         self.isRemoteStream = isRemote || isLocalPlaybackCache || isUsenetStream || isTorrentStream
+            || PluginLoopbackServer.isResolveURL(request.videoURL)
         let streamKey = request.canonicalMediaKey
             ?? TrickplayDiskCache.streamKey(for: request.videoURL.absoluteString)
         self.currentStreamKey = streamKey
