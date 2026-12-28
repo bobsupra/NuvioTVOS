@@ -27,6 +27,8 @@ enum SeekPreviewNetworkPolicy {
     /// Aether ends a held playback connection five seconds into a pause; half a second of margin.
     static let heldConnectionReleaseSeconds: TimeInterval = 5.5
     static let minimumForwardBufferSeconds: Double = 15
+    /// How much of what the player keeps ahead has to be there, when that is less than the above.
+    static let fullBufferShare: Double = 0.8
     /// The link must deliver this many times the media bitrate before previews may share it.
     static let throughputHeadroom: Double = 1.5
 
@@ -44,6 +46,7 @@ enum SeekPreviewNetworkPolicy {
         forwardBufferSeconds: Double?,
         throughputMbps: Double?,
         bitrateMbps: Double?,
+        bufferTargetSeconds: Double? = nil,
         playbackHoldsConnection: Bool = true
     ) -> Decision {
         if isPaused {
@@ -56,7 +59,8 @@ enum SeekPreviewNetworkPolicy {
         return playingHealth(
             forwardBufferSeconds: forwardBufferSeconds,
             throughputMbps: throughputMbps,
-            bitrateMbps: bitrateMbps)
+            bitrateMbps: bitrateMbps,
+            bufferTargetSeconds: bufferTargetSeconds)
     }
 
     /// MPV has no single-connection rule (its previews always opened their own request), so a
@@ -78,9 +82,13 @@ enum SeekPreviewNetworkPolicy {
     /// paused or playing.
     static func chapterThumbnails() -> Decision { .allowed }
 
-    static func playingHealth(forwardBufferSeconds: Double?, throughputMbps: Double?, bitrateMbps: Double?) -> Decision {
-        guard let buffer = forwardBufferSeconds, buffer.isFinite,
-              buffer >= minimumForwardBufferSeconds else { return .bufferLow }
+    /// `bufferTargetSeconds` is what the player keeps ahead once it plays. AVPlayer stops loading there,
+    /// so with a target of 12 s a fixed 15 s would never come.
+    static func playingHealth(
+        forwardBufferSeconds: Double?, throughputMbps: Double?, bitrateMbps: Double?, bufferTargetSeconds: Double? = nil
+    ) -> Decision {
+        let needed = min(minimumForwardBufferSeconds, bufferTargetSeconds.map { $0 * fullBufferShare } ?? .infinity)
+        guard let buffer = forwardBufferSeconds, buffer.isFinite, buffer >= needed else { return .bufferLow }
         if let throughput = throughputMbps, let bitrate = bitrateMbps,
            throughput.isFinite, bitrate.isFinite, bitrate > 0,
            throughput < bitrate * throughputHeadroom {

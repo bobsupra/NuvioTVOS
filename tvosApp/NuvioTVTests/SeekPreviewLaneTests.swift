@@ -151,6 +151,32 @@ final class SeekPreviewLaneTests: XCTestCase {
             .allowed)
     }
 
+    func testAFullBufferIsEnoughWhenThePlayerKeepsLessAhead() {
+        func decide(buffer: Double, target: Double?) -> SeekPreviewNetworkPolicy.Decision {
+            SeekPreviewNetworkPolicy.aether(
+                beyondBuffer: true, isPaused: false, pausedFor: nil, isPlaying: true,
+                forwardBufferSeconds: buffer, throughputMbps: 100, bitrateMbps: 20, bufferTargetSeconds: target)
+        }
+        // The usual target: playback then has 11 to 13 s ahead.
+        let usual = AdaptiveVODBufferPolicy().target
+        XCTAssertEqual(usual, 12)
+        XCTAssertEqual(decide(buffer: 11, target: usual), .allowed)
+        XCTAssertEqual(decide(buffer: 8, target: usual), .bufferLow, "it is filling up, or the link is slow")
+        // A longer target asks for no more than before, and without one nothing changes.
+        XCTAssertEqual(decide(buffer: 15, target: 20), .allowed)
+        XCTAssertEqual(decide(buffer: 14, target: 20), .bufferLow)
+        XCTAssertEqual(decide(buffer: 14, target: nil), .bufferLow)
+        XCTAssertEqual(decide(buffer: .nan, target: usual), .bufferLow)
+    }
+
+    func testAFullBufferStillNeedsAFastEnoughLink() {
+        XCTAssertEqual(
+            SeekPreviewNetworkPolicy.aether(
+                beyondBuffer: true, isPaused: false, pausedFor: nil, isPlaying: true,
+                forwardBufferSeconds: 12, throughputMbps: 25, bitrateMbps: 20, bufferTargetSeconds: 12),
+            .throughputLow)
+    }
+
     func testChapterStillsLoadWhateverTheBufferOrOption() {
         XCTAssertEqual(SeekPreviewNetworkPolicy.chapterThumbnails(), .allowed)
     }
