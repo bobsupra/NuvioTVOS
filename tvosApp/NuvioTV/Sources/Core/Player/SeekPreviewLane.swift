@@ -92,15 +92,23 @@ enum SeekPreviewNetworkPolicy {
     /// The origin a preview reads, or nil when this source is not served by the preview lane:
     /// live, HLS, disc images, and the other loopback sources (torrent, a cache proxy without its
     /// remote descriptor) keep the previews they had. A Usenet stream is read through the local
-    /// server's preview path, which has an NNTP connection of its own.
+    /// server's preview path, which has an NNTP connection of its own. A stream a plugin resolves is
+    /// read through the plugin's address too, so an expired link is replaced; `pluginLink` is the
+    /// file it leads to.
     static func previewOrigin(
         playbackURL: URL?,
         headerSourceURL: URL?,
         descriptorRemoteURL: URL?,
+        pluginLink: URL? = nil,
         isLive: Bool,
         isKnownHLS: Bool
     ) -> URL? {
         guard !isLive, !isKnownHLS else { return nil }
+        if PluginLoopbackServer.isResolveURL(playbackURL) {
+            let file = previewOrigin(
+                playbackURL: pluginLink, headerSourceURL: nil, descriptorRemoteURL: nil, isLive: false, isKnownHLS: false)
+            return file != nil && file == pluginLink ? playbackURL : nil
+        }
         if let playbackURL, UsenetStreamServer.isStreamURL(playbackURL) {
             return UsenetStreamServer.previewURL(for: playbackURL)
         }
@@ -1286,16 +1294,19 @@ final class SeekPreviewLaneHost {
             playbackURL: playbackURL,
             headerSourceURL: context.headerSourceURL,
             descriptorRemoteURL: descriptor?.remoteURL,
+            pluginLink: await PluginRoutes.link(behind: playbackURL),
             isLive: context.isLive,
             isKnownHLS: context.isKnownHLS
         ).map { ($0, descriptor?.originalHeaders ?? context.requestHeaders) }
     }
 
-    /// Whether the lane may serve `context` (without creating it); a cache proxy counts, its
-    /// remote origin is resolved when the lane is created.
+    /// Whether the lane may serve `context` (without creating it); a cache proxy and a plugin's
+    /// address count, their remote origin is resolved when the lane is created.
     static func mayServe(_ context: PlaybackThumbnailSourceContext?) -> Bool {
         guard let context, let playbackURL = context.playbackURL, !context.isLive, !context.isKnownHLS else { return false }
-        if PlaybackThumbnailSourceFallback.isCacheProxyURL(playbackURL) { return true }
+        if PlaybackThumbnailSourceFallback.isCacheProxyURL(playbackURL) || PluginLoopbackServer.isResolveURL(playbackURL) {
+            return true
+        }
         return SeekPreviewNetworkPolicy.previewOrigin(
             playbackURL: playbackURL,
             headerSourceURL: context.headerSourceURL,

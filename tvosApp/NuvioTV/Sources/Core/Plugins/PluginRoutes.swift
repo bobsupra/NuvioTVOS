@@ -113,6 +113,13 @@ final class PluginLoopbackServer: @unchecked Sendable {
         return baseURL.absoluteString + "resolve/\(PluginAddonRegistry.key(for: scraperID))/\(name)?p=\(encoded)"
     }
 
+    /// Whether `url` is one of those addresses: local, but what plays is the remote file it leads to.
+    static func isResolveURL(_ url: URL?) -> Bool {
+        guard let url, url.scheme?.lowercased() == "http", url.host == host else { return false }
+        let parts = url.pathComponents
+        return parts.count == 5 && parts[2] == "resolve"
+    }
+
     /// `NUVIO.server.url(path)`: the plugin's `handleRequest` for the player.
     func routeURL(scraperID: String, path: String) -> String {
         let trimmed = path.drop { $0 == "/" }
@@ -318,6 +325,16 @@ enum PluginRoutes {
             PluginLogStore.shared.append(scraper.id, level: .error, message: "resolveStream failed: \(error.localizedDescription)")
             return text(error.localizedDescription, status: 502)
         }
+    }
+
+    /// The link an address of ``PluginLoopbackServer/resolveURL(scraperID:payload:filename:)`` leads to:
+    /// the one the player got, or a new one from the plugin when that is older than 10 minutes.
+    static func link(behind url: URL) async -> URL? {
+        guard PluginLoopbackServer.isResolveURL(url),
+              let payload = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "p" })?.value else { return nil }
+        let response = await resolve(key: url.pathComponents[3], payload: payload)
+        return response.headers["Location"].flatMap { URL(string: $0) }
     }
 
     /// A URL string, or `{ url }`.
