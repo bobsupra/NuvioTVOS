@@ -11,7 +11,7 @@ Where: Settings › Layout & Discovery › Phone Remote.
 3. Connect the phone to the same home network as the Apple TV. Mobile data or a guest network won't do.
 4. Point the phone's camera at the code and open the link. The TV says **Phone connected**, and a green dot on the phone means the same.
 
-Next time open the same page on the phone, or its icon on the Home Screen. Scanning is needed again only when the Apple TV gets another address from the router.
+Next time open the same page on the phone, or its icon on the Home Screen. The page uses a name of the Apple TV in your home network, so it works even after the router gives the Apple TV another address. Only a phone that can't find devices by name has to scan the code again then.
 
 **The code for connecting holds the key to this Apple TV.** Show it only to people who may control it, and don't share a picture of it.
 
@@ -28,14 +28,15 @@ What you choose there isn't lost: see A Settings Code below.
 
 ![The four looks: Classic, Buttons, Touch and Player](images/phone-remote-looks.jpg)
 
-- **Arrows and OK**: tap an arrow or swipe across the circle, tap the middle to select. Hold an arrow to keep moving, hold OK for the menu of a title.
+- **Arrows and OK**: tap an arrow or swipe across the circle, tap the middle to select. A quick flick goes on past several items and slows down, a touch stops it. Hold an arrow to keep moving, hold OK for the menu of a title.
 - **Pointer**: an arrow on the TV moves with your finger, a tap selects what's under it.
 - **Gyroscope**: hold the circle and turn the phone. With **Pointer** it moves the arrow on the TV, with **Arrows** it steps from one item to the next.
 - **Playback**: play, pause, 10 seconds back and forward, next episode, **Skip Intro**. Drag the line to go anywhere in the video; the opening and the ending are marked on it. Its lighter part is what's loaded already, and beside it stands how much that is.
 - **Episodes, Sources, Subs**: choose another episode, stream or subtitles without covering the picture. When the TV shows the list of streams, Sources shows it too.
 - **Downloads**: how far they are, and pause, resume, cancel or delete them.
 - **Details**: tap the title to see the description, quality, sound and subtitles, and when it ends. **More like this** offers similar titles; select one and the phone asks before opening it on the TV.
-- **Type or speak**: the words show in the field beside the microphone and go to Nuvio like a voice command, see Voice Control.
+- **Type or speak**: the words show in the field beside the microphone and go to Nuvio like a voice command, see Voice Control. When the TV waits for text, such as a search, a password or a key, the field opens on the phone by itself; on an iPhone tap it once for the keyboard. What you paste there needn't be typed on the TV.
+- **Links**: paste a link to a film or a series from **IMDb** or **TMDB** into the field, and its page opens on the TV.
 
 ## The Microphone and the Gyroscope
 Browsers allow both only on a page loaded over **https**, which an Apple TV can't offer. So for these two the same page is on GitHub, too:
@@ -124,7 +125,8 @@ The code holds only the look and the switches, nothing about you or your Apple T
 
 ## Problems
 - **It stays at Connecting**: is Nuvio open, and is [Phone Remote](setting:phone_remote) on? Is the phone on the same network, not on mobile data, a guest network, a VPN or behind another router? Is **Local Network** allowed?
-- **It worked before and doesn't now**: the Apple TV may have another address, or somebody selected Forget All Phones. Scan the code in [Open on Phone](setting:phone_remote_qr) again and save the icon again. A fixed address in the router prevents it.
+- **It worked before and doesn't now**: somebody may have selected Forget All Phones, or the Apple TV has another address now and the phone can't find it by name, such as from behind a second router. Scan the code in [Open on Phone](setting:phone_remote_qr) again and save the icon again. A fixed address for the Apple TV in the router prevents it.
+- **A pasted link doesn't open**: it has to lead to a film or a series, not to an episode or a person. A link from TMDB needs TMDB in Settings › Integrations when Nuvio doesn't know the title otherwise.
 - **It asks about the internet each time**: the icon was saved from the Apple TV's own page. Continue over the internet, then save it again.
 - **Nothing was heard**: wait for **Listening** before you speak, and check that Dictation is on. If it happens again, close the remote and open it.
 - **This browser doesn't allow speech recognition**: use the microphone on the phone's keyboard, or open the remote in Safari or Chrome.

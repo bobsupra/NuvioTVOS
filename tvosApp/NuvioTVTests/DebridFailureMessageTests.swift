@@ -10,6 +10,7 @@ final class DebridFailureMessageTests: XCTestCase {
     private var store: UserDefaults { ProfileSettings.store(for: profileID) }
 
     override func setUp() {
+        super.setUp()
         previousProfile = (ProfileSettings.activeProfileID, ProfileSettings.isPrimaryProfileStore(ProfileSettings.current))
         ProfileSettings.setActiveProfile(profileID, isPrimary: false)
         store.set(false, forKey: SettingsKey.backgroundStreamPreFetch)
@@ -24,6 +25,9 @@ final class DebridFailureMessageTests: XCTestCase {
         ProfileSettings.clearActiveProfile()
         if let id = previousProfile.id { ProfileSettings.setActiveProfile(id, isPrimary: previousProfile.isPrimary) }
         UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profileID)")
+        let account = "\(profileID):\(SettingsKey.realDebridAccessToken)"
+        _ = SystemProviderCredentialKeychain.shared.delete(service: ProviderCredentialStore.service, account: account)
+        super.tearDown()
     }
 
     func testThePickerSaysTheDebridServiceIsRateLimited() async throws {
@@ -38,7 +42,6 @@ final class DebridFailureMessageTests: XCTestCase {
         store.set(true, forKey: SettingsKey.p2pConsentAccepted)
         let outcomes = try await playTorrent(hash: String(repeating: "0", count: 40)) // The torrent engine refuses it at once.
         XCTAssertEqual(outcomes, ["Add a Debrid API key in Settings."])
-        XCTAssertEqual(DebridResolver(store: store).missingKeyMessage, outcomes[0], "for the P2P prompt")
     }
 
     func testASourceThatResolvesPlays() async throws {
@@ -47,7 +50,21 @@ final class DebridFailureMessageTests: XCTestCase {
         DebridStub.answers["link"] = #"{"download":"https://debrid.example/Movie.mkv"}"#
         let outcomes = try await playTorrent()
         XCTAssertEqual(outcomes, ["https://debrid.example/Movie.mkv"])
+    }
+
+    func testOnlyAChosenServiceWithoutAKeyIsMissingOne() {
+        store.removeObject(forKey: SettingsKey.realDebridAccessToken) // Before any read: a read moves the key to the Keychain.
+        XCTAssertEqual(DebridResolver(store: store).missingKeyMessage, "Add a Debrid API key in Settings.")
+        store.set(false, forKey: SettingsKey.debridEnabled)
         XCTAssertNil(DebridResolver(store: store).missingKeyMessage)
+        store.set(true, forKey: SettingsKey.debridEnabled)
+        store.set("key", forKey: SettingsKey.realDebridAccessToken)
+        XCTAssertNil(DebridResolver(store: store).missingKeyMessage)
+    }
+
+    func testTheStubLeavesTheRequestsOfOtherTestsAlone() throws {
+        let other = try XCTUnwrap(URL(string: "https://addon.example/manifest.json"))
+        XCTAssertFalse(DebridStub.canInit(with: URLRequest(url: other)))
     }
 
     /// Returns the link played or the message shown, each time.
@@ -57,8 +74,9 @@ final class DebridFailureMessageTests: XCTestCase {
         let manifest = Data(#"{"id":"test.debrid","types":["movie"],"resources":["stream"]}"#.utf8)
         await StreamsRepository.storeManifest(try JSONDecoder().decode(StreamAddonManifest.self, from: manifest), for: addon)
         DebridStub.answers["streams"] = #"{"streams":[{"name":"Torrent","infoHash":"\#(hash)"}]}"#
-        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        let window = UIWindow(windowScene: try XCTUnwrap(scene))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
         let host = UIHostingController(rootView: AnyView(EmptyView()))
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -73,13 +91,17 @@ final class DebridFailureMessageTests: XCTestCase {
             for _ in 0..<100 where outcome == nil {
                 try await Task.sleep(for: .milliseconds(100))
                 let alert = host.presentedViewController?.presentedViewController as? UIAlertController
-                guard let alert, !alert.isBeingPresented else { continue }
+                guard let alert, !alert.isBeingPresented, !alert.isBeingDismissed else { continue }
                 outcome = alert.message
-                alert.dismiss(animated: false)
+                if request < times { alert.dismiss(animated: false) }
             }
             outcomes.append(outcome)
         }
-        host.dismiss(animated: false)
+        // UIKit throws when the window goes while an alert still holds focus.
+        if host.presentedViewController != nil {
+            await withCheckedContinuation { done in host.dismiss(animated: false) { done.resume() } }
+        }
+        previousKeyWindow?.makeKey()
         window.isHidden = true
         return outcomes
     }
@@ -88,7 +110,9 @@ final class DebridFailureMessageTests: XCTestCase {
 private final class DebridStub: URLProtocol {
     /// Bodies by the last part of the path ("streams" for the add-on); anything else is rate limited.
     static var answers: [String: String] = [:]
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "api.real-debrid.com" || request.url?.host?.hasSuffix(".debrid.test") == true
+    }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let url = request.url!
