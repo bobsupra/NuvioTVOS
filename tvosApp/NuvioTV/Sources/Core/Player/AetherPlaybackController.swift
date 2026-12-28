@@ -4019,6 +4019,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             forwardBufferSeconds: forwardBufferSeconds,
             throughputMbps: telemetry?.networkThroughputMbps.map { max($0, linkMbps) },
             bitrateMbps: telemetry?.averageBitrateMbps ?? containerBitrate,
+            // Only AVPlayer reports its buffer, and only AVPlayer keeps to this target.
+            bufferTargetSeconds: telemetry?.forwardBufferSeconds.map { _ in adaptiveVODBufferPolicy.target },
             playbackHoldsConnection: !UsenetStreamServer.isStreamURL(thumbnailSourceContext?.playbackURL))
     }
 
