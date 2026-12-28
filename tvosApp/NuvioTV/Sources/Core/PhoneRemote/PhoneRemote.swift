@@ -21,6 +21,7 @@ final class PhoneRemote: ObservableObject {
     let video = PhonePlayer()
     private var link: PhoneLink?
     private var pages: PhonePageServer?
+    private var name: PhoneName?
     private var phone: PhoneChannel?
     private var resending: Timer?
     private var observers: [NSObjectProtocol] = []
@@ -83,6 +84,11 @@ final class PhoneRemote: ObservableObject {
         if let link {
             let new = host.map { "http://\($0):\(PhonePageServer.port)/#\(link.hash(address: $0))" }
             if new != address { address = new }
+            if name?.name != link.name || name?.address != host {
+                // The old one goes first: the network takes two under one name for a mistake.
+                name = nil
+                name = host.flatMap { PhoneName(link.name, address: $0) }
+            }
         } else if host != nil, starting == nil {
             tries = 0
             start(after: 0.05)
@@ -144,6 +150,7 @@ final class PhoneRemote: ObservableObject {
         link = nil
         pages?.stop()
         pages = nil
+        name = nil
         address = nil
     }
 
@@ -182,13 +189,15 @@ final class PhoneRemote: ObservableObject {
         let value = message["v"] as? String ?? ""
         /// JSON has numbers that are too large for a time or a place on the screen.
         func number(_ key: String) -> Double { min(max(message[key] as? Double ?? 0, -1e6), 1e6) }
-        if ["key", "skip", "seek", "next", "jump", "ep", "src", "sub", "load"].contains(kind) { tellSoon() }
+        if ["key", "skip", "seek", "next", "jump", "ep", "src", "sub", "load", "text"].contains(kind) { tellSoon() }
         switch kind {
         case "key":
             if value != "click" { PhonePointer.shared.hide() }
             switch value {
             case "click": PhonePointer.shared.click()
             case "home": VoiceInbox.shared.link = URL(string: "nuvio://home")
+            // Only the keyboard closes; a press would close the window under it too.
+            case "back" where field != nil: field?.resignFirstResponder()
             default: if let type = Self.keys[value] { PhonePresses.press(type, for: message["long"] as? Bool == true ? PhonePresses.hold : PhonePresses.tap) }
             }
         case "move": PhonePointer.shared.move(by: number("x"), number("y"))
@@ -231,8 +240,7 @@ final class PhoneRemote: ObservableObject {
             }
         case "text": write(value, language: message["lang"] as? String)
         case "load":
-            phone?.told["no"] = nil
-            if let no = PhoneDownloads.act(value, on: message["id"] as? String ?? "", playing: video.address) { say("no", no) }
+            if let no = PhoneDownloads.act(value, on: message["id"] as? String ?? "", playing: video.address) { refuse(no) }
             phone?.told["files"] = nil
             say("files", PhoneDownloads.list)
         case "got":
@@ -243,26 +251,65 @@ final class PhoneRemote: ObservableObject {
         }
     }
 
-    /// Words from the phone go into the field being written in, or are done as a command.
+    /// Words from the phone go into the field being written in, or are done as a command. A link opens its title.
     func write(_ words: String, language: String?) {
         let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
-        if let field = PhonePresses.window?.windowScene?.windows.lazy.compactMap(\.firstResponderField).first {
+        if let field {
             field.selectAll(nil)
             field.insertText(words)
             field.resignFirstResponder()
+        } else if let row = letters, !takesCommands(row) {
+            row.text = words
+        } else if let title = SharedTitle(words) {
+            VoiceInbox.shared.titleTask?.cancel()
+            VoiceInbox.shared.titleTask = Task {
+                let found = await title.found()
+                guard !Task.isCancelled else { return }
+                if let found { video.open(id: found.id, type: found.type) } else { refuse(title.missing) }
+            }
+        } else if words.contains("://") {
+            refuse("Nuvio opens links to films and series on IMDb and TMDB.")
         } else {
             VoiceInbox.shared.receive(words, language: language)
         }
     }
 
+    private var field: UITextField? { PhonePresses.window?.windowScene?.windows.lazy.compactMap(\.firstResponderField).first }
+
+    /// The row of letters of a search, while the focus is on it.
+    private var letters: UISearchBar? {
+        guard let window = PhonePresses.window else { return nil }
+        var place: UIFocusEnvironment? = UIFocusSystem.focusSystem(for: window)?.focusedItem
+        while let current = place {
+            if let search = current as? UISearchController { return search.searchBar }
+            if let page = current as? UISearchContainerViewController { return page.searchController.searchBar }
+            place = current.parentFocusEnvironment
+        }
+        return nil
+    }
+
+    /// The Search screen's own: there "play The Godfather" plays it.
+    private func takesCommands(_ row: UISearchBar) -> Bool { row.placeholder == L10n.string("search_placeholder", fallback: "Search movies & series") }
+
     // MARK: To the phone
+
+    private func refuse(_ why: String) {
+        phone?.told["no"] = nil
+        say("no", why)
+    }
+
+    /// What the TV waits for words in, so that the page offers its own field; empty when there is nothing to write.
+    private var asks: [String: Any] {
+        guard let field else { return letters.map { ["hint": String(($0.placeholder ?? "").prefix(60))] } ?? [:] }
+        return ["hint": String((field.placeholder ?? "").prefix(60)), "secret": field.isSecureTextEntry]
+    }
 
     /// Says what has changed since it was last told; the page asks every two seconds.
     func tell() {
         guard let phone else { return }
         video.keepPicture { PhoneRemote.shared.tell() }
-        for (key, value) in [("now", now), ("at", video.position ?? 0), ("buf", video.buffered), ("art", video.picture), ("marks", video.marks), ("get", downloads)] as [(String, Any)] { say(key, value) }
+        for (key, value) in [("now", now), ("at", video.position ?? 0), ("buf", video.buffered), ("art", video.picture), ("marks", video.marks), ("get", downloads), ("field", asks)] as [(String, Any)] { say(key, value) }
         // An answer even when there is no news: the page takes silence for an Apple TV that sleeps.
         phone.say("{}")
     }
