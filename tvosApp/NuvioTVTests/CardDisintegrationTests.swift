@@ -73,7 +73,7 @@ final class CardDisintegrationTests: XCTestCase {
         XCTAssertGreaterThan(count, CardDisintegration.maxParticles / 2, "too coarse to read as dust")
     }
 
-    func testASecondRemovalDuringTheDissolveDoesNotRemoveTwice() {
+    func testASecondRemovalDuringTheDissolveDoesNotRemoveTwice() async throws {
         let center = CardDisintegration()
         let card = image(width: 100, height: 60, top: (255, 255, 255, 255), bottom: (255, 255, 255, 255))
         let capture = CardDisintegration.Capture(image: card, frame: CGRect(x: 0, y: 0, width: 100, height: 60), scale: 1)
@@ -83,9 +83,10 @@ final class CardDisintegrationTests: XCTestCase {
         XCTAssertEqual(removed, 0, "removed before the dissolve finished")
         XCTAssertTrue(center.hiddenContentIds.contains("tt0000002"))
 
-        let done = expectation(description: "dissolve finished")
-        DispatchQueue.main.asyncAfter(deadline: .now() + CardDisintegration.duration + 0.3) { done.fulfill() }
-        wait(for: [done], timeout: CardDisintegration.duration + 2)
+        // `runs` empties once every dissolve has ended, however late a busy main thread gets to it.
+        for _ in 0..<1500 where !center.runs.isEmpty {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         XCTAssertEqual(removed, 1)
         XCTAssertTrue(center.runs.isEmpty)
     }

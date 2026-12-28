@@ -151,6 +151,32 @@ final class SeekPreviewLaneTests: XCTestCase {
             .allowed)
     }
 
+    func testAFullBufferIsEnoughWhenThePlayerKeepsLessAhead() {
+        func decide(buffer: Double, target: Double?) -> SeekPreviewNetworkPolicy.Decision {
+            SeekPreviewNetworkPolicy.aether(
+                beyondBuffer: true, isPaused: false, pausedFor: nil, isPlaying: true,
+                forwardBufferSeconds: buffer, throughputMbps: 100, bitrateMbps: 20, bufferTargetSeconds: target)
+        }
+        // The usual target: playback then has 11 to 13 s ahead.
+        let usual = AdaptiveVODBufferPolicy().target
+        XCTAssertEqual(usual, 12)
+        XCTAssertEqual(decide(buffer: 11, target: usual), .allowed)
+        XCTAssertEqual(decide(buffer: 8, target: usual), .bufferLow, "it is filling up, or the link is slow")
+        // A longer target asks for no more than before, and without one nothing changes.
+        XCTAssertEqual(decide(buffer: 15, target: 20), .allowed)
+        XCTAssertEqual(decide(buffer: 14, target: 20), .bufferLow)
+        XCTAssertEqual(decide(buffer: 14, target: nil), .bufferLow)
+        XCTAssertEqual(decide(buffer: .nan, target: usual), .bufferLow)
+    }
+
+    func testAFullBufferStillNeedsAFastEnoughLink() {
+        XCTAssertEqual(
+            SeekPreviewNetworkPolicy.aether(
+                beyondBuffer: true, isPaused: false, pausedFor: nil, isPlaying: true,
+                forwardBufferSeconds: 12, throughputMbps: 25, bitrateMbps: 20, bufferTargetSeconds: 12),
+            .throughputLow)
+    }
+
     func testChapterStillsLoadWhateverTheBufferOrOption() {
         XCTAssertEqual(SeekPreviewNetworkPolicy.chapterThumbnails(), .allowed)
     }
@@ -209,10 +235,31 @@ final class SeekPreviewLaneTests: XCTestCase {
         XCTAssertNil(origin(playback: torrent), "a P2P torrent URL must not open a preview lane origin")
     }
 
-    private func origin(playback: URL, headerSource: URL? = nil, descriptor: URL? = nil,
+    func testAStreamAPluginResolvesIsReadThroughThePluginsAddress() throws {
+        let address = try XCTUnwrap(PluginLoopbackServer.shared.resolveURL(
+            scraperID: "repo:files", payload: ["ident": "abc"], filename: "Movie.mkv").flatMap { URL(string: $0) })
+        XCTAssertTrue(PluginLoopbackServer.isResolveURL(address))
+        let file = URL(string: "https://files.example.com/movie.mkv?key=1")!
+        XCTAssertEqual(origin(playback: address, pluginLink: file), address, "an expired link is asked for again there")
+        XCTAssertNil(origin(playback: address), "the plugin found no link")
+        XCTAssertNil(origin(playback: address, pluginLink: file, isLive: true))
+        for other in ["https://cdn.example.com/master.m3u8", "http://127.0.0.1:8888/torrent/abc-token",
+                      "http://127.0.0.1:9000/usenet/token/video.mkv", "https://files.example.com/disc.iso"] {
+            XCTAssertNil(origin(playback: address, pluginLink: URL(string: other)!), other)
+        }
+
+        // The plugin's own routes and the other local servers aren't such addresses.
+        for other in [PluginLoopbackServer.shared.routeURL(scraperID: "repo:files", path: "list/movie.mkv"),
+                      "http://127.0.0.1:7000/stream/session/file.mkv", "http://127.0.0.1:9000/usenet/token/video.mkv",
+                      "http://127.0.0.1:8888/torrent/abc-token", "https://example.com/token/resolve/key/movie.mkv"] {
+            XCTAssertFalse(PluginLoopbackServer.isResolveURL(URL(string: other)!), other)
+        }
+    }
+
+    private func origin(playback: URL, headerSource: URL? = nil, descriptor: URL? = nil, pluginLink: URL? = nil,
                         isLive: Bool = false, isKnownHLS: Bool = false) -> URL? {
         SeekPreviewNetworkPolicy.previewOrigin(
-            playbackURL: playback, headerSourceURL: headerSource, descriptorRemoteURL: descriptor,
+            playbackURL: playback, headerSourceURL: headerSource, descriptorRemoteURL: descriptor, pluginLink: pluginLink,
             isLive: isLive, isKnownHLS: isKnownHLS)
     }
 
