@@ -27,9 +27,18 @@ extension PlayerView {
             .onExitCommand(perform: handleRemoteBack)
             .onReceive(NotificationCenter.default.publisher(for: VoiceInbox.playerNotification)) { note in
                 guard let request = note.object as? VoiceInbox.PlayerRequest else { return }
+                if request.action == .stop {
+                    pauseForExit()
+                    return
+                }
                 if request.action == .close {
                     let hasPanel = viewModel.isSceneDetailVisible || viewModel.showScenePanel || viewModel.showSettingsPanel || viewModel.sidePanel != nil
-                    if hasPanel { handleRemoteBack() } else { request.leave() }
+                    if hasPanel {
+                        handleRemoteBack()
+                    } else if let leave = request.leave {
+                        pauseForExit()
+                        leave()
+                    }
                     return
                 }
                 Task { @MainActor in
@@ -130,9 +139,14 @@ extension PlayerView {
             viewModel.hideControls()
             return
         }
+        pauseForExit()
+        onRemoteBack()
+    }
+
+    /// A channel handed back to its Live TV preview plays on.
+    private func pauseForExit() {
         if !viewModel.handBackLivePreviewIfEligible() {
             viewModel.pauseForExit()
         }
-        onRemoteBack()
     }
 }

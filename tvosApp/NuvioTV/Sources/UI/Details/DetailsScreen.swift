@@ -5774,6 +5774,10 @@ struct TvDetailsContent: View {
 
     private func presentFullscreenTrailer() {
         isTrailerParkedForScroll = false
+        if trailerPlayerHolder.isTrailerUnavailable {
+            // The trailer held doesn't play: look for one again.
+            stopBackgroundTrailer(manual: false)
+        }
         if isTrailerPlaying, trailerPlayerHolder.player != nil, trailerPlayerHolder.currentItem != nil {
             trailerPlayerHolder.setSoundEnabled(true, activateAudioSession: true)
             trailerPlayerHolder.play()
@@ -5863,6 +5867,8 @@ struct TvDetailsContent: View {
         switch result {
         case .invalidItem:
             TrailerPlaybackDiagnostics.shared.recordPlaybackFailed(token: token, errorDescription: "Invalid trailer URL")
+            guard !Task.isCancelled else { return }
+            await trailerPlayerHolder.watchLoading(of: nil)
             return
         case .cancelled:
             return
@@ -5917,6 +5923,7 @@ struct TvDetailsContent: View {
                 }
             }
             isTrailerPlaying = true
+            await trailerPlayerHolder.watchLoading(of: item)
         }
     }
 
@@ -6922,7 +6929,7 @@ struct TvDetailsContent: View {
                             year: meta.year,
                             isLive: false,
                             isReady: isTrailerRenderReady,
-                            isUnavailable: trailerPlayerHolder.isTrailerUnavailable && !isTrailerPlaying,
+                            isUnavailable: trailerPlayerHolder.isTrailerUnavailable,
                             captions: trailerCaptions,
                             onTrailerReady: {
                                 isTrailerRenderReady = true
@@ -8003,7 +8010,7 @@ final class TvDetailsTrailerPlayerHolder: TrailerPlayerHolder, @unchecked Sendab
     var delayCompleted = false
     var activeSource: TrailerPlaybackSource?
     var diagnosticObserver: TrailerAVPlayerDiagnosticObserver?
-    /// The last fullscreen lookup found no trailer, or took too long.
+    /// The last fullscreen lookup found no trailer or took too long, or the trailer found doesn't play.
     @Published private(set) var isTrailerUnavailable = false
 
     /// Runs the fullscreen trailer's `lookup`, given up after `timeout`: one that never
@@ -8029,6 +8036,36 @@ final class TvDetailsTrailerPlayerHolder: TrailerPlayerHolder, @unchecked Sendab
         guard !Task.isCancelled else { return nil }
         isTrailerUnavailable = source == nil
         return source
+    }
+
+    /// Follows a found trailer's `item` until it can play. One without a valid address (nil), that
+    /// fails, or that isn't ready after `timeout` is unavailable. A slow one keeps loading, and plays
+    /// if it gets ready.
+    @MainActor
+    func watchLoading(of item: AVPlayerItem?, timeout: TimeInterval = 15) async {
+        guard let item else {
+            isTrailerUnavailable = true
+            return
+        }
+        isTrailerUnavailable = false
+        let (changes, change) = AsyncStream.makeStream(of: AVPlayerItem.Status.self)
+        let observer = item.observe(\.status, options: [.initial, .new]) { item, _ in change.yield(item.status) }
+        let limit = Task {
+            try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            change.yield(.failed)
+        }
+        defer {
+            observer.invalidate()
+            limit.cancel()
+        }
+        for await change in changes where change != .unknown {
+            // Cancelled: another trailer took over, or the screen closed.
+            guard !Task.isCancelled else { return }
+            let status = item.status
+            isTrailerUnavailable = status != .readyToPlay
+            // Still unknown: the limit passed, and the item may yet get ready.
+            guard status == .unknown else { return }
+        }
     }
 }
 
@@ -11008,7 +11045,7 @@ struct AVPlayerFullscreenOverlay: View {
     let year: Int?
     let isLive: Bool
     let isReady: Bool
-    /// No trailer was found: says so in place of the loading message.
+    /// No trailer was found, or it doesn't play: says so in place of the loading message.
     let isUnavailable: Bool
     let liveProgrammes: [IPTVProgramme]
     let liveStartedAt: Date?
@@ -11185,7 +11222,8 @@ struct AVPlayerFullscreenOverlay: View {
             }
 
             // 3. Loading Indicator if preparing
-            if !isReady && !isSurfaceReady {
+            // A trailer taken over while it loads counts as ready: it is asked to play already.
+            if isUnavailable || (!isReady && !isSurfaceReady) {
                 VStack(spacing: 18) {
                     if !isUnavailable {
                         ProgressView()

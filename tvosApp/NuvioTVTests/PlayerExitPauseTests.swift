@@ -85,6 +85,70 @@ final class PlayerExitPauseTests: XCTestCase {
         XCTAssertTrue(aether.engine.playIntentMirror.get())
     }
 
+    func testClosingByVoicePausesTheEngineBeforeTheScreenChanges() throws {
+        let (model, aether) = try makePlayer()
+        try show(makeView(model: model), model: model)
+        aether.engine.playIntentMirror.set(true)
+        var wasPlayingAtScreenChange: Bool?
+
+        say(.close, leave: { wasPlayingAtScreenChange = aether.engine.playIntentMirror.get() })
+
+        XCTAssertEqual(wasPlayingAtScreenChange, false, "The film must be paused before the player is left")
+    }
+
+    func testStoppingByVoicePausesTheEngineAtOnce() throws {
+        let (model, aether) = try makePlayer()
+        try show(makeView(model: model), model: model)
+        aether.engine.playIntentMirror.set(true)
+
+        say(.stop, leave: nil)
+
+        // The app changes the screen on its next line.
+        XCTAssertFalse(aether.engine.playIntentMirror.get())
+    }
+
+    func testClosingAPanelByVoiceKeepsPlaying() throws {
+        let (model, aether) = try makePlayer()
+        try show(makeView(model: model), model: model)
+        aether.engine.playIntentMirror.set(true)
+        model.showSettingsPanel = true
+
+        say(.close, leave: { XCTFail("The player must stay on screen") })
+
+        XCTAssertFalse(model.showSettingsPanel)
+        XCTAssertTrue(aether.engine.playIntentMirror.get())
+    }
+
+    func testNeverMindKeepsPlaying() throws {
+        let (model, aether) = try makePlayer()
+        try show(makeView(model: model), model: model)
+        aether.engine.playIntentMirror.set(true)
+
+        say(.close, leave: nil)
+
+        XCTAssertTrue(aether.engine.playIntentMirror.get())
+    }
+
+    private func say(_ action: VoicePlayerAction, leave: (() -> Void)?) {
+        let request = VoiceInbox.PlayerRequest(action, leave: leave)
+        NotificationCenter.default.post(name: VoiceInbox.playerNotification, object: request)
+    }
+
+    private func show(_ view: PlayerView, model: PlayerViewModel) throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        addTeardownBlock { @MainActor in
+            model.shutdown()
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKeyAndVisible()
+        }
+    }
+
     private func makePlayer() throws -> (PlayerViewModel, AetherPlaybackController) {
         let aether = try XCTUnwrap(AetherPlaybackController())
         let coordinator = PlaybackSessionCoordinator(

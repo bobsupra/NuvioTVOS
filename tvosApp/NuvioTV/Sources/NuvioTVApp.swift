@@ -58,12 +58,20 @@ struct NuvioTVApp: App {
         Task(priority: .utility) { @MainActor in
             _ = try? AetherEngine()
         }
-        if ProfileSettings.current.bool(forKey: SettingsKey.preferDualLayerDolbyVision) {
-            Task(priority: .utility) {
-                await AetherEngine.prewarmDualLayerDolbyVision()
-            }
+        #endif
+    }
+
+    /// Prepares dual-layer Dolby Vision before the first film when the profile being entered
+    /// prefers it. Not in `init`: no profile is active there, so it would read the shared settings.
+    static func prewarmDualLayerDolbyVision(for profileID: String?, prewarm: () -> Void = {
+        #if canImport(AetherEngine)
+        Task(priority: .utility) {
+            await AetherEngine.prewarmDualLayerDolbyVision()
         }
         #endif
+    }) {
+        guard ProfileSettings.store(for: profileID).bool(forKey: SettingsKey.preferDualLayerDolbyVision) else { return }
+        prewarm()
     }
 
     /// Injected here rather than in ContentView's long modifier chain.
@@ -2332,10 +2340,10 @@ struct ContentView: View {
                 guard case let .player(_, meta, subtitle, _, _, _) = activeScreen else { return }
                 dismissPlayer(meta: meta, subtitle: subtitle)
             }
-            guard action != .stop else { leave(); return }
+            guard action != .stop else { stopPlayerForVoice(); return }
             // "Never mind" leaves the video on.
             let isCancelled = VoiceCommand(heard: heard) == .nothing
-            let request = VoiceInbox.PlayerRequest(action, leave: isCancelled ? {} : leave)
+            let request = VoiceInbox.PlayerRequest(action, leave: isCancelled ? nil : leave)
             NotificationCenter.default.post(name: VoiceInbox.playerNotification, object: request)
             return
         }
@@ -2545,11 +2553,18 @@ struct ContentView: View {
         return true
     }
 
+    /// The player pauses before the screen changes, as with Back.
+    private func stopPlayerForVoice() {
+        guard case let .player(_, meta, subtitle, _, _, _) = activeScreen else { return }
+        NotificationCenter.default.post(name: VoiceInbox.playerNotification, object: VoiceInbox.PlayerRequest(.stop, leave: nil))
+        dismissPlayer(meta: meta, subtitle: subtitle)
+    }
+
     /// Closes what covers the tabs. A video ends as with Back, which saves where it was.
     private func leaveScreensForVoice() {
         if isResolvingContinueWatchingStream { dismissOverlay() }
-        if case let .player(_, meta, subtitle, _, _, _) = activeScreen {
-            dismissPlayer(meta: meta, subtitle: subtitle)
+        if activeScreen.isPlayer {
+            stopPlayerForVoice()
         } else if case .liveMultiview = activeScreen {
             exitMultiviewToLiveTV(previewHandoff: nil)
         }
@@ -2992,6 +3007,7 @@ struct ContentView: View {
         profileGateStartedAt = Date()
         let generation = profileGateGeneration
         TVHomeDebugTrace.log("profileGate.begin gen=\(generation) timeout=\(Self.profileGateTimeout)s minDuration=\(Self.profileGateMinimumDuration)s")
+        NuvioTVApp.prewarmDualLayerDolbyVision(for: profileViewModel.activeProfile?.id)
         libraryViewModel.loadLibrary()
         if NSClassFromString("XCTestCase") == nil {
             Task { @MainActor in
