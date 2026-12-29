@@ -212,8 +212,8 @@ let appTarget: Target = .target(
         base: [
             "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
             // Settings > Look > Appearance > App Icon: every `NuvioAppIcon` except
-            // `.classic` (primary), plus all eight Seasonal Effects variants.
-            "ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES": "BrandIconSeasonal NuvioIconOriginal NuvioIconOriginalSeasonal NuvioIconArcticBlue NuvioIconArcticBlueSeasonal NuvioIconEmerald NuvioIconEmeraldSeasonal NuvioIconRoseGold NuvioIconRoseGoldSeasonal NuvioIconCopper NuvioIconCopperSeasonal NuvioIconGraphite NuvioIconGraphiteSeasonal NuvioIconLiquidGlass NuvioIconLiquidGlassSeasonal",
+            // `.classic` (primary), plus all eight Seasonal Effects and eight New Year variants.
+            "ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES": "BrandIconSeasonal BrandIconNewYear NuvioIconOriginal NuvioIconOriginalSeasonal NuvioIconOriginalNewYear NuvioIconArcticBlue NuvioIconArcticBlueSeasonal NuvioIconArcticBlueNewYear NuvioIconEmerald NuvioIconEmeraldSeasonal NuvioIconEmeraldNewYear NuvioIconRoseGold NuvioIconRoseGoldSeasonal NuvioIconRoseGoldNewYear NuvioIconCopper NuvioIconCopperSeasonal NuvioIconCopperNewYear NuvioIconGraphite NuvioIconGraphiteSeasonal NuvioIconGraphiteNewYear NuvioIconLiquidGlass NuvioIconLiquidGlassSeasonal NuvioIconLiquidGlassNewYear",
             "FRAMEWORK_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)/../Vendor/LibTorrent"],
             "HEADER_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)/../Vendor/LibTorrent"],
             "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"],

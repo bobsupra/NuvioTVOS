@@ -21,6 +21,8 @@ enum NuvioBranding {
     static let legacyAppIconKey = "nuvio.tv.device.appIcon"
     /// Alternate primary watermark icon wearing the Christmas hat in season.
     static let brandSeasonalIconName = "BrandIconSeasonal"
+    /// Alternate primary watermark icon wearing the New Year party hat and fireworks.
+    static let brandNewYearIconName = "BrandIconNewYear"
 
     /// App Icon used to work only while Nuvio Branding was on. The first launch without that
     /// rule keeps the icon that was showing: the app's own icon where the switch was off, the
@@ -42,8 +44,9 @@ enum NuvioBranding {
         NuvioAppIcon(rawValue: UserDefaults.standard.string(forKey: appIconKey) ?? "") ?? .classic
     }
 
-    static func wantedIconName(appIcon: NuvioAppIcon, seasonalHat: Bool) -> String? {
-        seasonalHat ? appIcon.seasonalHomeScreenIconName : appIcon.homeScreenIconName
+    static func wantedIconName(appIcon: NuvioAppIcon, seasonalHat: Bool, newYear: Bool = false) -> String? {
+        if newYear { return appIcon.newYearHomeScreenIconName }
+        return seasonalHat ? appIcon.seasonalHomeScreenIconName : appIcon.homeScreenIconName
     }
 
     /// Puts the Home Screen icon in line with the chosen icon and Seasonal Effects.
@@ -52,8 +55,10 @@ enum NuvioBranding {
     static func applyIcon(date: Date = Date()) {
         let app = UIApplication.shared
         guard app.supportsAlternateIcons else { return }
-        let seasonalHat = NuvioSeason.showsHat(enabled: NuvioSeason.isEnabled(), date: date)
-        let wanted = wantedIconName(appIcon: appIcon, seasonalHat: seasonalHat)
+        let enabled = NuvioSeason.isEnabled()
+        let newYear = NuvioSeason.showsNewYear(enabled: enabled, date: date)
+        let seasonalHat = NuvioSeason.showsHat(enabled: enabled, date: date)
+        let wanted = wantedIconName(appIcon: appIcon, seasonalHat: seasonalHat, newYear: newYear)
         guard app.alternateIconName != wanted else { return }
         app.setAlternateIconName(wanted) { error in
             if let error {
@@ -115,6 +120,11 @@ enum NuvioAppIcon: String, CaseIterable, Identifiable {
     /// What `setAlternateIconName` takes while Seasonal Effects wears the hat.
     var seasonalHomeScreenIconName: String {
         self == .classic ? NuvioBranding.brandSeasonalIconName : "\(alternateIconName)Seasonal"
+    }
+
+    /// What `setAlternateIconName` takes while Seasonal Effects shows the New Year icon (30 Dec – 2 Jan).
+    var newYearHomeScreenIconName: String {
+        self == .classic ? NuvioBranding.brandNewYearIconName : "\(alternateIconName)NewYear"
     }
 
     var previewImageName: String { "NuvioIconPreview\(assetSuffix)" }
@@ -189,14 +199,16 @@ struct LaunchSplashOverlay: View {
     static let wordmarkFirstFrame: CGFloat = 30
     static let lastFrame: CGFloat = 72
 
-    /// The animation with only the layers that draw the name, and the seasonal hat when it has
-    /// one (`NuvioSeason.animationDataWithHat`).
+    /// The animation with only the layers that draw the name, and the seasonal hat / fireworks
+    /// when present (`NuvioSeason.animationDataWithHat` / `animationDataWithNewYear`).
     static func wordmarkAnimationData(from data: Data) -> Data? {
         guard var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let layers = json["layers"] as? [[String: Any]] else { return nil }
         let kept = layers.filter {
             let name = $0["nm"] as? String ?? ""
-            return wordmarkLayerNames.contains(name) || name == NuvioSeason.hatLayerName
+            return wordmarkLayerNames.contains(name)
+                || name == NuvioSeason.hatLayerName
+                || name == NuvioSeason.fireworksLayerName
         }
         guard kept.filter({ wordmarkLayerNames.contains($0["nm"] as? String ?? "") }).count
             == wordmarkLayerNames.count else { return nil }
@@ -211,7 +223,7 @@ struct LaunchSplashOverlay: View {
     /// Read once: the splash belongs to this launch.
     private let nuvioBranding = NuvioBranding.isOn
     private let icon = NuvioBranding.appIcon
-    private let seasonalHat = NuvioSeason.showsHat(
+    private let seasonalAccessory = NuvioSeason.accessory(
         enabled: NuvioSeason.isEnabled(),
         date: Date()
     )
@@ -320,17 +332,32 @@ struct LaunchSplashOverlay: View {
         return try? JSONSerialization.data(withJSONObject: json)
     }
 
-    /// The animation's data, with the seasonal hat when it is worn.
-    private static func animationData(hat: Bool) -> Data? {
+    /// The animation's data, with the seasonal hat or New Year party hat + fireworks when worn.
+    private static func animationData(
+        accessory: NuvioSeason.Accessory,
+        icon: NuvioAppIcon,
+        nameOnly: Bool
+    ) -> Data? {
         guard let data = animationData else { return nil }
-        return hat ? NuvioSeason.animationDataWithHat(from: data) ?? data : data
+        switch accessory {
+        case .none:
+            return data
+        case .christmasHat:
+            return NuvioSeason.animationDataWithHat(from: data) ?? data
+        case .newYearPartyHat:
+            return NuvioSeason.animationDataWithNewYear(
+                from: data,
+                accentRGB: NuvioSeason.newYearAccentRGB(for: icon),
+                nameOnly: nameOnly
+            ) ?? data
+        }
     }
 
     /// The whole animation with the symbol in the chosen icon's colours.
-    private static func logoAnimation(for icon: NuvioAppIcon, hat: Bool) -> LottieAnimation? {
-        let key = "\(icon.rawValue)|\(hat)"
+    private static func logoAnimation(for icon: NuvioAppIcon, accessory: NuvioSeason.Accessory) -> LottieAnimation? {
+        let key = "\(icon.rawValue)|\(accessory.rawValue)"
         if let cached = animations[key] { return cached }
-        guard let data = animationData(hat: hat) else { return nil }
+        guard let data = animationData(accessory: accessory, icon: icon, nameOnly: false) else { return nil }
         let coloured = symbolColours(for: icon).flatMap { recolouredAnimationData(from: data, colours: $0) } ?? data
         let animation = try? LottieAnimation.from(data: coloured)
         animations[key] = animation
@@ -338,10 +365,10 @@ struct LaunchSplashOverlay: View {
     }
 
     /// The name alone.
-    private static func wordmarkAnimation(hat: Bool) -> LottieAnimation? {
-        let key = "wordmark|\(hat)"
+    private static func wordmarkAnimation(for icon: NuvioAppIcon, accessory: NuvioSeason.Accessory) -> LottieAnimation? {
+        let key = "wordmark|\(icon.rawValue)|\(accessory.rawValue)"
         if let cached = animations[key] { return cached }
-        let animation = animationData(hat: hat)
+        let animation = animationData(accessory: accessory, icon: icon, nameOnly: true)
             .flatMap(wordmarkAnimationData(from:))
             .flatMap { try? LottieAnimation.from(data: $0) }
         animations[key] = animation
@@ -361,8 +388,8 @@ struct LaunchSplashOverlay: View {
             nuvioBranding: nuvioBranding,
             reduceMotion: reduceMotion,
             hasAnimation: (nameOnly
-                ? Self.wordmarkAnimation(hat: seasonalHat)
-                : Self.logoAnimation(for: icon, hat: seasonalHat)) != nil
+                ? Self.wordmarkAnimation(for: icon, accessory: seasonalAccessory)
+                : Self.logoAnimation(for: icon, accessory: seasonalAccessory)) != nil
         )
     }
 
@@ -398,8 +425,8 @@ struct LaunchSplashOverlay: View {
                 case .logoAnimation:
                     ZStack {
                         Self.animationBackground
-                        // The seasonal hat, when worn, is part of the animation.
-                        LottieView(animation: Self.logoAnimation(for: icon, hat: seasonalHat))
+                        // The seasonal hat/party hat and fireworks, when worn, are part of the animation.
+                        LottieView(animation: Self.logoAnimation(for: icon, accessory: seasonalAccessory))
                             .resizable()
                             .playing(loopMode: .playOnce)
                             .frame(width: Self.animationSide, height: Self.animationSide)
@@ -408,7 +435,7 @@ struct LaunchSplashOverlay: View {
                 case .wordmarkAnimation:
                     ZStack {
                         Color("SplashScreenBackground")
-                        LottieView(animation: Self.wordmarkAnimation(hat: seasonalHat))
+                        LottieView(animation: Self.wordmarkAnimation(for: icon, accessory: seasonalAccessory))
                             .resizable()
                             .playing(.fromFrame(Self.wordmarkFirstFrame, toFrame: Self.lastFrame, loopMode: .playOnce))
                             .frame(width: Self.wordmarkSide, height: Self.wordmarkSide)
@@ -419,17 +446,33 @@ struct LaunchSplashOverlay: View {
                         Image(uiImage: banner)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
-                            .overlay { if seasonalHat { StillChristmasHat() } }
+                            .overlay {
+                                if seasonalAccessory == .christmasHat {
+                                    StillChristmasHat()
+                                } else if seasonalAccessory == .newYearPartyHat {
+                                    NewYearFireworksBackdrop(accentRGB: NuvioSeason.newYearAccentRGB(for: icon), nameOnly: false)
+                                    StillNewYearPartyHat()
+                                }
+                            }
                     }
                 case .wordmark:
                     // The app's own launch screen: the wordmark fitted to
                     // the screen on the splash background.
                     ZStack {
                         Color("SplashScreenBackground")
+                        if seasonalAccessory == .newYearPartyHat {
+                            NewYearFireworksBackdrop(accentRGB: NuvioSeason.newYearAccentRGB(for: icon), nameOnly: true)
+                        }
                         Image("SplashScreenLegacy")
                             .resizable()
                             .aspectRatio(contentMode: .fit)
-                            .overlay { if seasonalHat { StillChristmasHat(nameOnly: true) } }
+                            .overlay {
+                                if seasonalAccessory == .christmasHat {
+                                    StillChristmasHat(nameOnly: true)
+                                } else if seasonalAccessory == .newYearPartyHat {
+                                    StillNewYearPartyHat(nameOnly: true)
+                                }
+                            }
                     }
                 }
             }
@@ -484,12 +527,54 @@ enum NuvioSeason {
         return parts.month == 12 || (parts.month == 1 && (parts.day ?? 31) <= 6)
     }
 
+    /// New Year Home Screen icon window: 30 December through 2 January inclusive, local time.
+    static func isNewYear(_ date: Date, timeZone: TimeZone = .autoupdatingCurrent) -> Bool {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let parts = calendar.dateComponents([.month, .day], from: date)
+        guard let month = parts.month, let day = parts.day else { return false }
+        return (month == 12 && day >= 30) || (month == 1 && day <= 2)
+    }
+
+    /// What seasonal accessory the logo, launch splash, and wordmarks wear.
+    enum Accessory: String, Equatable {
+        case none
+        case christmasHat
+        case newYearPartyHat
+    }
+
+    static func accessory(
+        enabled: Bool,
+        date: Date,
+        timeZone: TimeZone = .autoupdatingCurrent
+    ) -> Accessory {
+        guard enabled else { return .none }
+        if isNewYear(date, timeZone: timeZone) { return .newYearPartyHat }
+        if isChristmas(date, timeZone: timeZone) { return .christmasHat }
+        return .none
+    }
+
+    /// Secondary starburst firework accent matching each chosen app icon.
+    static func newYearAccentRGB(for icon: NuvioAppIcon) -> [Double] {
+        switch icon {
+        case .original: return [0.44, 0.89, 1.00]
+        case .arcticBlue: return [0.47, 0.82, 1.00]
+        case .emerald: return [0.42, 0.94, 0.63]
+        case .roseGold: return [1.00, 0.62, 0.78]
+        case .copper: return [1.00, 0.69, 0.42]
+        case .graphite: return [0.86, 0.89, 0.93]
+        case .liquidGlass: return [0.55, 0.87, 1.00]
+        case .classic: return [1.00, 0.91, 0.71]
+        }
+    }
+
     /// The animation's frame at which the name's "n" is drawn, in both the whole animation and
     /// the name alone, which plays the same frames from 30. The hat fades in from here.
     static let hatFirstFrame: CGFloat = 51
     /// The hat's fade in, in frames: 0.2 s at the animation's 60 frames a second.
     static let hatFadeFrames: CGFloat = 12
     static let hatLayerName = "Seasonal hat"
+    static let fireworksLayerName = "Seasonal fireworks"
 
     /// A still wordmark image, in its own units, and the hat on its "n".
     struct WordmarkHat: Equatable {
@@ -525,10 +610,15 @@ enum NuvioSeason {
         return (CGPoint(x: left + hat.center.x * fit, y: top + hat.center.y * fit), hat.scale * fit)
     }
 
-    /// The Nuvio logo wears the hat in the season with the switch on, with or without Nuvio
-    /// Branding: the name alone, shown with Branding off, is the logo most people see.
+    /// The Nuvio logo wears the Christmas hat in season outside the New Year window.
     static func showsHat(enabled: Bool, date: Date) -> Bool {
-        enabled && isChristmas(date)
+        accessory(enabled: enabled, date: date) == .christmasHat
+    }
+
+    /// The Home Screen icon, launch splash, and wordmarks switch to the New Year edition
+    /// from 30 Dec to 2 Jan when Seasonal Effects is on.
+    static func showsNewYear(enabled: Bool, date: Date) -> Bool {
+        accessory(enabled: enabled, date: date) == .newYearPartyHat
     }
 
     /// The launch animation with the hat added as a layer of the "N", from `hatFirstFrame`.
@@ -606,6 +696,303 @@ enum NuvioSeason {
             ],
         ]
     }
+
+    /// The launch animation with the New Year midnight-and-gold party hat on top of the "N"
+    /// and two popping starburst fireworks behind the logo, both parented to "N".
+    static func animationDataWithNewYear(
+        from data: Data,
+        accentRGB: [Double] = [0.44, 0.89, 1.00],
+        nameOnly: Bool = false
+    ) -> Data? {
+        guard var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var layers = json["layers"] as? [[String: Any]],
+              let n = layers.first(where: { $0["nm"] as? String == "N" }),
+              let nIndex = n["ind"] as? Int else { return nil }
+        let baseIndex = (layers.compactMap { $0["ind"] as? Int }.max() ?? 0) + 1
+        let lastFrame = (json["op"] as? Double) ?? 72
+        // Party hat on top of the letters; fireworks behind everything.
+        layers.insert(newYearPartyHatLayer(index: baseIndex, parent: nIndex, lastFrame: lastFrame), at: 0)
+        layers.append(newYearFireworksLayer(
+            index: baseIndex + 1,
+            parent: nIndex,
+            lastFrame: lastFrame,
+            accentRGB: accentRGB,
+            nameOnly: nameOnly
+        ))
+        json["layers"] = layers
+        return try? JSONSerialization.data(withJSONObject: json)
+    }
+
+    private static func newYearPartyHatLayer(index: Int, parent: Int, lastFrame: Double) -> [String: Any] {
+        func value(_ v: Any) -> [String: Any] { ["a": 0, "k": v] }
+        func group(_ name: String, _ items: [[String: Any]]) -> [String: Any] {
+            let transform: [String: Any] = [
+                "ty": "tr", "p": value([0, 0]), "a": value([0, 0]), "s": value([100, 100]),
+                "r": value(0), "o": value(100), "sk": value(0), "sa": value(0),
+            ]
+            return ["ty": "gr", "nm": name, "it": items + [transform]]
+        }
+        func sparklePath(cx: Double, cy: Double, size: Double) -> [String: Any] {
+            let inner = size * 0.24
+            return [
+                "ty": "sh",
+                "ks": value([
+                    "c": true,
+                    "v": [[cx, cy - size], [cx + size, cy], [cx, cy + size], [cx - size, cy]],
+                    "i": [[-inner, 0], [0, -inner], [inner, 0], [0, inner]],
+                    "o": [[inner, 0], [0, inner], [-inner, 0], [0, -inner]],
+                ] as [String: Any]),
+            ]
+        }
+
+        // Midnight-navy cone inside the same 234 x 150 hat coordinate box as the Christmas hat.
+        let cone: [String: Any] = [
+            "ty": "sh",
+            "ks": value([
+                "c": true,
+                "v": [[48, 126], [116, 28], [184, 126]],
+                "i": [[0, 0], [0, 0], [-42, 16]],
+                "o": [[0, 0], [0, 0], [0, 0]],
+            ] as [String: Any]),
+        ]
+        let coneFill: [String: Any] = [
+            "ty": "gf", "o": value(100), "r": 1, "t": 1,
+            "s": value([50, 75]), "e": value([182, 95]),
+            "g": ["p": 3, "k": value([0, 0.08, 0.10, 0.18, 0.36, 0.20, 0.24, 0.36, 1, 0.05, 0.07, 0.14])] as [String: Any],
+        ]
+        let goldFill: [String: Any] = [
+            "ty": "gf", "o": value(100), "r": 1, "t": 1,
+            "s": value([40, 120]), "e": value([190, 50]),
+            "g": ["p": 3, "k": value([0, 0.78, 0.58, 0.22, 0.45, 0.99, 0.90, 0.62, 1, 0.84, 0.64, 0.28])] as [String: Any],
+        ]
+        let goldSolid: [String: Any] = ["ty": "fl", "c": value([0.98, 0.86, 0.52, 1]), "o": value(100), "r": 1]
+        // Three diagonal gold stripes across the cone
+        let stripe1: [String: Any] = [
+            "ty": "sh",
+            "ks": value([
+                "c": true,
+                "v": [[63, 105], [156, 86], [163, 96], [56, 115]],
+                "i": [[0, 0], [0, 0], [0, 0], [0, 0]],
+                "o": [[0, 0], [0, 0], [0, 0], [0, 0]],
+            ] as [String: Any]),
+        ]
+        let stripe2: [String: Any] = [
+            "ty": "sh",
+            "ks": value([
+                "c": true,
+                "v": [[83, 76], [139, 61], [145, 70], [77, 85]],
+                "i": [[0, 0], [0, 0], [0, 0], [0, 0]],
+                "o": [[0, 0], [0, 0], [0, 0], [0, 0]],
+            ] as [String: Any]),
+        ]
+        let brim: [String: Any] = ["ty": "rc", "d": 1, "p": value([116, 126]), "s": value([148, 22]), "r": value(11)]
+        let pomPom: [String: Any] = ["ty": "el", "d": 1, "p": value([116, 20]), "s": value([30, 30])]
+        let pomFill: [String: Any] = [
+            "ty": "gf", "o": value(100), "r": 1, "t": 2,
+            "s": value([110, 14]), "e": value([128, 30]),
+            "g": ["p": 3, "k": value([0, 1.0, 0.98, 0.86, 0.5, 0.97, 0.80, 0.38, 1, 0.72, 0.49, 0.16])] as [String: Any],
+        ]
+        let sparkleRight = sparklePath(cx: 196, cy: 56, size: 15)
+        let sparkleLeft = sparklePath(cx: 40, cy: 68, size: 10)
+        let fadeIn: [String: Any] = [
+            "a": 1,
+            "k": [
+                ["t": Double(hatFirstFrame), "s": [0], "o": ["x": [0.42], "y": [0]], "i": ["x": [1], "y": [1]]],
+                ["t": Double(hatFirstFrame + hatFadeFrames), "s": [100]],
+            ],
+        ]
+        return [
+            "ddd": 0, "ind": index, "ty": 4, "nm": hatLayerName, "parent": parent, "sr": 1, "ao": 0,
+            "ip": Double(hatFirstFrame), "op": lastFrame, "st": 0, "bm": 0,
+            "ks": [
+                "o": fadeIn,
+                "r": value(-13),
+                "p": value([-104, -109, 0]),
+                "a": value([117, 75, 0]),
+                "s": value([75.8, 75.8, 100]),
+            ] as [String: Any],
+            // Drawn top to bottom: sparkles, pom-pom, brim, stripes, cone.
+            "shapes": [
+                group("Sparkle right", [sparkleRight, goldSolid]),
+                group("Sparkle left", [sparkleLeft, goldSolid]),
+                group("Pom-pom", [pomPom, pomFill]),
+                group("Brim", [brim, goldFill]),
+                group("Stripe 1", [stripe1, goldFill]),
+                group("Stripe 2", [stripe2, goldFill]),
+                group("Cone", [cone, coneFill]),
+            ],
+        ]
+    }
+
+    /// Two popping geometric starburst fireworks behind the logo in "N"'s coordinate space.
+    private static func newYearFireworksLayer(
+        index: Int,
+        parent: Int,
+        lastFrame: Double,
+        accentRGB: [Double],
+        nameOnly: Bool
+    ) -> [String: Any] {
+        func value(_ v: Any) -> [String: Any] { ["a": 0, "k": v] }
+        func identityTransform() -> [String: Any] {
+            [
+                "ty": "tr", "p": value([0, 0]), "a": value([0, 0]), "s": value([100, 100]),
+                "r": value(0), "o": value(100), "sk": value(0), "sa": value(0),
+            ]
+        }
+        func lineShape(from: [Double], to: [Double]) -> [String: Any] {
+            [
+                "ty": "sh",
+                "ks": value([
+                    "c": false,
+                    "v": [from, to],
+                    "i": [[0, 0], [0, 0]],
+                    "o": [[0, 0], [0, 0]],
+                ] as [String: Any]),
+            ]
+        }
+        func strokeGroup(name: String, shapes: [[String: Any]], color: [Double], opacity: Double, width: Double) -> [String: Any]? {
+            guard !shapes.isEmpty else { return nil }
+            let stroke: [String: Any] = [
+                "ty": "st", "c": value(color + [1]), "o": value(opacity),
+                "w": value(width), "lc": 2, "lj": 2, "ml": 4,
+            ]
+            return ["ty": "gr", "nm": name, "it": shapes + [stroke, identityTransform()]]
+        }
+        func fillGroup(name: String, shapes: [[String: Any]], color: [Double], opacity: Double) -> [String: Any]? {
+            guard !shapes.isEmpty else { return nil }
+            let fill: [String: Any] = [
+                "ty": "fl", "c": value(color + [1]), "o": value(opacity), "r": 1,
+            ]
+            return ["ty": "gr", "nm": name, "it": shapes + [fill, identityTransform()]]
+        }
+        func burstGroup(
+            name: String,
+            center: [Double],
+            radius: Double,
+            rayCount: Int,
+            primary: [Double],
+            secondary: [Double]?,
+            startFrame: Double
+        ) -> [String: Any] {
+            var primaryRays: [[String: Any]] = []
+            var secondaryRays: [[String: Any]] = []
+            var primaryMidRays: [[String: Any]] = []
+            var secondaryMidRays: [[String: Any]] = []
+            var primaryDots: [[String: Any]] = []
+            var secondaryDots: [[String: Any]] = []
+
+            for i in 0..<rayCount {
+                let angle = Double(i) * (2.0 * .pi / Double(rayCount))
+                let ca = cos(angle), sa = sin(angle)
+                let jitter = 1.0 + sin(Double(i * 17) * 1.37) * 0.07
+                let rIn = radius * 0.28
+                let rOut = radius * 0.94 * jitter
+                let ray = lineShape(from: [ca * rIn, sa * rIn], to: [ca * rOut, sa * rOut])
+                let dotR = rOut + radius * 0.11
+                let dotSize = (i % 2 == 0 ? 5.8 : 4.2) * (radius / 110.0)
+                let dot: [String: Any] = [
+                    "ty": "el", "d": 1, "p": value([ca * dotR, sa * dotR]), "s": value([dotSize, dotSize]),
+                ]
+                if secondary != nil && i % 2 == 1 {
+                    secondaryRays.append(ray)
+                    secondaryDots.append(dot)
+                } else {
+                    primaryRays.append(ray)
+                    primaryDots.append(dot)
+                }
+
+                // Shorter alternating inner ray for depth
+                let midAngle = (Double(i) + 0.5) * (2.0 * .pi / Double(rayCount))
+                let mca = cos(midAngle), msa = sin(midAngle)
+                let mOut = radius * 0.66
+                let midRay = lineShape(
+                    from: [mca * radius * 0.30, msa * radius * 0.30],
+                    to: [mca * mOut, msa * mOut]
+                )
+                if secondary != nil && i % 2 == 0 {
+                    secondaryMidRays.append(midRay)
+                } else {
+                    primaryMidRays.append(midRay)
+                }
+            }
+
+            var items: [[String: Any]] = []
+            if let g = fillGroup(name: "Primary dots", shapes: primaryDots, color: primary, opacity: 100) {
+                items.append(g)
+            }
+            if let sec = secondary, let g = fillGroup(name: "Accent dots", shapes: secondaryDots, color: sec, opacity: 100) {
+                items.append(g)
+            }
+            if let g = strokeGroup(name: "Primary rays", shapes: primaryRays, color: primary, opacity: 95, width: max(2.6, radius * 0.036)) {
+                items.append(g)
+            }
+            if let sec = secondary, let g = strokeGroup(name: "Accent rays", shapes: secondaryRays, color: sec, opacity: 95, width: max(2.6, radius * 0.036)) {
+                items.append(g)
+            }
+            if let g = strokeGroup(name: "Primary inner rays", shapes: primaryMidRays, color: primary, opacity: 82, width: max(1.9, radius * 0.026)) {
+                items.append(g)
+            }
+            if let sec = secondary, let g = strokeGroup(name: "Accent inner rays", shapes: secondaryMidRays, color: sec, opacity: 82, width: max(1.9, radius * 0.026)) {
+                items.append(g)
+            }
+
+            let endFrame = min(lastFrame, startFrame + 13)
+            let popScale: [String: Any] = [
+                "a": 1,
+                "k": [
+                    ["t": startFrame, "s": [28, 28], "o": ["x": [0.16, 0.16], "y": [1, 1]], "i": ["x": [0.3, 0.3], "y": [1, 1]]],
+                    ["t": endFrame, "s": [100, 100]],
+                ],
+            ]
+            let popOpacity: [String: Any] = [
+                "a": 1,
+                "k": [
+                    ["t": startFrame, "s": [0], "o": ["x": [0.2], "y": [0]], "i": ["x": [0.4], "y": [1]]],
+                    ["t": min(lastFrame, startFrame + 6), "s": [100]],
+                ],
+            ]
+            let tr: [String: Any] = [
+                "ty": "tr", "p": value(center), "a": value([0, 0]),
+                "s": popScale, "r": value(0), "o": popOpacity,
+                "sk": value(0), "sa": value(0),
+            ]
+            return ["ty": "gr", "nm": name, "it": items + [tr]]
+        }
+
+        let gold = [0.98, 0.85, 0.52]
+        let rightCenter: [Double] = nameOnly ? [398, -198] : [438, -210]
+        let leftCenter: [Double] = nameOnly ? [-230, -184] : [-322, -212]
+        let rightBurst = burstGroup(
+            name: "Firework right",
+            center: rightCenter,
+            radius: nameOnly ? 92 : 112,
+            rayCount: 16,
+            primary: gold,
+            secondary: nil,
+            startFrame: Double(hatFirstFrame)
+        )
+        let leftBurst = burstGroup(
+            name: "Firework left",
+            center: leftCenter,
+            radius: nameOnly ? 62 : 76,
+            rayCount: 14,
+            primary: gold,
+            secondary: accentRGB,
+            startFrame: Double(hatFirstFrame) + 3
+        )
+        return [
+            "ddd": 0, "ind": index, "ty": 4, "nm": fireworksLayerName, "parent": parent, "sr": 1, "ao": 0,
+            "ip": Double(hatFirstFrame), "op": lastFrame, "st": 0, "bm": 0,
+            "ks": [
+                "o": value(100),
+                "r": value(0),
+                "p": value([0, 0, 0]),
+                "a": value([0, 0, 0]),
+                "s": value([100, 100, 100]),
+            ] as [String: Any],
+            "shapes": [rightBurst, leftBurst],
+        ]
+    }
 }
 
 /// The seasonal hat on a still splash, the banner or the wordmark shown with Reduce Motion on.
@@ -646,6 +1033,152 @@ private struct StillChristmasHat: View {
     }
 }
 
+/// The New Year party hat in the exact 234 by 150 hat coordinate box, for still splashes
+/// (Reduce Motion) and the Sign-In / Profile Loading wordmarks during 30 Dec – 2 Jan.
+private struct NewYearPartyHatDrawing: View {
+    var body: some View {
+        Canvas { context, _ in
+            let cone = Path { path in
+                path.move(to: CGPoint(x: 48, y: 126))
+                path.addLine(to: CGPoint(x: 116, y: 28))
+                path.addLine(to: CGPoint(x: 184, y: 126))
+                path.addQuadCurve(to: CGPoint(x: 48, y: 126), control: CGPoint(x: 116, y: 142))
+                path.closeSubpath()
+            }
+            context.fill(cone, with: .linearGradient(
+                Gradient(colors: [
+                    Color(red: 0.08, green: 0.10, blue: 0.18),
+                    Color(red: 0.20, green: 0.24, blue: 0.36),
+                    Color(red: 0.05, green: 0.07, blue: 0.14),
+                ]),
+                startPoint: CGPoint(x: 50, y: 75),
+                endPoint: CGPoint(x: 182, y: 95)
+            ))
+            let goldGradient = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: [
+                    Color(red: 0.78, green: 0.58, blue: 0.22),
+                    Color(red: 0.99, green: 0.90, blue: 0.62),
+                    Color(red: 0.84, green: 0.64, blue: 0.28),
+                ]),
+                startPoint: CGPoint(x: 40, y: 120),
+                endPoint: CGPoint(x: 190, y: 50)
+            )
+            let stripe1 = Path { p in
+                p.move(to: CGPoint(x: 63, y: 105))
+                p.addLine(to: CGPoint(x: 156, y: 86))
+                p.addLine(to: CGPoint(x: 163, y: 96))
+                p.addLine(to: CGPoint(x: 56, y: 115))
+                p.closeSubpath()
+            }
+            let stripe2 = Path { p in
+                p.move(to: CGPoint(x: 83, y: 76))
+                p.addLine(to: CGPoint(x: 139, y: 61))
+                p.addLine(to: CGPoint(x: 145, y: 70))
+                p.addLine(to: CGPoint(x: 77, y: 85))
+                p.closeSubpath()
+            }
+            context.fill(stripe1, with: goldGradient)
+            context.fill(stripe2, with: goldGradient)
+            context.fill(
+                Path(roundedRect: CGRect(x: 42, y: 115, width: 148, height: 22), cornerRadius: 11),
+                with: goldGradient
+            )
+            context.fill(
+                Path(ellipseIn: CGRect(x: 101, y: 5, width: 30, height: 30)),
+                with: .radialGradient(
+                    Gradient(colors: [
+                        Color(red: 1.0, green: 0.98, blue: 0.86),
+                        Color(red: 0.97, green: 0.80, blue: 0.38),
+                        Color(red: 0.72, green: 0.49, blue: 0.16),
+                    ]),
+                    center: CGPoint(x: 111, y: 14),
+                    startRadius: 1,
+                    endRadius: 18
+                )
+            )
+            func sparkle(cx: CGFloat, cy: CGFloat, s: CGFloat) -> Path {
+                let k = s * 0.24
+                return Path { p in
+                    p.move(to: CGPoint(x: cx, y: cy - s))
+                    p.addQuadCurve(to: CGPoint(x: cx + s, y: cy), control: CGPoint(x: cx + k, y: cy - k))
+                    p.addQuadCurve(to: CGPoint(x: cx, y: cy + s), control: CGPoint(x: cx + k, y: cy + k))
+                    p.addQuadCurve(to: CGPoint(x: cx - s, y: cy), control: CGPoint(x: cx - k, y: cy + k))
+                    p.addQuadCurve(to: CGPoint(x: cx, y: cy - s), control: CGPoint(x: cx - k, y: cy - k))
+                    p.closeSubpath()
+                }
+            }
+            let gold = Color(red: 0.98, green: 0.86, blue: 0.52)
+            context.fill(sparkle(cx: 196, cy: 56, s: 15), with: .color(gold))
+            context.fill(sparkle(cx: 40, cy: 68, s: 10), with: .color(gold))
+        }
+        .frame(width: 234, height: 150)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct StillNewYearPartyHat: View {
+    var nameOnly = false
+
+    var body: some View {
+        NewYearPartyHatDrawing()
+            .scaleEffect(nameOnly ? 0.61 : 0.76)
+            .rotationEffect(.degrees(-13))
+            .offset(x: nameOnly ? -235 : -104, y: nameOnly ? -87 : -109)
+    }
+}
+
+/// Two subtle still starburst fireworks behind the Reduce Motion splash logo/wordmark.
+private struct NewYearFireworksBackdrop: View {
+    let accentRGB: [Double]
+    var nameOnly = false
+
+    var body: some View {
+        Canvas { context, size in
+            let gold = Color(red: 0.98, green: 0.85, blue: 0.52)
+            let accent = Color(red: accentRGB[0], green: accentRGB[1], blue: accentRGB[2])
+            func drawBurst(center: CGPoint, radius: CGFloat, rayCount: Int, secondary: Color?) {
+                for i in 0..<rayCount {
+                    let angle = CGFloat(i) * (2 * .pi / CGFloat(rayCount))
+                    let color = (secondary != nil && i % 2 == 1) ? secondary! : gold
+                    let rIn = radius * 0.28
+                    let rOut = radius * 0.94
+                    var line = Path()
+                    line.move(to: CGPoint(x: center.x + cos(angle) * rIn, y: center.y + sin(angle) * rIn))
+                    line.addLine(to: CGPoint(x: center.x + cos(angle) * rOut, y: center.y + sin(angle) * rOut))
+                    context.stroke(line, with: .color(color.opacity(0.85)), style: StrokeStyle(lineWidth: max(2.2, radius * 0.034), lineCap: .round))
+                    let dotR = rOut + radius * 0.11
+                    let dSize = max(3.5, radius * 0.05)
+                    let dotRect = CGRect(
+                        x: center.x + cos(angle) * dotR - dSize / 2,
+                        y: center.y + sin(angle) * dotR - dSize / 2,
+                        width: dSize, height: dSize
+                    )
+                    context.fill(Path(ellipseIn: dotRect), with: .color(color))
+
+                    let midAngle = (CGFloat(i) + 0.5) * (2 * .pi / CGFloat(rayCount))
+                    var midLine = Path()
+                    midLine.move(to: CGPoint(x: center.x + cos(midAngle) * radius * 0.30, y: center.y + sin(midAngle) * radius * 0.30))
+                    midLine.addLine(to: CGPoint(x: center.x + cos(midAngle) * radius * 0.66, y: center.y + sin(midAngle) * radius * 0.66))
+                    let midColor = (secondary != nil && i % 2 == 0) ? secondary! : gold
+                    context.stroke(midLine, with: .color(midColor.opacity(0.72)), style: StrokeStyle(lineWidth: max(1.6, radius * 0.024), lineCap: .round))
+                }
+            }
+            let cx = size.width / 2
+            let cy = size.height / 2
+            if nameOnly {
+                drawBurst(center: CGPoint(x: cx + 260, y: cy - 170), radius: 74, rayCount: 16, secondary: nil)
+                drawBurst(center: CGPoint(x: cx - 320, y: cy - 165), radius: 52, rayCount: 14, secondary: accent)
+            } else {
+                drawBurst(center: CGPoint(x: cx + 430, y: cy - 220), radius: 102, rayCount: 16, secondary: nil)
+                drawBurst(center: CGPoint(x: cx - 335, y: cy - 225), radius: 70, rayCount: 14, secondary: accent)
+            }
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
 /// The hat on the "n" of the still NuvioWordmark image, on the sign-in and profile loading
 /// screens. Lay it over the image after its frame, so it gets the image's size.
 struct SeasonalWordmarkHat: View {
@@ -653,13 +1186,20 @@ struct SeasonalWordmarkHat: View {
     @AppStorage(NuvioSeason.key, store: .standard) private var enabled = NuvioSeason.defaultEnabled
 
     var body: some View {
-        if NuvioSeason.showsHat(enabled: enabled, date: Date()) {
+        let accessory = NuvioSeason.accessory(enabled: enabled, date: Date())
+        if accessory != .none {
             GeometryReader { proxy in
                 let placement = NuvioSeason.wordmarkHatPlacement(hat, in: proxy.size)
-                ChristmasHatDrawing()
-                    .scaleEffect(placement.scale)
-                    .rotationEffect(.degrees(-13))
-                    .position(placement.center)
+                Group {
+                    if accessory == .newYearPartyHat {
+                        NewYearPartyHatDrawing()
+                    } else {
+                        ChristmasHatDrawing()
+                    }
+                }
+                .scaleEffect(placement.scale)
+                .rotationEffect(.degrees(-13))
+                .position(placement.center)
             }
             .accessibilityHidden(true)
             .allowsHitTesting(false)

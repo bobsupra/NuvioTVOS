@@ -19,6 +19,22 @@ final class NuvioBrandingTests: XCTestCase {
         }
     }
 
+    func testNewYearUsesLocalMidnightAtBothBoundaries() throws {
+        let local = try XCTUnwrap(TimeZone(secondsFromGMT: 3600))
+        let formatter = ISO8601DateFormatter()
+        for (timestamp, expected) in [
+            ("2026-12-29T22:59:59Z", false),
+            ("2026-12-29T23:00:00Z", true),
+            ("2026-12-31T22:59:59Z", true),
+            ("2026-12-31T23:00:00Z", true),
+            ("2027-01-02T22:59:59Z", true),
+            ("2027-01-02T23:00:00Z", false),
+        ] {
+            let date = try XCTUnwrap(formatter.date(from: timestamp))
+            XCTAssertEqual(NuvioSeason.isNewYear(date, timeZone: local), expected, timestamp)
+        }
+    }
+
     private func launchAnimationJSON() throws -> Data {
         let path = try XCTUnwrap(Bundle.main.path(forResource: "NuvioLaunchAnimation", ofType: "json"))
         return try Data(contentsOf: URL(fileURLWithPath: path))
@@ -46,6 +62,39 @@ final class NuvioBrandingTests: XCTestCase {
         let withHat = try XCTUnwrap(NuvioSeason.animationDataWithHat(from: try launchAnimationJSON()))
         let nameOnly = try XCTUnwrap(LaunchSplashOverlay.wordmarkAnimationData(from: withHat))
         XCTAssertTrue(try layers(nameOnly).contains { $0["nm"] as? String == NuvioSeason.hatLayerName })
+    }
+
+    func testNewYearAnimationHasPartyHatAndTwoFireworksFromFrame51() throws {
+        let data = try XCTUnwrap(NuvioSeason.animationDataWithNewYear(
+            from: try launchAnimationJSON(),
+            accentRGB: NuvioSeason.newYearAccentRGB(for: .original),
+            nameOnly: false
+        ))
+        let all = try layers(data)
+        let n = try XCTUnwrap(all.first { $0["nm"] as? String == "N" })
+        let hatIndex = try XCTUnwrap(all.firstIndex { $0["nm"] as? String == NuvioSeason.hatLayerName })
+        let fwIndex = try XCTUnwrap(all.firstIndex { $0["nm"] as? String == NuvioSeason.fireworksLayerName })
+        let nPos = try XCTUnwrap(all.firstIndex { $0["nm"] as? String == "N" })
+        XCTAssertLessThan(hatIndex, nPos, "Party hat should draw on top of the letters")
+        XCTAssertGreaterThan(fwIndex, nPos, "Fireworks should draw behind the letters")
+        XCTAssertEqual(all[hatIndex]["parent"] as? Int, n["ind"] as? Int)
+        XCTAssertEqual(all[fwIndex]["parent"] as? Int, n["ind"] as? Int)
+        XCTAssertEqual(all[hatIndex]["ip"] as? Double, Double(NuvioSeason.hatFirstFrame))
+        XCTAssertEqual(all[fwIndex]["ip"] as? Double, Double(NuvioSeason.hatFirstFrame))
+        XCTAssertTrue(LaunchSplashOverlay.canPlay(data), "Lottie can't read the New Year animation")
+    }
+
+    func testTheNameAloneKeepsNewYearHatAndFireworks() throws {
+        let withNewYear = try XCTUnwrap(NuvioSeason.animationDataWithNewYear(
+            from: try launchAnimationJSON(),
+            accentRGB: NuvioSeason.newYearAccentRGB(for: .classic),
+            nameOnly: true
+        ))
+        let nameOnly = try XCTUnwrap(LaunchSplashOverlay.wordmarkAnimationData(from: withNewYear))
+        let names = Set(try layers(nameOnly).compactMap { $0["nm"] as? String })
+        XCTAssertTrue(names.contains(NuvioSeason.hatLayerName))
+        XCTAssertTrue(names.contains(NuvioSeason.fireworksLayerName))
+        XCTAssertTrue(LaunchSplashOverlay.wordmarkLayerNames.isSubset(of: names))
     }
 
     /// The sign-in and profile loading screens draw the still wordmark at different sizes.
@@ -264,6 +313,10 @@ final class NuvioBrandingTests: XCTestCase {
             NuvioBranding.brandSeasonalIconName
         )
         XCTAssertEqual(
+            NuvioBranding.wantedIconName(appIcon: .classic, seasonalHat: true, newYear: true),
+            NuvioBranding.brandNewYearIconName
+        )
+        XCTAssertEqual(
             NuvioBranding.wantedIconName(appIcon: .liquidGlass, seasonalHat: false),
             "NuvioIconLiquidGlass"
         )
@@ -271,6 +324,31 @@ final class NuvioBrandingTests: XCTestCase {
             NuvioBranding.wantedIconName(appIcon: .liquidGlass, seasonalHat: true),
             "NuvioIconLiquidGlassSeasonal"
         )
+        XCTAssertEqual(
+            NuvioBranding.wantedIconName(appIcon: .liquidGlass, seasonalHat: true, newYear: true),
+            "NuvioIconLiquidGlassNewYear"
+        )
+        XCTAssertEqual(
+            NuvioBranding.wantedIconName(appIcon: .original, seasonalHat: false, newYear: true),
+            "NuvioIconOriginalNewYear"
+        )
+    }
+
+    func testNewYearShowsOnlyWhenSeasonalEffectsIsOn() throws {
+        let formatter = ISO8601DateFormatter()
+        let newYearsEve = try XCTUnwrap(formatter.date(from: "2026-12-31T20:00:00Z"))
+        let christmas = try XCTUnwrap(formatter.date(from: "2026-12-25T12:00:00Z"))
+        let jan3 = try XCTUnwrap(formatter.date(from: "2027-01-03T12:00:00Z"))
+        let february = try XCTUnwrap(formatter.date(from: "2027-02-20T12:00:00Z"))
+        XCTAssertTrue(NuvioSeason.showsNewYear(enabled: true, date: newYearsEve))
+        XCTAssertFalse(NuvioSeason.showsNewYear(enabled: false, date: newYearsEve))
+        XCTAssertFalse(NuvioSeason.showsNewYear(enabled: true, date: christmas))
+        XCTAssertEqual(NuvioSeason.accessory(enabled: true, date: christmas), .christmasHat)
+        XCTAssertEqual(NuvioSeason.accessory(enabled: true, date: newYearsEve), .newYearPartyHat)
+        XCTAssertEqual(NuvioSeason.accessory(enabled: false, date: newYearsEve), .none)
+        XCTAssertEqual(NuvioSeason.accessory(enabled: true, date: jan3), .christmasHat)
+        XCTAssertEqual(NuvioSeason.accessory(enabled: true, date: february), .none)
+        XCTAssertFalse(NuvioSeason.showsHat(enabled: true, date: newYearsEve))
     }
 
     func testEveryNuvioIconIsBuiltAsAnAlternateIcon() {
@@ -287,6 +365,7 @@ final class NuvioBrandingTests: XCTestCase {
         let expected = Set(
             NuvioAppIcon.allCases.compactMap(\.homeScreenIconName)
             + NuvioAppIcon.allCases.map(\.seasonalHomeScreenIconName)
+            + NuvioAppIcon.allCases.map(\.newYearHomeScreenIconName)
         )
         XCTAssertEqual(built, expected)
         // The app's own icon stays the primary one.
