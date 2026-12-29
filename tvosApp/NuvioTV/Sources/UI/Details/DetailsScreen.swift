@@ -57,6 +57,7 @@ struct DetailsScreen: View {
     let initiallyPresentStreamPicker: Bool
     let initialStreamPickerEpisode: NuvioVideo?
     let initialStreamPickerResumePosition: Double?
+    let initialStreamPickerForceRefresh: Bool
     /// Episode to select in the episode list on open (from the calendar).
     let initialFocusEpisode: DetailsEpisodeFocus?
     let initialRelatedItemsSnapshot: DetailsRelatedItemsSnapshot?
@@ -91,6 +92,7 @@ struct DetailsScreen: View {
     @State private var pendingEpisode: NuvioVideo?
     @State private var didHandleInitialStreamPicker = false
     @State private var expandedComment: TraktCommentReview?
+    @State private var expandedSynopsis: ExpandedSynopsis?
     /// Set while an episode card's context menu is up. tvOS hands the Menu press
     /// that dismisses the menu to this screen as well, and without this the
     /// screen would treat it as Back and return to Home.
@@ -111,6 +113,7 @@ struct DetailsScreen: View {
     @AppStorage(SettingsKey.detailsShowParentalGuide) private var detailsShowParentalGuide = false
     @State private var preResolvedStream: NuvioStream? = nil
     @State private var preResolvedURL: URL? = nil
+    @State private var preResolvedAt: Date? = nil
     @State private var preResolvedFilename: String? = nil
     @State private var preResolvedVideoSize: Int64? = nil
     @State private var preResolvedStreamId: String? = nil
@@ -229,6 +232,7 @@ struct DetailsScreen: View {
         initiallyPresentStreamPicker: Bool = false,
         initialStreamPickerEpisode: NuvioVideo? = nil,
         initialStreamPickerResumePosition: Double? = nil,
+        initialStreamPickerForceRefresh: Bool = false,
         initialFocusEpisode: DetailsEpisodeFocus? = nil,
         onInitialStreamPickerPresented: (() -> Void)? = nil,
         onWatchPartyMovieReady: ((NuvioMeta) -> Void)? = nil,
@@ -276,6 +280,7 @@ struct DetailsScreen: View {
         self.initiallyPresentStreamPicker = initiallyPresentStreamPicker
         self.initialStreamPickerEpisode = initialStreamPickerEpisode
         self.initialStreamPickerResumePosition = initialStreamPickerResumePosition
+        self.initialStreamPickerForceRefresh = initialStreamPickerForceRefresh
         self.initialFocusEpisode = initialFocusEpisode
         self.onInitialStreamPickerPresented = onInitialStreamPickerPresented
         self.onWatchPartyMovieReady = onWatchPartyMovieReady
@@ -412,6 +417,9 @@ struct DetailsScreen: View {
                     onCommentSelect: { comment in
                         expandedComment = comment
                     },
+                    onSynopsisSelect: { title, text in
+                        expandedSynopsis = ExpandedSynopsis(id: id, title: title, text: text)
+                    },
                     onBack: handleBack
                 )
                 // While the stream picker is open it sits on top as a full-screen
@@ -498,6 +506,14 @@ struct DetailsScreen: View {
             )
             .presentationBackground(.clear)
         }
+        .fullScreenCover(item: $expandedSynopsis) { synopsis in
+            SynopsisDetailOverlay(
+                title: synopsis.title,
+                text: synopsis.text,
+                onDismiss: { expandedSynopsis = nil }
+            )
+            .presentationBackground(.clear)
+        }
         // Menu-press safety net. While the stream picker is up, focus can be
         // in limbo for a few frames (details content is disabled, the picker
         // hasn't committed focus yet); a Menu press then skips the picker's
@@ -511,6 +527,8 @@ struct DetailsScreen: View {
                 isEpisodeMenuPresented = false
             } else if expandedComment != nil {
                 expandedComment = nil
+            } else if expandedSynopsis != nil {
+                expandedSynopsis = nil
             } else if isPreparingInitialPlayback {
                 if let requestID = pendingInitialPlaybackRequestID {
                     finishInitialPlaybackRequest(requestID)
@@ -740,8 +758,13 @@ struct DetailsScreen: View {
 
         didHandleInitialStreamPicker = true
         pendingStreamPickerResumePosition = initialStreamPickerResumePosition
+        let forceRefresh = initialStreamPickerForceRefresh
         onInitialStreamPickerPresented?()
         isSmartPlaybackPending = false
+        if forceRefresh {
+            resetPreResolutionCandidate()
+            resetPreparedDebridLinks()
+        }
         // Prefer the entry from the guide this screen just loaded. A Continue
         // Watching card carries no episode guide, so it can only name the season
         // and episode — and the player queues the next episode by matching ids,
@@ -756,11 +779,22 @@ struct DetailsScreen: View {
             pendingEpisodeSubtitle = "S\(episode.season) · E\(episode.episode) · \(episode.title)"
             let streamId = canonicalEpisodeStreamId(for: episode, meta: meta)
             viewModel.streamSelectionStarted(for: streamId)
-            viewModel.prepareStreams(forId: streamId, type: "series", episode: episode)
+            viewModel.prepareStreams(
+                forId: streamId,
+                type: "series",
+                forceRefresh: forceRefresh,
+                ignoresStoredAnswers: forceRefresh,
+                episode: episode
+            )
         } else {
             pendingEpisodeSubtitle = ""
             viewModel.streamSelectionStarted(for: meta.streamId)
-            viewModel.prepareStreams(forId: meta.streamId, type: meta.type)
+            viewModel.prepareStreams(
+                forId: meta.streamId,
+                type: meta.type,
+                forceRefresh: forceRefresh,
+                ignoresStoredAnswers: forceRefresh
+            )
         }
         isStreamPickerPresented = true
     }
@@ -961,6 +995,10 @@ struct DetailsScreen: View {
             }
             isStreamPickerPresented = true
             return
+        }
+
+        if preResolvedURL != nil && !isPreResolvedURLFresh {
+            resetPreResolutionCandidate()
         }
 
         // Instant launch if pre-resolved in background!
@@ -1232,6 +1270,8 @@ struct DetailsScreen: View {
                 } else if case .rateLimited? = result {
                     DebridLinkPreparation.noteRateLimited()
                     break
+                } else if case .unauthorized? = result {
+                    break
                 }
             }
             if !Task.isCancelled, self.preparedDebridLinksStreamID == streamID {
@@ -1260,6 +1300,7 @@ struct DetailsScreen: View {
         preResolutionIdentity = nil
         preResolvedStream = nil
         preResolvedURL = nil
+        preResolvedAt = nil
         preResolvedFilename = nil
         preResolvedVideoSize = nil
         preResolvedStreamId = nil
@@ -1482,6 +1523,7 @@ struct DetailsScreen: View {
 
         if let direct = candidate.directURL, !direct.isEmpty, let url = URL(string: direct) {
             preResolvedURL = url
+            preResolvedAt = Date()
             preResolvedStream = candidate
             preResolvedStreamId = currentStreamId
             preResolvedEpisode = currentEpisode
@@ -1538,6 +1580,7 @@ struct DetailsScreen: View {
             let resolvedCandidate = latestIdentity.candidate
             let debridElapsed = Date().timeIntervalSince(t0_debrid)
             self.preResolvedURL = url
+            self.preResolvedAt = Date()
             self.preResolvedFilename = debridFilename
             self.preResolvedVideoSize = debridVideoSize
             self.preResolvedStream = resolvedCandidate
@@ -1677,8 +1720,13 @@ struct DetailsScreen: View {
         return result
     }
 
+    private var isPreResolvedURLFresh: Bool {
+        preResolvedAt.map { Date().timeIntervalSince($0) < DebridLinkPreparation.linkLifetime } ?? false
+    }
+
     private func preResolvedMatchesPlaybackSelection(_ stream: NuvioStream, meta: NuvioMeta) -> Bool {
-        guard let resolvedStream = preResolvedStream,
+        guard isPreResolvedURLFresh,
+              let resolvedStream = preResolvedStream,
               let resolvedStreamID = preResolvedStreamId else { return false }
         let selectedEpisode = activeRequestedEpisode
         let selectedStreamID = selectedEpisode.map { canonicalEpisodeStreamId(for: $0, meta: meta) } ?? meta.streamId
@@ -1982,6 +2030,9 @@ struct DetailsScreen: View {
             return
         }
 
+        if preResolvedURL != nil && !isPreResolvedURLFresh {
+            resetPreResolutionCandidate()
+        }
         if let preURL = preResolvedURL, preResolvedMatchesPlaybackSelection(stream, meta: meta) {
             preResolvedStream = stream
             preResolvedEpisode = activeRequestedEpisode
@@ -2101,8 +2152,13 @@ struct DetailsScreen: View {
                         trackers: stream.sources,
                         filename: stream.filename
                     )
+                } catch is CancellationError {
+                    // Cancelled; don't overwrite any failure message or surface a false error.
                 } catch {
                     print("[DetailsScreen] Torrent stream start failed: \(error)")
+                    if failureMessage == nil {
+                        failureMessage = error.localizedDescription
+                    }
                 }
             }
 
@@ -5528,6 +5584,7 @@ struct TvDetailsContent: View {
     var onOpenProduction: ((MetaCompany, DetailsFocusTarget?, [RelatedTitle]?, [TmdbPersonMetadata], [MetaCompany], SimklTitleRatings?) -> Void)? = nil
     var onOpenPerson: ((TmdbPersonMetadata, DetailsFocusTarget?, [RelatedTitle]?, [TmdbPersonMetadata], [MetaCompany], SimklTitleRatings?, Bool) -> Void)? = nil
     var onCommentSelect: ((TraktCommentReview) -> Void)? = nil
+    var onSynopsisSelect: ((String, String) -> Void)? = nil
     let onBack: () -> Void
 
     @FocusState private var actionFocus: DetailsActionFocus?
@@ -6726,14 +6783,33 @@ struct TvDetailsContent: View {
                                             isTVApp: isTVApp
                                         )
 
+                                        let isSynopsisDisabled = restoreEpisodeKey != nil
+                                            || isFullscreenTrailerPresented
+                                            || !isDetailsFocusReachable(.actions)
+                                        let synopsisFocusHandler: () -> Void = {
+                                            guard focusRestoreAttemptTarget == nil else { return }
+                                            if focusedDetailsSection != .actions {
+                                                focusedDetailsSection = .actions
+                                            }
+                                        }
+                                        let synopsisSelectHandler: ((String) -> Void)? = onSynopsisSelect.map { handler in
+                                            { text in
+                                                cancelFocusRestoration()
+                                                handler(meta.name, text)
+                                            }
+                                        }
+
                                         if showsActionsBelowInfo {
                                             TvDetailsSummary(
                                                 meta: meta,
                                                 creators: DetailsCreditLine.creators(in: uiState.people),
                                                 simkl: uiState.simklRatings,
                                                 isBackgroundTrailerPlaying: isTrailerPlaying && isTrailerRenderReady,
-                                                isSynopsisFocused: false,
-                                                isTVApp: isTVApp
+                                                isTVApp: isTVApp,
+                                                isSynopsisDisabled: isSynopsisDisabled,
+                                                onSynopsisFocus: synopsisFocusHandler,
+                                                onSynopsisSelect: synopsisSelectHandler,
+                                                onSynopsisBack: handleDetailsBack
                                             )
 
                                             actionRowView(meta: meta, playTarget: playTarget, episodes: episodes)
@@ -6746,8 +6822,11 @@ struct TvDetailsContent: View {
                                                 creators: DetailsCreditLine.creators(in: uiState.people),
                                                 simkl: uiState.simklRatings,
                                                 isBackgroundTrailerPlaying: isTrailerPlaying && isTrailerRenderReady,
-                                                isSynopsisFocused: false,
-                                                isTVApp: isTVApp
+                                                isTVApp: isTVApp,
+                                                isSynopsisDisabled: isSynopsisDisabled,
+                                                onSynopsisFocus: synopsisFocusHandler,
+                                                onSynopsisSelect: synopsisSelectHandler,
+                                                onSynopsisBack: handleDetailsBack
                                             )
                                         }
                                     }
@@ -9695,8 +9774,12 @@ private struct TvDetailsSummary: View {
     var creators: [String] = []
     var simkl: SimklTitleRatings? = nil
     var isBackgroundTrailerPlaying: Bool = false
-    var isSynopsisFocused: Bool = false
     var isTVApp: Bool = false
+    var isSynopsisDisabled: Bool = false
+    var onSynopsisFocus: (() -> Void)? = nil
+    var onSynopsisSelect: ((String) -> Void)? = nil
+    var onSynopsisBack: (() -> Void)? = nil
+    @State private var isSynopsisFocused = false
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var textOpacity: Double {
@@ -9721,14 +9804,18 @@ private struct TvDetailsSummary: View {
                     .padding(.bottom, isTVApp ? 16 : 28)
             }
 
-            if let description = meta.description, !description.isEmpty {
-                Text(description)
-                    .font(.appFont(size: isTVApp ? 24 : 30, weight: .regular))
-                    .foregroundColor(isTVApp ? .white.opacity(0.75) : .white)
-                    .lineSpacing(isTVApp ? 2 : 8)
-                    .lineLimit(5)
-                    .frame(maxWidth: isTVApp ? 720 : 960, alignment: .leading)
-                    .padding(.bottom, isTVApp ? 16 : 24)
+            if let description = DetailsSynopsis.normalizedText(meta.description) {
+                TvDetailsSynopsis(
+                    description: description,
+                    maxWidth: isTVApp ? 720 : 960,
+                    isTVApp: isTVApp,
+                    isDisabled: isSynopsisDisabled,
+                    onFocusChange: { isSynopsisFocused = $0 },
+                    onFocus: onSynopsisFocus,
+                    onSelect: onSynopsisSelect,
+                    onBack: onSynopsisBack
+                )
+                .padding(.bottom, isTVApp ? 16 : 24)
             }
 
             if !primaryMetaItems.isEmpty || certificationLabel != nil || statusLabel != nil || !secondaryMetaItems.isEmpty {
@@ -9776,6 +9863,16 @@ private struct TvDetailsSummary: View {
                                     .foregroundColor(.white.opacity(isTVApp ? 0.92 : 0.88))
                                     .lineLimit(1)
                             }
+
+                            CatalogQualityHeroBadgeView(
+                                meta: meta,
+                                fontSize: isTVApp ? 16 : 22,
+                                horizontalPadding: isTVApp ? 6 : 14,
+                                verticalPadding: isTVApp ? 2 : 6,
+                                cornerRadius: isTVApp ? 4 : 9,
+                                textOpacity: isTVApp ? 0.95 : 0.88,
+                                borderOpacity: isTVApp ? 0.8 : 0.45
+                            )
                         }
                     }
                 }
@@ -10911,6 +11008,255 @@ private struct CommentDetailOverlay: View {
             )
         }
         .onAppear { focus = parts.isEmpty ? .close : .part(0) }
+        .onExitCommand(perform: onDismiss)
+    }
+}
+
+private struct ExpandedSynopsis: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let text: String
+}
+
+private struct SynopsisTruncationKey: PreferenceKey {
+    static let defaultValue: TvDetailsSynopsisMeasurement? = nil
+
+    static func reduce(
+        value: inout TvDetailsSynopsisMeasurement?,
+        nextValue: () -> TvDetailsSynopsisMeasurement?
+    ) {
+        value = nextValue() ?? value
+    }
+}
+
+private struct TvDetailsSynopsisMeasurement: Equatable {
+    let signature: String
+    let isTruncated: Bool
+}
+
+struct TvDetailsSynopsis: View {
+    let description: String
+    let maxWidth: CGFloat
+    var isTVApp: Bool = false
+    var isDisabled: Bool = false
+    var onFocusChange: ((Bool) -> Void)? = nil
+    var onFocus: (() -> Void)? = nil
+    var onSelect: ((String) -> Void)? = nil
+    var onBack: (() -> Void)? = nil
+
+    @FocusState private var isFocused: Bool
+    @State private var measurement: TvDetailsSynopsisMeasurement?
+
+    private var fontSize: CGFloat { isTVApp ? 24 : 30 }
+    private var lineSpacing: CGFloat { isTVApp ? 2 : 8 }
+    private var signature: String { "\(isTVApp)|\(AppFontManager.shared.revision)|\(description)" }
+
+    private var isTruncated: Bool {
+        if let measurement, measurement.signature == signature {
+            return measurement.isTruncated
+        }
+        return DetailsSynopsis.isTruncated(
+            description,
+            maxWidth: maxWidth,
+            fontSize: fontSize
+        )
+    }
+
+    private var baseText: some View {
+        Text(description)
+            .font(.appFont(size: fontSize, weight: .regular))
+            .lineSpacing(lineSpacing)
+    }
+
+    private var textColor: Color {
+        if isTVApp {
+            return .white.opacity(isFocused ? 0.95 : 0.75)
+        }
+        return .white
+    }
+
+    @ViewBuilder
+    private var measuredSynopsisText: some View {
+        baseText
+            .foregroundColor(textColor)
+            .multilineTextAlignment(.leading)
+            .lineLimit(DetailsSynopsis.maxLines)
+            .frame(maxWidth: maxWidth, alignment: .leading)
+            .background {
+                GeometryReader { clampedGeo in
+                    let clampedHeight = clampedGeo.size.height
+                    let clampedWidth = clampedGeo.size.width
+                    baseText
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(width: clampedWidth, alignment: .leading)
+                        .hidden()
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .background {
+                            GeometryReader { fullGeo in
+                                let truncated = fullGeo.size.height > clampedHeight + 1
+                                Color.clear.preference(
+                                    key: SynopsisTruncationKey.self,
+                                    value: clampedWidth > 1
+                                        ? TvDetailsSynopsisMeasurement(
+                                            signature: signature,
+                                            isTruncated: truncated
+                                        )
+                                        : nil
+                                )
+                            }
+                        }
+                }
+            }
+    }
+
+    var body: some View {
+        Group {
+            if isTruncated, let onSelect {
+                Button {
+                    onSelect(description)
+                } label: {
+                    VStack(alignment: .leading, spacing: isTVApp ? 4 : 6) {
+                        measuredSynopsisText
+                        HStack(spacing: isTVApp ? 4 : 5) {
+                            Text(L10n.string("addon_setup_browser_more", fallback: "More"))
+                            Image(systemName: "chevron.forward")
+                                .font(.system(size: isTVApp ? 13 : 15, weight: .semibold))
+                        }
+                        .font(.appFont(size: isTVApp ? 16 : 19, weight: .medium))
+                        .foregroundColor(.white.opacity(isFocused ? 0.92 : 0.48))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: maxWidth + 28, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.white.opacity(isFocused ? 0.11 : 0))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(Color.white.opacity(isFocused ? 0.18 : 0), lineWidth: 1)
+                    )
+                    .padding(.horizontal, -14)
+                    .padding(.vertical, -8)
+                    .animation(.easeOut(duration: 0.16), value: isFocused)
+                }
+                .buttonStyle(PosterCardButtonStyle())
+                .focused($isFocused)
+                .focusEffectDisabledIfAvailable()
+                .disabled(isDisabled)
+                .accessibilityLabel(description)
+                .accessibilityHint(L10n.string("addon_setup_browser_more", fallback: "More"))
+                .onChange(of: isFocused) { _, focused in
+                    onFocusChange?(focused)
+                    if focused { onFocus?() }
+                }
+                .onExitCommand {
+                    onBack?()
+                }
+            } else {
+                measuredSynopsisText
+            }
+        }
+        .onPreferenceChange(SynopsisTruncationKey.self) { next in
+            guard let next, measurement != next else { return }
+            measurement = next
+        }
+        .onChange(of: isTruncated) { _, truncated in
+            if !truncated && isFocused {
+                isFocused = false
+                onFocusChange?(false)
+            }
+        }
+    }
+}
+
+private struct SynopsisDetailOverlay: View {
+    let title: String
+    let text: String
+    let onDismiss: () -> Void
+
+    private enum Focus: Hashable {
+        case close
+        case part(Int)
+    }
+
+    @FocusState private var focus: Focus?
+    private let parts: [String]
+
+    init(title: String, text: String, onDismiss: @escaping () -> Void) {
+        self.title = title
+        self.text = text
+        self.onDismiss = onDismiss
+        parts = CommentReadingParts.split(text)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.72).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 24) {
+                HStack(alignment: .top, spacing: 24) {
+                    Text(title)
+                        .font(.system(size: 36, weight: .bold))
+                        .foregroundColor(.white)
+                        .lineLimit(2)
+                    Spacer()
+                    Button(action: onDismiss) {
+                        Text(L10n.string("action_close", fallback: "Close"))
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundColor(focus == .close ? .black : .white)
+                            .padding(.horizontal, 26)
+                            .frame(height: 54)
+                            .modifier(
+                                TvDetailsGlassBackground(
+                                    filled: focus == .close,
+                                    shape: Capsule()
+                                )
+                            )
+                    }
+                    .buttonStyle(PosterCardButtonStyle())
+                    .focused($focus, equals: .close)
+                }
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                            let isPartFocused = parts.count > 1 && focus == .part(index)
+                            Text(part)
+                                .font(.system(size: 28, weight: .regular))
+                                .foregroundColor(.white.opacity(0.92))
+                                .lineSpacing(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(Color.white.opacity(isPartFocused ? 0.08 : 0))
+                                )
+                                .focusable(parts.count > 1)
+                                .focused($focus, equals: .part(index))
+                                .focusEffectDisabledIfAvailable()
+                        }
+                    }
+                    .padding(.horizontal, -14)
+                }
+            }
+            .padding(48)
+            .frame(maxWidth: 1100, maxHeight: 620)
+            .modifier(
+                TvStreamGlass(
+                    shape: AppPanelStyle.shape(),
+                    tint: nil
+                )
+            )
+            .overlay(
+                AppPanelStyle.shape()
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+            )
+        }
+        .onAppear { focus = parts.count > 1 ? .part(0) : .close }
         .onExitCommand(perform: onDismiss)
     }
 }
@@ -12361,8 +12707,16 @@ private struct TvDetailsPersonCard: View {
                                 .foregroundColor(showsFocusedAppearance ? .black : .white)
                         }
                     }
-                    // Settings → Poster Card Style → Card depth effect.
-                    .modifier(CardDepthEffect(style: cardAppearance.cardDepth, surface: .cast, shape: Circle()))
+                    // Settings → Appearance → Card Depth Effect. Cast keeps its existing resting circle border on Subtle.
+                    .modifier(
+                        CardDepthEffect(
+                            style: cardAppearance.cardDepth,
+                            surface: .cast,
+                            shape: Circle(),
+                            isFocused: showsFocusedAppearance,
+                            allowsLiquidGlassEdge: false
+                        )
+                    )
                     // The focus outline of the other cards (More Like This), round: a photo
                     // covers the filled circle, so focus showed only as the card's scale.
                     .overlay {
@@ -12881,6 +13235,8 @@ private struct TvDetailsEpisodes: View {
     var onEpisodeFocusChange: ((String?) -> Void)? = nil
 
     @FocusState private var ownEpisodeFocus: String?
+    @Environment(\.layoutDirection) private var layoutDirection
+    private var isRTL: Bool { layoutDirection == .rightToLeft }
     /// Where the strip starts on screen (its distance from the screen's left edge), as last
     /// measured. Read from the geometry reader's global frame on every pass, it tied the strip to
     /// the strip's place on screen: each frame of Details scrolling between sections rebuilt the
@@ -13256,13 +13612,15 @@ private struct TvDetailsEpisodes: View {
     private var episodeCardStrip: some View {
         GeometryReader { geo in
             // Measured once and then only when it changes (below); until then, read here.
-            let edgeInset = stripEdgeInset ?? max(0, geo.frame(in: .global).minX)
+            let frame = geo.frame(in: .global)
+            let edgeInset = stripEdgeInset ?? (isRTL ? max(0, UIScreen.main.bounds.width - frame.maxX) : max(0, frame.minX))
             let stripWidth = geo.size.width + edgeInset * 2
             systemEpisodeStrip(edgeInset: edgeInset, stripWidth: stripWidth)
         }
         .frame(height: TvEpisodeCardLayout.stripHeight)
         .onGeometryChange(for: CGFloat.self) { proxy in
-            max(0, proxy.frame(in: .global).minX).rounded()
+            let frame = proxy.frame(in: .global)
+            return (isRTL ? max(0, UIScreen.main.bounds.width - frame.maxX) : max(0, frame.minX)).rounded()
         } action: { edgeInset in
             if stripEdgeInset != edgeInset {
                 stripEdgeInset = edgeInset
@@ -13362,9 +13720,14 @@ private struct TvDetailsEpisodes: View {
         .onChange(of: episodeScrollIndex) { _, index in
             // Episode i starts `i * step` in.
             guard let scrollView = episodeScrollBox.scrollView else { return }
+            let distance = CGFloat(index) * TvEpisodeCardLayout.step
+            episodeScrollBox.pinRTLLeadingDistance(isRTL ? distance : nil)
             TVScrollMove.move(
                 scrollView,
-                to: CGPoint(x: CGFloat(index) * TvEpisodeCardLayout.step, y: scrollView.contentOffset.y),
+                to: CGPoint(
+                    x: TVScrollMove.horizontalOffsetX(forLeadingDistance: distance, in: scrollView, isRTL: isRTL),
+                    y: scrollView.contentOffset.y
+                ),
                 animated: true
             )
         }
@@ -13595,8 +13958,10 @@ private struct TvDetailsEpisodes: View {
             // the safe-area edge (TV App layout).
             GeometryReader { geo in
                 let globalFrame = geo.frame(in: .global)
-                let edgeInset = stripEdgeInset ?? max(0, globalFrame.minX)
-                let trailingInset = max(0, UIScreen.main.bounds.width - globalFrame.maxX)
+                let leadingEdge = isRTL ? max(0, UIScreen.main.bounds.width - globalFrame.maxX) : max(0, globalFrame.minX)
+                let trailingEdge = isRTL ? max(0, globalFrame.minX) : max(0, UIScreen.main.bounds.width - globalFrame.maxX)
+                let edgeInset = stripEdgeInset ?? leadingEdge
+                let trailingInset = trailingEdge
                 let stripWidth = geo.size.width + edgeInset + trailingInset
                 ScrollViewReader { scrollProxy in
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -13821,17 +14186,21 @@ private struct TvSystemEpisodeStripScroller<Content: View>: View {
     let request: TvEpisodeStripScrollRequest
     let onScreenChange: (TvEpisodeStripScreen) -> Void
     @ViewBuilder let content: Content
+    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
         let edgeInset = edgeInset
         let viewportWidth = viewportWidth
         let season = season
+        let isRTL = layoutDirection == .rightToLeft
         return ScrollView(.horizontal, showsIndicators: false) {
             content
                 .onGeometryChange(for: TvEpisodeStripScreen.self) { proxy in
-                    TvEpisodeStripScreen(
+                    let frame = proxy.frame(in: .named("tvEpisodeStrip"))
+                    let offset = isRTL ? (frame.maxX - viewportWidth) : -frame.minX
+                    return TvEpisodeStripScreen(
                         cards: TvEpisodeStripScreen.cards(
-                            offset: -proxy.frame(in: .named("tvEpisodeStrip")).minX,
+                            offset: offset,
                             edgeInset: edgeInset,
                             viewportWidth: viewportWidth
                         ),
@@ -13841,7 +14210,7 @@ private struct TvSystemEpisodeStripScroller<Content: View>: View {
                     onScreenChange(screen)
                 }
                 .background(alignment: .topLeading) {
-                    TvStripOffsetSetter(request: request)
+                    TvStripOffsetSetter(request: request, isRTL: isRTL)
                         .frame(width: 1, height: 1)
                 }
         }
@@ -13856,6 +14225,7 @@ private struct TvSystemEpisodeStripScroller<Content: View>: View {
 /// the episodes dropped 9-10% of frames, 6% before.)
 private struct TvStripOffsetSetter: UIViewRepresentable {
     let request: TvEpisodeStripScrollRequest
+    let isRTL: Bool
 
     final class Coordinator {
         var appliedCount: Int?
@@ -13875,12 +14245,12 @@ private struct TvStripOffsetSetter: UIViewRepresentable {
         guard request.count > 0, context.coordinator.appliedCount != request.count else { return }
         context.coordinator.appliedCount = request.count
         let x = CGFloat(request.index) * TvEpisodeCardLayout.step
+        let isRTL = isRTL
         // Once this update is laid out, when the scroll view knows how wide its content is. If
         // it doesn't yet, the strip's next check asks again.
         DispatchQueue.main.async { [weak view] in
             guard let scrollView = view?.nearestEnclosingScrollView else { return }
-            let maxX = max(0, scrollView.contentSize.width - scrollView.bounds.width)
-            let target = min(x, maxX)
+            let target = TVScrollMove.horizontalOffsetX(forLeadingDistance: x, in: scrollView, isRTL: isRTL)
             guard abs(scrollView.contentOffset.x - target) > 0.5 else { return }
             scrollView.setContentOffset(CGPoint(x: target, y: scrollView.contentOffset.y), animated: false)
         }
@@ -14209,8 +14579,16 @@ private struct TvEpisodeCard: View {
                         coveredByArtwork: true
                     )
                 )
-                // Settings → Poster Card Style → Card depth effect.
-                .modifier(CardDepthEffect(style: cardAppearance.cardDepth, surface: .episodes, shape: shape))
+                // Settings → Appearance → Card Depth Effect. Subtle skips the thin glass border here so it doesn't swim beside the focus outline.
+                .modifier(
+                    CardDepthEffect(
+                        style: cardAppearance.cardDepth,
+                        surface: .episodes,
+                        shape: shape,
+                        isFocused: isFocused,
+                        allowsLiquidGlassEdge: false
+                    )
+                )
                 .overlay(alignment: .topTrailing) {
                     if watchCount > 0 {
                         WatchedCheckmarkIcon(watchCount: watchCount)
@@ -14631,6 +15009,7 @@ private struct TvStreamPickerOverlay: View {
     @State private var speedVerdicts: [String: StreamSpeedVerdict] = [:]
     @State private var showSortOptions = false
     @State private var filterRowEdges = FilterRowEdges(leading: false, trailing: false)
+    @Environment(\.layoutDirection) private var layoutDirection
     @AppStorage(SettingsKey.cachedOnlyStreams) private var cachedOnly = false
     @AppStorage(SettingsKey.preserveAddonStreamOrder) private var preserveAddonOrder = false
     @AppStorage(SettingsKey.preferAV1Sources) private var preferAV1Sources = false
@@ -15711,9 +16090,12 @@ private struct TvStreamPickerOverlay: View {
             // scrolling away disappears gradually instead of being cut, and the
             // row has no fade at rest when everything fits.
             .onScrollGeometryChange(for: FilterRowEdges.self) { geometry in
-                FilterRowEdges(
-                    leading: geometry.contentOffset.x > 1,
-                    trailing: geometry.contentOffset.x + geometry.containerSize.width < geometry.contentSize.width - 1
+                let hasLeftOverflow = geometry.contentOffset.x + geometry.contentInsets.leading > 1
+                let hasRightOverflow = geometry.contentOffset.x + geometry.containerSize.width < geometry.contentSize.width + geometry.contentInsets.trailing - 1
+                let isRTL = layoutDirection == .rightToLeft
+                return FilterRowEdges(
+                    leading: isRTL ? hasRightOverflow : hasLeftOverflow,
+                    trailing: isRTL ? hasLeftOverflow : hasRightOverflow
                 )
             } action: { _, edges in
                 filterRowEdges = edges
@@ -17845,6 +18227,65 @@ enum DetailsCreditLine {
             return L10n.format("details_credit_writer", fallback: "Writer: %@", list)
         case (.writer, true):
             return L10n.format("details_credit_writers", fallback: "Writers: %@", list)
+        }
+    }
+}
+
+enum DetailsSynopsis {
+    static let maxLines = 5
+
+    static func normalizedText(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    static func isTruncated(
+        _ text: String,
+        maxWidth: CGFloat,
+        fontSize: CGFloat,
+        font: AppFont = AppFontManager.shared.currentFont,
+        maxLines: Int = maxLines
+    ) -> Bool {
+        guard let text = normalizedText(text), maxWidth > 1, maxLines > 0 else {
+            return false
+        }
+        let uiFont = makeUIFont(size: fontSize, font: font)
+        let attributed = NSAttributedString(
+            string: text,
+            attributes: [.font: uiFont]
+        )
+        let typesetter = CTTypesetterCreateWithAttributedString(attributed)
+        let totalLength = attributed.length
+        var startIndex = 0
+        var lines = 0
+        let width = Double(maxWidth)
+        while startIndex < totalLength {
+            let count = CTTypesetterSuggestLineBreak(typesetter, startIndex, width)
+            guard count > 0 else { break }
+            startIndex += count
+            lines += 1
+            if lines > maxLines {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func makeUIFont(size: CGFloat, font: AppFont) -> UIFont {
+        switch font {
+        case .inter:
+            return AppFontManager.interUIFont(size: size, weight: .regular)
+        case .rounded:
+            let base = UIFont.systemFont(ofSize: size, weight: .regular)
+            if let descriptor = base.fontDescriptor.withDesign(.rounded) {
+                return UIFont(descriptor: descriptor, size: size)
+            }
+            return base
+        case .system:
+            return UIFont.systemFont(ofSize: size, weight: .regular)
         }
     }
 }

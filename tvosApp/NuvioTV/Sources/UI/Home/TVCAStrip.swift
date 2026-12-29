@@ -14,9 +14,19 @@ struct TVCAStrip<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @State private var box = TVScrollViewBox()
+    @Environment(\.layoutDirection) private var layoutDirection
+    private var isRTL: Bool { layoutDirection == .rightToLeft }
 
     static func targetOffsetX(index: Int, step: CGFloat, leadingInset: CGFloat) -> CGFloat {
         CGFloat(index) * step - leadingInset
+    }
+
+    static func targetOffsetX(index: Int, step: CGFloat, in scrollView: UIScrollView, isRTL: Bool) -> CGFloat {
+        TVScrollMove.horizontalOffsetX(
+            forLeadingDistance: CGFloat(index) * step,
+            in: scrollView,
+            isRTL: isRTL
+        )
     }
 
     var body: some View {
@@ -47,13 +57,16 @@ struct TVCAStrip<Content: View>: View {
         guard let scrollView = box.scrollView,
               scrollView.window != nil,
               scrollView.bounds.width > 0 else { return false }
+        let distance = CGFloat(index) * step
+        box.pinRTLLeadingDistance(isRTL ? distance : nil)
         TVScrollMove.move(
             scrollView,
             to: CGPoint(
                 x: Self.targetOffsetX(
                     index: index,
                     step: step,
-                    leadingInset: scrollView.adjustedContentInset.left
+                    in: scrollView,
+                    isRTL: isRTL
                 ),
                 y: scrollView.contentOffset.y
             ),

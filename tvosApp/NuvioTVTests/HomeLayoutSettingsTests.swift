@@ -4692,11 +4692,11 @@ final class TVGridHeroUpwardEntryTests: XCTestCase {
             XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.calendarTodayId, effectiveTileShape: .poster, homeLayout: layout))
         }
 
-        // TV App uses TVCatalogRow for landscape, square, and Live TV rows, leaving portrait rows on the grid section.
+        // TV App renders all catalog rows with TVCatalogRow for row-owned focus and exact metrics.
         XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .landscape, homeLayout: TVAppHome.layout))
         XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .square, homeLayout: TVAppHome.layout))
         XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.iptvLiveHomeId, effectiveTileShape: .poster, homeLayout: TVAppHome.layout))
-        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .poster, homeLayout: TVAppHome.layout))
+        XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .poster, homeLayout: TVAppHome.layout))
 
         // Grid View remains unchanged.
         XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .landscape, homeLayout: "Grid View"))
@@ -4759,6 +4759,254 @@ final class TVGridHeroUpwardEntryTests: XCTestCase {
             640,
             accuracy: 0.01
         )
+    }
+
+    func testShouldProgrammaticallyScrollRowForRestrictedFocus() {
+        // System-scrolled TV App rows only slide back to index 0 from a later card.
+        XCTAssertFalse(TVAppHome.shouldProgrammaticallyScrollRowForRestrictedFocus(systemScroll: true, targetIndex: 4, fromIndex: 4))
+        XCTAssertFalse(TVAppHome.shouldProgrammaticallyScrollRowForRestrictedFocus(systemScroll: true, targetIndex: 3, fromIndex: 0))
+        XCTAssertFalse(TVAppHome.shouldProgrammaticallyScrollRowForRestrictedFocus(systemScroll: true, targetIndex: 0, fromIndex: 0))
+        XCTAssertTrue(TVAppHome.shouldProgrammaticallyScrollRowForRestrictedFocus(systemScroll: true, targetIndex: 0, fromIndex: 5))
+
+        // Non-system-scrolled rows always reposition.
+        XCTAssertTrue(TVAppHome.shouldProgrammaticallyScrollRowForRestrictedFocus(systemScroll: false, targetIndex: 4, fromIndex: 4))
+        XCTAssertTrue(TVAppHome.shouldProgrammaticallyScrollRowForRestrictedFocus(systemScroll: false, targetIndex: 0, fromIndex: 0))
+    }
+
+    func testShouldScrollVerticallyOnOverlayRestore() {
+        // Non-TV App layouts always scroll.
+        XCTAssertTrue(
+            TVAppHome.shouldScrollVerticallyOnOverlayRestore(
+                usesSystemVerticalScroll: false,
+                rowMinY: 200,
+                rowHeight: 400,
+                viewportMinY: 0,
+                viewportHeight: 1080
+            )
+        )
+
+        // Visible row (including within ±16pt margin) stays put in TV App.
+        XCTAssertFalse(
+            TVAppHome.shouldScrollVerticallyOnOverlayRestore(
+                usesSystemVerticalScroll: true,
+                rowMinY: 200,
+                rowHeight: 400,
+                viewportMinY: 0,
+                viewportHeight: 1080
+            )
+        )
+        XCTAssertFalse(
+            TVAppHome.shouldScrollVerticallyOnOverlayRestore(
+                usesSystemVerticalScroll: true,
+                rowMinY: -12,
+                rowHeight: 1104,
+                viewportMinY: 0,
+                viewportHeight: 1080
+            )
+        )
+
+        // Off-screen row above or below scrolls back into view.
+        XCTAssertTrue(
+            TVAppHome.shouldScrollVerticallyOnOverlayRestore(
+                usesSystemVerticalScroll: true,
+                rowMinY: -20,
+                rowHeight: 400,
+                viewportMinY: 0,
+                viewportHeight: 1080
+            )
+        )
+        XCTAssertTrue(
+            TVAppHome.shouldScrollVerticallyOnOverlayRestore(
+                usesSystemVerticalScroll: true,
+                rowMinY: 700,
+                rowHeight: 400,
+                viewportMinY: 0,
+                viewportHeight: 1080
+            )
+        )
+
+        // Missing geometry leaves the mounted native scroll view offset untouched.
+        XCTAssertFalse(
+            TVAppHome.shouldScrollVerticallyOnOverlayRestore(
+                usesSystemVerticalScroll: true,
+                rowMinY: nil,
+                rowHeight: 400,
+                viewportMinY: 0,
+                viewportHeight: 1080
+            )
+        )
+    }
+
+    func testTVAppRowMaterializationWindow() {
+        // At rowBuildReach == 0 or -1, keep at least 2 rows above and 3 below.
+        for reach in [-1, 0] {
+            XCTAssertTrue(TVAppHome.isRowMaterialized(index: 3, focusedRowIndex: 5, settledRowIndex: 5, rowBuildReach: reach, isStagingRowsAfterJump: false, wasBuiltDuringRun: false, systemScrollRowIndex: nil))
+            XCTAssertFalse(TVAppHome.isRowMaterialized(index: 2, focusedRowIndex: 5, settledRowIndex: 5, rowBuildReach: reach, isStagingRowsAfterJump: false, wasBuiltDuringRun: false, systemScrollRowIndex: nil))
+            XCTAssertTrue(TVAppHome.isRowMaterialized(index: 8, focusedRowIndex: 5, settledRowIndex: 5, rowBuildReach: reach, isStagingRowsAfterJump: false, wasBuiltDuringRun: false, systemScrollRowIndex: nil))
+            XCTAssertFalse(TVAppHome.isRowMaterialized(index: 9, focusedRowIndex: 5, settledRowIndex: 5, rowBuildReach: reach, isStagingRowsAfterJump: false, wasBuiltDuringRun: false, systemScrollRowIndex: nil))
+        }
+
+        // At rowBuildReach == 3, keep 18 rows above and 18 below.
+        XCTAssertTrue(TVAppHome.isRowMaterialized(index: 2, focusedRowIndex: 20, settledRowIndex: 20, rowBuildReach: 3, isStagingRowsAfterJump: false, wasBuiltDuringRun: false, systemScrollRowIndex: nil))
+        XCTAssertFalse(TVAppHome.isRowMaterialized(index: 1, focusedRowIndex: 20, settledRowIndex: 20, rowBuildReach: 3, isStagingRowsAfterJump: false, wasBuiltDuringRun: false, systemScrollRowIndex: nil))
+        XCTAssertTrue(TVAppHome.isRowMaterialized(index: 38, focusedRowIndex: 20, settledRowIndex: 20, rowBuildReach: 3, isStagingRowsAfterJump: false, wasBuiltDuringRun: false, systemScrollRowIndex: nil))
+        XCTAssertFalse(TVAppHome.isRowMaterialized(index: 39, focusedRowIndex: 20, settledRowIndex: 20, rowBuildReach: 3, isStagingRowsAfterJump: false, wasBuiltDuringRun: false, systemScrollRowIndex: nil))
+
+        // wasBuiltDuringRun keeps rows within ±20 materialized.
+        XCTAssertTrue(TVAppHome.isRowMaterialized(index: 25, focusedRowIndex: 5, settledRowIndex: 5, rowBuildReach: 0, isStagingRowsAfterJump: false, wasBuiltDuringRun: true, systemScrollRowIndex: nil))
+        XCTAssertFalse(TVAppHome.isRowMaterialized(index: 26, focusedRowIndex: 5, settledRowIndex: 5, rowBuildReach: 0, isStagingRowsAfterJump: false, wasBuiltDuringRun: true, systemScrollRowIndex: nil))
+
+        // systemScrollRowIndex keeps rows within ±3 materialized.
+        XCTAssertTrue(TVAppHome.isRowMaterialized(index: 23, focusedRowIndex: 5, settledRowIndex: 5, rowBuildReach: 0, isStagingRowsAfterJump: false, wasBuiltDuringRun: false, systemScrollRowIndex: 20))
+        XCTAssertFalse(TVAppHome.isRowMaterialized(index: 24, focusedRowIndex: 5, settledRowIndex: 5, rowBuildReach: 0, isStagingRowsAfterJump: false, wasBuiltDuringRun: false, systemScrollRowIndex: 20))
+    }
+
+    func testTVAppRowVisibilityWindowKeepsFocusAndViewportRowsActive() {
+        let sectionIDs = (0..<14).map { "row_\($0)" }
+        var rowTops: [String: CGFloat] = [:]
+        var rowHeights: [String: CGFloat] = [:]
+        for index in sectionIDs.indices {
+            rowTops[sectionIDs[index]] = CGFloat(index) * 450
+            rowHeights[sectionIDs[index]] = 420
+        }
+
+        // At row 7 with viewport centered around row 7: ±2 + viewport rows stay active, far ends hidden.
+        let midActive = TVAppRowVisibilityRegistry.activeRowIndices(
+            focusedRowIndex: 7,
+            previousRowIndex: 6,
+            sectionIDs: sectionIDs,
+            rowTops: rowTops,
+            rowHeights: rowHeights,
+            viewportOffsetY: 3000,
+            viewportHeight: 1080
+        )
+        for index in [4, 5, 6, 7, 8, 9] {
+            XCTAssertTrue(midActive.contains(index), "Expected row \(index) to be active")
+        }
+        for index in [0, 1, 2, 12, 13] {
+            XCTAssertFalse(midActive.contains(index), "Expected far off-screen row \(index) to be hidden")
+        }
+
+        // Fast upward scroll: focus at 0/1 while viewport lags at y=2000 keeps both focus & viewport rows active.
+        let upwardActive = TVAppRowVisibilityRegistry.activeRowIndices(
+            focusedRowIndex: 0,
+            previousRowIndex: 1,
+            sectionIDs: sectionIDs,
+            rowTops: rowTops,
+            rowHeights: rowHeights,
+            viewportOffsetY: 2000,
+            viewportHeight: 1080
+        )
+        for index in [0, 1, 2, 3, 4, 5, 6] {
+            XCTAssertTrue(upwardActive.contains(index), "Expected row \(index) active during lagging upward scroll")
+        }
+        for index in [10, 11, 12, 13] {
+            XCTAssertFalse(upwardActive.contains(index), "Expected bottom row \(index) hidden during upward scroll")
+        }
+
+        // Rows without recorded geometry default to active.
+        var sparseTops = rowTops
+        sparseTops.removeValue(forKey: "row_13")
+        let sparseActive = TVAppRowVisibilityRegistry.activeRowIndices(
+            focusedRowIndex: 0,
+            previousRowIndex: nil,
+            sectionIDs: sectionIDs,
+            rowTops: sparseTops,
+            rowHeights: rowHeights,
+            viewportOffsetY: 0,
+            viewportHeight: 1080
+        )
+        XCTAssertTrue(sparseActive.contains(13))
+    }
+
+    func testStagedCardBuildStartsAtZeroForSystemScrollAndClearsWhenInactive() {
+        // System-scrolled rows start at contentOffset.x == 0, so staging begins at index 0.
+        XCTAssertFalse(
+            TVCatalogRow.isCardBuildDeferred(
+                index: 0,
+                isStagingActive: true,
+                stagedCardCount: 0,
+                effectiveScrollIndex: 2,
+                systemScroll: true
+            )
+        )
+        XCTAssertFalse(
+            TVCatalogRow.isCardBuildDeferred(
+                index: 1,
+                isStagingActive: true,
+                stagedCardCount: 0,
+                effectiveScrollIndex: 2,
+                systemScroll: true
+            )
+        )
+        XCTAssertTrue(
+            TVCatalogRow.isCardBuildDeferred(
+                index: 2,
+                isStagingActive: true,
+                stagedCardCount: 0,
+                effectiveScrollIndex: 2,
+                systemScroll: true
+            )
+        )
+
+        // Non-system-scrolled rows still anchor staging at max(0, effectiveScrollIndex - 1).
+        XCTAssertTrue(
+            TVCatalogRow.isCardBuildDeferred(
+                index: 0,
+                isStagingActive: true,
+                stagedCardCount: 0,
+                effectiveScrollIndex: 2,
+                systemScroll: false
+            )
+        )
+        XCTAssertFalse(
+            TVCatalogRow.isCardBuildDeferred(
+                index: 1,
+                isStagingActive: true,
+                stagedCardCount: 0,
+                effectiveScrollIndex: 2,
+                systemScroll: false
+            )
+        )
+        XCTAssertFalse(
+            TVCatalogRow.isCardBuildDeferred(
+                index: 2,
+                isStagingActive: true,
+                stagedCardCount: 0,
+                effectiveScrollIndex: 2,
+                systemScroll: false
+            )
+        )
+
+        // Once staging is inactive, leading cards are never deferred.
+        XCTAssertFalse(
+            TVCatalogRow.isCardBuildDeferred(
+                index: 0,
+                isStagingActive: false,
+                stagedCardCount: 0,
+                effectiveScrollIndex: 2,
+                systemScroll: true
+            )
+        )
+        XCTAssertFalse(
+            TVCatalogRow.isCardBuildDeferred(
+                index: 0,
+                isStagingActive: false,
+                stagedCardCount: 0,
+                effectiveScrollIndex: 2,
+                systemScroll: false
+            )
+        )
+    }
+
+    func testTVAppNativeCardStyleAndCustomGlassPolicy() {
+        XCTAssertTrue(TVAppHome.usesNativeCardButtonStyle(tvAppPage: true))
+        XCTAssertFalse(TVAppHome.usesNativeCardButtonStyle(tvAppPage: false))
+
+        XCTAssertFalse(TVAppHome.usesCustomCardGlass(tvAppPage: true, liquidGlassCards: true))
+        XCTAssertFalse(TVAppHome.usesCustomCardGlass(tvAppPage: true, liquidGlassCards: false))
+        XCTAssertTrue(TVAppHome.usesCustomCardGlass(tvAppPage: false, liquidGlassCards: true))
+        XCTAssertFalse(TVAppHome.usesCustomCardGlass(tvAppPage: false, liquidGlassCards: false))
     }
 }
 

@@ -274,17 +274,63 @@ class PlayerViewModel: ObservableObject {
     private let trackingAddonReporter = TrackingAddonPlaybackReporter()
     let watchSessionRecorder = ActiveWatchSessionRecorder()
 
+    /// Resolves the Stremio tracking add-on playback item.
+    /// For series, always prefers a canonical episode ID (`<seriesId>:<season>:<episode>`)
+    /// constructed from `currentEpisodeVideo`, resolved episode numbers, or the filename;
+    /// returns `nil` rather than falling back to the bare series ID.
+    static func resolveTrackingAddonItem(
+        meta: NuvioMeta?,
+        currentEpisodeVideo: NuvioVideo?,
+        episodeNumbers: (season: Int, episode: Int)?,
+        filename: String?,
+        isTrackablePlayback: Bool,
+        isLiveStream: Bool
+    ) -> TrackingAddonPlaybackReporter.Item? {
+        guard isTrackablePlayback, !isLiveStream, let meta else { return nil }
+        let metaId = meta.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard meta.isSeries else {
+            return metaId.isEmpty ? nil : TrackingAddonPlaybackReporter.Item(type: meta.type, videoId: metaId)
+        }
+        let baseId = meta.streamId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let episode = currentEpisodeVideo {
+            let hasValidNumbers = episode.season > 0 || episode.episode > 0
+            let canonical = meta.canonicalEpisodeStreamId(for: episode).trimmingCharacters(in: .whitespacesAndNewlines)
+            if hasValidNumbers {
+                if !canonical.isEmpty, canonical != metaId, canonical != baseId {
+                    return TrackingAddonPlaybackReporter.Item(type: meta.type, videoId: canonical)
+                }
+                guard !baseId.isEmpty else { return nil }
+                let suffix = ":\(episode.season):\(episode.episode)"
+                let videoId = baseId.hasSuffix(suffix) ? baseId : "\(baseId)\(suffix)"
+                return TrackingAddonPlaybackReporter.Item(type: meta.type, videoId: videoId)
+            }
+            if !canonical.isEmpty, canonical != metaId, canonical != baseId, !canonical.hasSuffix(":0:0") {
+                return TrackingAddonPlaybackReporter.Item(type: meta.type, videoId: canonical)
+            }
+        }
+        let numbers = episodeNumbers ?? filename.flatMap { EpisodeTagResolver.episodeNumbers(in: $0) }
+        guard let numbers, numbers.season > 0 || numbers.episode > 0, !baseId.isEmpty else { return nil }
+        let suffix = ":\(numbers.season):\(numbers.episode)"
+        let videoId = baseId.hasSuffix(suffix) ? baseId : "\(baseId)\(suffix)"
+        return TrackingAddonPlaybackReporter.Item(type: meta.type, videoId: videoId)
+    }
+
     /// The item Stremio tracking add-ons receive events for: the episode's video
     /// id for series (e.g. `tt0898266:9:17`), the meta id for movies.
     private var trackingAddonItem: TrackingAddonPlaybackReporter.Item? {
-        guard isTrackablePlayback, !isLiveStream, let activeMeta else { return nil }
-        let videoId = activeMeta.isSeries ? (currentEpisodeVideo?.id ?? activeMeta.id) : activeMeta.id
-        return TrackingAddonPlaybackReporter.Item(type: activeMeta.type, videoId: videoId)
+        Self.resolveTrackingAddonItem(
+            meta: activeMeta,
+            currentEpisodeVideo: currentEpisodeVideo,
+            episodeNumbers: resolvedEpisodeNumbers,
+            filename: effectiveFilename,
+            isTrackablePlayback: isTrackablePlayback,
+            isLiveStream: isLiveStream
+        )
     }
 
     /// Stremio tracking add-ons get `start` while playing and `pause` while paused;
     /// `stop` goes out when the player closes, the video changes or it ends.
-    private func reportTrackingAddonState() {
+    private func reportTrackingAddonState(includePlexSync: Bool = true) {
         let action: TrackingAddonService.PlayerAction
         switch status {
         case .playing: action = .start
@@ -296,8 +342,10 @@ class PlayerViewModel: ObservableObject {
         default: return
         }
         let duration = time.duration > 0 ? time.duration : clock.duration
-        let plexState: PlexPlaybackSync.PlayerState = action == .start ? .playing : (action == .pause ? .paused : .stopped)
-        PlexPlaybackSync.shared.report(plexState, url: activeStreamURL, currentTime: time.current, duration: duration)
+        if includePlexSync {
+            let plexState: PlexPlaybackSync.PlayerState = action == .start ? .playing : (action == .pause ? .paused : .stopped)
+            PlexPlaybackSync.shared.report(plexState, url: activeStreamURL, currentTime: time.current, duration: duration)
+        }
         guard let item = trackingAddonItem else { return }
         trackingAddonReporter.report(action, item: item, currentTime: time.current, duration: duration)
     }
@@ -581,6 +629,18 @@ class PlayerViewModel: ObservableObject {
     var preResolvedOpeningPrefetchTask: Task<Void, Never>?
     private var preResolvedNextEpisodeId: String?
     private var preResolvedNextStream: PreparedNextStream?
+    private var preResolvedNextStreamResolvedAt: Date?
+    static let nextEpisodePreResolveLifetime: TimeInterval = 900
+
+    nonisolated static func isPreResolvedNextStreamFresh(
+        resolvedAt: Date?,
+        now: Date = Date(),
+        lifetime: TimeInterval = nextEpisodePreResolveLifetime
+    ) -> Bool {
+        guard let resolvedAt, lifetime.isFinite, lifetime > 0 else { return false }
+        let age = now.timeIntervalSince(resolvedAt)
+        return age >= 0 && age < lifetime
+    }
     @Published private(set) var animeFillerEpisodeIDs: Set<String> = []
     @Published private(set) var animeRecapEpisodeIDs: Set<String> = []
     private var animeFillerLoadedMetaID: String?
@@ -1512,9 +1572,19 @@ class PlayerViewModel: ObservableObject {
     }
 
     func retryCurrentPlayback() {
-        if playbackStartupError != nil {
-            retryPlaybackStartup()
+        if let startupError = playbackStartupError {
+            let isEngineUnavailable = startupError.contains("unavailable on this device") || startupError.contains("AetherEngine is unavailable")
+            if isEngineUnavailable || isStandalonePlaybackSession || reloadCurrentStream == nil {
+                retryPlaybackStartup()
+            } else {
+                playbackStartupError = nil
+                failedStreamURLs.removeAll()
+                reloadAttempts = 0
+                isFailingOver = false
+                attemptFailover(reason: startupError, toast: "Retrying stream...")
+            }
         } else if case .error(let message) = status {
+            failedStreamURLs.removeAll()
             reloadAttempts = 0
             isFailingOver = false
             attemptFailover(reason: message, toast: "Retrying stream...")
@@ -2295,6 +2365,9 @@ class PlayerViewModel: ObservableObject {
                     self.seriesEpisodes = videos
                     if self.currentEpisodeVideo == nil, let ep = episodeNumbers {
                         self.currentEpisodeVideo = videos.first { $0.season == ep.season && $0.episode == ep.episode }
+                        if self.currentEpisodeVideo != nil {
+                            self.reportTrackingAddonState(includePlexSync: false)
+                        }
                     }
                     if self.nextEpisode == nil, let current = self.currentEpisodeVideo {
                         self.nextEpisode = self.resolvedNextEpisode(after: current, in: videos)
@@ -2749,11 +2822,15 @@ class PlayerViewModel: ObservableObject {
         } else {
             resolvedCurrentEpisode = nil
         }
-        if currentEpisodeVideo?.id != resolvedCurrentEpisode?.id {
+        let previousEpisodeID = currentEpisodeVideo?.id
+        if previousEpisodeID != resolvedCurrentEpisode?.id {
             lastAdvancedEpisodeId = nil
             failedAutoAdvanceEpisodeId = nil
         }
         currentEpisodeVideo = resolvedCurrentEpisode
+        if previousEpisodeID != resolvedCurrentEpisode?.id, resolvedCurrentEpisode != nil {
+            reportTrackingAddonState(includePlexSync: false)
+        }
         reconcileContentWarningsForCurrentItem()
         autoPlayNextEnabled = autoPlayEnabled
         autoPlayNextCountdownSeconds = max(1, autoPlayCountdownSeconds)
@@ -3120,6 +3197,7 @@ class PlayerViewModel: ObservableObject {
     private var shouldPreResolveNextEpisodeStream: Bool {
         guard !postPlayState.isVisible,
               hasRenderedFirstFrame,
+              status == .playing,
               !isAdvanceInFlight,
               !isAdvancingEpisode,
               !isAwaitingStreamStart,
@@ -3194,6 +3272,7 @@ class PlayerViewModel: ObservableObject {
         let episodeId = next.id
         preResolvedNextEpisodeId = episodeId
         preResolvedNextStream = nil
+        preResolvedNextStreamResolvedAt = nil
         prefetchOpenings(for: next)
         print("[NextEpisode] pre-resolve started for S\(next.season)E\(next.episode) (usenetAhead=\(preparesUsenetAhead))")
 
@@ -3217,6 +3296,7 @@ class PlayerViewModel: ObservableObject {
                 return nil
             }
             self.preResolvedNextStream = prepared
+            self.preResolvedNextStreamResolvedAt = prepared != nil ? Date() : nil
             guard let prepared else {
                 print("[NextEpisode] pre-resolve returned nil for S\(next.season)E\(next.episode)")
                 return nil
@@ -3239,13 +3319,16 @@ class PlayerViewModel: ObservableObject {
                 }
                 self.preResolvedStreamWarmURL = warmURL
                 self.preResolvedStreamWarmToken = token
+                let hybridDiskCacheEnabled = (ProfileSettings.current.object(forKey: SettingsKey.hybridDiskCacheEnabled) as? Bool) ?? false
                 self.preResolvedStreamWarmTask = Task { [weak self] in
-                    _ = await PlaybackStreamCacheManager.shared.warmRangeProbeMemo(
-                        url: warmURL,
-                        headers: warmHeaders,
-                        profileID: profileID,
-                        token: token
-                    )
+                    if hybridDiskCacheEnabled {
+                        _ = await PlaybackStreamCacheManager.shared.warmRangeProbeMemo(
+                            url: warmURL,
+                            headers: warmHeaders,
+                            profileID: profileID,
+                            token: token
+                        )
+                    }
                     guard !Task.isCancelled else { return }
                     _ = await AetherEngine.prewarm(
                         url: warmURL,
@@ -3268,6 +3351,7 @@ class PlayerViewModel: ObservableObject {
         preResolvedOpeningPrefetchTask?.cancel()
         preResolvedOpeningPrefetchTask = nil
         preResolvedNextStream = nil
+        preResolvedNextStreamResolvedAt = nil
         preResolvedNextEpisodeId = nil
         if !preservePrewarm {
             preResolvedStreamWarmTask?.cancel()
@@ -3469,6 +3553,7 @@ class PlayerViewModel: ObservableObject {
         guard watchPartyPlayerBridge == nil,
               !isScrubbing,
               !isHoldingSeek,
+              !OpeningSound.isGuess(interval),
               !watchedIntervalIds.contains(interval.id) else {
             return false
         }
@@ -3812,7 +3897,15 @@ class PlayerViewModel: ObservableObject {
         // lingering playback phase or EOF events while resolving the next stream.
         engine.pausePlayback()
 
-        let preResolved = (preResolvedNextEpisodeId == next.id) ? preResolvedNextStream : nil
+        let hasMatchingPreResolved = preResolvedNextEpisodeId == next.id && preResolvedNextStream != nil
+        let isPreResolvedFresh = hasMatchingPreResolved
+            && Self.isPreResolvedNextStreamFresh(resolvedAt: preResolvedNextStreamResolvedAt)
+        if hasMatchingPreResolved && !isPreResolvedFresh {
+            print("[NextEpisode] discarding stale pre-resolved stream for S\(next.season)E\(next.episode)")
+            cancelPreResolvedNextEpisode()
+        }
+        let discardedStalePreResolve = hasMatchingPreResolved && !isPreResolvedFresh
+        let preResolved = isPreResolvedFresh ? preResolvedNextStream : nil
         let inFlightResolution = (preResolvedNextEpisodeId == next.id) ? preResolvedNextEpisodeTask : nil
 
         // Mark the finishing episode watched. With Trakt selected its scrobble
@@ -3849,7 +3942,9 @@ class PlayerViewModel: ObservableObject {
                 prepared = await inFlightResolution.value
             } else {
                 prepared = await NextEpisodeResolution.$isAutoAdvance.withValue(true) {
-                    await resolver(next, startupToken)
+                    await NextEpisodeResolution.$forcesFreshDiscovery.withValue(discardedStalePreResolve) {
+                        await resolver(next, startupToken)
+                    }
                 }
             }
             guard !Task.isCancelled,
@@ -8792,7 +8887,7 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
-    func finishSubtitleAutoSync(_ subtitle: NuvioSubtitle, run: SubtitleAutoSyncRun, announce: Bool) {
+    func finishSubtitleAutoSync(_ subtitle: NuvioSubtitle, run: SubtitleAutoSyncRun, announce: Bool, deferUntilGap: Bool = true) {
         subtitleAutoSyncTasks[subtitle.url] = nil
         subtitleAutoSyncReports[subtitle.url] = run.report
         switch run.outcome {
@@ -8824,7 +8919,7 @@ class PlayerViewModel: ObservableObject {
                 }
             }
             let hasActiveCue = !(currentActiveSubtitleText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            if isExternalSubtitleSelected(subtitle), status == .playing, hasActiveCue {
+            if deferUntilGap, isExternalSubtitleSelected(subtitle), status == .playing, hasActiveCue {
                 let generation = sessionCoordinator.loadGeneration
                 Task { @MainActor [weak self] in
                     let deadline = Date().addingTimeInterval(2.5)
@@ -10385,6 +10480,19 @@ class PlayerViewModel: ObservableObject {
                 allowsMismatch: !(activeMeta?.isAnime ?? false)
             )
         }
+        let isInErrorState: Bool = {
+            if playbackStartupError != nil { return true }
+            if case .error = status { return true }
+            return false
+        }()
+        if force && isInErrorState {
+            StreamsRepository.shared.invalidateForFreshReload(
+                type: type,
+                videoId: contentId,
+                season: episodeTarget?.season,
+                episode: episodeTarget?.episode
+            )
+        }
         let updates = fetchPlaybackSources(contentId, type, episodeTarget)
         sourcesFetchTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -10429,7 +10537,12 @@ class PlayerViewModel: ObservableObject {
             showPlayerToast("Can't switch sources right now")
             return
         }
-        if isCurrentSource(stream) {
+        let isInErrorState: Bool = {
+            if playbackStartupError != nil { return true }
+            if case .error = status { return true }
+            return false
+        }()
+        if isCurrentSource(stream) && !isInErrorState {
             closeSidePanel()
             return
         }

@@ -393,7 +393,7 @@ enum SettingsLeaf: String, Hashable, Identifiable {
         case .pbSubs: return ["SUBTITLES", "SUBTITLE RENDERING"]
         case .pbUpnext: return ["NEXT EPISODE"]
         case .pbVideo: return ["VIDEO OUTPUT", "VIDEO PROCESSING"]
-        case .poster: return ["POSTER CARD STYLE", "CUSTOM POSTER SOURCE", "CARD DEPTH EFFECT"]
+        case .poster: return ["POSTER CARD STYLE", "CUSTOM POSTER SOURCE"]
         case .servers: return ["SMB", "JELLYFIN", "EMBY", "PLEX"]
         case .topshelf: return ["HOME SCREEN", "CONTENT", "STATUS"]
         case .trakt, .simkl, .mdbacct, .wetrakr: return ["ACCOUNT"]
@@ -1343,6 +1343,7 @@ enum SettingsKey {
     static let playbackDiagnostics = "nuvio.tv.settings.advanced.playbackDiagnostics"
     static let playbackDebug = "nuvio.tv.settings.advanced.playbackDebug"
     static let focusHighlighter = "nuvio.tv.settings.advanced.focusHighlighter"
+    static let showSkipSource = "nuvio.tv.settings.advanced.showSkipSource"
     static let iCloudSyncEnabled = "nuvio.tv.settings.advanced.iCloudSyncEnabled"
     static let iCloudLastSyncDate = "nuvio.tv.settings.advanced.iCloudLastSyncDate"
     static let simklAccessToken = "nuvio.tv.settings.integrations.simklAccessToken"
@@ -1468,7 +1469,7 @@ enum SettingsKey {
         mdbListHiddenLibraryLists,
         audioDelayPersistEnabled, persistentAudioDelayMs, audioDelayPerDeviceEnabled, audioDelayPerDeviceMap,
         sceneFeatureEnabled, sceneTabOrder, sceneTabDisabled,
-        fastNavigation, smoothFocus, playbackDiagnostics, playbackDebug, focusHighlighter,
+        fastNavigation, smoothFocus, playbackDiagnostics, playbackDebug, focusHighlighter, showSkipSource,
         essentialModeEnabled, debridNameTemplate, debridDescriptionTemplate,
         iCloudSyncEnabled, iCloudLastSyncDate
     ] + SubtitleStyleKey.all
@@ -12892,7 +12893,7 @@ private struct IntegrationSettingsView: View {
                 SettingsActionRow(
                     title: L10n.string("tvos_settings_torbox", fallback: "TorBox"),
                     subtitle: L10n.string("tvos_settings_link_your_torbox_account_in_the_browser", fallback: "Link your TorBox account in the browser"),
-                    value: isConnected(.torbox) ? L10n.string("debrid_connected", fallback: "Connected") : L10n.string("debrid_not_set", fallback: "Not set"),
+                    value: connectionStatusLabel(.torbox),
                     accentColor: accentColor
                 ) {
                     debridAccountToConnect = .torbox
@@ -12904,7 +12905,7 @@ private struct IntegrationSettingsView: View {
                     subtitle: PremiumizeOAuthConfiguration.isDeviceOAuthConfigured
                         ? L10n.string("tvos_settings_premiumize_qr_configured", fallback: "Link with QR when a client ID is configured")
                         : L10n.string("tvos_settings_premiumize_paste_key", fallback: "Paste API key from premiumize.me/account"),
-                    value: isConnected(.premiumize) ? L10n.string("debrid_connected", fallback: "Connected") : L10n.string("debrid_not_set", fallback: "Not set"),
+                    value: connectionStatusLabel(.premiumize),
                     accentColor: accentColor
                 ) {
                     debridAccountToConnect = .premiumize
@@ -23365,6 +23366,7 @@ private struct AdvancedSettingsView: View {
     @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(SettingsKey.playbackDiagnostics) private var playbackDiagnostics = false
     @AppStorage(SettingsKey.playbackDebug) private var playbackDebug = false
+    @AppStorage(SettingsKey.showSkipSource) private var showSkipSource = false
     @State private var isClearingCache = false
     @State private var clearedCacheStatus: String?
     @AppStorage(SettingsKey.focusHighlighter) private var focusHighlighter = false
@@ -23466,6 +23468,17 @@ private struct AdvancedSettingsView: View {
                     title: L10n.string("tvos_settings_playback_debug_overlay", fallback: "Playback Debug Overlay"),
                     subtitle: L10n.string("tvos_settings_show_live_playback_engine_details", fallback: "Show live engine, pipeline, codec, HDR, resolution, frame-rate, audio and policy details while playing"),
                     isOn: $playbackDebug,
+                    accentColor: accentColor
+                )
+                .settingsLeaf(.adv, section: "DIAGNOSTICS")
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_show_skip_source", fallback: "Show Skip Source"),
+                    subtitle: L10n.string(
+                        "tvos_settings_show_skip_source_subtitle",
+                        fallback: "Show where Skip Intro and Skip Ending times came from (Sound, Shared, Chapters, IntroDB) on the Skip button and in player Options"
+                    ),
+                    isOn: $showSkipSource,
                     accentColor: accentColor
                 )
                 .settingsLeaf(.adv, section: "DIAGNOSTICS")
@@ -33143,7 +33156,7 @@ private struct CollectionFolderEditorCard: View {
             }
 
             // MARK: Tile shape (existing)
-            labeledSection("Tile shape") {
+            labeledSection(L10n.string("tvos_settings_tile_shape_title", fallback: "Tile shape")) {
                 HStack(spacing: 12) {
                     ForEach(CollectionTileShape.allCases) { shape in
                         CollectionChipButton(
@@ -33158,7 +33171,7 @@ private struct CollectionFolderEditorCard: View {
             }
 
             // MARK: TV App card, kept on this Apple TV
-            labeledSection("TV App card") {
+            labeledSection(L10n.string("tvos_settings_tv_app_card_title", fallback: "TV App card")) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 12) {
                         CollectionChipButton(
