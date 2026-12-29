@@ -307,7 +307,7 @@ enum FilmCredits {
     /// In capitals "IF YOU'RE READING THIS" looks like one.
     private static let inNoName: Set<String> = [
         "you", "your", "you're", "you've", "we", "we're", "we've", "they", "this", "these", "is", "are", "was", "were", "have", "has", "had", "if", "what",
-        "it's", "i'm", "don't", "can't", "not", "please", "for", "from", "with", "after", "never", "there", "here", "almost", "when", "where", "who", "how", "but",
+        "it's", "i'm", "don't", "can't", "not", "please", "for", "from", "of", "with", "after", "never", "there", "here", "almost", "when", "where", "who", "how", "but",
         // On uniforms, cars and walls.
         "u.s.", "army", "united", "states", "police", "sheriff", "news", "opening", "open", "closed", "exit", "welcome", "hotel", "street",
     ]

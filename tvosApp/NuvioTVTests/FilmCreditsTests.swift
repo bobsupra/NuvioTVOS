@@ -956,6 +956,15 @@ final class FilmCreditsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(parts.first).start, 5740, accuracy: 4, "\(parts)")
     }
 
+    /// The name of the club on the riders' backs, in the last scene.
+    func testWhatIsWrittenOnJacketsIsNoName() async throws {
+        let parts = try await parts { time in
+            guard time >= 5740, time < 5794 else { return nil }
+            return .init(time: time, rows: 1, count: 1, top: 0.5, dark: 0.6, flat: 0.3, text: ["SONS OF ANARCH", "SONS OF EXAMPLE", "RIDERS OF ADA"][Int(time / 3) % 3])
+        }
+        XCTAssertEqual(try XCTUnwrap(parts.first).start, 5800, accuracy: 4, "\(parts)")
+    }
+
     func testAFileCutBeforeItsCreditsHasNone() async throws {
         let result = await FilmCredits.search(duration: 6000, earliest: 3600) { second in
             let time = (second / 2).rounded(.down) * 2
