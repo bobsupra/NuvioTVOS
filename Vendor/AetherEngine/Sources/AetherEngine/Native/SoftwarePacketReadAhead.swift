@@ -105,10 +105,22 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
     private var failureOrigin: FailureOrigin = .none
     // Called under condition. An upstream read failure says nothing about the integrity of
     // envelopes already committed to the FIFO. Keep those usable; read() still throws the
-    // original failure after they drain, and the producer stays parked until a cold seek.
+    // original failure after they drain. Until then the producer asks the source again (AE#1497).
     private var retainedPacketsUsableLocked: Bool {
         failure == nil || failureOrigin == .sourceRead
     }
+    /// AE#1497: puts the source back at the last video keyframe at or before a timestamp of the video
+    /// stream. False when it could not, or when the session has moved on.
+    typealias ResumeSource = @Sendable (_ keyframePTS: Int64, _ isCurrent: @Sendable () -> Bool) -> Bool
+    private let resumeSource: ResumeSource?
+    private let resumeDelay: @Sendable (_ attempt: Int, _ storedSeconds: Double?) -> TimeInterval
+    /// Producer thread only.
+    private var resume: SoftwareSourceResume
+    /// Producer thread only. What the read failed with, for a resume that ends in the wrong place.
+    private var resumedAfter: Error?
+    // Both under condition.
+    private var failedAt: DispatchTime?
+    private var resumeAttempts = 0
     private var lastCoverageDiagnosticFlags: Int?
     private var count = 0
     private var bytes = 0
@@ -153,6 +165,11 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
     /// keyframe only made dav1d decode a whole GOP more: on an Apple TV 4K (A15) a hit onto a
     /// keyframe of 4K AV1 held the clock 1.8 to 2.5 s, and 0.13 to 0.18 s restored to that keyframe.
     private let anchorsOnLastKeyframe: Bool
+    /// AE#1422: how far behind the target a keyframe may lie and still be the one at it: half a Matroska tick. A snapped
+    /// target is a keyframe's own time carried to the session axis and back, which can leave it one bit
+    /// short (660 + 660.66 - 660 is 660.6599999999999). Compared exactly, the hit restored to the
+    /// keyframe before it.
+    static let keyframeToleranceSeconds: Double = 0.0005
     private var calibrationPressure = false
 
     /// Construct only off-main: creating the FIFO touches the temporary volume.
@@ -164,9 +181,14 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
          anchorsOnLastKeyframe: Bool = false,
          forwardOnly: Bool = false,
          beforeConsumerOperation: (@Sendable () -> Void)? = nil,
+         resumeSource: ResumeSource? = nil,
+         resumeDelay: @escaping @Sendable (Int, Double?) -> TimeInterval = SoftwareSourceResume.delay,
          readSource: @escaping @Sendable (@Sendable () -> Bool) throws -> SoftwareStoredPacket?) {
         self.cacheTiming = forwardOnly ? nil : cacheTiming
         self.forwardOnly = forwardOnly
+        self.resumeSource = forwardOnly ? nil : resumeSource
+        self.resumeDelay = resumeDelay
+        self.resume = SoftwareSourceResume(video: video, audio: audio)
         self.anchorsOnLastKeyframe = anchorsOnLastKeyframe
         self.video = video
         self.audio = audio
@@ -325,7 +347,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         applyCacheTimingLocked()
         let hasCoverage = !sourceRepositioning && !resetPending && retainedPacketsUsableLocked
             && seconds.isFinite && (frontierLocked(at: seconds).map { $0 > seconds } ?? false)
-        let candidates = hasCoverage ? keyframes.filter { $0.seconds <= seconds }
+        let candidates = hasCoverage ? keyframes.filter { $0.seconds <= seconds + Self.keyframeToleranceSeconds }
             .sorted { $0.seconds < $1.seconds } : []
         // A previous recovery/key picture supplies open-GOP/audio preroll when still retained, except
         // where a keyframe needs none (`anchorsOnLastKeyframe`).
@@ -512,16 +534,25 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         if needsCleanup { DispatchQueue.global(qos: .utility).async { try? self.fifo.close() } }
     }
 
+    /// Lets a consumer waiting on an empty queue ask `keepsWaiting` again.
+    func wakeConsumer() {
+        condition.lock()
+        condition.broadcast()
+        condition.unlock()
+    }
+
     /// Consumes one packet on the consumer thread; only source EOF returns nil.
     ///
     /// - Parameters:
     ///   - isCurrent: Admission for the host generation that requested this packet.
     ///   - maximumWait: Optional empty-queue wait in seconds. Zero polls without waiting.
-    /// - Throws: `ReadError.idle` when the wait expires before a packet arrives, without popping
+    ///   - keepsWaiting: Asked only while the queue is empty, so ending the wait never costs a packet.
+    /// - Throws: `ReadError.idle` when the wait expires or `keepsWaiting` ends it before a packet arrives, without popping
     ///   the FIFO. Cancellation, seeks, closure and source failures remain distinct from idle.
     func read(
         isCurrent: @Sendable () -> Bool = { true },
-        maximumWait: TimeInterval? = nil
+        maximumWait: TimeInterval? = nil,
+        keepsWaiting: @Sendable () -> Bool = { true }
     ) throws -> SoftwareStoredPacket? {
         condition.lock()
         let token = generation
@@ -531,6 +562,10 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         var waitExpired = false
         while count == 0, !ended, failure == nil, !closed, !seeking,
               token == generation, isCurrent() {
+            guard keepsWaiting() else {
+                waitExpired = true
+                break
+            }
             if waitStart == nil {
                 waitStart = .now()
                 waitingConsumers += 1
@@ -689,6 +724,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
     private func clearSourceMetadataLocked() {
         count = 0; bytes = 0; residentBytes = 0
         ended = false; failure = nil; failureOrigin = .none
+        failedAt = nil; resumeAttempts = 0
         videoCoverage.reset(); audioCoverage.reset(); presentationCoverage?.reset()
         storedVideoSeconds = nil; consumedVideoSeconds = nil
         keyframes.removeAll(keepingCapacity: true)
@@ -735,12 +771,24 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         defer { try? fifo.close() }
         while true {
             condition.lock()
+            var asksAgain: Error?
             while !closed && !resetPending && (sourceRepositioning || ended || failure != nil || shouldParkLocked()) {
                 producerParked = true
-                condition.wait()
+                if let wait = secondsUntilResumeLocked() {
+                    if wait <= 0 { asksAgain = failure; break }
+                    // The store drains meanwhile and that shortens the wait, so look again now and then.
+                    _ = condition.wait(until: Date(timeIntervalSinceNow: min(wait, 0.5)))
+                } else {
+                    condition.wait()
+                }
             }
             producerParked = false
             if closed { condition.unlock(); return }
+            if asksAgain != nil {
+                failure = nil; failureOrigin = .none; failedAt = nil
+                resumeAttempts += 1
+            }
+            let attempt = resumeAttempts
             let token = sourceEpoch
             let reset = resetPending
             let reservoir = reservoirSecondsLocked()
@@ -764,10 +812,45 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
                 continue
             }
 
+            if let asksAgain {
+                resumeRead(after: asksAgain, attempt: attempt, stored: reservoir, token: token)
+                continue
+            }
+
             autoreleasepool {
                 producePacket(token: token)
             }
         }
+    }
+
+    /// Seconds until the source is asked again after a failed read, nil when it is not: nothing is
+    /// stored to play meanwhile, the failure was not the source's, or its keys are missing.
+    private func secondsUntilResumeLocked() -> TimeInterval? {
+        guard resumeSource != nil, let failure, failureOrigin == .sourceRead, let failedAt,
+              !sourceRepositioning, count > 0, resume.aimPTS != nil,
+              resumeAttempts < SoftwareSourceResume.maximumTries,
+              PlaybackErrorKind.decryptionKind(of: failure) == nil else { return nil }
+        let passed = Double(DispatchTime.now().uptimeNanoseconds - failedAt.uptimeNanoseconds) / 1_000_000_000
+        return resumeDelay(resumeAttempts, reservoirSecondsLocked()) - passed
+    }
+
+    /// One more try at a source whose read failed (AE#1497). The packets stored so far keep playing.
+    /// The reader starts its reconnect ladder anew for it, and a
+    /// consumer that runs dry meanwhile waits for it like in any other outage.
+    private func resumeRead(after error: Error, attempt: Int, stored: Double?, token: UInt64) {
+        guard let resumeSource, let aim = resume.aimPTS else { return }
+        let isCurrent: @Sendable () -> Bool = { [self] in
+            condition.lock(); defer { condition.unlock() }
+            return token == sourceEpoch && !closed && !sourceRepositioning
+        }
+        EngineLog.emit("[SWCache] source read failed, asking again (try \(attempt), "
+                       + "\(stored.map { String(format: "%.1f", $0) } ?? "?")s stored)", category: .swPlayback)
+        guard resumeSource(aim, isCurrent) else {
+            recordFailure(error, token: token, origin: .sourceRead)
+            return
+        }
+        resumedAfter = error
+        resume.beginResume()
     }
 
     private func producePacket(token: UInt64) {
@@ -787,6 +870,13 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
                 condition.unlock()
                 return
             }
+            switch resume.admit(packet, epoch: token) {
+            case .store: break
+            case .drop: return
+            case .landedPastEnd:
+                EngineLog.emit("[SWCache] source came back behind the last stored picture", category: .swPlayback)
+                throw resumedAfter ?? ReadError.interrupted
+            }
             failureOrigin = .envelope
             let recordBytes = packet.encodedByteCount
             operations.lock()
@@ -800,12 +890,14 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
                     try fifo.trimConsumed(toByteBudget: byteBudget - recordReservation)
                     let cursor = try fifo.append(encoding: packet)
                     let state = fifo.snapshot
+                    resume.noteStored(packet, epoch: token)
                     if packet.streamIndex == video.index {
                         cacheTiming?.append(packet, cursor: cursor, epoch: token)
                     }
                     condition.lock()
                     if token == sourceEpoch, !closed, !sourceRepositioning {
                         copyDiskStateLocked(state)
+                        resumeAttempts = 0
                         if forwardOnly {
                             if packet.streamIndex == video.index, let seconds = videoSeconds(pts: packet.pts) {
                                 storedVideoSeconds = seconds
@@ -931,6 +1023,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         guard token == sourceEpoch, !closed else { return }
         failure = error
         failureOrigin = origin
+        failedAt = .now()
         resetPending = false
         condition.broadcast()
     }

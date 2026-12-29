@@ -427,6 +427,7 @@ enum SessionOptionCorrection {
         "sharedOutputRole",
         "timelineOrigin",
         "decryption",
+        "convertsHDR10PlusToDolbyVision",
     ]
 
     /// The fields a running SESSION owns, which a correction may name and the rebuild then decides
@@ -496,6 +497,11 @@ enum SessionOptionCorrection {
         }
         // AE#1180: the keys belong to the source, and a session opened without them has already failed.
         if proposed.decryption != current.decryption { refused.append("decryption") }
+        // HDR10+ -> Dolby Vision decides what the display was asked for at load (Dolby Vision instead of
+        // HDR10), and an in-place rebuild runs no criteria handshake, so the next load takes the change.
+        if proposed.convertsHDR10PlusToDolbyVision != current.convertsHDR10PlusToDolbyVision {
+            refused.append("convertsHDR10PlusToDolbyVision")
+        }
         return refused
     }
 
@@ -688,21 +694,21 @@ enum SessionOptionCorrection {
     static let knownFields: [String] = [
         "sourceDiagnosticsContext",
         "omitCriteriaColorExtensions", "suppressDisplayCriteria", "displayCriteriaOwner", "httpHeaders", "discImageHint", "decryption", "nativeVideoFrameDiagnostics", "nativeVideoFrameRecovery", "hostRetriesExhaustedLiveReplay",
-        "keepDvh1TagWithoutDV", "forceDolbyVisionOnNonDVDisplay", "preferHDR10PlusOverForcedDolbyVision", "dolbyVisionHandling", "hdr10PlusHandling", "untaggedVideoColor", "preferDualLayerDolbyVision", "dualLayerRoute", "foldsDolbyVisionFEL", "upscalesLowResolutionVideo", "upscaleScaler", "lineArt", "upscalesFullHDVideo", "ewaLanczos", "upscaleYieldsToAtmos", "videoProcessing", "matchContentEnabled",
+        "keepDvh1TagWithoutDV", "forceDolbyVisionOnNonDVDisplay", "preferHDR10PlusOverForcedDolbyVision", "dolbyVisionHandling", "hdr10PlusHandling", "untaggedVideoColor", "preferDualLayerDolbyVision", "dualLayerRoute", "foldsDolbyVisionFEL", "upscalesLowResolutionVideo", "upscaleScaler", "lineArt", "upscalesFullHDVideo", "ewaLanczos", "upscaleYieldsToAtmos", "videoProcessing", "convertsHDR10PlusToDolbyVision", "matchContentEnabled",
         "panelIsInHDRMode", "attemptsHDRMasterOnUnprovenPanel", "panelPresentsDolbyVision",
-        "audioBridgeMode", "objectAudioRendering", "rendersDTSXObjectAudio", "audioBitstreamPassthroughCodecs", "audioBitstreamDTSHDHighBitRate", "audioBitstreamDecodesDTSX", "audioBitstreamMediaClock", "legacyBitstreamLossless",
+        "audioBridgeMode", "objectAudioRendering", "rendersDTSXObjectAudio", "audioBitstreamPassthroughCodecs", "audioBitstreamDTSHDHighBitRate", "audioBitstreamDecodesDTSX", "audioBitstreamIgnoresDialnorm", "audioBitstreamMediaClock", "legacyBitstreamLossless",
         "stereoPresentation", "declaredPictureArea", "declaresDetectedPictureArea",
         "pictureAreaDetectionBudgetSeconds", "isLive", "audioOnly",
         "dvrWindowSeconds",
         "softwareDVRRetention", "liveDVRByteBudget",
-        "liveBlockingReload", "liveJoinProfile", "sourceOpenPolicy", "detourBlockBudgetSeconds", "sourceTailPrefetchBytes", "boundsResumedHeadFetch", "liveStartupGraceSeconds", "liveStartupSingleSegmentMinimumSeconds", "liveEdgeCushionSeconds", "recordingLookbackSeconds", "liveJoinStartsImmediately", "liveRebufferResumeSeconds", "rejoinsLiveEdgeAfterStall", "liveJoinsAtPlaylistStart",
+        "liveBlockingReload", "liveJoinProfile", "sourceOpenPolicy", "detourBlockBudgetSeconds", "sourceTailPrefetchBytes", "boundsResumedHeadFetch", "liveStartupGraceSeconds", "liveStartupSingleSegmentMinimumSeconds", "liveEdgeCushionSeconds", "recordingLookbackSeconds", "liveJoinStartsImmediately", "liveRebufferResumeSeconds", "rejoinsLiveEdgeAfterStall", "liveJoinsAtPlaylistStart", "liveStartAudioLeadSeconds",
         "clampsLiveResumeToWindow", "nativeRemoteHLS", "nativeRemoteHLSIngestFallback", "nativeRemoteHLSReadinessBudgetSeconds", "timelineOrigin",
         "preserveASSMarkup", "prepareNativeSubtitles", "recognizesBitmapSubtitleText", "eagerNativeSubtitleReaders", "nativeAudioTrackMenu", "serveIFramePlaylist", "generatesBackgroundScrubPreviews", "confirmAtmos",
         "nativeSubtitlePreferredLanguages", "sequentialOrigin", "maxConcurrentSourceRequests", "heldSourceConnection",
         "sharesSourceBytes", "sourceByteStoreMemoryBytes",
         "declaredDurationSeconds", "probesize", "maxAnalyzeDuration", "skipsContainerAttachments", "readsContainerAttachmentsAtOpen", "readsContainerAttachmentsAtFirstFrame", "preferredAudioLanguages",
         "preferredSubtitleLanguages", "externalSubtitles", "initialSubtitleTrackID", "forwardBufferSegments", "vodSegmentDuration", "vodStartsPromptly", "sessionCacheByteBudget", "sessionCacheHardLimitBytes", "sessionCacheFreeReserveBytes", "softwarePacketCacheStorage", "retainsSessionCacheAfterStop", "progressiveSegmentDelivery", "autoplay",
-        "audioDelaySeconds", "audioShaping", "normalizationGainDB", "teletextPage", "deinterlaceMode", "deinterlaceFieldRate", "deinterlaceDecomb", "inverseTelecine", "softwarePathHardwareDecode", "preferredDecodePath", "transcodesVideoForAirPlayReceiver",
+        "audioDelaySeconds", "audioShaping", "normalizationGainDB", "teletextPage", "embeddedClosedCaptionPreference", "deinterlaceMode", "deinterlaceFieldRate", "deinterlaceDecomb", "inverseTelecine", "softwarePathHardwareDecode", "preferredDecodePath", "transcodesVideoForAirPlayReceiver",
         "escalatesToSoftwarePath", "sharedOutputRole", "isLiveRejoin", "subtitleSessionCarryover", "hlsPlaylistProvenByBody",
         "inverseTelecineCarryover",
     ]

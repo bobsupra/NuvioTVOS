@@ -396,6 +396,55 @@ struct LineArtUpscalerTests {
         #expect(!up.isDisabled && up.plan.scaler == .lanczos && up.runningLineArt == nil)
     }
 
+    /// AE#1317: a mode or size asked for while playing replaces the stage, and a rung that overran here before
+    /// starts one lower.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func lineArtChangesWhilePlaying() throws {
+        FrameUpscaler.resetLineArtCostMemoryForTesting()
+        defer { FrameUpscaler.resetLineArtCostMemoryForTesting() }
+        let p = try plan(640, 360)
+        let up = try #require(FrameUpscaler(plan: p, frameInterval: 1))
+        let published = LockedPlan()
+        up.onEvent = { if case let .firstFrame(plan, _) = $0 { published.set(plan) } }
+        let input = try ChainFrames.gradient(640, 360, tenBit: false)
+        #expect(up.upscale(input, pts: .invalid) != nil)
+
+        let medium = LineArtSettings(mode: .denoise, size: .medium)
+        #expect(up.requestLineArt(medium))
+        #expect(up.upscale(input, pts: .invalid) != nil)
+        #expect(up.runningLineArt == medium && published.value?.lineArt == medium && !up.isDegraded)
+
+        let large = LineArtSettings(mode: .restore, size: .large)
+        for _ in 0..<2 { LineArtCostMemory.record(plan: p, rung: large, frameInterval: 1, meanMs: 2000) }
+        #expect(up.requestLineArt(large))
+        #expect(up.upscale(input, pts: .invalid) != nil)
+        #expect(up.runningLineArt == LineArtSettings(mode: .restore, size: .medium) && up.isDegraded)
+
+        var lanczos = p
+        lanczos.scaler = .lanczos
+        let other = try #require(FrameUpscaler(plan: lanczos, frameInterval: 1))
+        #expect(!other.requestLineArt(medium), "another scaler is a reload")
+    }
+
+    /// The stage that runs keeps delivering while the next one is built.
+    @Test(.timeLimit(.minutes(3)))
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func lineArtChangeLeavesNoGap() async throws {
+        FrameUpscaler.resetLineArtCostMemoryForTesting()
+        let up = try #require(FrameUpscaler(plan: try plan(640, 360), frameInterval: 1,
+                                            buildQueue: DispatchQueue(label: "test.lineart.build")))
+        let input = try ChainFrames.gradient(640, 360, tenBit: false)
+        while up.upscale(input, pts: .invalid) == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let wanted = LineArtSettings(mode: .restoreSoft, size: .medium)
+        #expect(up.requestLineArt(wanted))
+        while up.runningLineArt != wanted {
+            #expect(up.upscale(input, pts: .invalid) != nil)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(up.upscale(input, pts: .invalid) != nil)
+    }
+
     /// A restore overrun earlier in the process starts the next stage that it covers without the restore pass.
     @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
@@ -511,6 +560,25 @@ struct LineArtUpscalerTests {
         #expect(CVPixelBufferGetWidth(out) == 3840 && up.plan.sourceWidth == 1920 && up.plan.scaler == .lineArt)
         #expect(up.upscale(try ChainFrames.gradient(2560, 1440, tenBit: false), pts: .invalid) == nil)
         #expect(!up.isDisabled)
+    }
+
+    /// AE#1363: an odd size has pipelines of its own. A stream that changes to one builds them on the build queue
+    /// and frames pass through until they are in, so the decoder's thread never waits for the compile.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aChangeToAnOddSizeCompilesOffTheDecoderThread() throws {
+        FrameUpscaler.resetLineArtKernelsForTesting()
+        let queue = DispatchQueue(label: "test.lineArt.build")
+        let up = try #require(FrameUpscaler(plan: try plan(640, 360), frameInterval: 1, buildQueue: queue))
+        queue.sync {}
+        _ = try #require(up.upscale(try ChainFrames.gradient(640, 360, tenBit: false), pts: .invalid))
+        // Same parity, kernels compiled: rebuilt in place, no frame passes through.
+        _ = try #require(up.upscale(try ChainFrames.gradient(640, 340, tenBit: false), pts: .invalid))
+        let odd = try ChainFrames.gradient(639, 359, tenBit: false)
+        #expect(up.upscale(odd, pts: .invalid) == nil, "the frame passes through while the odd kernels compile")
+        queue.sync {}
+        _ = try #require(up.upscale(odd, pts: .invalid))
+        #expect(up.plan.scaler == .lineArt && up.plan.sourceWidth == 639 && !up.isDisabled)
     }
 }
 
@@ -842,6 +910,51 @@ struct EWAUpscalerTests {
                     planes.append([LanczosUpscalerTests.plane(out, 0).values, LanczosUpscalerTests.plane(out, 1).values])
                 }
                 #expect(planes[0] == planes[1], "\(settings), tenBit \(tenBit), \(size)")
+            }
+        }
+    }
+
+    /// Reading four luma samples or two CbCr samples per texel changes no byte against reading one, on either
+    /// plane. A width that does not divide by the view's samples, or a picture that starts inside a texel,
+    /// takes a narrower view.
+    @Test(arguments: [false, true])
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func severalSourceSamplesPerTexelGiveTheSameBytes(tenBit: Bool) throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let queue = try #require(device.makeCommandQueue())
+        // Source, target, the picture's first column and row in the frame, samples per texel read.
+        let cases: [(size: (Int, Int, Int, Int), at: (Int, Int), luma: Int, chroma: Int)] = [
+            ((64, 36, 128, 72), (0, 0), 4, 2),
+            ((64, 36, 192, 108), (0, 0), 4, 2),
+            ((48, 36, 72, 54), (0, 0), 4, 2),
+            ((300, 172, 600, 344), (0, 0), 4, 2),
+            ((62, 40, 124, 80), (0, 0), 2, 1),     // CbCr is 31 samples wide
+            ((63, 41, 126, 82), (0, 0), 1, 1),
+            ((94, 50, 192, 102), (0, 0), 2, 1),    // snapped, with a border
+            ((64, 36, 256, 144), (0, 0), 1, 1),    // 4x keeps one
+            ((64, 36, 128, 72), (4, 2), 4, 2),
+            ((64, 36, 128, 72), (2, 2), 1, 1),
+            ((64, 36, 128, 72), (6, 0), 1, 1),
+        ]
+        for settings in Self.settings {
+            for c in cases {
+                // Content right of and below the picture too, so an edge that reads past it shows.
+                let input = try LanczosUpscalerTests.pattern(c.size.0 + (c.at == (0, 0) ? 0 : 16),
+                                                             c.size.1 + (c.at == (0, 0) ? 0 : 8), tenBit: tenBit)
+                var planes: [[[Double]]] = []
+                for wide in [true, false] {
+                    let scaler = try EWAPlaneScaler(device: device, queue: queue, sourceWidth: c.size.0,
+                                                    sourceHeight: c.size.1, targetWidth: c.size.2,
+                                                    targetHeight: c.size.3, settings: settings, wideReads: wide)
+                    let (out, work) = try scaler.encode(input, picture: FrameUpscaler.PictureRegion(
+                        x: c.at.0, y: c.at.1, width: c.size.0, height: c.size.1))
+                    work.commandBuffer.commit()
+                    work.commandBuffer.waitUntilCompleted()
+                    _ = try work.finish()
+                    #expect(scaler.lastSourceLanes == (wide ? (c.luma, c.chroma) : (1, 1)), "\(c), wide \(wide)")
+                    planes.append([LanczosUpscalerTests.plane(out, 0).values, LanczosUpscalerTests.plane(out, 1).values])
+                }
+                #expect(planes[0] == planes[1], "\(settings), tenBit \(tenBit), \(c)")
             }
         }
     }

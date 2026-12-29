@@ -64,4 +64,93 @@ struct TimelineOriginOptionTests {
         #expect(AetherEngine.timelineSeekLanding(95, origin: 31.25, duration: 90) == 90)
         #expect(AetherEngine.timelineSeekLanding(40, origin: 31.25, duration: 90) == 40)
     }
+
+    /// A remote HLS playlist still being written (EVENT, no ENDLIST yet) has an indefinite duration, published as 0.
+    @Test("a seek without an origin keeps its target while the duration is unknown", .timeLimit(.minutes(3)))
+    func seekWithoutAnOriginOrADuration() {
+        #expect(AetherEngine.vodSeekTarget(9, duration: 0) == 9)
+        #expect(AetherEngine.vodSeekTarget(-3, duration: 0) == 0)
+        #expect(AetherEngine.vodSeekTarget(9, duration: 30) == 9)
+        #expect(AetherEngine.vodSeekTarget(45, duration: 30) == 30)
+        #expect(AetherEngine.vodSeekTarget(-3, duration: 30) == 0)
+    }
+
+    @Test("without a duration a seek ends at what the item lists so far, and a duration goes first", .timeLimit(.minutes(3)))
+    func seekPastTheListedEnd() {
+        #expect(AetherEngine.vodSeekTarget(80, duration: 0, listedEnd: 60) == 60)
+        #expect(AetherEngine.vodSeekTarget(9, duration: 0, listedEnd: 60) == 9)
+        #expect(AetherEngine.vodSeekTarget(80, duration: 90, listedEnd: 60) == 80)
+        #expect(AetherEngine.timelineSeekLanding(80, origin: 31.25, duration: 0, listedEnd: 60) == 60)
+        #expect(AetherEngine.timelineSeekLanding(31.21, origin: 31.25, duration: 0, listedEnd: 60) == 31.25)
+    }
+
+    @Test("seek(to:) on a growing remote playlist aims at the listed end, not past it and not at 0", .timeLimit(.minutes(3)))
+    @MainActor
+    func seekUsesTheListedEnd() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.videoRoute = .remoteBypass
+        engine.nativeSeekableEndReading = { 60 }
+        engine.duration = 0
+        engine.state = .playing
+        var began: [Double] = []
+        let sub = engine.seekEvents.sink { if $0.outcome == .began { began.append($0.target) } }
+        defer { sub.cancel() }
+        await engine.seek(to: 80)
+        await engine.seek(to: 9)
+        #expect(began == [60, 9])
+    }
+
+    @Test("a forward seek near the start of a growing playlist does not go back to the seekable end", .timeLimit(.minutes(3)))
+    @MainActor
+    func forwardSeekPastTheHoldBack() async throws {
+        // AVPlayer with 8 s listed in 2 s segments: seekable to 2 s, 6 s of hold-back.
+        #expect(NativeAVPlayerHost.listedEnd(seekableEnd: 2, holdBack: 6) == 8)
+        #expect(NativeAVPlayerHost.listedEnd(seekableEnd: 0, holdBack: 6) == 0)
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.videoRoute = .remoteBypass
+        engine.nativeSeekableEndReading = { 2 }
+        engine.nativeLiveHoldBackReading = { 6 }
+        engine.duration = 0
+        engine.state = .playing
+        var began: [Double] = []
+        let sub = engine.seekEvents.sink { if $0.outcome == .began { began.append($0.target) } }
+        defer { sub.cancel() }
+        await engine.seek(to: 7)
+        await engine.seek(to: 15)
+        #expect(began == [7, 8])
+        engine.nativeClockSeconds = 9
+        await engine.seek(to: 19)
+        engine.nativeClockSeconds = 9
+        await engine.seek(to: 3)
+        #expect(began == [7, 8, 9, 3])
+    }
+
+    @Test("a seek stashed while a growing playlist loads is bounded when it is replayed", .timeLimit(.minutes(3)))
+    @MainActor
+    func stashedSeekIsBoundedToo() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.videoRoute = .remoteBypass
+        engine.nativeSeekableEndReading = { 2 }
+        engine.nativeLiveHoldBackReading = { 6 }
+        engine.duration = 0
+        engine.state = .loading
+        await engine.seek(to: 65)
+        #expect(engine.currentTime == 65)
+        var began: [Double] = []
+        let sub = engine.seekEvents.sink { if $0.outcome == .began { began.append($0.target) } }
+        defer { sub.cancel() }
+        engine.state = .paused
+        try await waitFor { !began.isEmpty }
+        #expect(began == [8])
+    }
+
+    @Test("the hold-back counts only while the playlist grows")
+    func holdBackEndsWithThePlaylist() {
+        #expect(NativeAVPlayerHost.liveHoldBack(offset: 6, duration: .nan) == 6)
+        #expect(NativeAVPlayerHost.liveHoldBack(offset: 6, duration: 20) == 0)
+        #expect(NativeAVPlayerHost.liveHoldBack(offset: .nan, duration: .nan) == 0)
+    }
 }

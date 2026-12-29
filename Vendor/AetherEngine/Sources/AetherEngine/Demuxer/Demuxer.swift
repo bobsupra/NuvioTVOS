@@ -491,6 +491,9 @@ public final class Demuxer: @unchecked Sendable {
     /// An fMP4 source that says where its segments end, set at open when the `mp4` demuxer reads it.
     /// Read on the demux thread under `accessLock`; see `FragmentedLiveIndexTrim`.
     private weak var fragmentedSegmentSource: FragmentedSegmentBoundarySource?
+    /// Test seam: whether the live index trim is armed for this source. Only a forward-only
+    /// conforming reader arms it; the trim then resets the byte axis at a reported segment end.
+    var isFragmentIndexTrimArmed: Bool { fragmentedSegmentSource != nil }
     /// How many times the `mp4` demuxer's index was dropped at a segment boundary. Diagnostics and tests.
     private(set) var fragmentIndexTrimCount = 0
     private var _avioProvider: AVIOProvider?
@@ -560,7 +563,7 @@ public final class Demuxer: @unchecked Sendable {
     private let markedClosedDuringReadLock = OSAllocatedUnfairLock<Bool>(initialState: false)
     var markedClosedDuringReadForTesting: Bool { markedClosedDuringReadLock.withLock { $0 } }
     #endif
-    private var openProfile: DemuxerOpenProfile = .playback
+    private(set) var openProfile: DemuxerOpenProfile = .playback
 
     /// Audit NAT-7: the stream pointers `stream(at:)` hands out, copied out of `formatContext`
     /// under `accessLock`. MPEG-TS adds streams inside `av_read_frame`, which reallocates the
@@ -614,6 +617,9 @@ public final class Demuxer: @unchecked Sendable {
     /// timestamp bound), so `readPacket` hands them out first and as they are. Freed by a
     /// reposition and by `close()`. Guarded by `accessLock`.
     private var peekedPackets: [UnsafeMutablePointer<AVPacket>] = []
+
+    /// One already requested key packet, not a read-ahead. Guarded by accessLock.
+    private var packingSample: (index: Int32, receive: @Sendable ([UInt8]) -> Void)?
 
     /// #407: video streams whose PTS `+genpts` invented out of decode order, because the container
     /// carries none of its own. Cleared on the way out of `readPacketLocked` so the decoder's reorder
@@ -724,6 +730,11 @@ public final class Demuxer: @unchecked Sendable {
     /// Jellyfin transcode respawn. See `AVIOReader.lastUnplannedReconnectAt`.
     var lastUnplannedSourceReconnectAt: Date? {
         (avioProvider as? AVIOReader)?.lastUnplannedReconnectAt
+    }
+
+    /// When the connection of a live source was last replaced. See `AVIOReader.liveConnectionReplacedAt`.
+    var liveConnectionReplacedAt: Date? {
+        (avioProvider as? AVIOReader)?.liveConnectionReplacedAt
     }
 
     /// #220: sliding-window snapshot of this demuxer's network reader, nil for disc / custom /
@@ -1147,7 +1158,12 @@ public final class Demuxer: @unchecked Sendable {
         // ended a read.
         if isCloseRequested { throw DemuxerError.openFailed(code: -1) }
         try openWithProvider(bridge, inputFormat: inputFormat, isLive: isLive)
-        if let fragmented = source as? FragmentedSegmentBoundarySource, isFragmentedMP4Container {
+        // The live index trim resets the demuxer's byte axis at a reported segment end, which is only
+        // sound when the reader refused the open probe and can never be repositioned. A conforming
+        // reader that seeks (a DVR spool, or one class used for VOD and live) keeps its real byte
+        // axis, so the trim stays off for it.
+        if let fragmented = source as? FragmentedSegmentBoundarySource, !bridge.isSeekable,
+           isFragmentedMP4Container {
             fragmentedSegmentSource = fragmented
         }
     }
@@ -1519,6 +1535,10 @@ public final class Demuxer: @unchecked Sendable {
         reportOpenStage(.containerOpened)   // #361
         do {
             declareDiscSubpictureStreams(ctxPtr!)
+            if isLive, let reader = provider as? AVIOReader {
+                try refuseWholeMP4OnLive(ctxPtr!)
+                if reader.liveBodyIsMP4, isFragmentedMP4Container { fragmentedSegmentSource = reader }
+            }
             try probeStreams(ctxPtr!)
             try refuseEncryptedSamplesWithoutKey(ctxPtr!)
             try refuseKeysThatDoNotDecrypt(ctxPtr!)
@@ -1547,6 +1567,19 @@ public final class Demuxer: @unchecked Sendable {
         applyUntaggedVideoColor()
         applyStandardDefinitionColor()
         applyStandardGamutTransfer()
+    }
+
+    /// A live MP4 is a run of fragments, and its `moov` lists no samples. One that lists them describes a
+    /// finite file: a feed that carries such files back to back opens, plays the first and then reads on
+    /// without another packet. Refusing it at the open lets the host try its next route at once.
+    private func refuseWholeMP4OnLive(_ ctx: UnsafeMutablePointer<AVFormatContext>) throws {
+        guard isFragmentedMP4Container else { return }
+        for index in 0..<Int(ctx.pointee.nb_streams) {
+            guard let stream = ctx.pointee.streams[index], stream.pointee.nb_frames > 0 else { continue }
+            EngineLog.emit("[Demuxer] live MP4 whose moov lists \(stream.pointee.nb_frames) samples is a finite file; refused",
+                           category: .demux)
+            throw DemuxerError.openFailed(code: FFmpegErr.invalidData)
+        }
     }
 
     /// AE#585: bracket the host's bounded index pass (the cue prewarm and the cursor reset that
@@ -3338,6 +3371,17 @@ public final class Demuxer: @unchecked Sendable {
         return String(cString: name)
     }
 
+    /// A loose MPEG-TS file as a TV recorder writes it (AE#1348). Discs and files taken off a Blu-ray are
+    /// transport streams too, the latter with 192-byte packets.
+    var isBroadcastRecording: Bool {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard !isDiscSource, containerFormatName == "mpegts", let priv = formatContext?.pointee.priv_data else { return false }
+        var packetSize: Int64 = 0
+        return av_opt_get_int(priv, "ts_packetsize", 0, &packetSize) >= 0
+            && packetSize > 0 && packetSize != Int64(AVIOReader.m2tsPacketStride)
+    }
+
     /// The `mp4` demuxer reads this source (the libavformat name "mov,mp4,m4a,3gp,3g2,mj2").
     var isFragmentedMP4Container: Bool {
         containerFormatName?.split(separator: ",").contains("mp4") == true
@@ -3895,14 +3939,41 @@ public final class Demuxer: @unchecked Sendable {
         return compositionRepair?.keyframeAdvanceTicks ?? 0
     }
 
-    func readPacket(isCurrent: @Sendable () -> Bool = { true }) throws -> UnsafeMutablePointer<AVPacket>? {
-        accessLock.lock()
+    /// Arm before handing the probe to the playback host. Never wait on a read or make a new one.
+    /// `receive` runs on the reader outside the lock and must hand off the work immediately.
+    func sampleFramePacking(at index: Int32, receive: @escaping @Sendable ([UInt8]) -> Void) {
+        guard accessLock.try() else { return }
         defer { accessLock.unlock() }
-        if !peekedPackets.isEmpty {
-            guard isCurrent() else { throw CancellationError() }
-            return peekedPackets.removeFirst()
+        guard formatContext != nil else { return }
+        packingSample = (index, receive)
+    }
+
+    func readPacket(isCurrent: @Sendable () -> Bool = { true }) throws -> UnsafeMutablePointer<AVPacket>? {
+        var receive: (@Sendable ([UInt8]) -> Void)?
+        let packet = try accessLock.withLock {
+            let packet: UnsafeMutablePointer<AVPacket>?
+            if !peekedPackets.isEmpty {
+                guard isCurrent() else { throw CancellationError() }
+                packet = peekedPackets.removeFirst()
+            } else {
+                packet = try readPipelinePacketLocked(isCurrent: isCurrent)
+            }
+            if let sample = packingSample, let packet, packet.pointee.stream_index == sample.index,
+               packet.pointee.flags & AV_PKT_FLAG_KEY != 0 {
+                packingSample = nil
+                if packet.pointee.flags & (AV_PKT_FLAG_CORRUPT | AV_PKT_FLAG_DISCARD) == 0 {
+                    receive = sample.receive
+                }
+            }
+            return packet
         }
-        return try readPipelinePacketLocked(isCurrent: isCurrent)
+        // The packet is ours until return. Copy its prefix outside the read lock; no packet or
+        // demuxer pointer crosses the asynchronous boundary.
+        if let receive, let packet, packet.pointee.size > 0, let data = packet.pointee.data {
+            let count = min(Int(packet.pointee.size), FramePackingSEI.sampleByteLimit)
+            receive(Array(UnsafeBufferPointer(start: data, count: count)))
+        }
+        return packet
     }
 
     /// Shows the packets at the read position to `inspect`, in order, WITHOUT consuming them: what it
@@ -4140,6 +4211,37 @@ public final class Demuxer: @unchecked Sendable {
         return packet
     }
 
+    /// A dropped stray IDR unit was logged once for this demuxer. Guarded by `accessLock`.
+    private var strayIDRUnitLogged = false
+
+    /// AE#1388: takes the units `NALUnitChain.leadingStrayIDRBytes` finds off the head of an H.264
+    /// sample. libavcodec's software decoder skips them, VideoToolbox loses the keyframe over them, so
+    /// AVPlayer and the hwaccel both stayed black until the next one. Here because every route and the
+    /// picture-order repairs read through this demuxer. Only the packet's start moves, its buffer may
+    /// be shared. Caller holds `accessLock`.
+    private func dropStrayIDRUnitsLocked(_ packet: UnsafeMutablePointer<AVPacket>) {
+        let index = Int(packet.pointee.stream_index)
+        guard let ctx = formatContext, index >= 0, index < Int(ctx.pointee.nb_streams),
+              let parameters = ctx.pointee.streams[index]?.pointee.codecpar,
+              parameters.pointee.codec_id == AV_CODEC_ID_H264,
+              let data = packet.pointee.data, packet.pointee.size > 0,
+              let prefixSize = NALUnitChain.lengthPrefixSize(
+                  codecID: AV_CODEC_ID_H264, extradata: parameters.pointee.extradata,
+                  extradataSize: Int(parameters.pointee.extradata_size)) else { return }
+        let stray = NALUnitChain.leadingStrayIDRBytes(
+            UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)), lengthPrefixSize: prefixSize)
+        guard stray > 0 else { return }
+        packet.pointee.data = data + stray
+        packet.pointee.size -= Int32(stray)
+        guard !strayIDRUnitLogged else { return }
+        strayIDRUnitLogged = true
+        EngineLog.emit(
+            "[Demuxer] #1388 stream \(index): dropped \(stray) bytes ahead of the IDR slice at "
+            + "dts=\(packet.pointee.dts), a unit that claims to be an IDR slice with nal_ref_idc 0 (logged once)",
+            category: .demux
+        )
+    }
+
     /// What a failed `av_read_frame` means for a demuxer in this state: the code to throw, or nil for
     /// the source's own end of file.
     ///
@@ -4202,7 +4304,10 @@ public final class Demuxer: @unchecked Sendable {
             trackedPacketFree(&packet)
             throw DemuxerError.encryptedWithoutKey
         }
-        if let pkt = packet { boundTimestampsLocked(pkt) }
+        if let pkt = packet {
+            boundTimestampsLocked(pkt)
+            dropStrayIDRUnitsLocked(pkt)
+        }
         // #407: before anything reads a timestamp off this packet. The PTS on these streams was
         // invented by `+genpts` out of decode order and transposes every B/P pair; dropping it leaves
         // the decoder's own reorder to place the picture. See `VFWDecodeOrderPTSRepair`.
@@ -4319,12 +4424,16 @@ public final class Demuxer: @unchecked Sendable {
     /// Seek one stream to the last keyframe before `timestamp`, for a reader that decodes its way up
     /// to the target (the transcode route). False where only a forward landing exists: a segmented
     /// reader and a disc reposition by their own maps, so the caller falls back to those.
-    func seek(toKeyframeBefore timestamp: Int64, streamIndex: Int32, timeBase: AVRational) -> Bool {
+    /// `isCurrent` is asked under the access lock, so a caller whose turn has passed moves nothing.
+    /// `asksSourceAnew` gives a reader that has given up its reconnect ladder back (AE#1497).
+    func seek(toKeyframeBefore timestamp: Int64, streamIndex: Int32, timeBase: AVRational,
+              asksSourceAnew: Bool = false, isCurrent: () -> Bool = { true }) -> Bool {
         accessLock.lock()
         defer { accessLock.unlock() }
-        guard let ctx = formatContext, timeSeekableReader == nil, !isDiscSource,
+        guard isCurrent(), let ctx = formatContext, timeSeekableReader == nil, !isDiscSource,
               streamIndex >= 0, streamIndex < Int32(ctx.pointee.nb_streams),
               timeBase.num > 0, timeBase.den > 0 else { return false }
+        if asksSourceAnew { avioProvider?.startNewReadLineage() }
         let margin = Int64(Self.keyframeBeforeMarginSeconds * Double(timeBase.den) / Double(timeBase.num))
         let aim = timestamp &- margin
         noteCompositionRepairSeekLocked()
@@ -5221,6 +5330,7 @@ public final class Demuxer: @unchecked Sendable {
         interrupt.requestClose()
         avioProvider?.markClosed()  // unblocks av_read_frame (tvOS suspends threads in background)
         accessLock.lock()
+        packingSample = nil
         interrupt.disarmInputCeiling()
         // Audit DMX-108: the table is emptied BEFORE the streams are freed, and close waits for
         // every `withStream` caller already inside, so no thread is left holding a freed `AVStream*`.

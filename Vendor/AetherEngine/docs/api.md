@@ -41,6 +41,8 @@ The host contracts come first. A mistake there costs a shipped app a bug report,
 | [The engine moves a refused session onto the software path](#the-engine-moves-a-refused-session-onto-the-software-path) | Observe `softwarePathEscalations`, or opt out |
 | [A host that watches its own items](#a-host-that-watches-its-own-items) | Ask `failureDisposition(of:event:)` before acting on an item failure |
 | [The audio tap ends with its session](#the-audio-tap-ends-with-its-session) | Re-install the tap when its stream ends |
+| [The video frame tap](#the-video-frame-tap) | Install it again once the next session is ready, follow `$videoFrameTapState` for the neutral state |
+| [Handing over the next audio track](#handing-over-the-next-audio-track) | On `didAdvanceToPreloaded`, move your queue and do not call `load()` for that item |
 | [Correcting a `LoadOption` without restarting the item](#correcting-a-loadoption-without-restarting-the-item) | Use `reloadAtCurrentPosition(applying:)`, handle its refusals |
 | [Rotating a credential without a rebuild](#rotating-a-credential-without-a-rebuild) | Call `updateRequestHeaders(_:)`, watch `sourceAuthorizationRefused` |
 | [Overriding the decode path](#overriding-the-decode-path) | Set `preferredDecodePath = .software` when a native session shows nothing |
@@ -123,7 +125,7 @@ player.$state
 
 A string-backed struct, not an enum, so a kind added in a minor release cannot break a host's `switch`. Raw values are API and do not change.
 
-The kinds: `.sourceOpenFailed`, `.sourceRefused`, `.customSourceProbeFailed`, `.hlsFormatUnsupported`, `.hlsIngestFailed`, `.liveSourceUnavailable`, `.hlsPlaylistOnRawLivePath`, `.dolbyVisionRequiresHardware`, `.demuxedAudioLiveUnsupported`, `.nativeItemFailed`, `.noPlayableTrackWithinBudget`, `.masterPlaylistRejected`, `.vodSourceFailed`, `.sourceRateLimited`, `.softwarePipelineFailed`, `.audioSessionFailed`, `.reloadFailed`, `.liveReloadNeverReady`, `.audioTrackSwitchFailed`, `.audioBridgeProducedNoOutput`, `.storageExhausted`, `.sourceCertificateRejected`, `.sourceFabricatesRanges`, `.encryptedWithoutKey`, `.decryptionFailed`.
+The kinds: `.sourceOpenFailed`, `.sourceRefused`, `.customSourceProbeFailed`, `.hlsFormatUnsupported`, `.hlsIngestFailed`, `.liveSourceUnavailable`, `.hlsPlaylistOnRawLivePath`, `.dolbyVisionRequiresHardware`, `.demuxedAudioLiveUnsupported`, `.nativeItemFailed`, `.airPlayReceiverRefused`, `.noPlayableTrackWithinBudget`, `.masterPlaylistRejected`, `.vodSourceFailed`, `.sourceRateLimited`, `.softwarePipelineFailed`, `.audioSessionFailed`, `.reloadFailed`, `.liveReloadNeverReady`, `.audioTrackSwitchFailed`, `.audioBridgeProducedNoOutput`, `.storageExhausted`, `.sourceCertificateRejected`, `.sourceFabricatesRanges`, `.encryptedWithoutKey`, `.decryptionFailed`.
 
 Kinds that need their own handling:
 
@@ -137,6 +139,7 @@ Kinds that need their own handling:
 - **`.sourceFabricatesRanges`** asks for a different load, not a retry. Load the source again with `sequentialOrigin` and `declaredDurationSeconds` (see [`sequentialOrigin`](#sequentialorigin)). The origin answered a byte range with other bytes (AE#958): a `206` named the requested offset, but the body did not hold the bytes the reader already had there. An IPTV timeshift archive answering on its own chunk boundary does this. Nothing past byte 0 can be placed.
 - **`.encryptedWithoutKey`** asks for keys, not a retry. The source's audio or video is CENC-encrypted and `LoadOptions.decryption` held no key for it. Load it again with the keys (see [`decryption`](#decryption)).
 - **`.decryptionFailed`** asks for the right key, not a retry. Keys were given, but the samples they decrypt do not decode, or a track's key ID has none of them. Fetch the key again and load with it.
+- **`.airPlayReceiverRefused`** is about the TV, not the source. The AirPlay receiver failed the item with `-11870`, or refused the master that way and then never started on the media playlist (AE#1356). Before, the first case arrived as `.nativeItemFailed` and the second not at all. Offer playback on the device or another receiver. See [Catching the silent refusal](formats.md#wireless-airplay-86-227).
 - **`.liveSourceUnavailable`**, **`.hlsFormatUnsupported`**, **`.hlsIngestFailed`**, **`.customSourceProbeFailed`**: see the sections below.
 
 How these kinds arrived in earlier releases is in [measurements.md › API history notes](measurements.md#api-history-notes).
@@ -165,8 +168,11 @@ Both differ from `.sourceOpenFailed`, which is what a corrupt or unreadable sour
 
 A VOD source that drops the connection mid-session (a reset, a short read, a close without a status) is reopened by the engine at the playhead. Each reopen reads as `.stalled(reconnecting: true)` while it runs. Two limits decide when the engine stops and publishes `.vodSourceFailed` instead:
 
+- **A source that sends nothing at all gets a minute (AE#1496).** After the first reopen, a drop without one new byte from the source is not counted below. The engine waits 2, 4, 8 and then 15 s between tries, 60 s in all, and reports `.stalled(reconnecting: true)` meanwhile. New bytes end that stretch. The reader's own reconnects (84 s or more) come before it.
 - **Two drops in a row without new media.** Once the session stored a segment after a reopen, the next drop counts as a new outage, so a long film that heals every outage keeps playing.
 - **Five reopens in any ten minutes, progress or not (AE#1085).** A source that is cut every few seconds and delivers a little in between used to be reopened for the whole film. On a panel that allows one connection per account, that churn is what gets an address blocked. The sixth drop inside the window now ends the session, so the host's own reconnect policy decides whether and when to open the source again.
+
+The software path keeps the failure to itself while it still has packets to play, and asks the source again every 5 to 30 s (AE#1497, see [A source that comes back](architecture-software.md#a-source-that-comes-back)). It publishes `.softwarePipelineFailed` only when those packets have run out.
 
 Refusals (above) and refused credentials (see [Rotating a credential without a rebuild](#rotating-a-credential-without-a-rebuild)) have budgets of their own and do not count here.
 
@@ -247,6 +253,7 @@ Left unsubscribed, a channel stops while the engine still reports a session. Fro
 
 - the engine's bounded recovery round cannot continue acquiring the source, for example after a changed track layout, or ordinary source loss that used up in-engine recovery
 - the stalled consumer asks for the source to be acquired again
+- a live MPEG-TS source restarted its clock, the audio stream the session plays is absent from what follows, and the sound is on a stream the session cannot take in place ([formats.md › Discontinuities in a live MPEG-TS source](formats.md#discontinuities-in-a-live-mpeg-ts-source))
 - verified replay cannot reach new media (by default; see [exhausted verified replay](#live-exhausted-verified-replay) for the opt-in alternative)
 - a live HLS ingest reaches an fMP4 init section (`EXT-X-MAP`) whose bytes changed and the session cannot continue in place: a changed video configuration, a demuxed audio rendition, or the software route ([formats.md › fMP4 segments](formats.md#fmp4-segments-ext-x-map))
 
@@ -553,6 +560,32 @@ This is safe because it only goes one way. `DecodePath` has no `.native`, so the
 - A rebuild that FAILS also throws what the rebuild threw, on both source shapes.
 - A rebuild superseded by a newer `load` or `stop` throws `CancellationError`, on both source shapes. That is not a failure: the newer load owns the session. Let it pass, as after a superseded `load()`.
 
+### Reading the session's options
+
+`$sessionOptions` publishes the options the current session runs on (AE#1398). It is read-only and nil without a session.
+
+| Field | Meaning |
+| --- | --- |
+| `requested` | what the session was last asked for |
+| `applied` | what it last came up on, nil until the first load of the title returned |
+| `isApplied` | whether `requested` has taken effect |
+
+What a reader or subscriber sees:
+
+| Moment | `requested` | `applied` | `isApplied` |
+| --- | --- | --- | --- |
+| before the first load, after `stop()`, after a cancelled load | `sessionOptions` is nil | | |
+| during a first load | the new options | nil | false |
+| after a load or rebuild returned | the options in force | the same | true |
+| during `reloadAtCurrentPosition(applying:)` | the proposal | the options before it | false |
+| the correction was refused | unchanged, nothing is published | unchanged | unchanged |
+| the rebuild failed | the proposal, which a retry with `reloadAtCurrentPosition()` uses | the last options that worked | false |
+
+- A value set on the running session (`setAudioDelay`, `setAudioShaping`, `setNormalizationGain`, `updateRequestHeaders`, the teletext page) is in both at once.
+- The engine writes some options itself. `nativeRemoteHLS` turns true when a URL proves to be a playlist, for example.
+- A change to `inverseTelecine` alone is kept for the next load, so `isApplied` stays false until then.
+- **Credentials are left out.** `httpHeaders` and `externalSubtitles` (their URLs can carry a token) are empty, `decryption` and `sourceDiagnosticsContext` are nil. So do not pass these values to `load()`. `isApplied` compares the full options, so it is also false while a rebuild for a new header runs.
+
 ### Rotating a credential without a rebuild
 
 **What the host must do:** when a bearer token is about to expire, call `updateRequestHeaders(_:)` with the new set. Subscribe to `sourceAuthorizationRefused` to renew as soon as the origin refuses one.
@@ -716,7 +749,10 @@ The notable exceptions:
 - **The prewarm statics are `nonisolated`**: `prewarm(url:httpHeaders:byteBudget:startPosition:vodSegmentDuration:)`, `isPrewarmed(url:)`, `discardPrewarmedSources()` and `prewarmDualLayerDolbyVision()`. So is `AetherEngine.version`. `defaultPrewarmByteBudget` is not; it is read on the main actor.
 - **`presentationAxisMap` is `nonisolated`**, so a compositor pairing samples off the main actor can convert without hopping actors.
 - **The two frame-time observers are `@Sendable` and run on the pipeline's own threads.** `NativeVideoFrameTimeObserver` runs on the producer pump, in decode order. `SoftwareVideoFrameTimeObserver` runs on the software decode thread, inline with the handover to the renderer, in presentation order. Neither may block or assume the main actor.
+- **`subtitleFrameOverlayProvider` is `@Sendable` and runs synchronously on the software video render thread.** It must be thread-safe and must not hop synchronously onto `@MainActor`.
 - **`EngineLog.handler` and `EngineLog.structuredHandler` fire on whatever thread emitted the line** (demuxer, producer, local server, audio bridge). Hop onto your own queue before writing anywhere.
+
+`AetherEngine.init()` is declared `throws`, but nothing in it throws today. The signature stays until the next major version, because dropping it would leave every host with a warning about an unneeded `try`.
 
 `player.clock` is a separate `@MainActor ObservableObject` on purpose. Otherwise its ~10 Hz ticks would fire `objectWillChange` on the engine and re-render every view observing it; on tvOS that rebuilds open `Menu` dropdowns while the viewer uses them. Time-driven UI observes `clock`; everything else observes the engine. `diagnostics` is split out for the same reason, at 1 Hz.
 
@@ -1147,6 +1183,128 @@ has been repositioned by the seekability probe
 
 A rebuild consumes no new stream. Anything a host sets up at the moment it hands a stream over is not set up again by a rebuild, and will disagree with the session that comes back. Examples: a live clock baseline, a DVR join anchor, or the per-stream ownership that makes an unguarded cursor safe. The engine's alignment fixes the bytes. It cannot fix a clock it cannot see.
 
+### Endless fragmented MP4: `FragmentedSegmentBoundarySource`
+
+A live fragmented-MP4 stream that never ends, a go2rtc `/live/mse` WebSocket say, reaches the engine as a custom `IOReader`. FFmpeg's `mp4` demuxer treats a source it believes is seekable as a file and reads it to its end before the first packet, so such a reader must also conform to `FragmentedSegmentBoundarySource`, the public signal that the source is forward-only and delivered one segment at a time. `HLSLiveIngestReader` is the engine's own conformer.
+
+Conform when the reader delivers the stream one `moof`+`mdat` segment per `read` at most, refuses the open-time seekability probe (`seek` returns negative), and can report when the delivered bytes end on a segment. Load it with the exact `"mp4"` hint and `isLive`: `"mp4"` is the only hint that clears `AVIOContext.seekable` for a conforming reader. A `nil` or `"mov"` hint still lets the demuxer read the stream ahead, although the container-based trim below can still be on. A live load keeps the reader where the stream is.
+
+```swift
+var options = LoadOptions()
+options.isLive = true
+try await engine.load(source: .custom(reader, formatHint: "mp4"), options: options)
+```
+
+A conforming reader. `append` runs on the receive task; `read` and `deliveredUpToSegmentBoundary`
+run on the engine's demux thread, while `cancel` can arrive from any thread (its job is to wake a
+`read` that is parked on the demux thread). One lock guards the state, which meets `IOReader`'s
+`Sendable` requirement via `@unchecked Sendable`:
+
+```swift
+final class FMP4WebSocketReader: IOReader, FragmentedSegmentBoundarySource, @unchecked Sendable {
+    private let condition = NSCondition()
+    private var buffer = Data()                    // appended by the receive task
+    private var readOffset = 0
+    private var segmentEndOffsets: [Int] = []      // ascending; every offset is past readOffset
+    private var lastReadEndedOnSegmentBoundary = false
+    private var isFinished = false                 // no more data will ever arrive
+    private var isCancelled = false
+
+    var deliveredUpToSegmentBoundary: Bool {
+        condition.lock(); defer { condition.unlock() }
+        return lastReadEndedOnSegmentBoundary
+    }
+    var discImageProbeEnabled: Bool { false }      // an ordinary fMP4 stream, not a disc image
+
+    /// Call from the receive task for each WebSocket frame. go2rtc sends exactly one `moof` +
+    /// `mdat` per message; a frame that is not one records no boundary, so the trim is only ever
+    /// deferred, never misplaced.
+    func append(_ frame: Data) {
+        condition.lock(); defer { condition.unlock() }
+        guard !isFinished, !isCancelled else { return }
+        // Append first: the offset must be where the segment ends. Recording its start would make
+        // `read` fail once the reader has caught up.
+        buffer.append(frame)
+        if Self.isSingleMoofMdat(frame) { segmentEndOffsets.append(buffer.count) }
+        condition.broadcast()
+    }
+
+    /// Call when the stream is truly over (socket closed, error, teardown); wakes a parked read.
+    func finish() {
+        condition.lock(); defer { condition.unlock() }
+        isFinished = true
+        condition.broadcast()
+    }
+
+    func read(_ target: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
+        guard let target, size > 0 else { return -1 }
+        condition.lock(); defer { condition.unlock() }
+        // Block until a byte arrives or the stream ends. 0 means EOF, so return it only once the
+        // stream is really over and drained, never while it merely waits for the next frame.
+        while buffer.count - readOffset == 0, !isFinished, !isCancelled { condition.wait() }
+        guard !isCancelled else { return -1 }
+        // Never return bytes of two segments: cap at the first segment end past the cursor.
+        var count = min(Int(size), buffer.count - readOffset)
+        if let nextEnd = segmentEndOffsets.first { count = min(count, nextEnd - readOffset) }
+        guard count > 0 else { return isFinished ? 0 : -1 }
+        buffer.withUnsafeBytes { raw in
+            target.update(from: raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                .advanced(by: readOffset), count: count)
+        }
+        readOffset += count
+        // The value the trim reads describes this completed read.
+        lastReadEndedOnSegmentBoundary = segmentEndOffsets.first == readOffset
+        if lastReadEndedOnSegmentBoundary { segmentEndOffsets.removeFirst() }
+        // (A production reader also drops the consumed prefix of `buffer` to bound memory on a
+        //  stream that never ends; the recorded offsets would shift by the same amount.)
+        return Int32(count)
+    }
+
+    func seek(offset: Int64, whence: Int32) -> Int64 { -1 }   // forward-only: refuse the probe
+
+    /// The engine calls this at teardown to wake a parked read. It is final here: `isCancelled`
+    /// sticks and every later `read` returns -1. That is acceptable because a non-seekable custom
+    /// source is refused for in-place rebuilds, so a new load needs a new reader.
+    func cancel() {
+        condition.lock(); defer { condition.unlock() }
+        isCancelled = true
+        isFinished = true
+        condition.broadcast()
+    }
+
+    func close() { finish() }
+
+    /// True when `frame` is exactly one `moof` box followed by its `mdat`, the two summing to the
+    /// frame size. The init frame (`ftyp` + `moov`) and any malformed frame return false.
+    private static func isSingleMoofMdat(_ frame: Data) -> Bool {
+        frame.withUnsafeBytes { raw -> Bool in
+            guard raw.count >= 16 else { return false }
+            // `loadUnaligned`, not `load`: the mdat header sits at `moofSize`, which comes from the
+            // stream and need not be 4-aligned, and a `Data` slice can start at any address.
+            let moofSize = Int(raw.loadUnaligned(fromByteOffset: 0, as: UInt32.self).bigEndian)
+            guard moofSize >= 8, moofSize < raw.count,
+                  raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self).bigEndian == 0x6D6F_6F66 else { return false }
+            let mdatStart = moofSize
+            guard mdatStart + 8 <= raw.count,
+                  raw.loadUnaligned(fromByteOffset: mdatStart + 4, as: UInt32.self).bigEndian == 0x6D64_6174 else { return false }
+            let mdatSize = Int(raw.loadUnaligned(fromByteOffset: mdatStart, as: UInt32.self).bigEndian)
+            return mdatSize >= 8 && mdatStart + mdatSize == raw.count
+        }
+    }
+}
+```
+
+`deliveredUpToSegmentBoundary` reports a segment end only where the next byte starts a new segment (`moof`, or an `styp`/`sidx` before it); a boundary inside a `moof`+`mdat` pair resets the demuxer mid-fragment. Return false when unsure: the live index trim is deferred to a later boundary, never wrong. The value describes the last completed `read` and stays the same until the next one, even if more data is appended meanwhile; it is read on the engine's demux thread, so a reader fed from another thread has to synchronize it. For a forward-only conforming reader over a fragmented-MP4 container the engine enables that trim, which keeps the demuxer's sample index from growing for the life of the stream. A conforming reader that seeks is left alone: its byte axis is real.
+
+### Endless fragmented MP4 over HTTP
+
+A live fragmented MP4 behind a plain HTTP URL needs no reader of the host's. Load the URL with `isLive`. The engine reads it forward-only, follows its boxes and drops the `mp4` demuxer's index after each `mdat`, as it does for a conforming reader.
+
+- **When the connection ends or stalls**, the engine does not continue the feed on another one, because MP4 has no sync byte to find its place again. On the native route the live reopen starts it over from the new connection's own `moov`. The software and audio-only routes have no such reopen, so there the session ends with an error and the host has to load again. A long pause on a fast feed counts too, because the reader closes the connection when it is 64 MB behind.
+- **A finite MP4 loaded this way is refused at the open.** Its `moov` lists samples, or comes after the `mdat`. A fragmented feed whose `moov` also carries its first samples is refused too.
+- **A fragmented event that ends is not told apart from a dropped connection.** The native route opens it again, and a server that sends it from the start plays it again.
+- **The body has to begin with `ftyp`.** A connection that joins the feed behind it is not recognised as MP4.
+
 ## Transport
 
 | Symbol | Notes |
@@ -1159,7 +1317,9 @@ A rebuild consumes no new stream. Anything a host sets up at the moment it hands
 | `isSourceSeekable` | `@Published Bool?` for this load: nil is unknown or AVFoundation-owned, false is forward-only, true is a seekable byte source. A forward-only VOD ignores a saved `startPosition` and mounts at 0. Back to nil during every load or rebuild, until the new source is open. |
 | `seek(toSourceTime:)` | Deprecated alias for `seek(to:)`. The clock is unified onto source PTS, so the two are the same call. |
 | `setRate(_:)` | Playback speed. See [Playback speed](#playback-speed). |
-| `maxSupportedRate` | 2.0 for video, 3.0 audio-only. Query after load; returns 2.0 while idle. Size a speed picker against it. |
+| `$maxSupportedRate` | 2.0 for video on the native path, 3.0 for video on the software path (AE#1433) and for audio-only. 2.0 while idle. Published (AE#1483), it changes when the session changes its path. Size a speed picker against it. |
+| `$playbackRate` | The playback speed: what `setRate(_:)` asked for, clamped to `maxSupportedRate` (AE#1483). See [Playback speed](#playback-speed). |
+| `setVarispeed(_:)`, `varispeedRange`, `supportsVarispeed` | A speed whose pitch follows, on top of `setRate`. Audio-only sessions. See [Varispeed](#varispeed). |
 | `audioDelaySeconds`, `setAudioDelay(_:)` | Lip-sync correction. See [Audio delay](#audio-delay). |
 | `volume` | Pass 0.0 to 1.0 (not clamped). A write before a session exists is remembered and applied at load. |
 | `selectTitle(id:)`, `selectTitle(playlist:)`, `selectChapter(id:)` | Disc titles and chapters. See the note below. |
@@ -1182,17 +1342,28 @@ Before, such a press wrote `.playing` at once. On the harness that was 30 ms int
 - A seek made while the session is still `.loading` is not rejected. The latest target is kept and replayed once the session is ready, or dropped if the load fails.
 - The forward-only case rejects with `SeekEvent.Rejection.sourceNotSeekable`, without a false landing. A seek queued during load drops its optimistic clock too.
 - A sequential origin rejects the same way, except for a target the loopback session still holds; the rule is under [`sequentialOrigin`](#sequentialorigin).
+- While `duration` is 0 (a remote HLS `EVENT` playlist opened before its `EXT-X-ENDLIST`), the end of what the playlist lists bounds the target: the end of the range AVPlayer reports as seekable, plus the hold-back it keeps that range short by while the playlist grows, and never less than the playhead. Any other source without a duration takes the target as given. `canSeek` is true there as soon as the item reports a range.
 
 Where a seek lands:
 
 - **Native.** A seek reports a landing only when AVPlayer completed it no more than 0.75 s short of the target (an overshoot in the seek direction counts). An interrupted or clamped seek is not a landing.
+- **Before a late audio track.** AVPlayer does not land a seek where only the picture has media. A session opened at 0 still runs its clock from 0. When the selected track's first frame lies more than 0.75 s after the picture it was produced with, a backward seek to a point before that frame lands where the track begins, and `.landed` reports that position. A seek to 0 on a dub that starts at 16.9 s lands at 16.9 s.
 - **Before the first keyframe.** Some sources start mid-GOP, so their first keyframe comes after their first timestamp. A target in that gap, a seek to 0 among them, goes to AVPlayer as the start of the item and lands on that first keyframe (AE#1117).
 - **Software host, AV1 decoded by dav1d.** The seek lands on the keyframe nearest the target, within 10 s (and within half the seek's own distance), and never on the far side of the playhead. The candidates are the keyframes the packet cache retains or the container's index lists. `.landed` reports that keyframe's position. Without such a keyframe at or after the target, the seek stays exact ([formats › Containers and codecs](formats.md#containers-and-codecs)).
 - **`seek(to:exact: true)`** lands exactly on the target on that software AV1 route too, for a chapter mark or the end of an intro. It costs decoding from the keyframe before the target up to it. Every other route is exact either way. A seek stashed during load keeps the flag.
 
 ### Playback speed
 
-`setRate(_:)` is clamped to `maxSupportedRate`; `0` pauses. Only the upper bound is clamped: reverse playback is not supported, so pass `0` or a positive rate.
+`setRate(_:)` is clamped to `maxSupportedRate`; `0` pauses. For 2.5x or 3x video load with `preferredDecodePath = .software`. The device then decodes three times as many frames, which a 1080p24 film allows and 2160p60 does not. Only the upper bound is clamped: reverse playback is not supported, so pass `0` or a positive rate.
+
+**`$playbackRate`** publishes the speed for a control that shows it (AE#1483).
+
+- `setRate(5)` reads back as the clamped value. A session that moves to a path with a lower limit lowers it.
+- A pause does not change it, so a menu keeps its tick. `setRate(0)` counts as a pause. For the transport, read `state`.
+- It returns to 1.0 on `stop()` and when a different source loads.
+- `setVarispeed(_:)` is separate and not part of it.
+
+What a non-zero rate does in each situation:
 
 - During an audio interruption on the software or audio-renderer path, a non-zero rate does not restart the audio the system paused. It is stored and applies when playback resumes.
 - While the session is paused, a non-zero rate does not resume it. It becomes the rate the next `play()` starts at, and `state` stays `.paused` (#730). The same holds for a paused mount (`autoplay = false`) that `load` returned at `.loading`, before readiness settles it `.paused` (AE#1187).
@@ -1204,6 +1375,18 @@ Where a seek lands:
 - The speed holds across pause and resume, and across the rebuilds a session makes on its own (reload at position, audio-track switch, AirPlay LAN swap, background return).
 - It belongs to the item: loading a different source, or `stop()`, returns to 1.0.
 - Pitch-preserving on both decode routes: `audioTimePitchAlgorithm` is pinned to TimeDomain on the native player item and on the software path's audio renderer, so a speed control never has to be gated on which route a title took.
+
+### Varispeed
+
+`setVarispeed(_:)` plays the sound faster or slower and lets the pitch follow, the way a turntable does (AE#1461). It multiplies with `setRate`, which keeps the pitch. 1 is off, and the factor is clamped to `varispeedRange`, 0.25 to 4.
+
+- **When to use which.** `setRate` is for a speed someone picks. Every change of it silences the renderer for 30 to 100 ms, so it cannot follow a hand. Varispeed resamples the sound ahead of the renderer and can change any number of times without a gap. Only the first change away from 1 costs silence, because the renderer's queue has to go: about 100 ms on a Mac, and the output latency of the route on top elsewhere (not measured on a device yet). Passing 1 on the way costs nothing; after a second at 1 the next change is a first one again.
+- **Delay.** A change is heard about 100 ms later, plus the output latency of the route.
+- **Where it applies.** `supportsVarispeed` is true for an audio-only session the engine decodes to PCM itself. It is false for video, for the audio-only files AVPlayer plays, and for object audio or bitstreams. There the factor is kept but nothing changes. Query it after load.
+- **Position.** `currentTime` follows the sound, so at 0.5 it moves half as fast. After a seek or in a network stall it stands still until there is sound again.
+- **High frequencies.** There is no low-pass filter in front of the resampler. Above 1, content above half the sample rate divided by the factor folds back: at 4 and 48 kHz that is everything above 6 kHz.
+- **Lifetime.** The same as the rate's: it holds across pause, seek and the session's own rebuilds, and returns to 1 when a different source is loaded or with `stop()`. A gapless join to a preloaded next item keeps it.
+- The Now Playing card shows the `setRate` speed only. A position that drifts from it is published again.
 
 ### Audio delay
 
@@ -1231,7 +1414,7 @@ Time lives on `player.clock`, a separate `ObservableObject`, so its ~10 Hz ticks
 | `clock.$currentTime` | playback clock, the scrubber axis |
 | `clock.$sourceTime` | source PTS of the displayed frame; render subtitle overlays against this. On `nativeRemoteHLS` it is item time, corrected while possible; see [below](#sourcetime-on-nativeremotehls). |
 | `clock.$sourceTimeFollowsPicture` | whether `sourceTime` is known to follow the displayed frame. Always true except on `nativeRemoteHLS`, where it is true only while the lead has been measured since the last time jump (AE#616). |
-| `clock.$progress` | `currentTime / duration` |
+| `clock.$progress` | `currentTime / duration`, 0 to 1. 0 while the duration is unknown. On live it is the place inside `seekableLiveRange`, with 1 at its newest end, and 0 without a DVR window. |
 | `clock.$bufferedPosition` | source-axis position buffered ahead. Never below `currentTime`. While a native seek is pending, it is measured from the seek target (where `currentTime` already stands), not from the frame AVPlayer still shows. |
 | `clock.$liveEdgeTime`, `clock.$seekableLiveRange`, `clock.$behindLiveSeconds`, `clock.$isAtLiveEdge` | live-window surfaces. See [The rewind depth a live session really has](#the-rewind-depth-a-live-session-really-has). |
 | `$residentRanges` | where the loopback segment cache or software VOD packet cache holds picture right now, as disjoint ascending spans on the `currentTime` axis. See [Resident ranges](#resident-ranges). |
@@ -1257,7 +1440,7 @@ Time lives on `player.clock`, a separate `ObservableObject`, so its ~10 Hz ticks
 
 **Software VOD.** `residentRanges` is where video coverage and the selected audio stream overlap, even if muted. A video-only source needs no audio.
 
-- H.264/HEVC, VC-1 and [WMV1/2](notes/wmv-cache-coverage.md) use verified intervals up to the next frame's PTS. So the final picture, which has no known successor, does not get an invented end.
+- H.264/HEVC, VC-1, VP9, AV1 and [WMV1/2](notes/wmv-cache-coverage.md) use verified intervals up to the next frame's PTS. So the final picture, which has no known successor, does not get an invented end.
 - Ranges are clipped against retained keyframes and discarded packet timestamps. Unknown or invalid coverage stays empty. Metadata limits may leave out old spans, to be safe, instead of claiming packets that no longer exist.
 - AVI MPEG-4 sessions that suppress generated packet PTS can qualify a separate presentation axis for the cache. It comes from the existing MPEG-4 parser and the same decoder's repaired frame timestamps. The packet delivered to the decoder is unchanged. Packets whose ownership is unqualified or ambiguous stay uncovered. Retiring temporary timing pairs does not by itself evict confirmed ranges or retained seek anchors. See the [synthetic reproduction and scope](notes/avi-mpeg4-cache-repro.md).
 - The software sampler builds an immutable snapshot in the background and publishes it on the main actor, including while paused. Cached seeks keep retained spans; a cache miss clears them when the old store is discarded. Seek, replacement and teardown guards reject a late snapshot.
@@ -1289,6 +1472,7 @@ Failures:
 **How the engine corrects it.** The engine injects WebVTT renditions (#316) for `LoadOptions.externalSubtitles`. They are placed by media timestamp, so each line reaches AVPlayer's legible output at its cue start plus that lead. The engine watches its own renditions with a non-suppressing legible output, and matches each presented line back to the cue it wrote. It then publishes `sourceTime` as item time minus the measured lead. Log line: `AE#616: item time leads the presented frame by ...`.
 
 - It re-measures on every line. Between a seek and the next line it keeps the previous value.
+- On an MPEG-TS transcode whose timestamps start later than its playlist, the lead is measured against cues moved by that offset ([Timing of the bypass renditions](formats.md#timing-of-the-bypass-renditions)). If such a server also restarts at an earlier keyframe, `sourceTime` still leads by that gap (AE#763).
 - `clock.sourceTimeFollowsPicture` is false from the time jump until that line, so a host can hold its overlay instead of detecting seeks itself.
 - Without an injected rendition selected, nothing is measured: `sourceTime` is item time and `sourceTimeFollowsPicture` stays false.
 - `currentTime`, `seek(to:)` and the scrubber stay on item time throughout, so a seek round-trips.
@@ -1327,6 +1511,7 @@ Prefer `$playbackPhase` over stitching `state` + `isBuffering` + `isSeeking` tog
 - **Precedence**, highest first: `error > ended > idle > loading > stalled > seeking > rebuffering > playing/paused`. A source that stopped delivering stays visible while a seek is in flight, because no seek can land over it; `isSeeking` / `seekEvents` still carry the seek (#410).
 - **`.stalled(reconnecting: true)`** is a reader that is retrying. **`false`** is a reader that has used up its retries and handed recovery to the producer's reopen. Both mean the source is down.
 - **`.rebuffering`** is published on the AVPlayer-backed paths: the native loopback session, direct remote HLS, and the bare-AVPlayer audio host (a starved progressive stream, once the item has played). `.stalled` cannot occur there, because there is no reader. The software video host publishes it too, from the moment one of its pumps pauses the synchronizer to refill (a dry ring at the live edge, a dry source on live without a DVR window, or an audio lead used up on demand).
+- **A mid-play failure still being confirmed** is `.rebuffering` too on the native paths, with `state` still `.playing`. AVPlayer stops the moment an item fails, and the engine then watches for a few seconds whether it recovers. A pause, an interruption or a removed output in that time reads `.paused`, and `play()` after it reads `.rebuffering` again. So does a play made directly on the AVPlayer after a pause, but not after an interruption or a removed output. A seek back in that time does not read as a pause, and one that lands after the failure leaves `.error` standing. So a host that reopens the source after `.error` can go by the last phase before it (AE#1426).
 - A source whose connection is retrying reads as `.stalled` on the FFmpeg-backed hosts (software video, FFmpeg audio) once the reader's ladder is running.
 
 #### Rebuffer progress
@@ -1343,7 +1528,7 @@ A target exists only where the engine itself decides when playback resumes:
 
 | Path | `bufferedSeconds` | `targetSeconds` |
 |---|---|---|
-| Software host | The audio lead, or the media buffered ahead when the cushion is further from its threshold. | 2 s of audio lead, or the live cushion. Always set. |
+| Software host | The audio lead, or the media buffered ahead when the cushion is further from its threshold. | 2 s of audio lead, or the live cushion. With `liveStartAudioLeadSeconds`, that lead for the start hold and for a single late delivery. Always set. |
 | AVPlayer video paths (loopback, `nativeRemoteHLS`) | Media AVPlayer holds contiguously ahead of the on-screen frame. | Only for a live session loaded with `liveRebufferResumeSeconds`. |
 | Audio-only hosts | nil | nil |
 
@@ -1362,7 +1547,7 @@ The target is shown only for a hold the engine will actually end: after the sess
 `seekEvents` publishes `.began`, `.landed(renderedTime:)`, `.stalled`, `.superseded` and `.rejected(SeekEvent.Rejection)`. Each carries its `target`, an `id` that spans the seek, and a `SeekEvent.Origin`:
 
 - `.programmatic`: a `seek(to:)` from the host, or the engine's own live rejoin.
-- `.nativeScrub`: a seek AVPlayer made itself (AVKit's scrubber, a receiver) that restarted the producer. A restart for the segment right after the player's previous request is the player reading on past the cache, not a scrub, and publishes no event and no `isSeeking` (AE#1217).
+- `.nativeScrub`: a seek AVPlayer made itself (AVKit's scrubber, a receiver) that restarted the producer. A restart for the segment right after the player's previous request is the player reading on past the cache, not a scrub, and so is a retry of that request after the source kept it waiting (AE#1496). Neither publishes an event or `isSeeking` (AE#1217).
 - `.deferred`: a seek the session could not take yet. This is where the engine publishes an optimistic `currentTime` for a position nothing has reached.
 - `.remoteCommand`: a skip or a position change from the system (Control Center, the lock screen, the iPhone Remote, AirPods) that the engine carried out itself. That happens on a route where the engine owns Now Playing and `nowPlayingCommandInterceptor` did not take the command. A command the host handles, or one AVKit answers on a route the engine does not own, never shows up here.
 - `.pictureInPicture`: a skip button in the software route's PiP window (`softwarePiPSource`). On the native route AVKit seeks the player itself, and the engine sees no seek.
@@ -1445,6 +1630,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | `failureDisposition(of:event:)`, `ItemFailureDisposition`, `ItemFailureEvent` | Whether a failure of an item the host observes is the engine's to recover or the host's. See [A host that watches its own items](#a-host-that-watches-its-own-items). |
 | `$currentAVPlayer`, `$currentAVPlayerItem` | The live AVFoundation objects, re-emitted on every reload. Both nil on `.software`, which renders into its own layer. A host that only hands `currentAVPlayer` to an `AVPlayerViewController` gets audio over an empty video plane on that route (#298). |
 | `$airPlayPictureStaysLocal` | iOS: true while a wireless AirPlay receiver holds the audio route but the session runs on the software host. See [AirPlay and the software host](#airplay-and-the-software-host). |
+| `$airPlayActive` | iOS, macOS: true while AVPlayer plays to a wireless AirPlay receiver, on the remote-HLS bypass too (AE#1484). It stays true across the short drop AVPlayer reports while an item is replaced, so it needs no debounce. A wired display does not count. |
 | `$airPlayPictureCanMoveToReceiver` | iOS: true while the picture stays local and `setAirPlayReceiverShowsVideo(true)` would move it to the receiver. |
 | `$airPlayRouteAwaitsLoad` | iOS: true while the session's route was decided for a receiver answer that no longer holds and only the host's next `load()` moves it (interlaced H.264, an upscaled title or a transcode-route source, on a custom source). |
 | `$airPlayPictureFollowsReceiver` | iOS: true while the picture stays local only because no video receiver was reported at this load; reporting one moves it, on a custom source at the host's next load. |
@@ -1525,7 +1711,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | `$discPlaylistInventory` | Blu-ray: the playlists `discTitles` leaves out, with the reason, and whether the scan read them all (AE#1255). |
 | `AetherEngine.displayCapabilities` | `static DisplayCapabilities`: `supportsHDR`, `supportsDolbyVision`, `supportsHDR10`, `supportsHLG` for the current display. See [Display capabilities](#display-capabilities). |
 
-1. **`.profile7ToProfile81`** is a Profile 7 source played on a display presenting Dolby Vision. `$videoFormat` reads `.dolbyVision` and `$sourceDVProfile` keeps 7, so a label can say "P7 -> P8.1". The conversion drops the enhancement layer.
+1. **`.profile7ToProfile81`** is a Profile 7 source played on a display presenting Dolby Vision. `$videoFormat` reads `.dolbyVision` and `$sourceDVProfile` keeps 7, so a label can say "P7 -> P8.1". The conversion drops the enhancement layer. **`.hdr10PlusToProfile81`** is an HDR10+ source served as Profile 8.1 (`LoadOptions.convertsHDR10PlusToDolbyVision`). `$videoFormat` reads `.dolbyVision` and `$sourceDVProfile` stays nil.
 2. **`$sourceVideoCodecName`.** The probe-free remote-HLS bypass maps it back from the item's video sample type, which is why it answers on every route. It answers a different question than `$activeVideoDecoder`: a codec has several decoders, and which one runs depends on the hardware.
 3. **`$sourceContainerFormat`** is nil on the remote-HLS bypass, where AVFoundation opens the source and there is no libav context to ask. It is the container that ARRIVED. On a remux or transcode session, that is not the one a host's library metadata describes.
 4. **Decoder names.** The software playback host can use VideoToolbox for HEVC. Then `$activeVideoDecoder` reports `VideoToolbox HEVC (HW)` on load and reload, even though `playbackBackend` is `.software`. Show `$activeAudioDecoder`, but classify on `$audioDelivery`: a label cannot tell a source without audio from a source whose audio was dropped.
@@ -1549,7 +1735,7 @@ It is per engine instance, so several engines at once can be told apart without 
 
 #### Stereo layout
 
-`$sourceVideoStereoLayout` is the 3D layout the source declares, read at load. A host that shows a 3D badge, or draws the two views itself, reads it instead of guessing from the file name.
+`$sourceVideoStereoLayout` is the 3D layout the source declares. A host that shows a 3D badge, or draws the two views itself, reads it instead of guessing from the file name.
 
 | Value | The source declares |
 | --- | --- |
@@ -1561,12 +1747,14 @@ It is per engine instance, so several engines at once can be told apart without 
 | `.other` | A checkerboard, row or column interleaving, or stereo with no layout given |
 
 - **Sources of evidence:** the video stream's `AV_PKT_DATA_STEREO3D` side data (Matroska `StereoMode`, an MP4's `st3d` or `vexu`) and its multilayer disposition. A multilayer stream reads `.multiview`, whatever side data comes with it.
+- **When the stream declares no layout:** for on-demand H.264 and HEVC video, the engine checks at most 32 KiB of the first key packet delivered by the probe demuxer. It never reads ahead. A frame packing message (SEI) that applies beyond one picture can supply the layout once `hasFirstFrameReadyForDisplay` is true.
+- Observe `$sourceVideoStereoLayout` for that one update. It describes the sampled sequence, not later changes or cancellations. It does not change the presentation selected at load.
 - `rightViewFirst` is the declared inverted order: the right view comes first (on the left, on top, or first in time).
 - A packed frame does not declare whether each view keeps full or half size. The frame size and `sourceVideoPixelAspectRatio` tell.
 - It is the declaration, not the presentation. It reads the same under every `stereoPresentation` and on every system, those that play 3D in 2D included.
 - nil before load, without video, when the source declares nothing, and on the probe-free remote-HLS bypass.
-- Only the container's declaration counts. A frame packing SEI in the H.264 or HEVC bitstream, a Matroska anaglyph `StereoMode` (FFmpeg reports no layout for it) and a 3D Blu-ray played from its BDMV folder or ISO all read nil.
-- Kept across reloads, reset on stop. A disc title switch does not re-read it, since a disc's MPEG-TS or PS declares no stereo.
+- A Matroska anaglyph `StereoMode` (FFmpeg reports no layout for it) and a 3D Blu-ray played from its BDMV folder or ISO do not by themselves publish a layout.
+- Rebuilding the same title keeps its layout, also when an audio switch comes before the first picture. The one exception is a URL source switched before the engine has read any picture data. It reports nil until the next `load`. A fresh `load` (including a URL reload) or a disc title switch checks the source again. Stop clears the layout.
 
 #### Projection
 
@@ -1642,7 +1830,8 @@ A settings screen reads `AetherEngine.displayCapabilities` instead of guessing f
 | --- | --- |
 | `$audioTracks` | `[TrackInfo]`. Leaves out an audio stream whose codec FFmpeg could not identify (`AV_CODEC_ID_NONE`, see [Audio the demuxer cannot name](formats.md#audio-the-demuxer-cannot-name)). Republished when `LoadOptions.confirmAtmos` confirms a track, and when the DTS:X decoder confirms the playing track as DTS:X (`isDTSX`). On `.remoteBypass`, see below. |
 | `$activeAudioTrackIndex` | The selected track's id. On `.remoteBypass`, the enabled item track's. |
-| `selectAudioTrack(index:)` | Session-preserving reload, or an in-place switch on a software live session with a ring. `index` is `TrackInfo.id`. See [Switching audio tracks](#switching-audio-tracks). |
+| `switchesAudioInPlace` | `Bool`, not published. True while the session is a software live session that can switch to another of its audio tracks in place. See [Switching audio tracks](#switching-audio-tracks). |
+| `selectAudioTrack(index:)` | Session-preserving reload, or an in-place switch on a software live session. `index` is `TrackInfo.id`. See [Switching audio tracks](#switching-audio-tracks). |
 | `audioShaping`, `setAudioShaping(_:)`, `$audioShapingState` | Shape the session's audio before it reaches the output (AE#923). See [Audio shaping](#audio-shaping). |
 | `normalizationGainDB`, `setNormalizationGain(_:)`, `normalizationGainReport` | Per-track loudness gain on audio-only sessions, lift included. See [Track loudness on audio-only sessions](#track-loudness-on-audio-only-sessions). |
 | `makeAudioSampler(reader:)`, `AudioSampler` | Short stretches of the playing audio track from anywhere in the title, without moving playback. See [sound from elsewhere](#sound-from-elsewhere-in-the-title). |
@@ -1668,7 +1857,11 @@ The ids are synthetic (from 400000 up), because there is no stream index on that
 - it also works on a forward-only custom source, which could not switch at all before
 - the picture holds through the reseed, like a DVR seek
 
-The extra tracks cost ring space: each one adds its own bitrate (an AC-3 track at 192 to 448 kbit/s next to 8 to 19 Mbit/s of broadcast MPEG-2, so a few percent). A session that cannot switch in place, for example one whose clock has not started yet, falls back to the reload and logs why. Every other live session reloads, which opens the source again; see [Live: a one-shot live URL](#live-a-one-shot-live-url).
+The extra tracks cost ring space: each one adds its own bitrate (an AC-3 track at 192 to 448 kbit/s next to 8 to 19 Mbit/s of broadcast MPEG-2, so a few percent). A pick made before the session's clock has started waits up to 10 s for it, on either software live route, and then switches in place. A session that still cannot switch in place falls back to the reload and logs why, except on a forward-only custom source, which keeps its track. A software live session without a ring switches in place too (next paragraph). Every other live session reloads, which opens the source again; see [Live: a one-shot live URL](#live-a-one-shot-live-url).
+
+**Software live without a ring: no reload either.** A live session on the software path with neither option reads through the direct read-ahead, whose read loop already receives every audio track of the source and decodes one. It keeps the last 16 s of each track in memory (768 KB for a 384 kbit/s AC-3 track), because it has read about 4 s of audio past the clock, and up to 12 s after a source stall. The playing track is kept as well, so a switch straight back has its sound too. A pick opens a decoder for the new track; at its next pass the loop flushes the queued audio, feeds the new track's kept packets from 0.25 s past the clock, and decodes that track from then on. The picture is not touched. There is no rewind window, so nothing is reseeded. A live source with sound only still reloads.
+
+`switchesAudioInPlace` tells a host whether a pick on the current session switches in place (either way above) rather than reloading, for example so it can call `selectAudioTrack` on a live channel it would otherwise reopen itself.
 
 The rest of this section describes the reload.
 
@@ -1688,6 +1881,19 @@ It does nothing in these cases. Every refusal is logged, so a picker that does n
 - on a forward-only custom source (live ingest included), which cannot rebuild its pipeline, unless the software live route switches it in place (above). Otherwise a track change there is a fresh `load` naming the stream.
 - on a sequential origin (`$isSequentialOrigin`): a track change there is a fresh `load`, see [`sequentialOrigin`](#sequentialorigin).
 - on `.remoteBypass`, where AVPlayer owns the audio selection and the track list is informational. A different language there is a different URL.
+
+### Live: when the source leaves the chosen audio track out
+
+When a live MPEG-TS source restarts its clock and the playing track is absent from what follows, an ad block for example, the session moves to another track, the same language first. The host sees it like this:
+
+- `activeAudioTrackIndex` changes without a call from the host, and names what is playing.
+- `audioTracks` can grow by one entry in the same moment, when the sound is on a stream the source added after the open. A track menu built once at load misses it.
+- The track the viewer or the host chose is kept. The session goes back to it once it delivers steadily again, and a rebuild of the session opens it.
+- A pick of the stand-in makes it the choice, and the session stays there. A forward-only custom source on the native path is the exception: it cannot switch tracks at all, so the pick is ignored and the session goes back. A pick of the track that is still the choice changes nothing.
+- A track that only goes silent, with no restart of the clock, is not left for another track the source already had.
+- A session that is rebuilt while the chosen track is absent opens on a track the source has then, and that becomes the choice.
+
+This does not apply to live HLS, where the source announces its ads. See [the native path](architecture-native.md#a-played-audio-stream-that-is-absent-after-a-clock-step) and [the software path](architecture-software.md#a-played-audio-stream-that-is-absent-after-a-clock-step).
 
 ### Audio shaping
 
@@ -1739,6 +1945,7 @@ See [Audio shaping](formats.md#audio-shaping) for what each setting does to the 
 | `setSoftwareSubtitleDelay(_:)`, `softwareSubtitleDelaySeconds` | Media-time offset for both channels composited into software PiP frames: positive delays cues, negative advances them. Default 0. See the note below. |
 | `SubtitleCaptionStyle`, `SubtitleCaptionStyle.current()`, `SubtitleCaptionStyle.observeChanges(_:)`, `SubtitleCaptionStyle.standard` | The user's system caption style. See [System caption style](#system-caption-style). |
 | `teletextPage`, `setTeletextPage(_:)` | The DVB teletext caption page, at load and while the channel plays. |
+| `a53ClosedCaptionTrackID`, `cea708ClosedCaptionTrackIDBase` | The `TrackInfo.id`s of closed captions embedded in the video, which have no stream of their own. The main caption track is `a53ClosedCaptionTrackID` (codec `eia_608`). Under `LoadOptions.embeddedClosedCaptionPreference = .both`, and for a second or later service, a CEA-708 service has the id `cea708ClosedCaptionTrackIDBase` plus its service number (codec `eia_708`). A track appears in `subtitleTracks` when its first caption text arrives, not at load. |
 
 **`setSoftwareSubtitleDelay(_:)`.** Non-finite values are ignored, and the value survives later loads on the same engine. It takes effect on the next composited frame, without a seek, reopen or A/V clock change. A host overlay applies the same value as `clock.sourceTime - delay`. AVPlayer-owned native renditions, native PiP and AirPlay are not shifted; a host offering a timing control should tell the viewer so.
 
@@ -1785,7 +1992,9 @@ What each setting reads over HTTP, measured: [measurements.md › Subtitle offse
 `setNativeSubtitleRendering(_:)` is used for PiP, AirPlay and a wired external display.
 
 - It is a standing request: it holds until called with `false` or until the session ends, and survives the engine's own AirPlay reload.
-- On a wireless AirPlay receiver the engine makes the request itself when the host has not. When the receiver lets go, it withdraws only its own request. A host call takes over at any time.
+- The engine makes the same request by itself for a wireless AirPlay receiver (AE#955) and for the open window of a `PictureInPictureSession` (AE#1485). A host using that class does not have to call this for PiP. A host with its own PiP controller does.
+- Both need `LoadOptions.prepareNativeSubtitles`, without which there is no rendition. A rendition you selected yourself with `setNativeSubtitleSelected(track:)` stays as it is.
+- The requests of the host, the receiver and the window stand next to each other. The rendition stays selected until the last one is withdrawn. So `false` after PiP does not take the subtitles off a receiver that still shows the picture.
 - A bitmap track (PGS / DVB / DVD) gets an OCR-fed rendition, selected once the recognized cues cover AVKit's fetch window ([formats](formats.md#native-subtitle-renditions-webvtt-for-pip-airplay-and-external-display)).
 - No-op for a track added after load, which has no rendition until the next reload.
 
@@ -1974,11 +2183,11 @@ Where the engine cuts the segments itself, each segment is a whole GOP, and the 
 
 **A `.fastZap` join of a raw stream waits for the source's connect backlog to land, then starts near the live point.** Many IPTV panels answer a connect with the last stretch of the channel at link speed, then send in real time. A first window served while that lands holds two segments. AVPlayer then starts at its head, the rest of the backlog lands ahead of it, and nothing catches up: the session plays the backlog minus the holdback behind the live point, off the edge.
 
-- **The wait.** The first serve waits while the source is read faster than 1.5 x real time, for at most 1.5 s past the moment it could have gone out. A source that sends in real time reads about 1x by its second segment and is served at once. So is a backlog that lands too slowly to move the start within that time (a slow link): it starts as it did before, once the rate can be read.
+- **The wait.** The first serve waits while the source is read faster than 1.5 x real time, for at most 1.5 s past the moment it could have gone out. A source that sends in real time reads about 1x by its second segment and is served at once. So is a backlog that lands too slowly to move the start within that time (a slow link): it starts as it did before, once the source has been read for a full second. Until then the connection is still speeding up, and its read speed says too little.
 - **The placement.** The engine reads it from the first playlist the server delivers to the item, the one AVPlayer places it against. When the segments after that playlist's first segment hold at least a holdback, it leaves the join to AVPlayer, which starts a holdback behind the newest segment: where `seekToLiveEdge()` lands. Otherwise it seeks to the playlist's first segment, as before, unless the item is already ready to play by then: it has started at that segment itself, and the seek is not made. A host seek made before that playlist arrives takes the place of the mount seek.
 - **How near.** Measured on a fast link with 2 s segments: an 18 s or 30 s backlog read 2.2 s behind the live point at its first 1 Hz reading, at the edge, and stayed at the edge. That is one segment further back than it could be: the wait can end before the segment holding the end of the burst is cut, and an 8 s backlog, seeked to its head, read 0.2 s. A backlog the wait ended before it had landed (at the 1.5 s bound, or at a quiet moment between two chunks) starts from what had landed: nearer than before, not at the live point.
 - **The backlog stays in the window,** so a DVR session can rewind into it.
-- **What it costs.** On a source with a backlog, the first picture comes later by the time the backlog takes to land, plus the 0.25 s it takes to see the read rate calm. A backlog that cannot move the start still waits until its rate can be read, and one that slows during the wait has waited up to 1.5 s for nothing. And a session that starts near the live point has less received media ahead of it to play through a source freeze: the same runway a host's Jump to Live (`seekToLiveEdge()`) leaves today.
+- **What it costs.** On a source with a backlog, the first picture comes later by the time the backlog takes to land, plus the 0.25 s it takes to see the read rate calm. A backlog that lands too slowly to move the start waits until that full second is up, usually less than half a second and never past the 1.5 s, for nothing. So does one that slows during the wait, for up to 1.5 s. And a session that starts near the live point has less received media ahead of it to play through a source freeze: the same runway a host's Jump to Live (`seekToLiveEdge()`) leaves today.
 - **Not covered.** Rejoins (which already leave the placement to AVPlayer), a load with a start position (its seek stays), `.standard`, an ingested HLS source and a session with `liveEdgeCushionSeconds` join as before.
 
 - **A source that bursts after its backlog.** The same wait also runs for a join that has to tell whether the source still flows once its backlog has landed, including `.standard` and a session with `liveEdgeCushionSeconds`. That covers a raw stream from an origin the engine has not seen yet, or one remembered as bursting. A source that has stopped is served a deeper HOLD-BACK so its next burst does not find AVPlayer dry ([formats.md › Raw MPEG-TS that arrives in bursts](formats.md#raw-live-mpeg-ts-and-the-live-join)). Only the wait runs then. The placement above stays as it was for those joins.
@@ -2177,8 +2386,8 @@ try await engine.startRecording(to: fileURL, from: engine.currentTime)
 
 - The cost is a second write of every source packet, into a ring of files in the temp directory. That costs disk writes at the channel's bitrate and about `recordingLookbackSeconds` of it on disk. With 0, the default, nothing is kept and nothing is written.
 - The tap only copies a packet into memory. The ring writes to disk on its own queue, so playback never waits on it. If the disk falls far behind, the ring throws its history away and logs a `[Recording] lookback cleared` line.
-- The lookback starts empty at the load, at every source reopen (`liveSourceReset`, `reloadAtCurrentPosition`, a background return) and at every timestamp seam (a program boundary, a PTS rollback). So a file never spans a jump. After an SSAI ad break, for example, it reaches back only to the end of the break.
-- A timestamp that jumps more than 10 s ahead counts as a seam too. A network outage after which the source's clock simply ran on therefore empties the lookback as well.
+- The lookback starts empty at the load, at every source reopen (`liveSourceReset`, `reloadAtCurrentPosition`, a background return) and at every timestamp seam (a program boundary, a PTS rollback). So a file never spans such a jump. After an SSAI ad break, for example, it reaches back only to the end of the break.
+- A timestamp that jumps more than 10 s ahead counts as a seam too. A network outage after which the source's clock simply ran on therefore empties the lookback as well. A shorter jump does not. `from` still means the position the viewer saw, on either side of it.
 - The writer copies the lookback first and then catches up with the packets that arrived meanwhile, from the same ring, before it takes live packets directly. A long lookback on a high-bitrate channel therefore never fills the live queue and never ends the recording as `.writeTooSlow`.
 
 **A `from` the lookback no longer holds throws `.lookbackUnavailable(earliestSessionSeconds:)`** before anything is written. The value is the earliest point a recording can start from now, on the same axis as `from`, so a host can offer it or retry with it. It is nil when the lookback is off or still empty.
@@ -2207,7 +2416,8 @@ try await engine.startRecording(to: fileURL, from: engine.currentTime)
 | `$activeVideoProcessing` | `VideoProcessingStatus?`: what the picture processing (`LoadOptions.videoProcessing`, #957) does for this session. See [Picture processing status](#picture-processing-status). |
 | `sourceVideoWidth`, `sourceVideoHeight`, `sourceVideoPixelAspectRatio` | The source's CODED size, and the multiplier that turns it into the presented one (`width * ratio`), read once from the probe. See note 1. |
 | `pictureInPictureActive` | Host-set. Keeps the pipeline and the loopback server alive across a background transition, and keeps the software path decoding video for the window. |
-| `needsForegroundVideoRestore` | True after the background policy actually released the video item (see [Background behaviour](#background-behaviour)). Before play, restore with `reloadAtCurrentPosition(applying:)` and choose the transport intent you want. False when video was retained, or after stop/load. |
+| `$needsForegroundVideoRestore` | Published (AE#1486). True after the background policy actually released the video item (see [Background behaviour](#background-behaviour)). Before play, restore with `reloadAtCurrentPosition(applying:)` and choose the transport intent you want. False when video was retained, or after stop/load. |
+| `automaticallyRestoresForegroundVideo` | Default false. The engine does that rebuild itself (AE#1486). See [Letting the engine restore the video](#letting-the-engine-restore-the-video). |
 | `retainsVideoPipelineWhenBackgrounded` | Opt in to keeping a paused video pipeline through background suspension. Default false. Set before backgrounding. See [Background behaviour](#background-behaviour). |
 | `backgroundPlaybackEnabled`, `backgroundTeardownGraceSeconds` | Background audio policy. See note 2. |
 | `presentationAxisMap` | `PresentationAxisMap`: `sourceSeconds(forItemSeconds:)`, `itemSeconds(forSourceSeconds:)`, `shiftSeconds(atItemSeconds:)`, `seams` (each a `PresentationAxisMap.Seam` of `itemSeconds` and `shiftSeconds`), `isEmpty`. Readable off the main actor. See note 3. |
@@ -2216,7 +2426,7 @@ try await engine.startRecording(to: fileURL, from: engine.currentTime)
 | `setSoftwareVideoFrameTimeObserver(_:)`, `softwarePresentationTimebase` | The software-path equivalent: a `SoftwareVideoFrameTimeObserver` over `SoftwareVideoFrameTime` (`presentation`, `generation`), in ascending presentation order, on the same axis as the cues. `generation` moves on every renderer flush. |
 
 1. **Source size.** On `.remoteBypass` it comes from AVPlayer's item video track once that resolves, so it is the delivered size. The ratio is 1 on square pixels, and on a declared ratio the engine refuses (#290); it is never a guess. On the paths that draw, prefer what is on screen (`softwareDisplaySize`, `AVPlayerLayer.videoRect`) over recomputing it from these.
-2. **Background policy.** `backgroundPlaybackEnabled` defaults to `true` (iOS: PiP and background audio; tvOS: the PiP keepalive). On iOS it also sets the native AVPlayer's `audiovisualBackgroundPlaybackPolicy` (`.continuesIfPossible` when on, `.automatic` when off), including on a player that already exists. Under `.automatic`, iOS pauses any item with video once the app leaves the foreground. The host still declares the `audio` background mode and a playback audio session. The grace window (15 s default) lets a paused session survive a quick app switch. It applies on iOS only and is ignored on tvOS; 0 restores the immediate teardown.
+2. **Background policy.** `backgroundPlaybackEnabled` defaults to `true` (iOS: PiP and background audio; tvOS: the PiP keepalive). On iOS it also sets the native AVPlayer's `audiovisualBackgroundPlaybackPolicy` (`.continuesIfPossible` when on, `.automatic` when off), including on a player that already exists. Under `.automatic`, iOS pauses any item with video once the app leaves the foreground. The host still declares the `audio` background mode and a playback audio session. The grace window (15 s default) lets a paused session survive a quick app switch. It applies on iOS only and is ignored on tvOS; 0 restores the immediate teardown. On Mac Catalyst neither property does anything, see [Background behaviour](#background-behaviour).
 3. **`presentationAxisMap`.** Cue times and `sourceTime` live on the source axis; `AVPlayerItem.currentTime()` lives on the item axis. They differ by the producer shift.
    - The property itself is never nil. Its three conversions return nil, not a guess, where no seam covers the position.
    - A host or test can also build its own: `init(seams:)`, `anchored(shiftSeconds:)` (one shift covering everything), `appendSeam(shiftSeconds:activatingAtItemSeconds:)`, and `maxSeams` (64; older seams are dropped beyond that).
@@ -2415,6 +2625,15 @@ engine.releaseOutgoingPicture()   // once the fade is done
 - Afterwards it restores the full-view frame. A gravity change during PiP is applied at once.
 - A host that mounts `softwarePiPSource.layer` in its own view must size the layer to the picture itself.
 
+**Custom subtitle overlays in software PiP.** By default, `SubtitleFrameCompositor` draws active cues into software-path frames using CoreText and `SubtitleCaptionStyle` while `pictureInPictureActive` is true. A host that renders its own subtitles (for example with `libass` or custom styling) can supply a `SubtitleFrameOverlayProvider` through `subtitleFrameOverlayProvider`:
+
+- While `subtitleFrameOverlayProvider` is non-nil and `pictureInPictureActive` is true, the compositor calls the provider on the video render thread with `(ptsSeconds, frameSize, hasCachedOverlay)`. `ptsSeconds` is on the raw source axis; `softwareSubtitleDelaySeconds` is not applied. `frameSize` is the coded pixel size before the pixel aspect ratio is applied, so on anamorphic video (such as a DVD) an overlay drawn for square pixels is stretched along with the picture.
+- Return `SubtitleFrameOverlayResult.none` for zero-copy passthrough, `.unchanged` to reuse the compositor's cached overlay when `hasCachedOverlay` is true, or `.image(CGImage)` to composite a premultiplied-RGBA overlay and cache it. An image whose dimensions differ from `frameSize` is stretched to `frameSize` (x and y scaled independently).
+- `hasCachedOverlay` is false on the first frame, after `.none`, after a frame-size change, after `invalidateSubtitleFrameOverlay()`, and after a session rebuild. Return `.image` (or `.none`) whenever it is false.
+- Call `invalidateSubtitleFrameOverlay()` when host-side subtitle styling, delay, track selection, or fonts change so the next frame re-renders.
+- `subtitleFrameOverlayProvider` persists across `load()`, `reloadAtCurrentPosition()`, and `stop()` until set back to nil. IPT frames (Dolby Vision Profile 5 and AV1 10.0) always pass through without calling the provider.
+- On iOS (excluding Mac Catalyst), compositing switches to a CPU `CIContext` while the app is in the background so PiP frames do not submit Metal GPU work.
+
 **macOS.**
 
 - The bound view also follows the system PiP window. It finds it through public AppKit: a new visible panel with the picture's aspect, when exactly one matches. The search stops after a few seconds. It runs again when the window goes away, or when the picture's aspect changes while no window was found.
@@ -2453,21 +2672,40 @@ In the background the engine keeps a session only while something is still playi
 
 On tvOS only a PiP window (and the retention opt-in) keeps a video session; everything else is released at once.
 
+**Mac Catalyst releases nothing.** A Mac does not suspend a hidden app, so the engine keeps the session there, as it does on macOS. A playing title also keeps playing while the app is hidden (Cmd-H), with `backgroundPlaybackEnabled` on or off, so the option has no effect there. To stop playback then, call `stop()` or `pause()` yourself. Closing the only window ended our test app altogether, and playback with it. An app with several windows keeps running, so call `stop()` when the player's window closes.
+
+**Closing the PiP window in the background counts as well (AE#1372).** AVKit pauses the player just before the window goes, while `pictureInPictureActive` is still true. The engine decides again when the host clears the flag, on iOS and tvOS. A paused video then gets its grace window (iOS) or is released (tvOS). On iOS, one that is still playing follows the rules above: it keeps playing for its audio while `backgroundPlaybackEnabled` is on.
+
 **A pause is a pause, whoever made it.** A paused video in the background is released after the grace window (`backgroundTeardownGraceSeconds`, 15 s by default). That holds for `pause()`, and also for a pause the system makes without the engine: AVPlayer pausing when AirPods are taken out, AVKit pausing from its own controls.
 
 **Loads and seeks wait.** A decision that falls into a `load()` or seek is made when it returns, never under it. That includes a pause pressed during a load, and a load the host starts in the background (next-episode autoplay, a playlist advance).
 
 **A load while a video plays in the background keeps it playing (AE#1217).** A host that loads the next title in the background (an episode autoplay, a playlist advance, a new cast) gets the item handover a PiP window gets: the playing item stays attached until the new one replaces it. Before, the load paused and emptied the player, the app was no longer playing, and iOS refused every start of the new item (`SetRateFailed`), on AirPlay and off it.
 
-**The loopback server after a suspension (AE#1217, iOS).** iOS reclaims the sockets of an app it suspends, the native session's loopback listener included. On `willEnterForeground`, and before an AirPlay item swap, the engine binds the same port again, so the URLs AVPlayer and a receiver hold stay valid. When the port is taken, the session reloads at its position on a new server. A dead listener used to show up as `-1004` on return.
+**The loopback server after a suspension (AE#1217, iOS and tvOS).** The system reclaims the sockets of an app it suspends, the native session's loopback listener included. On tvOS this concerns the sessions kept there: a native session with an active PiP window while `backgroundPlaybackEnabled` is on, and a paused session kept with `retainsVideoPipelineWhenBackgrounded`. The others are released before the app is suspended. On `willEnterForeground`, and before an AirPlay item swap, the engine binds the same port again, so the URLs AVPlayer and a receiver hold stay valid. When the port is taken, the session reloads at its position on a new server. A dead listener used to show up as `-1004` on return.
+
+The engine finds a dead listener by connecting to its own port (AE#1373). It asks the same before it reloads a stalled or dead item, so a listener lost at any other time is replaced too. How that works is in [architecture-native.md](architecture-native.md#the-loopback-listener-after-a-suspension).
 
 **Phone calls and Siri.** A pause from an interruption is a pause like any other, so a paused video in the background is released after the grace window.
 
+- A native item that dies around the stop is replaced as usual, but the fresh one stays paused until the resume or a play press. The same goes for unplugged headphones (AE#1427).
 - When the interruption ends inside that window and the system grants `.shouldResume`, the session resumes, native video in the background included.
 - A longer call finds the session released. It stays paused, and `needsForegroundVideoRestore` is true as after any background teardown.
 - With `backgroundPlaybackEnabled` off, the end of an interruption never restarts a video in the background.
 - On tvOS a video session is released at background entry, interruption or not.
 - Removing headphones, AirPods or another private output during the interruption cancels the resume, so the film does not come back on the speaker.
+
+#### Letting the engine restore the video
+
+With `automaticallyRestoresForegroundVideo = true` the engine rebuilds a released session itself (AE#1486).
+
+- When the app comes back, the session is rebuilt paused at its position. Live rejoins at the live edge.
+- A `play()` or `seek(to:)` on a released session rebuilds it first and is then carried out. That covers the engine's own remote commands. `play()` returns at once, `seek(to:)` when it has landed.
+- Of several seeks made while the session is being rebuilt, the last one counts. A load of another item drops them.
+- In the background a `play()` or a seek, from the lock screen for example, rebuilds the session only on iOS with `backgroundPlaybackEnabled` on. Otherwise the policy would release it again.
+- A forward-only custom source cannot be reopened, and neither can a live playlist the engine moved onto its own ingest. Such a session is left alone and `needsForegroundVideoRestore` stays true, so the host loads again.
+- A rebuild that fails shows in `state` and `errorInfo`, like any failed load.
+- Leave it off when the host restores by itself, for example with `reloadAtCurrentPosition(applying:)` and a fresh token.
 
 **`retainsVideoPipelineWhenBackgrounded`** (default false; set before backgrounding):
 
@@ -2488,6 +2726,7 @@ The engine can own the system Now-Playing card (lock screen, Control Center, the
 | `ownsSoftwareNowPlaying`, `softwareNowPlayingActive` | Card and commands for the software host. See [Now Playing on the software host](#now-playing-on-the-software-host). |
 | `remoteSkipInterval` | Skip distance (default 10 s) on every route the engine answers commands for. |
 | `setNowPlayingInfo(_:)` | The item's identity (title, artist, album, artwork) for whichever route `load()` picks, on every platform. Elapsed, rate and duration come from the host; do not stage them. Pass an empty dictionary to clear. |
+| `setNowPlayingMetadata(_:)` | The same from a `MediaMetadata`: title, artist, album and cover bytes (AE#1488). The texts are staged at once, the cover is decoded off the main thread and follows. A newer call or `stop()` drops a cover still on its way. nil clears. |
 | `setVideoNowPlayingInfo(_:)`, `setAudioNowPlayingInfo(_:)` | The same, for the video or the audio routes only. The video identity is cleared by `stop()`, the audio one is not. |
 | `setNowPlayingTrackCommands(next:previous:)` | Next and previous track handlers (a playlist or an album queue). nil for a direction that does not exist right now. While either is set the card shows track buttons instead of the skip pair. |
 | `nowPlayingCommandInterceptor` | Optional. Sees every remote command first (a `NowPlayingRemoteCommand`: play, pause, toggle, skip, change position, next, previous); return true when the host handled it. Use it for commands whose meaning depends on host state, such as play after the end of an item. A skip or position change it leaves to the engine shows up in `seekEvents` with origin `.remoteCommand`, so a host that only wants to know about remote skips does not need to intercept them. |
@@ -2561,6 +2800,7 @@ Routes published through an `MPNowPlayingSession` take no part: the system arbit
 
 - Off by default, and independent of `ownsVideoNowPlayingSession`, so the native path is untouched. A secondary role never takes it.
 - Identity comes from `setExternalMetadata`, overlaid by `setNowPlayingInfo` (or `setVideoNowPlayingInfo`).
+- The engine never fills the card from the file's own tags, which are often empty or wrong for video. A host that wants them passes them on: `engine.$metadata.compactMap { $0 }.sink { engine.setNowPlayingMetadata($0) }`. Without the `compactMap` a reload blanks the card for a moment, because it clears `metadata`.
 - `softwareNowPlayingActive` is true while the engine is publishing for the software host. It turns true once the engine's command targets are on `MPRemoteCommandCenter.shared()`, so a host may replace some of them from its observer. It is false while the engine waits behind another one for the shared surface, and turns false again when it loses the surface or stops.
 - To answer a command yourself, `nowPlayingCommandInterceptor` is the simpler route: it sees each command before the engine and never fights over targets.
 
@@ -2706,7 +2946,9 @@ if let frame = await engine.captureDisplayedFrame() {
 - `pixelBuffer`: the decoded frame itself, in its own pixel format and colour space, with its colour attachments. Use it to keep HDR or to encode the frame yourself. It is read-only, and nil on the `.decoded` route.
 - `route`, a `FrameCaptureRoute`: `.displayed` when the frame was read back from the screen, `.decoded` when it was decoded again at the playhead.
 
-**How each path reads the frame:**
+**A screenshot that leaves the player alone.** Attaching the output can flash the picture on some devices (AE#1499, seen on an iPhone 12 Pro Max). `captureDisplayedFrame(.decodedOnly)` never attaches one and never reads the renderer. It decodes the frame at the playhead: from the segment the session holds on the native path, with a second reader of the source on the software path. `route` is always `.decoded`. It answers nil where the decode cannot run (see below) and does not fall back to the output. A live session therefore always gets nil.
+
+**How each path reads the frame, with the default `.screenFirst`:**
 
 | Session | Route |
 | --- | --- |
@@ -2726,6 +2968,41 @@ A decode route gives up after 10 s. A 4K Dolby Vision Profile 5 frame is reshape
 - A native Dolby Vision title in its first second, before its first segment is written whole. Ask again.
 - The decode ran past its 10 s budget.
 
+### The video frame tap
+
+`installVideoFrameTap(maxFPS:maxWidth:)` delivers small sRGB pictures of what is on screen while it plays (AE#1383). It is made for ambient light that follows the picture, such as Philips Hue. For one full-size picture use `captureDisplayedFrame()`.
+
+```swift
+for await frame in engine.installVideoFrameTap(maxFPS: 20, maxWidth: 64) {
+    lights.update(frame.rgba, width: frame.width, height: frame.height)
+}
+```
+
+A `VideoTapFrame` holds `width`, `height`, `rgba` and `presentationTime` (on the axis of `sourceTime`). `rgba` is tightly packed, four bytes per pixel, rows from top to bottom, the fourth byte always 255. The height follows the display aspect, and a [declared picture area](#declaring-the-picture-area-to-avkit) is cropped to, so its bars are not in the picture. HDR10 and HLG are tone-mapped. Subtitles the host draws are not in the picture.
+
+**Timing.** Each frame arrives when it is shown. The software path decodes ahead, so the engine holds its small copies back until the clock reaches them.
+
+**What the host must do:**
+
+- Install the tap again for the next session. Like the audio tap it belongs to its session: `load()`, `stop()` and a session-preserving reload (an audio-track switch, for example) finish the stream.
+- Wait for that session first. The stream ends when the old session goes, and an install made before the new one exists finishes at once. Install when `$isSessionReady` turns true: it goes false with every rebuild and comes back with the new session.
+- Watch `$videoFrameTapState` to know when to set the lights to neutral. While the tap cannot read the picture, the stream stays open and silent.
+
+| `videoFrameTapState` | Meaning |
+| --- | --- |
+| `.off` | No tap, or its stream has ended. |
+| `.active` | Frames are delivered. |
+| `.suspended(.notPlaying)` | Paused, seeking, buffering or ended. |
+| `.suspended(.background)`, `.suspended(.pictureInPicture)`, `.suspended(.externalPlayback)` | The picture is not on this screen, or not in the app. |
+| `.suspended(.dolbyVision)` | No frames for this title, see below. |
+| `.suspended(.formatPending)` | Remote HLS whose dynamic range AVPlayer has not reported yet. |
+
+`removeVideoFrameTap()` takes the tap off and finishes the stream. Ending the task that reads it does the same.
+
+**Dolby Vision.** On the native path a Dolby Vision title delivers nothing. Reading its frames needs an `AVPlayerItemVideoOutput`, and attaching one switches the layer's Dolby Vision processing off. A second decode beside playback would avoid that, but costs too much on older devices. On the software path, profiles with a normal HDR10, HLG or SDR base layer deliver that base layer. Profile 5, 20 and AV1 Profile 10 deliver nothing.
+
+**Limits.** `maxFPS` is clamped to 1...60 and `maxWidth` to 1...512. The stream keeps only the newest frame, so a slow consumer loses frames and never slows playback down. Without a tap nothing is attached or copied. With one, a 1080p HDR10 title at 20 fps cost about 8 % of one core on an M1 (release build).
+
 ### `FrameExtractor`
 
 `FrameExtractor` is an `actor` that takes stills off playback: `thumbnail(at:maxWidth:)`, `preview(at:maxWidth:)`, `snapshot(at:maxSize:)`, `prewarm()`, `shutdown()`. Create it over a URL with `init(url:httpHeaders:selectTitleID:yieldWhile:)` or over an `IOReader` with `init(reader:formatHint:selectTitleID:yieldWhile:)`. On a disc source (an ISO, a `DiscDirectoryReader` folder), `selectTitleID` picks the title the stills come from; nil is the main title. It opens its own demuxer, so it needs a source that tolerates a second connection.
@@ -2735,6 +3012,7 @@ It never touches the playback pipeline, the HLS loopback server or the engine's 
 - `makeFrameExtractor()` builds one for the loaded session. It is nil when nothing is loaded, or when a custom reader cannot give an independent clone.
 - On a disc it follows the title playing when it is built, for a URL and a custom reader alike. After `selectTitle(id:)`, build a new one.
 - The engine does not retain it, so the caller owns its lifecycle.
+- `makeFrameExtractor(url:httpHeaders:)` takes a URL you choose, for example the original file beside a transcode. When it is the loaded URL with the same headers, it reuses the bytes of a session with [`sharesSourceBytes`](#sharessourcebytes).
 - For an item with no session (a Recents row), create one directly.
 
 ```swift
@@ -2806,13 +3084,27 @@ It is a per-origin closure, not a flag. A host often has a LAN address behind a 
 
 A certificate the host does not accept still reaches the host as `PlaybackErrorKind.sourceCertificateRejected`, not as unreadable media, on the relayed route too.
 
+## Network service type
+
+`EngineNetwork.networkServiceType` marks the engine's own network traffic with a service type (AE#1352). A host sets that on its own sessions with `URLSessionConfiguration.networkServiceType`, but the engine builds its sessions itself.
+
+```swift
+EngineNetwork.networkServiceType = .avStreaming     // before load()
+```
+
+- `.default` is the default and leaves every session as it was. The type is Foundation's `NSURLRequest.NetworkServiceType`, so any of its values works.
+- It covers every session the engine builds: media, playlists, sidecar subtitles, probes and prewarms. The host's own sessions (library API, artwork, downloads) are not touched.
+- It is read when a session is built, by the same rules as the [proxy list](#proxy-configurations). A change applies from the next `load`. A reader that is already open keeps the process-wide sessions it was opened with, but a fetch that builds a session each time, such as the reconnect of a forward-only download, uses the new value. Every change rebuilds the process-wide sessions; setting the value it already has does nothing. It can be set from any thread.
+- **It is a hint, not a reservation.** The system marks what this device sends. For a download that is the request and the acknowledgements, not the media coming from the server. Whether that helps when another app is using the connection has not been measured. What reaches the socket has, see [measurements.md](measurements.md#what-the-network-service-type-changes-on-a-socket).
+- **AVPlayer's own requests are not covered.** On native remote HLS and native audio-only playback of a remote file, AVPlayer fetches the URL itself. When the engine's loopback relay is mounted (for a proxy list or [certificate trust](#certificate-trust)), the relay's requests to the origin do carry the type.
+
 ## Proxy configurations
 
 A host that sends one source through a SOCKS5 or HTTP CONNECT endpoint sets that on its own sessions with `URLSessionConfiguration.proxyConfigurations`. The typical case is a media server at home, reached through a tunnel that lives inside the app's process. The engine builds its sessions itself, so the host hands the same list to the engine (AE#1196).
 
 | Symbol | Notes |
 | --- | --- |
-| `EngineNetwork` | Network routing for the engine's outbound HTTP connections. Off by default: the list is empty and no session is touched. |
+| `EngineNetwork` | Network settings for the engine's outbound HTTP connections: this list and the [network service type](#network-service-type). Off by default: the list is empty and no session is touched. |
 | `EngineNetwork.proxyConfigurations` | `[ProxyConfiguration]` (Network.framework), put on every session the engine builds. Empty, the default, is exactly the behaviour without it. See the notes below. |
 | `AetherEngineError.proxiedOriginRelayUnavailable` | Thrown by a native remote HLS load when the list covers the origin and the local relay could not start. See *AVPlayer* below. |
 
@@ -3052,6 +3344,7 @@ A failed analysis adds `; find_stream_info failed (<code>)` after those fields. 
 
 - Recovery turns on the same sampling. It ignores unavailable or stale observations and the modes above, and uses the same bounded repair at the current position as missing-layer recovery.
 - Short gaps are only observed. Recovery does not promise to rebuild source pictures that never arrived.
+- It also acts when pictures keep arriving but only one per group of pictures, so the film runs like a slideshow (AE#1346). Three pictures in a row that each come at least 0.2 s (or five frame durations) after the last one count as that, if the source has at least three more pictures in every gap between the shown ones. So a session that resumes in the middle and shows only keyframes from the start is repaired, and a slide show is left alone. Only pictures right after a seek, a pause, a rebuffer or a return from faster playback to normal speed are judged. Above normal speed nothing is judged, because AVPlayer may drop pictures there on purpose. If it lasts 1 s more, the engine holds playback for half a second without a seek. If that does not help within a few seconds, it replaces the item. `state` stays `.playing` during the hold. Each seek gives this repair its attempts back. The log says `reason=output_sparse`. The frame rate comes from AVPlayer, or from the engine's own probe where AVPlayer reports none, which is the case on the loopback. The `event=attached` line shows it as `rate`. A source without a known frame rate is left alone, and so is a source whose own pictures are that far apart.
 - It is re-armed by healthy decoded progress, not by a brief readiness flag after a swap.
 - The `aetherctl play --native-video-frame-recovery` flag exercises the same policy.
 - `ReplayVideoBoundary` logs counts of damaged, replaced and unreplaced pictures at confirmed seams, separately from the number of duplicates removed. `superseded` counts conflicting unflagged copies resolved within the verified pending batch. `untimed` counts unpositioned fragments discarded from the held damaged boundary. Unrelated source timestamp resets do not trigger this.
@@ -3237,7 +3530,8 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 6. **`vodStartsPromptly`.** AVPlayer shows the first frame and then holds it until it trusts the link. The engine ends that hold once 1.5 s is buffered ahead and the buffer has filled at 1.5 times the playing rate or faster since the start or the seek.
    - At a faster rate both bars rise with it: at 2x, 3 s filled at 3 times real time.
    - A paused session stays paused. A stall later in playback, and the engine's own recovery from one, are left to AVPlayer.
-   - On a fast link AVPlayer rolls by itself before the conditions are met, and nothing changes.
+   - A fast link does not rule the hold out. On an Apple TV over a wired LAN, `load` to playing went from about 2.6 s to 0.5 s (AE#1312).
+   - Where AVPlayer rolls by itself before the conditions are met, nothing changes. A display mode switch at the start can also hide the hold, and then there is nothing to gain.
    - A first segment that arrives in one piece counts as a fill too (AE#1312). AVPlayer asks for the second segment only once it plays, so the buffer jumps to the first segment's depth and stops there. 4 s of media within 0.3 s of the start reads as about 13 times the playing rate.
    - The cost: a source that delivers fast and then collapses within the first seconds stalls where it would have started later.
    - `liveJoinStartsImmediately` is the live counterpart.
@@ -3260,6 +3554,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `recordingLookbackSeconds` | 0 | Seconds of source packets kept so `startRecording(to:from:)` can start behind the edge. 0 keeps nothing. See [Recording from behind the edge](#recording-from-behind-the-edge-ae1257). |
 | `liveJoinsAtPlaylistStart` | false | Joins a live HLS ingest at the oldest segment its playlist lists instead of near the edge, for "start from the beginning" on a recording in progress. See [Starting a recording in progress from its beginning](#starting-a-recording-in-progress-from-its-beginning). |
 | `liveJoinStartsImmediately` | true | Cuts AVPlayer's stall-avoidance wait short once at the live join, on an item that has reached `readyToPlay`, over a buffer that is non-empty and at least 1.5 s deep (AE#684). No host can reach this join wait otherwise. See [The tail after the first serve](#the-tail-after-the-first-serve-and-which-signal-survives-it). |
+| `liveStartAudioLeadSeconds` | nil | Software path, live sessions without a DVR window. The session shows its first picture and plays on once this many seconds of audio stand ahead of the clock, so a real-time source that is briefly late does not pause it. At most 2 s. A source that opens with the lead is not held. A later pause waits for the same lead, and for 2 s when it comes within 30 s of the one before it (the start hold does not count). The start hold is reported as `.rebuffering` with this lead as its target, so a host that draws a spinner for it draws one over the first picture. See [Rebuffer progress](#rebuffer-progress). |
 | `rejoinsLiveEdgeAfterStall` | true | Catch up after buffering or an outage on the native loopback when the session has no DVR window. See [Catching up after a stall](#catching-up-after-a-stall). |
 | `liveRebufferResumeSeconds` | nil | Ends a mid-stream rebuffer of a live session on the AVPlayer paths with `playImmediately` once this many seconds stand buffered ahead, and publishes the value as `rebufferProgress.targetSeconds` (AE#1168). Never for the join, a seek or a pause. Ignored for VOD and on the software path. Lowered to 1 s under the forward buffer when it would not fit. A resume on a thinner cushion can stall again sooner. See [Rebuffer progress](#rebuffer-progress). |
 | `liveBlockingReload` | nil (auto) | LL-HLS blocking-reload override for loopback live sessions. Auto decides from the observed upstream cadence, which is what keeps a bursty relay out of a `-15410` loop. |
@@ -3286,6 +3581,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `audioBitstreamPassthroughCodecs` | `[]` | tvOS, experimental: the codecs (`BitstreamCodec`) that go to an HDMI receiver undecoded, as IEC 61937 bursts. `.ac3`, `.eac3`, `.dts` (the core of any DTS track), `.dtsHD` (DTS-HD MA / DTS:X whole, type IV) and `.trueHD` (MAT, eight channels at 192 kHz). `BitstreamCodec.compressed` and `.lossless` are the two usual groups. A DTS-HD track goes whole with `.dtsHD`, as its core with only `.dts`. With both it goes as its core where the session refuses 192 kHz, and with `.dtsHD` alone it decodes there. Takes the FFmpeg host, also under a picture. VOD at speed 1 only: live, another speed, audio shaping and a route that is not HDMI decode, and a change mid-session rebuilds at the playhead. The renderer stays at full volume on this route. Needs Continuous Audio Connection off; with it on the engine decodes as before. `.trueHD` also needs `audioBitstreamMediaClock` and the `BitstreamMediaClock` trait, and decodes without them. Stereo transports need neither. The bursts go out through Remote IO, with the renderer as the clock. TrueHD decodes where tvOS grants fewer than eight channels. A host must not change the audio session's category, mode or preferred sample rate while a bitstream title plays. The engine notices a changed sample rate or mode, logs it and rebuilds, then decodes. See [formats › Bitstream passthrough](formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental). |
 | `audioBitstreamDTSHDHighBitRate` | false | tvOS, experimental: DTS-HD under `.dtsHD` goes over eight channels at 192 kHz (HDMI high bit rate) through Remote IO, instead of stereo. Carries the DTS:X peaks that stereo sends as their core. Some receivers play it as noise (two Denons did), so leave it to the user. Falls back to stereo where tvOS grants fewer than eight channels. Also needs `audioBitstreamMediaClock` and the `BitstreamMediaClock` trait. Without them DTS-HD always goes in stereo. See [formats › Bitstream passthrough](formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental). |
 | `audioBitstreamDecodesDTSX` | false | tvOS, experimental: a DTS:X track decodes instead of going out over the stereo transport, where many of its frames only fit as their DTS core and a receiver can drop out at every switch. Other DTS tracks still go. DTS:X still goes whole over eight channels where `audioBitstreamDTSHDHighBitRate` takes effect. Goes by the probe's profile, which misses some DTS:X tracks. |
+| `audioBitstreamIgnoresDialnorm` | false | tvOS, experimental: Dolby Digital and Dolby Digital Plus tracks that go to the receiver carry a dialogue level (dialnorm) of -31, so it does not turn them down. A receiver may then play an Atmos track without Atmos. TrueHD and DTS go out unchanged. See [formats › Dialogue level](formats.md#dialogue-level-dialnorm-of-dolby-bitstreams). |
 | `audioBitstreamMediaClock` | false | tvOS, experimental: names the HDMI output as Remote IO's clock, through a property Apple does not document (2024). Only does something in a build with the `BitstreamMediaClock` trait ([Optional components](installation.md#optional-components)), which an App Store app should leave off: Guideline 2.5.1 allows public APIs only. TrueHD and DTS-HD over eight channels go out only with it. Without it TrueHD decodes and DTS-HD goes in stereo. Stereo transports do not need it ([formats › Bitstream passthrough](formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental)). |
 | `audioBitstreamPassthrough`, `audioBitstreamPassthroughLossless` | false | Deprecated shorthands for `audioBitstreamPassthroughCodecs`. The first adds `BitstreamCodec.compressed` (false empties the set), the second adds `BitstreamCodec.lossless` (false takes it out), and as before only counts while passthrough is on. |
 | `confirmAtmos` | false | Confirms JOC per track in the background, and republishes `audioTracks` as tracks are confirmed. Never on the start path; skipped for live and forward-only readers. On a disc it checks the selected title, and a title switch checks the new title's tracks again. |
@@ -3297,7 +3593,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `preferredSubtitleLanguages` | empty | Turns on a subtitle after load, on the host-overlay path. Ranks how specifically the language matches (an explicitly opposite script is rejected, not demoted) before the descriptor. Pure convenience: unlike the audio equivalent, no reload and no extra probe. |
+| `preferredSubtitleLanguages` | empty | Turns on a subtitle after load, on the host-overlay path. Ranks how specifically the language matches (an explicitly opposite script is rejected, not demoted) before the descriptor. Pure convenience: unlike the audio equivalent, no reload and no extra probe. On the remote-HLS bypass it selects the matching rendition in AVPlayer once the item is ready, ahead of the system language (AE#1487). Without a match AVPlayer's own choice stands. |
 | `externalSubtitles` | empty | Sidecar files registered at load, so they rank in the language preference and can join the native renditions. |
 | `initialSubtitleTrackID` | nil | Turns on a subtitle after load by `TrackInfo.id`, for a host that already knows the track, such as a server's default. The id is an embedded stream index, or `externalSubtitleTrackIDBase` plus the index in `externalSubtitles`. Wins over `preferredSubtitleLanguages`; an id that names no track falls back to it instead of failing the load. |
 | `prepareNativeSubtitles` | false | Declare WebVTT renditions so subtitles survive PiP / AirPlay / external display. |
@@ -3307,6 +3603,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `recognizesBitmapSubtitleText` | false | Read the text of bitmap cues (PGS / DVB / DVD) on the overlay path with Vision and republish each cue with `SubtitleImage.recognizedText`, for a host that draws picture subtitles in its own caption style (AE#1114). No extra reads. See [formats.md › Bitmap cues as text](formats.md#bitmap-cues-as-text-ae1114). |
 | `preserveASSMarkup` | false | Emit raw ASS event lines instead of extracted text; pair with `TrackInfo.assHeader`. ASS / SSA codecs only, embedded and sidecar alike, so a session mixing an ASS track with a SubRip one switches between them without a reload (AE#587). |
 | `teletextPage` | nil | Fix the DVB teletext caption page instead of letting libzvbi auto-detect. |
+| `embeddedClosedCaptionPreference` | `.prefer708` | Which closed-caption format is read from captions embedded in the video. An `EmbeddedClosedCaptionPreference`: `.prefer708` shows CEA-708 and falls back to CEA-608 where 708 carries no text, on one track; `.prefer608` reads 608 only; `.both` lists the two formats as separate tracks. The default is `EmbeddedClosedCaptionPreference.engineDefault`. A reload that changes it moves a selected track that CEA-708 feeds to the track that carries that text under the new value. See [formats.md › In-band CEA-708 closed captions](formats.md#in-band-cea-708-closed-captions). |
 | `serveIFramePlaylist` | false | Serve an I-frame rendition next to the master, so a stock `AVPlayerViewController` shows scrub thumbnails and scans on I-frames with no host code. See [`serveIFramePlaylist`](#serveiframeplaylist). |
 
 ### Display and HDR
@@ -3333,6 +3630,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | --- | --- | --- |
 | `dolbyVisionHandling` | `.automatic` | A `DolbyVisionHandling`. `.baseLayerOnly` presents the HDR10 / HLG base layer of a Dolby Vision source, and leaves Dolby Vision out of the container on every display. `.baseLayerOnlyForProfile7` does that for Profile 7 sources only (AE#1157). See [`dolbyVisionHandling`](#dolbyvisionhandling). |
 | `forceDolbyVisionOnNonDVDisplay` | false | **Experimental (AE#455).** Serve an HEVC Profile 8.1 source as Profile 5 on a display with no Dolby Vision of its own. See [`forceDolbyVisionOnNonDVDisplay`](#forcedolbyvisiononnondvdisplay). |
+| `convertsHDR10PlusToDolbyVision` | false | On a display with Dolby Vision, serve an HEVC HDR10+ source as Dolby Vision Profile 8.1, with metadata generated from its HDR10+. VOD on the native path only. Fixed at load: `reloadAtCurrentPosition(applying:)` refuses to change it. See [HDR10+ to Dolby Vision](formats.md#hdr10-to-dolby-vision). |
 | `hdr10PlusHandling` | `.keep` | An `HDR10PlusHandling`. `.strip` removes HDR10+ from an H.264 / HEVC source, so the stream presents, and `videoFormat` reads, as plain HDR10. The native path drops the ST 2094-40 SEI messages (other messages in the same SEI unit stay) and `AV_PKT_DATA_DYNAMIC_HDR10_PLUS` side data before muxing, the I-frame playlist included. The software host attaches no HDR10+ to its frames (any codec). On the native path other codecs pass unchanged, so an AV1 source keeps its HDR10+ OBU metadata and still reads `.hdr10Plus`. A `nativeRemoteHLS` session plays the origin's segments as they are, so nothing is stripped there. Dolby Vision RPUs and the static HDR10 metadata are untouched. It also keeps `preferHDR10PlusOverForcedDolbyVision` from yielding. Correctable. A change rebuilds the session, and the HDR10+ label the old session found is dropped until the new one finds HDR10+ again. See [formats.md › Removing HDR10+](formats.md#hdr10-dynamic-metadata). |
 | `preferHDR10PlusOverForcedDolbyVision` | false | Sodalite#245. A source that carries HDR10+ skips the `forceDolbyVisionOnNonDVDisplay` route and keeps its HDR10+. Set it when the panel takes HDR10+. See [`preferHDR10PlusOverForcedDolbyVision`](#preferhdr10plusoverforceddolbyvision). |
 | `preferDualLayerDolbyVision` | false | Opt in to composing Profile 7 FEL sources on the GPU. Not recommended for a distributed app. See [`preferDualLayerDolbyVision`](#preferduallayerdolbyvision). |
@@ -3344,7 +3642,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | Option | Default | What it does |
 | --- | --- | --- |
 | `preferredDecodePath` | `.automatic` | A `DecodePath`. `.software` serves this source through `SoftwarePlaybackHost`, whatever the routing concluded. One-way: there is no `.native`. See the note below and [Overriding the decode path](#overriding-the-decode-path). |
-| `softwarePathHardwareDecode` | false | H.264 and HEVC on the software path decode through libavcodec's VideoToolbox hwaccel instead of on the CPU. See [Hardware decode for H.264 and HEVC](architecture-software.md#hardware-decode-for-h264-and-hevc). |
+| `softwarePathHardwareDecode` | false | H.264 and HEVC on the software path decode through libavcodec's VideoToolbox hwaccel instead of on the CPU. A session that only the upscaler, the picture processing or the 8-bit PQ rule on tvOS moved to the software path does this without the option. See [Hardware decode for H.264 and HEVC](architecture-software.md#hardware-decode-for-h264-and-hevc). |
 | `transcodesVideoForAirPlayReceiver` | `false` | iOS: while a video receiver holds the wireless AirPlay route, a source it cannot be handed as it is (what the software host would draw, and AV1) is decoded here, encoded by the hardware encoder and served on the native route, so the receiver shows it. See [AirPlay and the software host](#airplay-and-the-software-host). |
 | `escalatesToSoftwarePath` | `true` | Whether a failing native session may be rebuilt once on the software path (AE#561). `false` surfaces the failure as `.error` instead, for a host with its own fallback ladder (AE#629). Correctable. See the note below. |
 | `upscalesLowResolutionVideo` | false | Opt in to upscaling SDR video below 1080p to the display's native pixel size (#846). See [`upscalesLowResolutionVideo`](#upscaleslowresolutionvideo). |
@@ -3357,7 +3655,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `deinterlaceMode` | `.auto` | A `DeinterlaceMode` for the software path: the Metal / VideoToolbox graph with a CPU bwdif fallback, or `.software` to force the CPU path. |
 | `deinterlaceFieldRate` | `.field` | A `DeinterlaceFieldRate`: the hardware deinterlacer emits one frame per field (25i to 50p) or one per frame. The software fallback always runs at frame rate: doubling a CPU bwdif is the wrong trade, and a fallback should not jump to a higher cost. |
 | `deinterlaceDecomb` | false | Opt in to `bwdecomb_videotoolbox` in `bwdif_videotoolbox`'s place (AE#1230): bwdif plus a per-block weave of fields that come from one picture, so 30p shows and progressive series sent as fields keep their vertical detail. Not under inverse telecine. Falls back to `bwdif_videotoolbox` when the filter is missing or fails. See [formats › Decomb](formats.md#decomb-opt-in-ae1230). |
-| `inverseTelecine` | `.auto` | An `InverseTelecineMode` (#853) for hard-telecined film on the software path: `.auto` samples SD NTSC MPEG-2 at load and, on film, matches the fields back into 23.976 fps film frames and asks the display for 23.976 Hz; `.off` always deinterlaces; `.force` matches fields without the sample. Decided per load and kept for the session, see [formats › Inverse telecine](formats.md#inverse-telecine). A host that owns the display criteria (`displayCriteriaOwner = .host`) writes them before the decision exists; on a 59.94 Hz mode the film frames then show in a 3:2 rhythm, as before. |
+| `inverseTelecine` | `.auto` | An `InverseTelecineMode` (#853) for hard-telecined film on the software path: `.auto` samples interlaced NTSC-rate MPEG-2, VC-1 and H.264 at load (HD where the GPU runs the filters) and, on film, matches the fields back into 23.976 fps film frames and asks the display for 23.976 Hz; `.off` always deinterlaces; `.force` matches fields whatever the sample says. Decided per load and kept for the session, see [formats › Inverse telecine](formats.md#inverse-telecine). A host that owns the display criteria (`displayCriteriaOwner = .host`) writes them before the decision exists; on a 59.94 Hz mode the film frames then show in a 3:2 rhythm, as before. |
 | `nativeVideoFrameDiagnostics` | false | Decoded-frame observation on SDR native loopback playback. See [Native video frame diagnostics and recovery](#native-video-frame-diagnostics-and-recovery). |
 | `nativeVideoFrameRecovery` | false | Bounded recovery when native output stops advancing. See [Native video frame diagnostics and recovery](#native-video-frame-diagnostics-and-recovery). |
 
@@ -3451,7 +3749,7 @@ Ask the source **once** and keep pulling from that connection (AE#377). Without 
 
 Readers of an HTTP(S) VOD source reuse bytes the session still holds. Concurrent random-access misses can each fetch the same range. The option is off by default.
 
-**What shares.** The playback reader, the subtitle forward prefetcher and its landing reader, the scrub restart, every reopen of the source, the native subtitle readers, the attachment read, the Atmos confirmation pass (`confirmAtmos`), the I-frame reader and the extractor `makeFrameExtractor()` returns. They read from one in-memory store of source bytes in 4 MiB blocks and fetch only what it does not hold, the head and the tail an open reads included. An extractor built on a URL with `FrameExtractor(url:)`, and every custom reader, keeps its own requests.
+**What shares.** The playback reader, the subtitle forward prefetcher and its landing reader, the scrub restart, every reopen of the source, the native subtitle readers, the attachment read, the Atmos confirmation pass (`confirmAtmos`), the I-frame reader and the extractor `makeFrameExtractor()` returns. `makeFrameExtractor(url:httpHeaders:)` shares too while its URL and headers are exactly the ones the session loaded with, also when the host built it before `load()`. They read from one in-memory store of source bytes in 4 MiB blocks and fetch only what it does not hold, the head and the tail an open reads included. An extractor built on a URL with `FrameExtractor(url:)`, and every custom reader, keeps its own requests.
 
 **Two readers, one stretch.** Before a reader asks the origin for a range it claims it. A second reader that wants bytes inside a claim follows the claim's bytes from the store instead of asking again, as long as the claim gets there within 10 s. A recovery open reuses held bytes but can fetch a range still claimed by the stalled playback reader. The playback reader never waits on a side reader: it takes the stretch over, the side reader's request ends, and the side reader follows the playback reader's bytes. A reader stops its request once the next 8 MiB are already held, and continues from the store.
 
@@ -3471,6 +3769,7 @@ What a side reader does there:
 - While its demuxer is still opening, it waits only for bytes up to 32 MiB ahead of the playback reader. A container's open reads its trailing elements (Matroska keeps Tags and Cues near the end), and on a sequential origin the playback reader gets there only after the whole file. Such a read ends at once with end of file, as on a truncated file, and the open goes on without them. The same holds while a subtitle reader prewarms its index right after the open. On a sequential origin that side reader then seeks by byte estimate instead of the Matroska index.
 - When no playback reader is at or before its position (it has passed, or a restart has not registered the new one yet), it waits 2 seconds before it gives up.
 - Giving up after the open is an I/O error, not end of file, until a seek moves the reader. So a subtitle reader restarts later instead of taking the track for finished. During the open it is end of file.
+- An extractor from `makeFrameExtractor(url:httpHeaders:)` is the exception. It does not share here and sends its own requests, as without the option.
 - A side reader whose open finds neither the source's length nor its head in the store does not open.
 
 A sequential origin's GET is kept only when its answer states the length (`Content-Length`). Once the session ends, a reader that outlives it (an extractor `makeFrameExtractor()` returned and the host kept) reads the origin again. A session that ends in an error keeps the ban until `stop()` or the next load, because its readers may still be mounted and would otherwise all ask the origin at once.
@@ -3489,6 +3788,7 @@ Declares an origin that fakes its range answers: one long-lived unranged GET, no
 - **The engine seeks to 0 by itself once the item is ready.** AVPlayer treats the growing append playlist as an EVENT playlist and would otherwise start a few seconds behind its edge. On an autostarting load the seek waits for `.loading` to end and logs `replaying seek stashed during load to 0.00s (#178)`, the same line a host seek stashed during the load prints. It is not one, and the host has nothing to do about it.
 - **Seeking outside what the session holds is unavailable.** On the loopback route, a target inside the `$residentRanges` span that reaches the producer's current end (the last span) lands from the segment cache. Any other target, and every seek on the software host, is rejected as `.sourceNotSeekable`; the host re-requests the archive at a shifted start (AE#958). `canSeek` stays false, so a host offering in-cache seeks checks `residentRanges` itself.
 - **`selectAudioTrack` is ignored**, because it could only reopen at byte 0.
+- **On a live load** it does not change how the source is opened: a live source is read over one connection from where it joins, declared or not.
 - **A seek is never repaired with a restart.** Elsewhere a seek into a segment without a keyframe in reach re-cuts that segment first (AE#412). That re-cut is a restart, which this session does not have, so the seek goes out as asked and AVPlayer starts on the next keyframe (AE#1117).
 - The first append playlist waits for more media than AVPlayer's first reload interval (one `TARGETDURATION`), at most 2 s past the first segment.
 - An AirPlay hop on such a session moves the item onto the LAN address instead of reopening the source, since a reopen could only start again from byte 0.
@@ -3667,6 +3967,7 @@ Serves an I-frame rendition next to the master, so a stock `AVPlayerViewControll
 | `.host` | A host that writes its own criteria before `load()`, or none, so the panel stays in the output format chosen in tvOS Settings (a Dynamic Range "System" setting). See the note below. |
 
 - **`.engine`.** A primary engine load credits elapsed load time since its synchronous criteria write against the 200 ms brief play-gate grace, while still running an immediate entry poll before starting playback.
+- **`.engine` after a failed probe.** When the first open of a VOD URL fails, the engine opens it once more. On the native route it writes no criteria until that second open has read the format and frame rate (AE#1460). If the second open fails too, the load throws and the panel stays in the mode it had, which can be the previous title's HDR mode until `stop()` or the next load. On the software route, and when the URL turns out to be an HLS playlist, it only clears what the previous title left behind.
 - **`.host`.** The engine never writes, and clears only criteria it left applied itself. It uses the full 200 ms brief play-gate budget instead of AVKit's one second, reads the panel as on its own path, and still waits out a switch it sees running.
 - `.avKit` and `.host` win over `suppressDisplayCriteria`. A `.secondary` engine never writes.
 
@@ -4005,7 +4306,7 @@ On an Apple TV 4K (A15, tvOS 27.2.1), `runPerFrameBenchmarks`, wall time per fra
 
 **How it runs** (`EWAPlaneScaler`). One kernel per plane, one pass, no intermediate texture. A threadgroup reads the source samples it needs into threadgroup memory once. Luma runs one lane, CbCr two. Which kernel a plane gets depends on the ratio.
 
-- **A ratio that repeats every 4 outputs or fewer** (2x, 3x, 3/2, 4/3), such as 1080p and 1920x800 to a 4K display, 720p to 4K, 1080p to 1440p. The kernel is generated for the plan, with every tap's weight and offset written into its source, and one thread computes one repeat (a 2x2 block at 2x). It is compiled when the stage is built and kept for the process.
+- **A ratio that repeats every 4 outputs or fewer** (2x, 3x, 3/2, 4/3), such as 1080p and 1920x800 to a 4K display, 720p to 4K, 1080p to 1440p. The kernel is generated for the plan, with every tap's weight and offset written into its source, and one thread computes one repeat (a 2x2 block at 2x). At 2x the thread writes each row's two samples as one texel. Where the plane's width allows it, the source is read four luma or two CbCr samples at a time; the output is the same either way. The planes and the border run in one concurrent encoder. It is compiled when the stage is built and kept for the process.
 - **A target a few samples off such a ratio**, at most 8 samples smaller on an axis, both sizes even, the aspect within 0.3%. The stage scales at the repeating ratio and centers the picture in the target with a black border. 1916x1036 goes 2x to 3832x2072 inside 3840x2076, a border of 4 and 2 samples. The load logs `[Upscale] EWA Lanczos: 1916x1036 to 3832x2072, centered in 3840x2076 (repeating ratio)`.
 - **Any other ratio** (1904x800 to 3840x1612). One thread per output, with the weights from a table of 1024 entries over the squared distance, interpolated linearly. It costs about ten times the repeating kernel, so a plan never picks EWA at such a ratio (see where it runs). The kernel stays for a GPU whose repeating tile does not fit (below) and for `aetherctl bench`.
 
@@ -4087,6 +4388,18 @@ options.upscaleScaler = .lineArt
 options.lineArt = LineArtSettings(mode: .restoreSoft, size: .medium)
 ```
 
+**Changing it while playing.** `setLineArt(_:)` switches the mode and size without a reload while a line-art stage runs:
+
+```swift
+if !player.setLineArt(LineArtSettings(mode: .denoise, size: .medium)) {
+    try await player.reloadAtCurrentPosition { $0.lineArt = LineArtSettings(mode: .denoise, size: .medium) }
+}
+```
+
+- It returns false and changes nothing when no line-art stage runs. Turning line art on or off, or another `upscaleScaler`, needs the reload.
+- The old stage keeps delivering while the new one is built, a few hundred ms for a size that was not compiled yet. `activeUpscale?.lineArt` changes with the first frame of the new one.
+- Later rebuilds of the session (an audio switch, a return from the background) keep the new setting.
+
 There is no way to load custom GLSL. The networks are generated from Anime4K's GLSL at build time (`Scripts/generate-line-art-shader.py`, weights unchanged) and compiled into the engine.
 
 **Modes.** Anime4K's own advice is that the correct mode is the one that looks best. What each one is made for, after its documentation:
@@ -4108,18 +4421,20 @@ There is no way to load custom GLSL. The networks are generated from Anime4K's G
 
 Measured, 1080p to 2160p, GPU time per frame with the GPU at full clock:
 
-| Rung | A15 (Apple TV 4K, 3rd generation) | M1 (8-core GPU) |
-| --- | --- | --- |
-| upscale only, small | 8.6 ms | 5.0 ms |
-| restore, small (default) | 15.6 ms | 10.1 ms |
-| upscale only, medium | 20.6 ms\* | 10.7 ms |
-| restore, medium | 39.2 ms\* | 21.9 ms |
-| upscale only, large | 30.5 ms\* | 18.5 ms |
-| restore, large | not measured | 36.1 ms |
+| Rung | A15 (Apple TV 4K, 3rd generation) | A19 (Apple TV 4K, 4th generation) | M1 (8-core GPU) |
+| --- | --- | --- | --- |
+| upscale only, small | 8.6 ms | 2.2 ms | 4.2 ms |
+| restore, small (default) | 15.6 ms | 4.5 ms | 8.0 ms |
+| upscale only, medium | 20.6 ms\* | 4.5 ms | 8.8 ms |
+| restore, medium | 39.2 ms\* | 9.2 ms | 18.2 ms |
+| upscale only, large | 30.5 ms\* | 9.1 ms | 15.2 ms |
+| restore, large | not measured | 18.3 ms | 30.4 ms |
 
-The M1 column is `aetherctl bench` (release build, 2026-12-21). On the A15 the small rungs are the engine's own; the starred ones come from an earlier test app that still went through a 2x RGB texture, which costs the small upscale 11.6 ms instead of 8.6, so they read high. A 720p source costs about half: mode A large takes 18.1 ms on the M1.
+The A19 column is the first of three runs by Savahd on 2026-12-27, tvOS 27.3 ([AE#1473](https://github.com/superuser404notfound/AetherEngine/issues/1473)). It has the faster kernels too.
 
-The frame budget is 90% of the frame interval: 37.5 ms at 24 fps, 15 ms at 60 fps. On an Apple TV only the small rungs fit in playback, where the GPU's clock runs lower than in these numbers. A base M1 runs the medium rungs at film rates; mode A large sits at the edge of the 24 fps budget for 1080p. A host that wants more on a stronger device asks for it there, and the ladder catches a device that cannot keep up.
+The M1 column is from 2026-12-25, with the faster kernels of AE#1363 ([measurements](measurements.md#line-art-kernels-on-a-base-m1)). The A15 column is older than those kernels, so an A15 should now read lower; nobody has timed it yet. On the A15 the small rungs are the engine's own; the starred ones come from an earlier test app that still went through a 2x RGB texture, which costs the small upscale 11.6 ms instead of 8.6, so they read high. A 720p source costs about half: mode A large takes 13.8 ms on the M1.
+
+The frame budget is 90% of the frame interval: 37.5 ms at 24 fps, 15 ms at 60 fps. On an A15 Apple TV only the small rungs fit in playback, where the GPU's clock runs lower than in these numbers. A base M1 runs every rung at film rates on paper: mode A large takes 30.4 ms of the 37.5 ms for 1080p. In playback the lower clock can still use that up. A host that wants more on a stronger device asks for it there, and the ladder catches a device that cannot keep up.
 
 **The ladder.** A rung that overruns the frame budget gives way to the next one down:
 
@@ -4129,9 +4444,9 @@ The frame budget is 90% of the frame interval: 37.5 ms at 24 fps, 15 ms at 60 fp
 
 `UpscaleStatus.lineArt` names the rung that runs; with `degraded` true it is below the one asked for.
 
-**GPU memory.** Each network's intermediate results are textures at the source size, 16.6 MB each for 1080p. A texture no later pass reads is reused, and the upscale network takes over the restore network's, so mode A large at 1080p holds about 130 MB of them and the small default about 85 MB. A step down frees the old rung before it builds the next.
+**GPU memory.** Each network's intermediate results are textures at the source size, 16.6 MB each for 1080p. A texture no later pass reads is reused, and the upscale network takes over the restore network's, so mode A large at 1080p holds about 90 MB of them, mode A medium about 140 MB and the small default about 60 MB. A step down frees the old rung before it builds the next.
 
-**Compiling.** A stage compiles its own rung when it is built, off the decoder's thread. The rungs below compile right after, on a queue of their own, so a step down does not stall frames for a compile.
+**Compiling.** A stage compiles its own rung when it is built, off the decoder's thread. The rungs below compile right after, on a queue of their own, so a step down does not stall frames for a compile. A size change mid-stream that needs kernels not compiled yet, like the first odd width or height, builds them off the decoder's thread too, and frames pass through untouched meanwhile.
 
 **Correcting it.** A tuning field like `upscaleScaler`. On a custom `IOReader` source, changing it while line art runs is refused with `SessionReloadRefusal.upscaleRouteNeedsFreshLoad`.
 
@@ -4205,6 +4520,7 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 | `SubtitleTextRun` | `text`, `color`, `isBold`, `isItalic`, `isUnderlined`, `isStruckThrough`, `fontName`, `fontSize`, `isStyled`. |
 | `SubtitleTextPlacement` | `alignment` (numpad), `position` (a [0, 1] anchor). |
 | `SubtitleImage` | `cgImage`, `position`, `canvasSize`, `isForced`, `recognizedText` (nil unless `recognizesBitmapSubtitleText` is on and the picture was read). |
+| `SubtitleFrameOverlayResult`, `SubtitleFrameOverlayProvider` | Host-supplied subtitle overlay result (`.none`, `.unchanged`, `.image(CGImage)`) and render-thread callback for software-route PiP. See [Picture in Picture on the software path](#picture-in-picture-on-the-software-path). |
 | `SubtitleRecognizedText` | `lines` (each a `Line` with `text`, `confidence` 0 to 1, and a `boundingBox` normalized to the picture with a top-left origin), `language` (the pin used, nil when unpinned), `level` (`.accurate` or `.fast`), plus a `text` convenience joining the lines. See [formats.md › Bitmap cues as text](formats.md#bitmap-cues-as-text-ae1114). |
 | `ExternalSubtitleTrack` | `url`, `name`, `language`, `isForced`, `isHearingImpaired`, `isDefault`, `httpHeaders` (nil inherits `LoadOptions.httpHeaders` for a same-origin URL only, see [External subtitle request headers](#external-subtitle-request-headers)), `formatHint` for URLs whose path hides the format, and `sourceStreamIndex` for a container holding several subtitle streams. That index addresses the container at `url`, not the played media. `language` also picks the code page of a sidecar whose text is not UTF-8, see [formats.md › Text codecs](formats.md#text-codecs). |
 | `NativeSubtitleTrack` | `ordinal`, `language`, `displayName`, plus `sameLanguageRank(of:in:)` for telling same-language options apart (eng Full against eng SDH). |

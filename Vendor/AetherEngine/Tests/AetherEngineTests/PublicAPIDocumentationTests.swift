@@ -46,6 +46,7 @@ final class PublicAPIDocumentationTests: XCTestCase {
         "IO/HLSIngest/HLSIngestError.swift",
         "Subtitles/ExternalSubtitleTrack.swift",
         "Subtitles/NativeSubtitleCueStore.swift",
+        "Subtitles/SubtitleFrameOverlay.swift",
         "Disc/DiscMetadata.swift",
         "Native/NativeLegibleDeselectPin.swift",
         "Native/SoftwarePiPSource.swift",
@@ -58,6 +59,7 @@ final class PublicAPIDocumentationTests: XCTestCase {
         "Network/EngineTLS.swift",
         "FrameExtractor/FrameExtractor.swift",
         "Recording/RecordingState.swift",
+        "Demuxer/FragmentedLiveIndexTrim.swift",   // FragmentedSegmentBoundarySource
     ]
 
     /// Public, and deliberately undocumented as host API. Each entry is a claim that an adopter

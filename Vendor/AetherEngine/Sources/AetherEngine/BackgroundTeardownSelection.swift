@@ -49,13 +49,14 @@ extension AetherEngine {
         BackgroundTeardownSelection(
             subtitles: Self.mergedSubtitleCarryover(
                 live: captureSubtitleSessionCarryover(), snapshot: parked?.subtitles),
-            audioTrackIndex: activeAudioTrackIndex ?? parked?.audioTrackIndex,
+            audioTrackIndex: chosenAudioTrackIndex ?? parked?.audioTrackIndex,
             discTitleID: activeDiscTitleID ?? parked?.discTitleID,
             resumePosition: parked?.resumePosition,
             resumesPlaying: parked?.resumesPlaying ?? sessionRebuildResumesPlaying,
             requiresDeinterlaceWarmup: playbackBackend != .none
                 ? lastRequiresDeinterlaceWarmup : parked?.requiresDeinterlaceWarmup,
-            inverseTelecine: playbackBackend != .none ? lastInverseTelecine : parked?.inverseTelecine
+            inverseTelecine: Self.carriedInverseTelecine(
+                backend: playbackBackend, last: lastInverseTelecine, parked: parked?.inverseTelecine)
         )
     }
 
@@ -75,6 +76,7 @@ extension AetherEngine {
         merged.nextExternalOrdinal = max(live.nextExternalOrdinal, snapshot.nextExternalOrdinal)
         if live.activeSubtitleTrackIndex == nil, live.primarySidecarURL == nil {
             merged.activeSubtitleTrackIndex = snapshot.activeSubtitleTrackIndex
+            merged.mainCaptionTrackFedBy708 = snapshot.mainCaptionTrackFedBy708
             merged.primarySidecarURL = snapshot.primarySidecarURL
             merged.primarySidecarHeaders = snapshot.primarySidecarHeaders
             // The ordinal is the active pick's mapping through the rendition table, so it travels

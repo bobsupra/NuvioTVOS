@@ -132,6 +132,13 @@ final class DeinterlaceFilter {
     /// telecine (after `fieldmatch` there is nothing left for it to weave).
     static let decombFilterName = "bwdecomb_videotoolbox"
 
+    /// AE#1413: bwdif takes the inside of a letter for a still picture when a ticker moves by one letter
+    /// stem per field, and tears it. With this option (FFmpegBuild 4.4.0) a sample is still only if its
+    /// neighbours in the row are too. yadif_videotoolbox has no such option and would refuse the graph.
+    static func stillOptions(for filterName: String) -> String {
+        filterName == hardwareFilterNames[0] || filterName == decombFilterName ? ":strict_still=1" : ""
+    }
+
     static let decombFilterLinked: Bool = avfilter_get_by_name(decombFilterName) != nil
 
     /// bwdecomb's kernels sum with `simd_sum`, a SIMD-group reduction that Metal has only on the Apple7
@@ -197,6 +204,9 @@ final class DeinterlaceFilter {
     static let hardwareInverseTelecineFiltersLinked: Bool =
         avfilter_get_by_name("fieldmatch_videotoolbox") != nil
         && avfilter_get_by_name("decimate_videotoolbox") != nil
+
+    /// Read before a graph exists, for a decision that needs the GPU chain (AE#1348).
+    static let hasMetalDevice = MTLCreateSystemDefaultDevice() != nil
 
     /// Whether the GPU inverse telecine chain gives the CPU chain's pictures for this frame.
     /// - 8-bit 4:2:0 only. The ports read NV12, and the `format=nv12` ahead of them is then a repack.
@@ -456,8 +466,8 @@ final class DeinterlaceFilter {
             let swFmt = is10Bit(frame.pointee.format) ? "p010le" : "nv12"
             // #853: never field rate under inverse telecine, see the class doc.
             let mode = config.fieldRate == .field && !inverseTelecine ? "send_field" : "send_frame"
-            let deintOpts = "mode=\(mode):parity=auto:deint=interlaced"
             let hardwareFilter = hardwareFilter ?? ""
+            let deintOpts = "mode=\(mode):parity=auto:deint=interlaced" + Self.stillOptions(for: hardwareFilter)
             let gpuCadence = inverseTelecine && inverseTelecineOnGPU
             if gpuCadence {
                 chain = "format=\(swFmt),hwupload,fieldmatch_videotoolbox=\(Self.inverseTelecineFieldMatchOptions),"

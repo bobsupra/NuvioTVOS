@@ -9,6 +9,69 @@ import UIKit
 // (`backgroundAction`, `backgroundStep`, the keepalive rules) is declared next to the state it reads.
 extension AetherEngine {
 
+    // MARK: - Restoring a released video session (AE#1486)
+
+    /// Rebuilds the session the background policy released, when the host left that to the engine. nil when
+    /// there is nothing to do, so the caller goes on as usual. While a rebuild runs, a `play()` or `pause()`
+    /// reaches it through `recordTransportDuringRebuild`. The task's value is the generation of the session
+    /// it brought back, nil when it brought none.
+    @discardableResult
+    func startForegroundVideoRestore(playing: Bool) -> Task<UInt64?, Never>? {
+        guard Self.restoresForegroundVideo(
+            automatic: automaticallyRestoresForegroundVideo, owed: needsForegroundVideoRestore,
+            reopenable: sessionReloadRefusal == nil, inBackground: systemSaysBackground,
+            keptInBackground: backgroundDecisionInputs.isTV ? false : backgroundPlaybackEnabled) else { return nil }
+        if let running = foregroundRestoreTask {
+            // Asked twice before the first one took the parked selection: the newer transport wins.
+            if playing { setLoadedAutoplay(true) }
+            return running
+        }
+        EngineLog.emit("[AetherEngine] AE#1486 restoring the released video session (playing=\(playing))", category: .engine)
+        // A torn-down session has no transport left to read, the reload replays the mount flag.
+        setLoadedAutoplay(playing)
+        let task = Task { @MainActor [weak self] () -> UInt64? in
+            defer { self?.foregroundRestoreTask = nil }
+            // The host stopped it, loaded something else or reloaded it itself meanwhile.
+            guard let self, self.needsForegroundVideoRestore else { return nil }
+            do {
+                try await self.reloadAtCurrentPosition()
+                return self.loadGeneration
+            } catch {
+                EngineLog.emit("[AetherEngine] AE#1486 restore failed: \(error)", category: .engine)
+                return nil
+            }
+        }
+        foregroundRestoreTask = task
+        return task
+    }
+
+    /// Restores a released session ahead of a seek. False when the seek has nothing left to do: the restore
+    /// failed, another item was loaded, or a newer seek came while this one waited. That one goes straight
+    /// to the load and would lose to the older target otherwise.
+    func foregroundRestoreLetsSeekThrough() async -> Bool {
+        foregroundRestoreSeekCount &+= 1
+        let count = foregroundRestoreSeekCount
+        guard let restore = startForegroundVideoRestore(playing: false) else { return true }
+        guard let restored = await restore.value else { return false }
+        return restored == loadGeneration && count == foregroundRestoreSeekCount
+    }
+
+    /// Asks UIKit, not `isBackgrounded`: that one is cleared a turn after `didBecomeActive`, and a host's
+    /// own handler for it can call `play()` before that.
+    private var systemSaysBackground: Bool {
+        #if os(iOS) || os(tvOS)
+        UIApplication.shared.applicationState == .background
+        #else
+        isBackgrounded
+        #endif
+    }
+
+    nonisolated static func restoresForegroundVideo(
+        automatic: Bool, owed: Bool, reopenable: Bool, inBackground: Bool, keptInBackground: Bool
+    ) -> Bool {
+        automatic && owed && reopenable && (!inBackground || keptInBackground)
+    }
+
     // MARK: - App Lifecycle
 
     func setupLifecycleObservers() {
@@ -23,11 +86,22 @@ extension AetherEngine {
         // AUDIO (music) keeps playing in the background (UIBackgroundModes audio). Flipping state to .paused
         // while AVPlayer keeps playing desyncs MPNowPlayingInfoPropertyPlaybackRate, breaking the Now-Playing
         // badge + Siri Remote routing. Skip teardown for audio backends.
+        //
+        // Not on Mac Catalyst. Hiding the app (Cmd-H) posts the same notification there, but a Mac
+        // does not suspend the process, so a paused title would lose its pipeline for
+        // nothing. Catalyst behaves like the native macOS build, which has no background handling.
+        #if !targetEnvironment(macCatalyst)
+        #if os(iOS)
+        SubtitleFrameCompositor.appInBackground = UIApplication.shared.applicationState == .background
+        #endif
         let bgObserver = nc.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
             DeinterlaceFilter.appInBackground = true
+            #if os(iOS)
+            SubtitleFrameCompositor.appInBackground = true
+            #endif
             Task { @MainActor in
                 guard let self = self else { return }
                 self.noteDidEnterBackground()
@@ -35,6 +109,7 @@ extension AetherEngine {
             }
         }
         retainLifecycleObserver(bgObserver)
+        #endif
         let fgObserver = nc.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
             object: nil, queue: .main
@@ -53,25 +128,27 @@ extension AetherEngine {
                 if returnedFromBackground { Self.clearPanelRefusalOnForegroundReturn() }
                 self.backgroundActionOwed = false
                 self.noteVideoPresentationToHost()
-                // tvOS has no willEnterForeground observer here; this clears it there (AE#1217).
                 DeinterlaceFilter.appInBackground = false
+                SubtitleFrameCompositor.appInBackground = false
+                self.startForegroundVideoRestore(playing: false)
             }
         }
         retainLifecycleObserver(fgObserver)
 
-        #if os(iOS)
-        // AE#1217: iOS reclaims the sockets of an app it suspends. The loopback server's listener then
-        // dies without a stop, and AVPlayer or an AirPlay receiver would be pointed at a dead port the
-        // moment the app is back. willEnterForeground comes before the external-playback edge.
+        // AE#1217: iOS and tvOS reclaim the sockets of an app they suspend. The loopback server's listener
+        // then dies without a stop, and AVPlayer or an AirPlay receiver would be pointed at a dead port the
+        // moment the app is back. On tvOS that is a session kept in the background: a paused one with
+        // `retainsVideoPipelineWhenBackgrounded`, or a native one with an active PiP window.
+        // willEnterForeground comes before the external-playback edge.
         let resumeObserver = nc.addObserver(
             forName: UIApplication.willEnterForegroundNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
             DeinterlaceFilter.appInBackground = false
+            SubtitleFrameCompositor.appInBackground = false
             Task { @MainActor in self?.restoreServerAfterSuspension() }
         }
         retainLifecycleObserver(resumeObserver)
-        #endif
 
         // AE#597: mediaserverd can reset or be lost underneath a running process, and the platform
         // contract is that every audio and video object the process holds is invalid afterwards and
@@ -149,6 +226,7 @@ extension AetherEngine {
                     // An idle or failed session has no playback to protect, and a stale BEGAN must not
                     // leave a later session unplayable.
                     if stateEligible { self.noteAudioInterruptionBegan() }
+                    self.nativeHost?.turnTransportRestartIntoPause()
                     // Both getters are audio-server XPC calls, read off the main actor (AE#1287).
                     let resumeArmed = self.resumeAfterInterruption
                     AudioRouteDescription.log(category: .engine, read: {
@@ -299,7 +377,13 @@ extension AetherEngine {
     /// Audit LIF-105: the PiP window closed while backgrounded, so nothing keeps the app running and
     /// the wedge-safe teardown is due. Through the owed funnel, so a load or seek in flight in the
     /// window is torn down once it settles instead of never.
+    ///
+    /// Not on the way back in: `isBackgrounded` falls only at didBecomeActive, and a window expanding into
+    /// the app can report did-stop before that. A software session would drop its video for the return.
     func settleBackgroundDecisionAfterPictureInPictureClosed() {
+        #if os(iOS)
+        guard UIApplication.shared.applicationState == .background else { return }
+        #endif
         requestBackgroundDecision(.pictureInPictureClosed)
     }
 
@@ -327,7 +411,7 @@ extension AetherEngine {
         case owedDecisionSettled
         /// A pause while backgrounded, from `pause()` or from the player itself (LIF-201, LIF-202).
         case paused
-        /// tvOS: the PiP window closed while backgrounded (LIF-105).
+        /// The PiP window closed while backgrounded (LIF-105, AE#1372).
         case pictureInPictureClosed
         /// #127: the grace window ran out.
         case graceWindowExpired
@@ -661,13 +745,27 @@ extension AetherEngine {
     #endif
 
     /// AE#1217: bind the native session's port again if the suspension took it, or rebuild the session
-    /// when the port is gone for good. A live listener costs one getsockname.
+    /// when the port is gone for good. A live listener costs one getsockname and one loopback connect.
     @MainActor
     func restoreServerAfterSuspension() {
         guard playbackBackend == .native, let session = nativeVideoSession, loadedURL != nil else { return }
         guard !session.ensureServerListening() else { return }
-        EngineLog.emit("[AetherEngine] the session's server lost its port in the suspension; reloading",
+        reloadAfterLostServer()
+    }
+
+    /// AE#1373: whether a stalled or dead item needs the session rebuilt instead of reloaded. With the
+    /// listener gone the same URL refuses the fresh item too. A session that cannot be rebuilt keeps the
+    /// item reload, whose failure then reaches the host.
+    nonisolated static func lostServerNeedsRebuild(serverListening: Bool, refusal: SessionReloadRefusal?) -> Bool {
+        !serverListening && refusal == nil
+    }
+
+    /// In a task of its own: the rebuild cancels the recovery task that may be asking. A load that gets in
+    /// before it has a server of its own.
+    @MainActor
+    func reloadAfterLostServer() {
+        EngineLog.emit("[AetherEngine] the session's server lost its port; reloading at the position",
                        category: .engine)
-        Task { try? await reloadAtCurrentPosition() }
+        hop(for: loadGeneration) { [weak self] in try? await self?.reloadAtCurrentPosition() }
     }
 }

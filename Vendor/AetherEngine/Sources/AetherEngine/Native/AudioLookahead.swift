@@ -86,10 +86,11 @@ enum AudioLookaheadPolicy {
         lastFedAudioPTS: Double,
         clockSeconds: Double,
         bufferedAheadSeconds: Double = .infinity,
-        resumeCushionSeconds: Double? = nil
+        resumeCushionSeconds: Double? = nil,
+        resumeLeadSeconds: Double = rebufferResumeLeadSeconds
     ) -> RebufferProgress {
         let lead = lastFedAudioPTS.isFinite && clockSeconds.isFinite ? lastFedAudioPTS - clockSeconds : 0
-        let leadReading = RebufferProgress(bufferedSeconds: lead, targetSeconds: rebufferResumeLeadSeconds)
+        let leadReading = RebufferProgress(bufferedSeconds: lead, targetSeconds: resumeLeadSeconds)
         guard let cushion = resumeCushionSeconds, bufferedAheadSeconds != .infinity else { return leadReading }
         let cushionReading = RebufferProgress(
             bufferedSeconds: bufferedAheadSeconds.isNaN ? 0 : bufferedAheadSeconds, targetSeconds: cushion)
@@ -104,29 +105,115 @@ enum AudioLookaheadPolicy {
     /// underrun lead with nothing queued is about to chop either way. A session whose audio never
     /// produced a buffer (the clock armed off video, #337) has no lead to lose and never pauses.
     ///
-    /// `clockRunning` is whether the synchronizer actually advances. A host `play()` or `setRate` during
-    /// the hold restarts it while the hold is still on, and such a clock is judged by the underrun rule
-    /// again. `sourceDry` is read only when the lead is under the underrun point, since it takes the
-    /// read-ahead's lock.
+    /// A source that keeps sending video while its audio stops is not dry: no wait brings the missing
+    /// audio, so the picture plays on through the hole, and a hold that began before the hole showed
+    /// ends as soon as it does. `newestVideoPTS` is the newest video read, NaN when none is known, and
+    /// `videoReadSinceAudioSeconds` how far it moved on since audio was last fed. That distance, and not the
+    /// one between the two timestamps, shows a hole: a source may send its audio seconds behind its video for
+    /// as long as it plays, and after a stall such a session has to wait for its audio.
+    ///
+    /// `clockRunning` is whether the output last commanded a running clock (`AudioOutput.isCommandedToRun`),
+    /// not the synchronizer's own rate. That one can still read as running just after the pause that began
+    /// the hold, and the hold would then end at the underrun point with no host call. A host `play()` or
+    /// `setRate` during the hold restarts the clock while the hold is still on, and such a clock is judged by
+    /// the underrun rule again: still dry and under the point it pauses, at or over it the hold is over. A source
+    /// that delivers exactly in real time never builds `rebufferResumeLeadSeconds` under a running clock,
+    /// so waiting for that lead there would report a rebuffer for as long as it plays. `pauseLeadSeconds` is
+    /// that underrun point, and the start lead for as long as a live start is held, so a host `play()` that
+    /// follows the load does not cut the hold short. `sourceDry` is read only when the lead is under the
+    /// point, since it takes the read-ahead's lock.
     static func directLiveClockAction(
         rebuffering: Bool,
         clockRunning: Bool,
         lastFedAudioPTS: Double,
+        newestVideoPTS: Double = .nan,
+        videoReadSinceAudioSeconds: Double = 0,
         clockSeconds: Double,
+        pauseLeadSeconds: Double = underrunPauseLeadSeconds,
+        resumeLeadSeconds: Double = rebufferResumeLeadSeconds,
         sourceDry: () -> Bool
     ) -> ClockAction {
         guard lastFedAudioPTS.isFinite, clockSeconds.isFinite else { return .none }
         let lead = lastFedAudioPTS - clockSeconds
+        let videoLead = newestVideoPTS - clockSeconds
+        let audioIsMissing = videoReadSinceAudioSeconds >= missingAudioSeconds
         if rebuffering {
-            if lead >= rebufferResumeLeadSeconds { return .resume }
+            if lead >= resumeLeadSeconds { return .resume }
+            if audioIsMissing, videoLead >= missingAudioSeconds { return .resume }
             guard clockRunning else { return .none }
+            if lead >= pauseLeadSeconds { return .resume }
         }
-        return lead < underrunPauseLeadSeconds && sourceDry() ? .pauseForRebuffer : .none
+        if audioIsMissing, videoLead >= underrunPauseLeadSeconds { return .none }
+        return lead < pauseLeadSeconds && sourceDry() ? .pauseForRebuffer : .none
     }
 
-    /// The shortest source wait `directLiveSourceWaitSeconds` hands out, so a clock that is already
+    /// This much video read without any audio in between means the source has no audio for that stretch,
+    /// rather than audio that is late: a constant offset between the tracks still brings audio all the time.
+    static let missingAudioSeconds = 1.0
+
+    /// Moves the mark `videoReadSinceAudioSeconds` is measured from when the video steps from `previous` to
+    /// `newest`. One long step (a radio channel's still pictures, or lost video) is not video read without
+    /// audio, so the mark goes along with it. Otherwise every still picture would end a rebuffer early.
+    static func audioMark(_ mark: Double, videoSteppedFrom previous: Double, to newest: Double) -> Double {
+        guard mark.isFinite, previous.isFinite else { return newest }
+        let step = newest - previous
+        return step >= missingAudioSeconds ? mark + step : mark
+    }
+
+    enum LiveStartHold: Equatable {
+        case wait
+        case hold
+        case over
+    }
+
+    /// Whether a ringless live start is held for `LoadOptions.liveStartAudioLeadSeconds`: once, after
+    /// the first picture is due, so the viewer has a still picture during the hold and not a black one.
+    /// A start that had the lead, or that found the source with packets queued for
+    /// `startHoldWindowSeconds`, plays on without one.
+    static func liveStartHold(
+        startLeadSeconds: Double, lead: Double, firstPicturePTS: Double, clockSeconds: Double
+    ) -> LiveStartHold {
+        let shown = clockSeconds - firstPicturePTS
+        guard shown >= startPictureSeconds else { return .wait }
+        return lead >= startLeadSeconds || shown > startHoldWindowSeconds ? .over : .hold
+    }
+
+    /// The PTS `liveStartHold` measures from, given the one so far (NaN before it) and the PTS of the video
+    /// packet just read. A live source is joined between two keyframes as a rule. The video in front of the
+    /// first one never becomes a picture, and counting from it would end the hold before it began, or stop
+    /// the clock on a black screen.
+    static func firstPicture(_ mark: Double, videoRead: Double, awaitsKeyframe: Bool) -> Double {
+        mark.isNaN && !awaitsKeyframe ? videoRead : mark
+    }
+
+    static let startHoldWindowSeconds = 1.0
+
+    /// The lead an underrun waits for on a session that asked for a live start lead. One late delivery
+    /// waits for that lead alone, since a source that delivers in real time takes as long to build a
+    /// lead as the lead is. A second one within `steadyAfterHoldSeconds` shows a source that does not
+    /// keep up, and waits for `rebufferResumeLeadSeconds`. `secondsSinceHold` is NaN before the first.
+    static func underrunResumeLead(startLeadSeconds: Double?, secondsSinceHold: Double) -> Double {
+        guard let startLeadSeconds, !(abs(secondsSinceHold) < steadyAfterHoldSeconds) else {
+            return rebufferResumeLeadSeconds
+        }
+        return min(startLeadSeconds, rebufferResumeLeadSeconds)
+    }
+
+    static let steadyAfterHoldSeconds = 30.0
+
+    /// The clock runs this far past the first picture before the start hold, so the renderer has shown it.
+    static let startPictureSeconds = 0.04
+
+    /// `LoadOptions.liveStartAudioLeadSeconds`, validated: nil for a value that asks for no hold, at most
+    /// the lead a rebuffer resumes at.
+    static func liveStartLead(_ requested: Double?) -> Double? {
+        guard let requested, requested.isFinite, requested > underrunPauseLeadSeconds else { return nil }
+        return min(requested, rebufferResumeLeadSeconds)
+    }
+
+    /// The shortest source wait `sourceWaitSeconds` hands out, so a clock that is already
     /// under the underrun lead costs at most this many wakes a second until the pause lands.
-    static let directLiveMinimumWaitSeconds = 0.05
+    static let minimumSourceWaitSeconds = 0.05
 
     /// AE#1121: how long the ringless live loop may wait on an empty source before its clock reaches
     /// the underrun point. The loop is the only thread that can pause the clock, and an unbounded wait
@@ -134,17 +221,31 @@ enum AudioLookaheadPolicy {
     /// arrives: nothing can underrun while the clock stands (paused, held for a rebuffer, unarmed),
     /// while nothing here may pause it (background audio paces on its own renderer), or while no
     /// audio has been fed.
-    static func directLiveSourceWaitSeconds(
+    ///
+    /// AE#1401: the on-demand loop waits by the same rule. While its pause arm is shut it passes
+    /// `starvedLeadSeconds`, the lead that opens the arm, since waking earlier could pause nothing.
+    static func sourceWaitSeconds(
         clockArmed: Bool,
         clockRunning: Bool,
         lastFedAudioPTS: Double,
         clockSeconds: Double,
-        rate: Float
+        rate: Float,
+        pauseLeadSeconds: Double = underrunPauseLeadSeconds
     ) -> TimeInterval? {
         guard clockArmed, clockRunning, rate > 0,
               lastFedAudioPTS.isFinite, clockSeconds.isFinite else { return nil }
-        let untilUnderrun = (lastFedAudioPTS - clockSeconds - underrunPauseLeadSeconds) / Double(rate)
-        return max(untilUnderrun, directLiveMinimumWaitSeconds)
+        let untilUnderrun = (lastFedAudioPTS - clockSeconds - pauseLeadSeconds) / Double(rate)
+        return max(untilUnderrun, minimumSourceWaitSeconds)
+    }
+
+    /// How often an on-demand loop in a rebuffer hold looks up from an empty source.
+    static let heldSourceWaitSeconds = 0.25
+
+    /// A host `play()` or `setRate` in the hold starts the clock, and only the loop puts it back. Asleep
+    /// until data arrives, it let the film run on for the rest of the outage.
+    static func onDemandWait(_ wait: TimeInterval?, inRebufferHold: Bool) -> TimeInterval? {
+        guard inRebufferHold else { return wait }
+        return min(wait ?? heldSourceWaitSeconds, heldSourceWaitSeconds)
     }
 
     /// Whether fed audio holds `targetLeadSeconds` over an armed clock: `decide`'s stop. No audio fed yet

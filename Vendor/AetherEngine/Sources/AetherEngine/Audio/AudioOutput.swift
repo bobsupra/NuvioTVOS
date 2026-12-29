@@ -88,21 +88,62 @@ final class AudioOutput: @unchecked Sendable {
     /// reads back asynchronously, so it cannot say whether a start was already issued.
     private var commandedRate: Float = 0  // guarded by lock
 
+    /// Whether the last rate this output commanded runs the clock. False as soon as a pause returns, where
+    /// `rate` can still read the old value, and true after the start a host asked for.
+    var isCommandedToRun: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return commandedRate != 0
+    }
+
     private func repeatsCommandedRate(_ rate: Float) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         return rate == commandedRate
     }
 
+    /// Where and when the last command anchored the clock, on the renderer axis. Guarded by `lock`, nil
+    /// while a bitstream pause picks the stopping point itself.
+    private var clockAnchor: (time: CMTime, at: CFTimeInterval)?
+
+    /// The renderer time a command that keeps the position has to continue from. The synchronizer takes an
+    /// anchor over asynchronously, like its rate: read a millisecond after a seek it can still name the
+    /// position before it, and a pause or a play that wrote that back undid the seek. Called with `lock` held.
+    private func clockTimeLocked() -> CMTime {
+        #if DEBUG
+        let read = clockReadForTesting?() ?? synchronizer.currentTime()
+        #else
+        let read = synchronizer.currentTime()
+        #endif
+        guard let clockAnchor else { return read }
+        return Self.clockTime(read: read, anchor: clockAnchor.time, rate: commandedRate,
+                              elapsed: CACurrentMediaTime() - clockAnchor.at)
+    }
+
+    /// `read`, unless the clock cannot be there yet: a stopped clock stands on its anchor, and one that was
+    /// just started is between the anchor and what its rate covers. Past `anchorSettles` the read is right.
+    static func clockTime(read: CMTime, anchor: CMTime, rate: Float, elapsed: Double) -> CMTime {
+        guard anchor.isNumeric else { return read }
+        if rate == 0 { return anchor }
+        guard elapsed < anchorSettles, read.isNumeric else { return read }
+        let moved = CMTimeSubtract(read, anchor).seconds
+        return moved < -anchorSlack || moved > Double(rate) * elapsed + anchorSlack ? anchor : read
+    }
+
+    static let anchorSettles = 1.0
+    static let anchorSlack = 0.05
+
     /// Every rate write goes through here. Called with `lock` held.
     private func commandRate(_ rate: Float, time: CMTime, atHostTime host: CMTime? = nil) {
         commandedRate = rate
+        clockAnchor = (time, CACurrentMediaTime())
         if _keepsBurstsAcrossPause { applyVolumeLocked() }
         if let host {
             synchronizer.setRate(rate, time: time, atHostTime: host)
         } else {
             synchronizer.setRate(rate, time: time)
         }
+        if varispeedStage == .following || varispeedStage == .straight { runVarispeedTimerLocked() }
     }
 
     /// AE#395: the renderer's own view of its queue, for the diagnostic line: `status/sufficient/error`.
@@ -416,7 +457,7 @@ final class AudioOutput: @unchecked Sendable {
         synchronizer.delaysRateChangeUntilHasSufficientMediaData = true
         // A bitstream pause under way queues `deliveredBursts` itself when it finishes.
         guard burstPause == nil else { return }
-        for buffer in refill { renderer.enqueue(buffer) }
+        for buffer in refill { queueLocked(buffer) }
     }
     #endif
 
@@ -437,7 +478,7 @@ final class AudioOutput: @unchecked Sendable {
                            + "(host transport disabled, bitstream: queue cut first)", category: .swPlayback)
             return
         }
-        let at = synchronizer.currentTime()
+        let at = clockTimeLocked()
         let sourceSeconds = timeline.sourceSeconds(forRenderer: at.seconds)
         // Unconditional: `synchronizer.rate` reads back asynchronously, and a start issued just
         // before this can still read 0 here. Skipping the stop on that read let it commit later.
@@ -463,7 +504,7 @@ final class AudioOutput: @unchecked Sendable {
         // landed while paused anchors at rate 0 and never asks the gate, so the play that follows
         // would otherwise start it with nothing queued.
         if rate > 0, synchronizer.rate == 0, videoPrerollSatisfied?(currentTime.seconds) != nil {
-            seekClock(to: currentTime, rate: rate, ifRevision: revision)
+            seekClock(to: resumeTime, rate: rate, ifRevision: revision)
             return
         }
         lock.lock()
@@ -480,7 +521,7 @@ final class AudioOutput: @unchecked Sendable {
                            + "(bitstream: queue cleared first)", category: .swPlayback)
             return
         }
-        let at = synchronizer.currentTime()
+        let at = clockTimeLocked()
         let sourceSeconds = timeline.sourceSeconds(forRenderer: at.seconds)
         commandRate(rate, time: at)
         lock.unlock()
@@ -499,7 +540,7 @@ final class AudioOutput: @unchecked Sendable {
                            + "(bitstream: queue cleared first)", category: .swPlayback)
             return
         }
-        let at = synchronizer.currentTime()
+        let at = clockTimeLocked()
         let sourceSeconds = timeline.sourceSeconds(forRenderer: at.seconds)
         commandRate(0.0, time: at)
         lock.unlock()
@@ -513,7 +554,7 @@ final class AudioOutput: @unchecked Sendable {
         lock.lock()
         _clockCommandRevision &+= 1
         endPreroll()
-        let now = timeline.sourceTime(forRenderer: synchronizer.currentTime())
+        let now = timeline.sourceTime(forRenderer: clockTimeLocked())
         let seconds = SoftwareEndOfMediaClock.parkSeconds(clockSeconds: CMTimeGetSeconds(now), notAfter: latest)
         let at = seconds.map { CMTime(seconds: $0, preferredTimescale: 90000) } ?? now
         commandRate(0.0, time: timeline.rendererTime(forSource: at))
@@ -696,12 +737,15 @@ final class AudioOutput: @unchecked Sendable {
     /// while one is under way joins it and takes over its revision, so a play in between does not keep
     /// the clock running past the newer pause.
     private func pauseKeepingBurstsLocked() -> CMTime {
-        commandedRate = 0
         if burstPause != nil {
+            commandedRate = 0
+            clockAnchor = nil
             burstPause!.revision = _clockCommandRevision
             return burstPause!.cut
         }
-        let now = synchronizer.currentTime()
+        let now = clockTimeLocked()
+        commandedRate = 0
+        clockAnchor = nil
         let earliest = CMTimeAdd(now, CMTime(seconds: Self.burstCutLead, preferredTimescale: 48_000))
         let cut = deliveredBursts.first { CMSampleBufferGetPresentationTimeStamp($0) >= earliest }
             .map(CMSampleBufferGetPresentationTimeStamp) ?? earliest
@@ -716,7 +760,11 @@ final class AudioOutput: @unchecked Sendable {
             EngineLog.emit("[AudioOutput] bitstream pause: queue cut \(String(format: "%.0f", lead * 1000)) ms ahead "
                            + (flushed ? "done" : "REFUSED (already rendered)"), category: .swPlayback)
         }
+        #if DEBUG
+        let wait = burstPauseWaitForTesting ?? lead + 0.03
+        #else
         let wait = lead + 0.03
+        #endif
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) { [weak self] in
             self?.stopClockForBurstPause(epoch: epoch)
         }
@@ -739,7 +787,10 @@ final class AudioOutput: @unchecked Sendable {
         guard epoch == _epoch, let pause = burstPause else { return }
         let stopAt = synchronizer.currentTime()
         // A play that came in the meantime keeps the clock running.
-        if pause.revision == _clockCommandRevision { synchronizer.setRate(0, time: stopAt) }
+        if pause.revision == _clockCommandRevision {
+            synchronizer.setRate(0, time: stopAt)
+            clockAnchor = (stopAt, CACurrentMediaTime())
+        }
         burstPause!.stoppedAt = stopAt
         if pause.cutDone != nil { finishBurstPauseLocked(stopAt: stopAt); return }
         // A flush that never answers must not hold the feeder's buffers for good: past this wait the
@@ -784,12 +835,12 @@ final class AudioOutput: @unchecked Sendable {
                         AudioSampleBuffers.make(bytes: $0, time: start, formatDescription: format,
                                                 sampleCount: frames, compressedPacket: false)
                     }) {
-                        renderer.enqueue(silence)
+                        queueLocked(silence)
                     }
                 }
                 // Remote IO alone still holds them in its ring; the renderer stays empty.
                 let again = deliveredBursts
-                if !rendererBypassed { for buffer in again { renderer.enqueue(buffer) } }
+                if !rendererBypassed { for buffer in again { queueLocked(buffer) } }
                 line += ", silence \(frames) frames, then \(again.count) bursts from "
                     + String(format: "%.3f", CMSampleBufferGetPresentationTimeStamp(first).seconds)
             }
@@ -799,6 +850,14 @@ final class AudioOutput: @unchecked Sendable {
         for buffer in held { _ = deliverLocked(buffer) }
         if !held.isEmpty { line += ", \(held.count) held buffers after" }
         EngineLog.emit("[AudioOutput] " + line, category: .swPlayback)
+    }
+
+    /// The one way into the renderer. Called with `lock` held.
+    private func queueLocked(_ buffer: CMSampleBuffer) {
+        #if DEBUG
+        rendererObserverForTesting?(buffer)
+        #endif
+        renderer.enqueue(buffer)
     }
 
     /// The renderer enqueue itself. Called with `lock` held; returns the offset line to log after it.
@@ -835,7 +894,17 @@ final class AudioOutput: @unchecked Sendable {
             rendererBypassed = rendererSkipped
         }
         #endif
-        if !rendererSkipped { renderer.enqueue(toRenderer) }
+        if varispeedReader != nil {
+            varispeedReader?.append(delivered)
+            let now = timeline.unbent(synchronizer.currentTime()).seconds
+            // The renderer plays its own queue, so nothing else moves the read head on, and only what is
+            // behind it can be dropped.
+            if varispeedStage == .bypassed { varispeedReader?.move(to: now) }
+            varispeedReader?.drop(before: now)
+            rendererSkipped = varispeedStage != .bypassed
+            pumpVarispeedLocked()
+        }
+        if !rendererSkipped { queueLocked(toRenderer) }
         if _keepsBurstsAcrossPause {
             let keepFrom = CMTimeSubtract(synchronizer.currentTime(), CMTime(value: 1, timescale: 2))
             if let first = deliveredBursts.first, CMSampleBufferGetPresentationTimeStamp(first) < keepFrom {
@@ -900,12 +969,28 @@ final class AudioOutput: @unchecked Sendable {
     }
 
     #if DEBUG
+    /// Test-only: stands in for the synchronizer's late answer, which macOS does not give on demand.
+    var clockReadForTesting: (() -> CMTime)?
+
+    /// Test-only: seconds a bitstream pause waits before it stops the clock. Set before use.
+    var burstPauseWaitForTesting: Double?
+
+    /// Test-only: where the last command anchored the clock.
+    var clockAnchorSecondsForTesting: Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        return clockAnchor?.time.seconds
+    }
+
     /// Test-only: runs inside `enqueue`'s locked section, right after the renderer took the buffer, which
     /// is where a renderer that posts its notifications from inside `enqueue` would post them.
     var afterRendererEnqueueForTesting: (@Sendable () -> Void)?
 
     /// Test-only: every buffer `enqueue` accepts, as the caller stamped it, in order (AE#1288).
     var enqueueObserverForTesting: (@Sendable (CMSampleBuffer) -> Void)?
+
+    /// Test-only: every buffer the renderer is handed, as it is stamped there (AE#1461).
+    var rendererObserverForTesting: ((CMSampleBuffer) -> Void)?
 
     /// Holds a pending start without its timeout, so transport tests exercise cancellation
     /// independently of how long the main actor takes to run on a loaded test runner.
@@ -974,6 +1059,14 @@ final class AudioOutput: @unchecked Sendable {
         timeline.sourceTime(forRenderer: synchronizer.currentTime())
     }
 
+    /// The source time a start that keeps the position anchors at. `currentTime` can still name the
+    /// position before a seek for a moment after it, see `clockTimeLocked()`.
+    var resumeTime: CMTime {
+        lock.lock()
+        defer { lock.unlock() }
+        return timeline.sourceTime(forRenderer: clockTimeLocked())
+    }
+
     /// AE#395: the master clock on the source axis, for an overlay paced against it (#311). The
     /// synchronizer's own timebase until the origin latches at a non-zero value, then a child of it
     /// shifted by that origin, which follows every rate change of its parent by construction. Read it
@@ -1000,6 +1093,192 @@ final class AudioOutput: @unchecked Sendable {
     var currentTimeSeconds: Double {
         let t = CMTimeGetSeconds(currentTime)
         return t.isFinite ? t : 0
+    }
+
+    /// Seconds of the renderers' clock until the sound at `source` has played: with varispeed not the same as
+    /// seconds of the source.
+    func seconds(untilSource source: Double) -> Double {
+        let end = timeline.rendererTime(forSource: RendererTimeline.cmTime(source))
+        return CMTimeSubtract(end, synchronizer.currentTime()).seconds
+    }
+
+    // MARK: - Varispeed
+
+    /// How the queued sound reaches the renderer. `.bypassed`: as it was enqueued. `.engaging`: not at all,
+    /// the renderer's own queue is being thrown away. `.following`: resampled, a moment ahead of the clock.
+    /// `.straight`: at normal speed again and queued as far as it is decoded, still through the reader, since the
+    /// clock now stands elsewhere than it would have; the next flush brings back `.bypassed`.
+    private enum VarispeedStage { case bypassed, engaging, following, straight }
+
+    // All guarded by `lock`.
+    private var varispeed: Double = 1
+    private var varispeedStage = VarispeedStage.bypassed
+    /// Kept only by an output that was asked to (`allowVarispeed`).
+    private var varispeedReader: VarispeedReader?
+    /// The renderer time the next resampled chunk goes to, nil until the first one.
+    private var varispeedNext: CMTime?
+    /// Seconds of sound queued at 1 in a row.
+    private var varispeedNormal = 0.0
+    private var varispeedTimer: DispatchSourceTimer?
+    private let varispeedQueue = DispatchQueue(label: "engine.audio.varispeed", qos: .userInteractive)
+
+    /// How far ahead of the clock the resampled sound is queued, on top of the route's latency. A change of
+    /// speed is heard this much later. 60 ms still played without a hole on a Mac, 40 ms did not.
+    static let varispeedLead = 0.1
+    static let varispeedChunk = 0.01
+    /// The most chunks one pass queues. A pass holds `lock`, which every pause, seek and change of speed waits
+    /// for on the main thread, and the sound held can be seconds long. 20 times the clock at the timer's pace.
+    static let varispeedPass = 10
+    /// Leaving `.straight` costs the silence of a first change, and a speed that follows a hand passes 1 all
+    /// the time, so it is over only after this many seconds of sound at 1. Tests set it.
+    var varispeedSettle = 1.0
+
+    /// Keeps the queued sound readable for `setVarispeed`. PCM only, and only for an output without video:
+    /// the pictures follow the synchronizer, which does not know about varispeed.
+    func allowVarispeed() {
+        lock.lock()
+        varispeedReader = VarispeedReader()
+        lock.unlock()
+    }
+
+    /// Reads the sound at `factor` times its speed, pitch included, on top of the clock's own rate, which
+    /// keeps the pitch. The first change throws the renderer's queue away, about 100 ms of silence on a Mac; the ones
+    /// after it, and the way back to 1, have no gap. After `varispeedSettle` at 1 the next one is a first again.
+    func setVarispeed(_ factor: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard varispeedReader != nil, factor != varispeed else { return }
+        varispeed = factor
+        guard varispeedStage == .bypassed || varispeedStage == .straight else { return }
+        varispeedStage = .engaging
+        // Before the queue goes: a play in the meantime would wait for an empty renderer for good.
+        synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
+        #if DEBUG
+        varispeedEngagements += 1
+        #endif
+        // Off the caller: the renderer's flush blocks for about 50 ms. Off `lock` too, volume writes take it.
+        // A seek may flush in between; what it queued by then is thrown away here and read again.
+        varispeedQueue.async { [weak self] in
+            guard let self else { return }
+            lock.lock()
+            // A flush that came first has thrown the queue away already and chosen the stage.
+            let engages = varispeedStage == .engaging
+            lock.unlock()
+            guard engages else { return }
+            renderer.flush()
+            lock.lock()
+            defer { lock.unlock() }
+            guard varispeedReader != nil else { return }
+            varispeedReader?.move(to: timeline.unbent(synchronizer.currentTime()).seconds)
+            followVarispeedLocked()
+        }
+    }
+
+    #if DEBUG
+    /// How often the renderer's queue was thrown away for a change of speed.
+    private(set) var varispeedEngagements = 0
+    /// The most chunks queued without letting go of `lock`.
+    private(set) var varispeedLongestPass = 0
+    var varispeedHeldSeconds: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return varispeedReader?.heldSeconds ?? 0
+    }
+    var varispeedTimerRuns: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return varispeedTimer != nil
+    }
+
+    /// The varispeed of the sound playing now.
+    var varispeedPlaying: Double {
+        timeline.varispeed(atRenderer: synchronizer.currentTime().seconds)
+    }
+    #endif
+
+    private func followVarispeedLocked() {
+        varispeedStage = .following
+        varispeedNext = nil
+        varispeedNormal = 0
+        // The renderer never holds enough to call it sufficient, so a play would wait for good.
+        synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
+        runVarispeedTimerLocked()
+    }
+
+    /// Runs while the clock does: a paused one takes no sound.
+    private func runVarispeedTimerLocked() {
+        varispeedTimer?.cancel()
+        varispeedTimer = nil
+        guard commandedRate > 0 else { return }
+        let timer = DispatchSource.makeTimerSource(queue: varispeedQueue)
+        timer.schedule(deadline: .now(), repeating: Self.varispeedChunk / 2, leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            lock.lock()
+            pumpVarispeedLocked()
+            lock.unlock()
+        }
+        timer.resume()
+        varispeedTimer = timer
+    }
+
+    /// Queues the sound up to the lead, or all there is once the speed has settled at normal, a pass at a time.
+    private func pumpVarispeedLocked() {
+        guard varispeedStage == .following || varispeedStage == .straight else { return }
+        let now = synchronizer.currentTime()
+        let rate = Double(commandedRate)
+        if varispeedStage == .following, varispeed == 1, varispeedNormal >= varispeedSettle, rate > 0 {
+            varispeedStage = .straight
+            synchronizer.delaysRateChangeUntilHasSufficientMediaData = true
+        }
+        let latency = outputLatency() ?? 0
+        let horizon = varispeedStage == .straight ? CMTime.positiveInfinity
+            : CMTimeAdd(now, CMTime(seconds: rate * (Self.varispeedLead + latency), preferredTimescale: 90_000))
+        for queued in 1 ... Self.varispeedPass {
+            guard rate > 0 || varispeedNext != nil, let position = varispeedReader?.position else { break }
+            var next = varispeedNext ?? .negativeInfinity
+            if next < now {
+                // Late, or the first chunk: it goes in just ahead of a running clock, and the source waits for
+                // it. The route takes sound its latency ahead, so what is stamped sooner would be lost. Further
+                // ahead only when the sound itself starts later.
+                let wait = max(rate * (0.02 + latency), varispeedNext == nil ? position - timeline.unbent(now).seconds : 0)
+                next = CMTimeAdd(now, CMTime(seconds: wait, preferredTimescale: 90_000))
+            }
+            guard next < horizon,
+                  let chunk = varispeedReader?.read(seconds: Self.varispeedChunk, factor: varispeed, at: next) else { break }
+            timeline.bend(at: next.seconds, unbent: position, factor: varispeed, now: now.seconds)
+            queueLocked(chunk)
+            let duration = CMSampleBufferGetDuration(chunk)
+            timeline.holdPublishedTime(at: position + duration.seconds * varispeed)
+            varispeedNext = CMTimeAdd(next, duration)
+            varispeedNormal = varispeed == 1 ? varispeedNormal + Self.varispeedChunk : 0
+            #if DEBUG
+            varispeedLongestPass = max(varispeedLongestPass, queued)
+            #endif
+        }
+        // Settled, the timer runs only for what the passes left over.
+        guard varispeedStage == .straight else { return }
+        if varispeedReader?.position == nil {
+            varispeedTimer?.cancel()
+            varispeedTimer = nil
+        } else if varispeedTimer == nil {
+            runVarispeedTimerLocked()
+        }
+    }
+
+    /// The queue is gone: nothing is bent any more, and what comes next is read at the current speed.
+    private func resetVarispeedLocked() {
+        timeline.straighten()
+        varispeedReader?.removeAll()
+        varispeedTimer?.cancel()
+        varispeedTimer = nil
+        varispeedNext = nil
+        if varispeed != 1 {
+            followVarispeedLocked()
+        } else if varispeedStage != .bypassed {
+            varispeedStage = .bypassed
+            synchronizer.delaysRateChangeUntilHasSufficientMediaData = true
+        }
     }
 
     /// Whether the audio renderer can accept more samples. The combined demux loop normally paces on the
@@ -1035,6 +1314,7 @@ final class AudioOutput: @unchecked Sendable {
         burstPause = nil
         burstPauseHeld.removeAll()
         renderer.flush()
+        resetVarispeedLocked()
         #if os(iOS) || os(tvOS)
         burstOutput?.flush()
         burstOutputPending.removeAll()
@@ -1060,6 +1340,9 @@ final class AudioOutput: @unchecked Sendable {
         }
         commandedRate = 0
         renderer.flush()
+        varispeed = 1
+        resetVarispeedLocked()
+        varispeedReader = nil
         #if os(iOS) || os(tvOS)
         burstOutputRetired = true
         burstOutputPending.removeAll()
@@ -1082,6 +1365,12 @@ final class AudioOutput: @unchecked Sendable {
         if let revision, revision != _clockCommandRevision { return }
         let rate = playbackEnabled ? rate : 0
         _clockCommandRevision &+= 1
+        // Unbent, the axis the reader is on: a stalled clock is restarted without a flush, bends and all.
+        if varispeedReader != nil {
+            let start = timeline.unbent(timeline.rendererTime(forSource: time)).seconds
+            varispeedReader?.start(at: start)
+            if varispeedStage == .following, varispeedNext == nil { timeline.holdPublishedTime(at: start) }
+        }
         EngineLog.emit("[AudioOutput] seekClock to=\(String(format: "%.3f", time.seconds)) rate=\(rate)", category: .swPlayback)
         endPreroll()
         switch rate > 0 ? preroll : nil {

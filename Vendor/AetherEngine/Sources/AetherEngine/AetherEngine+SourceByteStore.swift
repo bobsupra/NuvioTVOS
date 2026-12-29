@@ -32,6 +32,7 @@ extension AetherEngine {
         let store = SourceByteStore.forSession(url: url, memoryBudgetBytes: options.sourceByteStoreMemoryBytes)
         if Self.sideReadersReadStoreOnly(options) { store.forbidSideFetches() }
         sourceByteStore = store
+        sessionByteStores.set(store, for: url, headers: sessionRequestHeaders)
     }
 
     /// An origin that takes one request by contract: the playback reader's request is the only one, and
@@ -56,6 +57,8 @@ extension AetherEngine {
         }
         guard let store = sourceByteStore else { return }
         if keepsSharing && !store.isEnabled { return }
+        // Before the end, so no extractor opens on a store that is about to go.
+        sessionByteStores.clear()
         let storeOnly = !store.sideFetchesAllowed
         store.end(keepsSideFetchBan: keepsSideFetchBan)
         if keepsSideFetchBan { sourceByteStoreEndedByFailure = store }
@@ -63,6 +66,33 @@ extension AetherEngine {
         guard keepsSharing, let url = loadedURL else { return }
         makeSourceByteStoreIfShared(url: url, options: loadedOptions)
         if storeOnly { sourceByteStore?.forbidSideFetches() }
+    }
+}
+
+/// Where an extractor on a host-chosen URL finds the session's store. It asks at every open, off the
+/// main actor, because a host builds its extractor before `load()` makes the store.
+final class SessionByteStoreLookup: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: (url: URL, headers: RequestHeaderStore, store: SourceByteStore)?
+
+    func set(_ store: SourceByteStore, for url: URL, headers: RequestHeaderStore) {
+        lock.withLock { current = (url, headers, store) }
+    }
+    func clear() { lock.withLock { current = nil } }
+
+    /// The running session's store when `url` is the URL it loaded, byte for byte. Another URL may be
+    /// another file (the original beside a transcode), whose length would turn the store off. So may
+    /// other headers: a request without the session's sign-in can bring a login page, and its bytes
+    /// would become the session's.
+    ///
+    /// Nil on a one-request origin. Side readers read only the store there, and a film-wide scan
+    /// (`PictureAreaScanner`) would lose every sample playback has not reached. The host's extractor
+    /// keeps its own requests, as without the option.
+    func store(for url: URL, headers: [String: String]) -> SourceByteStore? {
+        guard let current = lock.withLock({ current }),
+              current.url.absoluteString == url.absoluteString, current.headers.current == headers,
+              current.store.sideFetchesAllowed else { return nil }
+        return current.store
     }
 }
 

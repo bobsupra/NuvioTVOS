@@ -118,6 +118,7 @@ These flags mean the same on every subcommand that takes them. The per-command t
 | `--no-dv` | `serve`, `validate`, `segverify` | Forces the SDR / HDR10 route, see [Dolby Vision routes](#dolby-vision-routes). | off |
 | `--force-dv` | `serve`, `validate`, `segverify` | `LoadOptions.forceDolbyVisionOnNonDVDisplay`: serves Profile 8.1 as Profile 5 (AE#455). Only with `--no-dv`. | off |
 | `--dv-base-layer` | `serve`, `validate`, `segverify`, `play` | `LoadOptions.dolbyVisionHandling = .baseLayerOnly`. | off |
+| `--hdr10plus-dv` | `serve`, `validate`, `segverify`, `play` | `LoadOptions.convertsHDR10PlusToDolbyVision`: serves an HDR10+ source as Dolby Vision Profile 8.1, see [formats](formats.md#hdr10-to-dolby-vision). `play` also needs a display with Dolby Vision or `--assert-dv`. The other three convert without looking for HDR10+ first. | off |
 | `--untagged-color hdr10\|hlg` | `probe`, `serve` | `LoadOptions.untaggedVideoColor` (AE#1103): a 10-bit stream with no colour description is shown as HDR10 or HLG. A stream that declares anything keeps it. | off |
 | `--audio-index <n>` | `serve`, `customio` | Names the source audio stream at load. | engine choice |
 | `--standard-join` | `play`, `live` | `LoadOptions.liveJoinProfile = .standard`, see [Live join and cushion](#live-join-and-cushion). | `.fastZap` |
@@ -374,7 +375,7 @@ open 'http://127.0.0.1:<port>/<token>/master.m3u8'   # macOS QuickTime
 | `--picture-area x,y,w,h` | `LoadOptions.declaredPictureArea`, normalized to the frame with the origin top-left. On SDR the init declares it as a centred `clap`. | no `clap` |
 | `--detect-picture-area` | Runs the `PictureAreaSurvey` a load runs for `LoadOptions.declaresDetectedPictureArea`, prints it, and serves with the area it would declare. `--picture-area` wins. | off |
 | `--picture-area-budget S` | The survey's budget in seconds (`pictureAreaDetectionBudgetSeconds`). | 3 |
-| `--no-dv`, `--force-dv`, `--dv-base-layer` | Dolby Vision route. See [Shared flags](#shared-flags). | off |
+| `--no-dv`, `--force-dv`, `--dv-base-layer`, `--hdr10plus-dv` | Dolby Vision route. See [Shared flags](#shared-flags). | off |
 | `--start-position S`, `--throttle-kbps N` | See [Shared flags](#shared-flags). | none, no cap |
 | `--atmos-bed <layout>`, `--bed-format apac\|lpcm\|auto`, `--audio-index <n>` | Object-audio bed and audio stream. See [Shared flags](#shared-flags). | off, `apac`, engine choice |
 | `--audio-delay <ms>` | Parks the server with the audio offset in its muxer. See [Shared flags](#shared-flags). | 0 |
@@ -437,7 +438,7 @@ Without the flag the session is what this system gets: 2D everywhere except visi
 
 Runs `serve`, then runs `xcrun mediastreamvalidator` against the loopback manifest, prints the report, and tears the engine down. Needs Xcode (`xcrun`) on the PATH.
 
-**Usage:** `aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] <url>`
+**Usage:** `aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] [--hdr10plus-dv] <url>`
 
 The flags mean the same as on [serve](#dolby-vision-routes). `validate` also runs the AE#532 record audit first.
 
@@ -456,13 +457,13 @@ A segment that yields `framesDecoded == 0` is not self-contained. Its first samp
 
 This check is the ground truth the #92 fix was validated against. For comparison, ffmpeg's `hls` muxer scores every segment independent.
 
-**Usage:** `aetherctl segverify [--from N] [--count K] [--no-dv] [--force-dv] [--dv-base-layer] [--dump <dir>] <url>`
+**Usage:** `aetherctl segverify [--from N] [--count K] [--no-dv] [--force-dv] [--dv-base-layer] [--hdr10plus-dv] [--dump <dir>] <url>`
 
 | Flag | Meaning | Default |
 |---|---|---|
 | `--from N` | First segment to test. | 0 |
 | `--count K` | Number of segments to test. | 12 |
-| `--no-dv`, `--force-dv`, `--dv-base-layer` | Dolby Vision route. See [Shared flags](#shared-flags). | off |
+| `--no-dv`, `--force-dv`, `--dv-base-layer`, `--hdr10plus-dv` | Dolby Vision route. See [Shared flags](#shared-flags). | off |
 | `--dump <dir>` | Writes `segverify_seg<N>.mp4` (`init.mp4` plus segment N) for each tested segment. | off |
 
 **Exit codes**
@@ -627,6 +628,7 @@ Other lines `play` prints:
 | `--subs <codec-or-lang-or-id>` | From t=5 (at load with `subsatload`), activates the first track whose libavcodec name or language contains the value (case-insensitive), or the track with that id when the value is a number. Logs every overlay cue and cue trim. | off |
 | `--sidecar [<lang>=]<path-or-url>[,...]` | Fills `LoadOptions.externalSubtitles`. An entry without `<lang>=` is named after its file and has no language. | none |
 | `--teletext-page N` | `LoadOptions.teletextPage`. | none |
+| `--cc 608\|708\|both` | `LoadOptions.embeddedClosedCaptionPreference`: `608` is `.prefer608`, `708` is `.prefer708`, `both` is `.both`. Any other value exits 64. | engine default (`708`) |
 | `--switch-teletext-page <page\|auto>[@ms]` | Changes the teletext page on a playing channel. | +20 s |
 | `--subtitle-offset-reach SECONDS` | Sets `maximumSubtitleOffsetSeconds` before the load (0 to 600). | engine default |
 | `--subtitle-delay-reach SECONDS`, `--subtitle-advance-reach SECONDS` | Set `maximumSubtitleDelaySeconds` / `maximumSubtitleAdvanceSeconds` before the load (0 to 600), after `--subtitle-offset-reach` (AE#1031). | engine default |
@@ -650,6 +652,7 @@ Other lines `play` prints:
 | `--atmos-bed <layout>`, `--bed-format apac\|lpcm\|auto` | Object-audio bed. See [Shared flags](#shared-flags). | off, `apac` |
 | `--drop-audio` | Forces every audio pipeline to fail (AE#462). | off |
 | `--audio-stats` | Installs the audio tap and reports PCM continuity and audio lead. | off |
+| `--frame-tap` | Installs the video frame tap and prints a `FRAMETAP` line per second. | off |
 
 **Decode path and video**
 
@@ -659,6 +662,7 @@ Other lines `play` prints:
 | `--no-sw-escalation` | `LoadOptions.escalatesToSoftwarePath = false` (AE#629). | escalation on |
 | `--assert-dv` | `LoadOptions.panelPresentsDolbyVision` (AE#493). | off |
 | `--dv-base-layer` | `LoadOptions.dolbyVisionHandling = .baseLayerOnly`. See [Shared flags](#shared-flags). | off |
+| `--hdr10plus-dv` | `LoadOptions.convertsHDR10PlusToDolbyVision`. See [Shared flags](#shared-flags). | off |
 | `--dv-base-layer-p7` | `LoadOptions.dolbyVisionHandling = .baseLayerOnlyForProfile7` (AE#1157): the base layer for a Profile 7 source only. The `[AetherEngine] dolbyVisionHandling=` line says which way it resolved. `play` only, and not together with `--dv-base-layer`. | off |
 | `--fel` | `LoadOptions.preferDualLayerDolbyVision = true`. | off |
 | `--fel-output` | `LoadOptions.dualLayerRoute = .avPlayerOutput`. Needs `--fel`. | off |
@@ -728,6 +732,7 @@ A misspelt call is not an error: it prints `HOSTCALL unknown '<call>'` and the r
 | `setrate` | Calls `setRate(1.0)`. |
 | `pausestart` | `pause()` the instant load returns, before any frame exists, then `play()` at t=8 (Sodalite#104 round 4). See below. |
 | `ratehold` | Sets rate 1.5, pauses at tick 3, resumes at tick 5, then reads the rate back off the transport. Fails the run if the resume came back at 1.0 (#436). |
+| `retune` | Answers `liveSourceReset` the way a live host does ([the retune request](api.md#live-the-retune-request)): waits half a second, calls `retryLiveSourceRecovery()`, and loads the URL again when that returns `false`. One retune runs at a time, with 20 s between two of them. Each step prints a `HOSTCALL retune` line, and `--audio-stats` moves its tap to the new session. Without it a session that asks for a retune stays parked for the rest of the run. |
 | `reloadlive` | Reloads the URL on the live path when the probe flags it live (the AetherPlayer Open URL flow). |
 | `reloadnext` | A host's episode seam. See below. |
 | `seekback` | Rewinds 20 s into the DVR window at t=15, returns to the live edge at t=30. |
@@ -912,7 +917,7 @@ Serve an HLS master over https with a self-signed certificate, and the two arms 
 
 - Pick a stream whose first packet sits late in the mux. The defect reading (before the fix) is `state=playing cur=0.00` for the whole run with a first frame on screen. The end-of-run verdict names it.
 - `--audio-stats` with it re-installs the tap after the switch. The tap is bound to the software host the switch replaces, and would otherwise report silence for a session that is playing fine.
-- On a software live session with a ring the switch happens in place (AE#1100): no rebuild, and the log shows `AE#1100 live audio switched in place`. The tap re-install is then harmless.
+- On a software live session the switch happens in place: no rebuild. The log shows `AE#1100 live audio switched in place` with a ring and `live audio switched in place without a ring` without one. The tap re-install is then harmless.
 
 **A replaying live origin (AE#1100).** To see whether a live session opens its source twice, put an origin in front that behaves like an HDHomeRun tuner: a `SessionID` opened again replays from where that session began. Then read the origin's request log. Measured on a 720p MPEG-2 fixture with two AC-3 tracks (`-ac:a:0 2 -ac:a:1 6`):
 
@@ -922,13 +927,26 @@ aetherctl play --live --live-reopen-param SessionID --switch-audio 2@15000 --sec
 ```
 
 - With the ring, the switch opens nothing: one request in the origin log, `cur` runs on (23.42 to 24.36 s) and `range=` keeps its start.
-- Without a ring the switch reloads. Without the flag the reload replayed the session (the source PTS fell from 31.05 to 18.04 s); with `--live-reopen-param SessionID` it opened `SessionID=9r1` at live (31.29 to 32.96 s).
+- Without a ring the switch reloaded when this was measured; it now happens in place too. Without the flag the reload replayed the session (the source PTS fell from 31.05 to 18.04 s); with `--live-reopen-param SessionID` it opened `SessionID=9r1` at live (31.29 to 32.96 s).
 
 Build a fixture with a late track by offsetting one input:
 
 ```bash
 ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30:duration=40 -f lavfi -i sine=frequency=440:duration=40 -itsoffset 12 -f lavfi -i sine=frequency=660:duration=28 -map 0:v -map 1:a -map 2:a -c:v libx264 -c:a libopus late-audio.mkv
 ```
+
+### Closed captions in the video
+
+`--cc` picks the format read from captions embedded in the video, and `--subs` picks the track to show:
+
+| Run | What it shows |
+| --- | --- |
+| `--cc 708 --subs eia_608` | The main caption track (id 99608): CEA-708 service 1, or CEA-608 where 708 carries no text. |
+| `--cc 608 --subs eia_608` | The same track, fed by CEA-608 only. |
+| `--cc both --subs eia_708` | The first CEA-708 service as its own track (id 99701). `--subs 99702` picks the second service by id. |
+| `--cc both --subs eia_608` | The CEA-608 track, with the 708 tracks listed next to it. |
+
+The main track keeps the codec name `eia_608` whichever format feeds it, so `--subs eia_608` selects it in every mode. The line `closed captions: main track fed by ...` says which format feeds it, and is logged again each time that changes. A caption track appears at its first caption text, so on a clip whose captions start late, `--subs` at t=5 can come too early: play from a point where captions are running.
 
 ### Teletext pages
 
@@ -1029,6 +1047,7 @@ The mid-session switch is the harder case. At load the offset is just a number h
 | `dolby-vision` | a `DolbyVisionHandling` raw value, for example `baseLayerOnly` | `dolbyVisionHandling` |
 | `untagged-color` | `standard\|hdr10\|hlg` | `untaggedVideoColor` (AE#1103), the per-title "Force HDR" switch a host offers |
 | `prefer-dual-layer-dv` (alias `fel-mode`) | `true\|false` | `LoadOptions.preferDualLayerDolbyVision`, so a running session can move on or off the Profile 7 FEL route |
+| `cc` | `608\|708\|both` | `embeddedClosedCaptionPreference`. With a CEA-708 track selected by `--subs eia_708`, the run shows where the selection goes once that track has no id of its own. |
 | `is-live` | `true\|false` | Drives the refusal: a field that names the session must be observably refused, not observably ignored. |
 | `autoplay` | `true\|false` | Drives the third answer: a field the session owns, neither refused nor applied. |
 
@@ -1122,13 +1141,22 @@ Nothing binds a render surface in a CLI run, so the absolute drop level belongs 
 
 ### Inverse telecine (#853)
 
-`--inverse-telecine auto|off|force` sets `LoadOptions.inverseTelecine`. On a hard-telecined NTSC MPEG-2 source the load logs its decision before the `[AetherEngine] load` line, and that line's `rate=` is the rate asked of the display:
+`--inverse-telecine auto|off|force` sets `LoadOptions.inverseTelecine`. On a hard-telecined NTSC source the load logs its decision before the `[AetherEngine] load` line, and that line's `rate=` is the rate asked of the display:
 
 ```
 [Deinterlace] inverse telecine on: film, progressive 100% of 60 decided frames, cadence 100%, 61 frames in 155 ms, 155 ms with the rewind (#853)
 [AetherEngine] load url=... rate=23.976
 [Deinterlace] engaged [hardware]: 720x480 pixFmt=0 (format=nv12,hwupload,fieldmatch_videotoolbox=order=auto:combmatch=full,decimate_videotoolbox,bwdif_videotoolbox=mode=send_frame:parity=auto:deint=interlaced) outTB=1001/48000 built in 5.8ms
 ```
+
+A second line carries the numbers behind the verdict (AE#1348), under `force` too, where the first one reads `inverse telecine forced, the sample says ...`:
+
+```
+[Deinterlace] inverse telecine evidence: 60/60 progressive, 10 cadence hits in 11 moving cycles, every frame moved in 0; cycles of 5 [- 2:0.01 2:0.02 2:0.01 ...]; cycles of 6 [- 1:0.01 5:0.32 4:0.00 ...] (AE#1348)
+```
+
+- Each entry is one cycle: the position of its lowest frame-to-frame difference, then that difference divided by the next lowest. `-` is a cycle without motion, or the first one, which has no frame before it.
+- 3:2 film shows one position and ratios near 0 in the cycles of 5. 25p film on 29.97i shows that in the cycles of 6, while its cycles of 5 count upwards. Interlaced video shows changing positions and ratios near 1 in both.
 
 That is the GPU cadence (#1108). When it cannot run (see [formats › Inverse telecine](formats.md#inverse-telecine)), `fieldmatch` and `decimate` sit before `format=nv12,hwupload` on the CPU instead, and a build failure logs a line saying so.
 
@@ -1291,6 +1319,18 @@ Besides the 30 s sample it arms a jump trigger, because the 30 s memprobe cannot
 - per second, appended to the telemetry: `alead` (last decoded audio PTS minus the synchronizer clock) and `abufs` (buffers delivered).
 
 `alead` is the audio renderer's safety margin. On the SW live path the look-ahead pump holds it near `AudioLookaheadPolicy.targetLeadSeconds`. A collapse toward zero means the source or the feeder cannot keep real time. This is how the #107 audio-chopping report was diagnosed.
+
+### Video frame tap (`--frame-tap`)
+
+`--frame-tap` installs the video frame tap (AE#1383) after the load and prints one line per second:
+
+```
+FRAMETAP n=20 total=54 64x36 rgb=33/27/17 pts=2.625 lag=-0.017 state=active
+```
+
+- `n` is the number of frames in the last second, `rgb` the mean colour of the newest one.
+- `lag` is `sourceTime` minus the frame's time when it arrived. `sourceTime` is published about ten times a second, less often on the software path, so a few hundredths to a quarter second below zero is that step and not an early frame.
+- `state` is `videoFrameTapState`. A native Dolby Vision title reads `suspended(...dolbyVision)` with `n=0`.
 
 ### Recording (`--record`)
 

@@ -67,15 +67,15 @@ func printUsage() {
 
     Usage:
       aetherctl probe [--title N | --playlist NAME] [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>
-      aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--untagged-color hdr10|hlg] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto]] [--audio-index N] [--stereo auto|mono|sbs|ou] [--picture-area x,y,w,h | --detect-picture-area [--picture-area-budget S]] <url>
-      aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] <url>
+      aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--hdr10plus-dv] [--untagged-color hdr10|hlg] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto]] [--audio-index N] [--stereo auto|mono|sbs|ou] [--picture-area x,y,w,h | --detect-picture-area [--picture-area-budget S]] <url>
+      aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] [--hdr10plus-dv] <url>
       aetherctl swdecode [--frames N] <url>
       aetherctl bench [--iterations N] [--json out.json] [--baseline base.json] [--tolerance PCT]
       aetherctl bench --compare <base.json> <new.json> [--tolerance PCT]
       aetherctl play [--fel [--fel-output]] [--upscale [--line-art]] [--upscale-fullhd] [--ewa-lanczos SPEC] [--tone-map NITS] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-rebuffer-resume SECONDS] [--live-cushion SECONDS] [--live-join-at-start] [--dvr-window N] [--subs <codec-or-lang>]
-                 [--assert-dv] [--dv-base-layer | --dv-base-layer-p7]
+                 [--assert-dv] [--dv-base-layer | --dv-base-layer-p7] [--hdr10plus-dv]
                  [--start-position S] [--switch-audio <index>[@ms]] [--live-reopen-param NAME]
-                 [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]]
+                 [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]] [--cc 608|708|both]
                  [--subtitle-offset-reach SECONDS] [--subtitle-delay-reach SECONDS] [--subtitle-advance-reach SECONDS]
                  [--audio-delay <ms>] [--switch-audio-delay <ms>[@ms]]... [--paused] [--timeline-origin S]
                  [--decryption-key [KID:]KEY]...
@@ -84,7 +84,7 @@ func printUsage() {
                  [--drop-audio]
                  [--sequential-origin] [--declared-duration S]
              [--max-concurrent-requests N] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto] [--no-dtsx-objects]]
-                     [--audio-stats] [--host-calls play,extractor,setrate,pausestart,reloadlive,seekback,seekfar,pauseseek,pausereload,playreload,extplayreload,reloadnext,subsatload,stopreopen@N[:off]] <url>
+                     [--audio-stats] [--frame-tap] [--host-calls play,extractor,setrate,pausestart,reloadlive,seekback,seekfar,pauseseek,pausereload,playreload,extplayreload,reloadnext,subsatload,stopreopen@N[:off]] <url>
                      (full load+play session smoke test; --fel opts into the Profile 7
                       FEL dual-layer route (off by default, as in the engine, and only in
                       a build with the DualLayerDolbyVision trait); --upscale opts into
@@ -101,6 +101,8 @@ func printUsage() {
                       into a window; --cycle-el S flips the FEL residual every S
                       seconds, which needs --fel and a surface; --subs activates the first
                       matching embedded subtitle track and logs overlay cues;
+                      --frame-tap installs the video frame tap and prints its
+                      frames per second, mean colour and lag;
                       --audio-stats taps decoded PCM and prints per-second audio lead
                       plus PTS-continuity gaps; seekback rewinds 20 s at t=15 and
                       returns to the live edge at t=30; seekfar (or seekfar@N)
@@ -108,7 +110,9 @@ func printUsage() {
                       needs a producer restart; --switch-audio replays a host
                       applying a language preference just after play, default +20 ms;
                       --teletext-page fixes the caption page at load, while
-                      --switch-teletext-page changes it on the playing channel
+                      --switch-teletext-page changes it on the playing channel;
+                      --cc picks the closed-caption format read from the video
+                      (708 with 608 as fallback, 608 only, or both as two tracks)
                       --drop-audio forces the audio pipeline to fail (AE#462), so
                       the video-only drop and its published audioDelivery can be
                       observed without a source this build cannot decode
@@ -116,13 +120,13 @@ func printUsage() {
                       --reload-applying corrects a LoadOption on the playing
                       session through #460's session-preserving reload, repeatable;
                       keys header.<Name>, audio-bridge, preferred-audio,
-                      decode-path, dolby-vision, untagged-color, prefer-dual-layer-dv, is-live
+                      decode-path, dolby-vision, untagged-color, prefer-dual-layer-dv, cc, is-live
                       (is-live is there to show the refusal: a field that names the
                       session is refused, not silently ignored), default +20 s;
                       --sequential-origin declares a fake-range origin (one unranged
                       GET, no ranged probes) and needs --declared-duration on VOD
                       since the tail estimate is skipped)
-      aetherctl segverify [--from N] [--count K] [--no-dv] [--force-dv] [--dv-base-layer] [--dump <dir>] <url>
+      aetherctl segverify [--from N] [--count K] [--no-dv] [--force-dv] [--dv-base-layer] [--hdr10plus-dv] [--dump <dir>] <url>
                           (#92: SW-decode each segment in isolation; framesDecoded==0 => not independent)
       aetherctl disc-inspect <disc.iso>
       aetherctl dovitest [--out PATH.hevc] <file>
@@ -204,6 +208,15 @@ func printUsage() {
                      record over a BT.2020 YCbCr VUI (a relabelled P7 /
                      P8 remux); a genuine P5 has no base layer and keeps
                      its route. Also accepted by `play`.
+      --hdr10plus-dv LoadOptions.convertsHDR10PlusToDolbyVision: on a
+                     display with Dolby Vision, serve an HEVC PQ source
+                     carrying HDR10+ as Dolby Vision Profile 8.1, one
+                     RPU per picture generated from its HDR10+ (libdovi,
+                     dovi_tool's mapping). serve / validate / segverify
+                     build the engine directly and convert whatever the
+                     source carries (no HDR10+ falls back to its static
+                     metadata); `play` goes through the load, which first
+                     proves the HDR10+. Also accepted by `segverify`.
 
     Flags (play only):
       --dv-base-layer-p7
@@ -437,6 +450,7 @@ if first == "segverify" {
     let noDV    = takeFlag("--no-dv", from: &rest)
     let forceDV = takeFlag("--force-dv", from: &rest)
     let dvBaseLayer = takeFlag("--dv-base-layer", from: &rest)
+    let hdr10PlusDV = takeFlag("--hdr10plus-dv", from: &rest)
     let dumpDir = takeStringFlag("--dump", from: &rest)
     guard let urlArg = rest.first(where: { !$0.hasPrefix("--") }) else {
         print("ERROR: segverify requires a <url> argument")
@@ -447,6 +461,7 @@ if first == "segverify" {
     exit(runSegVerify(url: parseSourceURL(urlArg), from: fromIdx, count: count, dvModeAvailable: !noDV,
                       forceDVWithoutDisplay: forceDV,
                       dolbyVisionHandling: dvBaseLayer ? .baseLayerOnly : .automatic,
+                      convertsHDR10PlusToDolbyVision: hdr10PlusDV,
                       dumpDir: dumpDir))
 }
 
@@ -985,6 +1000,7 @@ if first == "play" {
         exit(64)
     }
     let audioStats = takeFlag("--audio-stats", from: &rest)
+    let frameTap = takeFlag("--frame-tap", from: &rest)
     // AE#1100: answers `liveReopenURL` by rewriting this query parameter to a fresh value per reopen,
     // the way a host mints a new HDHomeRun SessionID.
     let liveReopenParameter = takeStringFlag("--live-reopen-param", from: &rest)
@@ -1017,6 +1033,8 @@ if first == "play" {
     }
     let playDVHandling: DolbyVisionHandling = playDVBaseLayer
         ? .baseLayerOnly : (playDVBaseLayerP7 ? .baseLayerOnlyForProfile7 : .automatic)
+    // `LoadOptions.convertsHDR10PlusToDolbyVision`: an HDR10+ source as Dolby Vision on a DV display.
+    let playHDR10PlusDV = takeFlag("--hdr10plus-dv", from: &rest)
     // AE#560: record the live source to a file from the session's existing connection.
     let playRecord = takeStringFlag("--record", from: &rest).map { URL(fileURLWithPath: $0) }
     // AE#1257: with --record, start the recording this many seconds behind the playhead.
@@ -1134,8 +1152,8 @@ if first == "play" {
     }
     // AE#1230: `LoadOptions.deinterlaceDecomb`, bwdecomb_videotoolbox in bwdif_videotoolbox's place.
     let playDecomb = takeFlag("--deinterlace-decomb", from: &rest)
-    // #853: `LoadOptions.inverseTelecine`. `.auto` samples SD NTSC MPEG-2 at load and matches fields on
-    // film; `off` is the deinterlacer alone; `force` matches fields without the sample.
+    // #853: `LoadOptions.inverseTelecine`. `.auto` samples interlaced NTSC-rate sources at load and matches
+    // fields on film; `off` is the deinterlacer alone; `force` matches fields whatever the sample says.
     let playInverseTelecineSpec = takeStringFlag("--inverse-telecine", from: &rest)
     let playInverseTelecine: InverseTelecineMode
     if let playInverseTelecineSpec {
@@ -1240,6 +1258,15 @@ if first == "play" {
                                   delayMilliseconds: parts.count == 2 ? (Int(parts[1]) ?? 20) : 20)
     }
     let teletextPage = takeIntFlag("--teletext-page", from: &rest)
+    // LoadOptions.embeddedClosedCaptionPreference: which caption format is read from A/53 data in the video.
+    let closedCaptionValues: [String: EmbeddedClosedCaptionPreference] = ["608": .prefer608, "708": .prefer708, "both": .both]
+    let closedCaptions: EmbeddedClosedCaptionPreference? = takeStringFlag("--cc", from: &rest).map { value in
+        guard let preference = closedCaptionValues[value.lowercased()] else {
+            FileHandle.standardError.write(Data("--cc takes 608, 708 or both\n".utf8))
+            exit(64)
+        }
+        return preference
+    }
     // AE#1031: the two directions can be set apart; a direction left out keeps the offset reach.
     let subtitleReach = SubtitleReachRequest(
         offset: takeDoubleFlag("--subtitle-offset-reach", in: 0...600, from: &rest),
@@ -1380,8 +1407,14 @@ if first == "play" {
                 exit(64)
             }
             optionChanges.append(.autoplay(flag))
+        } else if key == "cc" {
+            guard let preference = closedCaptionValues[value.lowercased()] else {
+                print("ERROR: --reload-applying cc takes 608|708|both, got '\(value)'")
+                exit(64)
+            }
+            optionChanges.append(.closedCaptions(preference))
         } else {
-            print("ERROR: --reload-applying key '\(key)' is not one of header.<Name>, audio-bridge, preferred-audio, decode-path, dolby-vision, prefer-dual-layer-dv, fel-mode, is-live, autoplay")
+            print("ERROR: --reload-applying key '\(key)' is not one of header.<Name>, audio-bridge, preferred-audio, decode-path, dolby-vision, prefer-dual-layer-dv, fel-mode, is-live, autoplay, cc")
             exit(64)
         }
     }
@@ -1492,10 +1525,10 @@ if first == "play" {
         }
         done.wait()
     }
-    exit(runPlay(url: parseSourceURL(urlArg), seconds: seconds, live: live, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: playFastZap, liveStartImmediately: liveStartImmediately, liveRebufferResume: liveRebufferResume, liveCushion: liveCushion, liveJoinAtStart: liveJoinAtStart, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, liveReopenParameter: liveReopenParameter, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, seekAfter: seekAfter, startPosition: playStartPosition, mallocCensus: mallocCensus, forceSoftware: playForceSW, softwareEscalation: playSoftwareEscalation,
+    exit(runPlay(url: parseSourceURL(urlArg), seconds: seconds, live: live, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: playFastZap, liveStartImmediately: liveStartImmediately, liveRebufferResume: liveRebufferResume, liveCushion: liveCushion, liveJoinAtStart: liveJoinAtStart, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, frameTap: frameTap, liveReopenParameter: liveReopenParameter, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, seekAfter: seekAfter, startPosition: playStartPosition, mallocCensus: mallocCensus, forceSoftware: playForceSW, softwareEscalation: playSoftwareEscalation,
                  censusThresholdMB: censusThresholdMB, censusHz: censusHz, frameTimes: frameTimes, presentTimes: presentTimes, servedURL: servedURL, pictureProbe: pictureProbe, pictureOrigin: pictureOrigin, nativeVideoFrameDiagnostics: nativeVideoFrameDiagnostics, nativeVideoFrameRecovery: nativeVideoFrameRecovery, sidecars: sidecars,
                  audioSwitch: audioSwitch,
-                 teletextPage: teletextPage, teletextSwitch: teletextSwitch,
+                 teletextPage: teletextPage, closedCaptions: closedCaptions, teletextSwitch: teletextSwitch,
                  subtitleReach: subtitleReach,
                  audioDelayMs: audioDelayMs, audioDelaySwitches: audioDelaySwitches,
                  audioShaping: audioShaping, audioShapingSwitches: audioShapingSwitches,
@@ -1520,6 +1553,7 @@ if first == "play" {
                  serveIFrames: playServesIFrames,
                  bitmapText: playBitmapText,
                  dolbyVisionHandling: playDVHandling,
+                 convertsHDR10PlusToDolbyVision: playHDR10PlusDV,
                  preferDualLayerDolbyVision: playPreferDualLayerDV,
                  dualLayerRoute: playFelOutput ? .avPlayerOutput : .softwareHost,
                  upscalesLowResolutionVideo: playUpscale,
@@ -1541,6 +1575,7 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
     let forceDV = takeFlag("--force-dv", from: &rest)
     // The base layer of a Dolby Vision source, the Dolby Vision left out of the container.
     let dvHandling: DolbyVisionHandling = takeFlag("--dv-base-layer", from: &rest) ? .baseLayerOnly : .automatic
+    let hdr10PlusDV = takeFlag("--hdr10plus-dv", from: &rest)
     let framesOverride = takeIntFlag("--frames", from: &rest)
     let atSeconds = takeDoubleFlag("--at", from: &rest) ?? 60.0
     let extractLoops = takeIntFlag("--loops", from: &rest) ?? 1
@@ -1701,7 +1736,7 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
                        discPlaylist: probePlaylist))
     case "serve":
         runServe(url: url, dvModeAvailable: dvModeAvailable, forceDVWithoutDisplay: forceDV,
-                 dolbyVisionHandling: dvHandling,
+                 dolbyVisionHandling: dvHandling, convertsHDR10PlusToDolbyVision: hdr10PlusDV,
                  nativeSubsIndex: nativeSubsIndex, startPosition: startPosition,
                  audioDelayMs: serveAudioDelayMs, iFrames: serveIFrames,
                  objectAudioRendering: serveObjectAudioRendering,
@@ -1711,7 +1746,7 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
                      ? surveyPictureArea(url: url, budgetSeconds: servePictureAreaBudget) : nil))
     case "validate":
         exit(runValidate(url: url, dvModeAvailable: dvModeAvailable, forceDVWithoutDisplay: forceDV,
-                         dolbyVisionHandling: dvHandling))
+                         dolbyVisionHandling: dvHandling, convertsHDR10PlusToDolbyVision: hdr10PlusDV))
     case "swdecode":
         exit(runSWDecode(url: url, maxPackets: framesOverride ?? 100))
     case "extract":

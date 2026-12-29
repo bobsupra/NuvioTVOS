@@ -15,7 +15,7 @@ If the problem is in a host app's UI rather than the engine, report it on that a
 
 ## Building and testing
 
-AetherEngine is a Swift package. It builds for iOS 17.4+, tvOS 17.4+, macOS 14.4+, and visionOS 1+.
+AetherEngine is a Swift package. It builds for iOS 17.4+, tvOS 17.4+, macOS 14.4+, visionOS 1+, and Mac Catalyst (iOS 17.4 / macOS 14.4).
 
 ```bash
 swift build
@@ -27,7 +27,7 @@ swift test --enable-all-traits --scratch-path .build-alltraits
 
 To check a playback change against real media, not only unit tests, run `swift run aetherctl` ([docs/cli.md](docs/cli.md)). `Scripts/fetch-fixtures.sh` generates a small set of synthetic test clips for it.
 
-For iterative work, open `Package.swift` in Xcode 27+ and pick the `AetherEngine` scheme. `FFmpegBuild` is a transitive dependency that supplies the bundled FFmpeg / dav1d binaries; you do not build it yourself.
+For iterative work, open `Package.swift` in Xcode 27+ and pick the `AetherEngine` scheme. `FFmpegBuild-SPM` (the packaged releases of [FFmpegBuild](https://github.com/superuser404notfound/FFmpegBuild)) is a transitive dependency that supplies the bundled FFmpeg / dav1d binaries; you do not build it yourself.
 
 The `aetherctl` command-line target is macOS-only (it uses `Foundation.Process`) and is excluded from the iOS / tvOS library build.
 
@@ -66,7 +66,7 @@ Build a large fixture with a loop over a raw pointer, never with `map` over a ra
 
 A test that holds a request at a gated origin must not race the engine's own clocks either. Rule 2 covers the test's waits, and the code under test has deadlines of its own. A live ingest reader ends a request that sends no bytes after 10 s, and a CI runner can leave a test unscheduled for longer than that, so the reader frees the slot before the test looks. Such a suite takes `.patientLiveIngest` (`Support/PatientLiveIngest.swift`), which sets the reader's request, resource, admission and slot-wait limits past the time limit through `HLSLiveIngestReader.deadlinesForTesting`. It reaches only readers built on the test's own task tree. The trait covers the whole suite, so a test whose subject is one of those limits goes in a suite without it. Main CI was red for half a day after PR #1147 because its tests raced the 10 s limit.
 
-A live playlist that never grows is a clock too. Seven refreshes without a new segment end the ingest as `ingestStalled`, about 18 s in for 6 s segments. A test that waits for a reader state on such a playlist takes `.patientPlaylistStall`, which lifts only that rule. `.patientLiveIngest` leaves it alone on purpose, because some tests end their load through it. Three tests failed every night on the one-thread runner until they had it.
+A live playlist that never grows is a clock too. Seven refreshes without a new segment end the ingest as `ingestStalled`, about 18 s in for 6 s segments (more refreshes when a longer segment than the last one is listed). A test that waits for a reader state on such a playlist takes `.patientPlaylistStall`, which lifts only that rule. `.patientLiveIngest` leaves it alone on purpose, because some tests end their load through it. Three tests failed every night on the one-thread runner until they had it.
 
 Outage handling adds two more clocks. After 4.5 s of silence at 3 s segments the source counts as late, the window can close, and the item is swapped when the source returns. After 35 s without a cut the producer gives the source up. A test about a stall at the edge runs its load inside `HLSVideoEngine.$liveStallClocksLiftedForTesting.withValue(true)`, which lifts both. A slow start on a loaded runner spent the 4.5 s before the stall (AE#1304).
 

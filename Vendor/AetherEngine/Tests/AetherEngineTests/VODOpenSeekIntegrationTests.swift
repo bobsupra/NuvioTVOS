@@ -53,6 +53,9 @@ struct VODOpenSeekIntegrationTests {
             #expect(landed)
             try await waitFor { engine.currentTime > target + 1 }
             #expect(player.currentItem?.error == nil)
+            let shown = player.currentTime().seconds
+            #expect(engine.nativeHost?.sourceHasMorePictures([shown - 0.8, shown - 0.5, shown - 0.2]) == true,
+                    "AE#1346: the pictures around the playhead are known after a seek")
         }
         engine.pause()
         await engine.seek(to: 6)
@@ -88,6 +91,61 @@ struct VODOpenSeekIntegrationTests {
         try await waitFor { engine.state == .playing && engine.currentTime > 6 }
         print("ENDED_SEEK_PLAY state=\(engine.state) phase=\(engine.playbackPhase) clock=\(engine.currentTime)")
         try await waitFor { engine.state == .ended }
+    }
+
+    @Test("AE#1346: the short hold that ends keyframe-only output is not published as a pause",
+          .enabled(if: ProcessInfo.processInfo.environment["AETHER_VOD_FIXTURE"] != nil))
+    func transportRestartIsNotAPause() async throws {
+        let origin = try ProbeHTTPTestOrigin(data: fixture())
+        let engine = try AetherEngine()
+        defer { engine.stop(); origin.stop() }
+        var options = LoadOptions()
+        options.suppressDisplayCriteria = true
+        try await engine.load(url: URL(string: "http://127.0.0.1:\(origin.port)/media.mkv")!, options: options)
+        try await waitFor { engine.state == .playing && engine.currentTime > 0.5 }
+        let host = try #require(engine.nativeHost)
+        let player = try #require(engine.currentAVPlayer)
+        #expect(host.sourceHasMorePictures([0, 0.24, 0.48]), "25 fps")
+        #expect(!host.sourceHasMorePictures([0, 0.04, 0.08]) && !host.sourceHasMorePictures([500, 500.4]))
+        engine.setRate(1.25)
+        try await waitFor { player.rate == 1.25 && player.timeControlStatus == .playing }
+        var states: [PlaybackState] = []
+        let observer = engine.$state.dropFirst().sink { states.append($0) }
+        defer { observer.cancel() }
+
+        _ = host.onVideoPresentationRecovery?(.nudge, engine.currentTime, true)
+        #expect(player.rate == 0 && host.isRestartingTransport)
+        try await waitFor { !host.isRestartingTransport && player.timeControlStatus == .playing }
+        let resumed = engine.currentTime
+        try await waitFor { engine.currentTime > resumed + 0.5 }
+        #expect(states.isEmpty)
+        #expect(player.rate == 1.25, "the speed survives")
+
+        // A press inside the hold is a pause, and the hold's own end does not undo it.
+        host.restartTransport()
+        engine.togglePlayPause()
+        try await Task.sleep(for: NativeAVPlayerHost.transportRestartHold * 2)
+        #expect(engine.state == .paused && player.rate == 0)
+        #expect(host.timeControlStatus == .paused && !engine.playIntentMirror.get())
+
+        // The other ways to stop inside the hold: a rate of 0, and the system taking the audio.
+        for stop in [{ engine.setRate(0) }, { engine.noteOutputRouteRemoved() }] {
+            engine.play()
+            try await waitFor { host.timeControlStatus == .playing && engine.state == .playing }
+            host.restartTransport()
+            #expect(host.isRestartingTransport)
+            stop()
+            try await Task.sleep(for: NativeAVPlayerHost.transportRestartHold * 2)
+            #expect(engine.state == .paused && player.rate == 0)
+            #expect(!engine.playIntentMirror.get())
+        }
+
+        engine.play()
+        try await waitFor { host.timeControlStatus == .playing }
+        host.restartTransport()
+        await engine.seek(to: 12)
+        try await waitFor { engine.state == .playing && engine.currentTime > 12.5 }
+        #expect(!host.isRestartingTransport)
     }
 
     @Test("A forward-only VOD ignores saved position, rejects a seek past its resident tail, lands one inside it",

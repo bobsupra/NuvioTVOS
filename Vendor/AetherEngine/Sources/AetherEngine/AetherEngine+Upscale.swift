@@ -153,6 +153,29 @@ extension AetherEngine {
         #endif
     }
 
+    /// Changes the Anime4K mode and size while a session upscales with `.lineArt`, without a reload (AE#1317).
+    ///
+    /// Returns false, and changes nothing, when no line-art stage runs: on the native path, with another
+    /// scaler, or after line art fell back because it was too slow. Turning line art on or off, or choosing
+    /// another scaler, goes through `reloadAtCurrentPosition(applying:)`.
+    ///
+    /// The running stage keeps delivering while the new one is built, so the picture never drops to the
+    /// source size. The change shows from a later frame on, `activeUpscale?.lineArt` says when. A size that
+    /// was too slow on this device earlier starts on the next smaller one, as at a load.
+    @discardableResult
+    public func setLineArt(_ settings: LineArtSettings) -> Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        guard #available(tvOS 26, iOS 26, macOS 26, visionOS 26, *),
+              let upscaler = softwareHost?.frameUpscaler as? FrameUpscaler,
+              upscaler.requestLineArt(settings) else { return false }
+        setLoadedLineArt(settings)
+        if sourceUpscalePlan?.scaler == .lineArt { sourceUpscalePlan?.lineArt = settings }
+        return true
+        #endif
+    }
+
     private func latchUpscaleDisabled(reason: String, plan: UpscalePlan) {
         let status = UpscaleStatus.afterDisable(reason: reason, current: activeUpscale, plan: plan)
         activeUpscale = status
@@ -179,14 +202,15 @@ extension AetherEngine {
     }
 
     /// Whether the software host decodes H.264 and HEVC through VideoToolbox (Sodalite#276). The host's
-    /// option asks for it, and so does a session that only the upscaler or the picture processing moved
-    /// off the native path: natively VideoToolbox would have decoded it, so the hwaccel costs no extra
-    /// hardware session there, and the CPU stays free for the stage. Measured on an A15 Apple TV with
+    /// option asks for it, and so does a session that only the upscaler, the picture processing or the
+    /// 8-bit PQ rule on tvOS moved off the native path: natively VideoToolbox would have decoded it, so the
+    /// hwaccel costs no extra hardware session there, and the CPU stays free for the stage. Measured on an A15 Apple TV with
     /// 1080p25 H.264 under Lanczos: 72% of a core on libavcodec, 17% through VideoToolbox.
     nonisolated static func softwarePathPrefersVideoToolbox(
-        option: Bool, softwareOnlyForUpscale: Bool, softwareOnlyForVideoProcessing: Bool
+        option: Bool, softwareOnlyForUpscale: Bool, softwareOnlyForVideoProcessing: Bool,
+        softwareOnlyForEightBitPQ: Bool
     ) -> Bool {
-        option || softwareOnlyForUpscale || softwareOnlyForVideoProcessing
+        option || softwareOnlyForUpscale || softwareOnlyForVideoProcessing || softwareOnlyForEightBitPQ
     }
 
     /// Runs the owed return once no load is in flight and the session is playing or paused; called again

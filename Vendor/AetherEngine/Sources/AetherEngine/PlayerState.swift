@@ -348,6 +348,26 @@ public struct DisplayCapabilities: Sendable, Equatable {
     }
 }
 
+/// Which closed-caption format the engine reads from captions embedded in the video (ATSC A/53
+/// `cc_data` in H.264 / HEVC SEI or MPEG-2 user data). US broadcasts carry CEA-608 and CEA-708 side
+/// by side, usually with the same words. Set with `LoadOptions.embeddedClosedCaptionPreference`.
+public enum EmbeddedClosedCaptionPreference: String, Sendable, Equatable, CaseIterable {
+    /// CEA-608 only. CEA-708 is not decoded. One caption track, id `AetherEngine.a53ClosedCaptionTrackID`.
+    case prefer608
+    /// CEA-708 where it carries text, CEA-608 where it does not. The main caption track keeps the id
+    /// `AetherEngine.a53ClosedCaptionTrackID`: it shows 708 service 1 while that service writes text
+    /// and falls back to 608 CC1 when it stops (a stream whose 708 packets are only padding, or a
+    /// stretch without 708). Further 708 services that carry text get a track each.
+    case prefer708
+    /// Both, as separate tracks: 608 CC1 on `AetherEngine.a53ClosedCaptionTrackID`, and every 708
+    /// service that carries text on `AetherEngine.cea708ClosedCaptionTrackIDBase` plus its number.
+    /// For a host that lets the viewer choose, and for checking one format against the other.
+    case both
+
+    /// The value `LoadOptions` starts with: 708 first, 608 as the fallback.
+    public static let engineDefault: EmbeddedClosedCaptionPreference = .prefer708
+}
+
 /// Deinterlacer selection for the software-decode path (interlaced MPEG-2 / VC-1 / MPEG-4, and
 /// interlaced H.264, which routes software because AVPlayer does not deinterlace, #107 /
 /// `VideoRoutingPolicy`).
@@ -380,15 +400,16 @@ public enum DeinterlaceFieldRate: String, Sendable, Equatable {
 /// (titles and credits made at video rate) still go through the deinterlacer `DeinterlaceMode`
 /// picks.
 public enum InverseTelecineMode: String, Sendable, Equatable {
-    /// A load-time sample decides (VOD, SD NTSC-rate interlaced MPEG-2 only). A sample that is not
-    /// clearly film keeps the deinterlacer, so true interlaced video plays as before.
+    /// A load-time sample decides, for VOD at 29.97 / 30 fps in interlaced MPEG-2, VC-1 or H.264; above
+    /// 576 lines only where the GPU runs the cadence filters. A sample that is not clearly film keeps
+    /// the deinterlacer, so true interlaced video plays as before.
     case auto
     /// Never: interlaced sources are deinterlaced, as before #853.
     case off
-    /// Always, without the sample, on any interlaced NTSC-rate (29.97 / 30 fps) source of a codec
-    /// that has no native route (MPEG-2, VC-1, MPEG-4 Part 2, not H.264 / HEVC / AV1), so the
-    /// display rate it asks for always meets the graph. On true interlaced video it drops one frame
-    /// in five.
+    /// Always, on any interlaced NTSC-rate (29.97 / 30 fps) source that plays on the software path
+    /// (MPEG-2, VC-1, MPEG-4 Part 2, interlaced H.264), so the display rate it asks for always meets
+    /// the graph. The sample still runs where the source can be read twice, for its log line only. On
+    /// true interlaced video it drops one frame in five.
     case force
 }
 
@@ -543,6 +564,7 @@ public struct LoadOptions: Sendable, Equatable {
     /// Opt-in bounded repair of stalled SDR decoded output on native loopback playback.
     /// Enables frame observation independently of diagnostics. Default off; short gaps,
     /// unavailable output, PiP, background, external playback, pause and seeks never repair.
+    /// Output that shows only its keyframes counts as stalled too (AE#1346).
     public var nativeVideoFrameRecovery: Bool = false
 
     /// The host owns the retry after a verified live replay exhausts in-engine recovery: the engine
@@ -795,6 +817,24 @@ public struct LoadOptions: Sendable, Equatable {
     /// `SessionReloadRefusal.videoProcessingRouteNeedsFreshLoad`.
     public var videoProcessing: VideoProcessingOptions? = nil
 
+    /// Convert HDR10+ to Dolby Vision for a display that presents Dolby Vision. Default `false`.
+    ///
+    /// A Dolby Vision TV without HDR10+ (LG and Sony panels, most projectors) otherwise receives an HDR10+
+    /// title as plain HDR10 and one static grade for the whole film. With this set, an HEVC PQ source that
+    /// carries HDR10+ and no Dolby Vision of its own is served as Dolby Vision Profile 8.1 on such a display:
+    /// the HDR10 base layer unchanged (its HDR10+ included), a Profile 8.1 configuration record, and one RPU per
+    /// picture generated from that picture's HDR10+, the way `dovi_tool generate --hdr10plus-json` does it
+    /// (`HDR10PlusDolbyVisionMapping` documents the mapping). `dolbyVisionConversion` reads
+    /// `.hdr10PlusToProfile81` and `videoFormat` `.dolbyVision`.
+    ///
+    /// Whether the source carries HDR10+ is read from its first video packets before the display is asked
+    /// for Dolby Vision, on the load's own connection. A display without Dolby Vision, a source without
+    /// HDR10+, a live session, and a session on the software path keep their route, and so does one with
+    /// `dolbyVisionHandling = .baseLayerOnly` or `hdr10PlusHandling = .strip`. A load identity field: it
+    /// decides what the display is asked for at load, which an in-place rebuild does not ask again, so
+    /// `reloadAtCurrentPosition(applying:)` refuses to change it and the next load takes it.
+    public var convertsHDR10PlusToDolbyVision: Bool
+
     /// Mirror of `AVDisplayManager.isDisplayCriteriaMatchingEnabled`. Default `true`. When `false`, engine routes HDR sources through the media playlist (auto-tonemap path) because AVKit cannot switch the panel.
     public var matchContentEnabled: Bool
 
@@ -912,6 +952,13 @@ public struct LoadOptions: Sendable, Equatable {
     /// with `audioBitstreamDTSHDHighBitRate` DTS:X still goes whole where that option takes effect. Goes by
     /// the profile the probe found, which misses some DTS:X tracks.
     public var audioBitstreamDecodesDTSX: Bool = false
+
+    /// tvOS, experimental: Dolby Digital and Dolby Digital Plus tracks under
+    /// `audioBitstreamPassthroughCodecs` go out with a dialogue level (dialnorm) of -31, so the receiver
+    /// does not turn them down. Off by default: tracks then differ in loudness as they were mastered. Decoded
+    /// Dolby tracks are not affected, no decoder here applies the level. An Atmos track can carry a check of
+    /// its own over the old value that cannot be redone, so a receiver may play it without Atmos.
+    public var audioBitstreamIgnoresDialnorm: Bool = false
 
     /// tvOS, experimental: names the HDMI output as the clock Remote IO runs on, through a Remote IO property
     /// Apple does not document (2024). Needs the `BitstreamMediaClock` package trait; without it the code is
@@ -1206,6 +1253,19 @@ public struct LoadOptions: Sendable, Equatable {
     /// discontinuity. Ignored for VOD.
     public var liveJoinsAtPlaylistStart: Bool = false
 
+    /// Seconds of audio a software live session without a DVR window has ahead of its clock before it plays
+    /// on from its first picture. Default `nil`: it plays at once.
+    ///
+    /// A source that delivers exactly in real time never adds to the lead it starts with, so a session that
+    /// opens quickly keeps a lead of a few tenths of a second for as long as it plays, and a delivery that
+    /// is late by that much pauses it until 2 s stand ahead. Set, the first picture stands still for the
+    /// time the source needs to deliver the rest of this lead, once per load, and `rebufferProgress` reports
+    /// it as any rebuffer. A source that opens with this much audio is not held. A later pause waits for this
+    /// lead as well, and for 2 s when it comes within 30 s of the one before it (the start hold does not
+    /// count). Values up to 0.15 s ask for no hold, and values over 2 s are read as 2 s. Ignored
+    /// for VOD, with a DVR window and on the AVPlayer paths.
+    public var liveStartAudioLeadSeconds: Double? = nil
+
     /// Whether `play()` may move a behind-live playhead by itself. Default `true`, which is the historical
     /// behaviour (AE#444).
     ///
@@ -1332,7 +1392,8 @@ public struct LoadOptions: Sendable, Equatable {
     /// non-seekable, so byte seeking is unavailable and a dropped connection surfaces as a read
     /// error (EOF would read as end-of-media) for the host to re-request. FFmpeg's tail-read
     /// duration estimate is skipped with the rest of the ranged reads; pair with
-    /// `declaredDurationSeconds` on VOD or the load fails with `zeroDuration`. Default `false`.
+    /// `declaredDurationSeconds` on VOD or the load fails with `zeroDuration`. On a live load this
+    /// changes nothing: the live reader opens the source once and reconnects as for any other. Default `false`.
     public var sequentialOrigin: Bool = false
 
     /// Most requests the reader may have open against this source's origin at once, across every
@@ -1591,6 +1652,7 @@ public struct LoadOptions: Sendable, Equatable {
         copy.progressiveSegmentDelivery = true
         copy.autoplay = true
         // None of these changes a byte of a segment. `vodSegmentDuration` does, and stays in the key.
+        // So does `embeddedClosedCaptionPreference`: the parked captions hold only the formats it read.
         copy.vodStartsPromptly = false
         copy.sourceTailPrefetchBytes = nil
         copy.boundsResumedHeadFetch = false
@@ -1655,6 +1717,12 @@ public struct LoadOptions: Sendable, Equatable {
     /// libzvbi does not flag as a subtitle page. Only affects teletext streams (#107).
     public var teletextPage: Int? = nil
 
+    /// Which closed-caption format to read from captions embedded in the video: CEA-608, CEA-708 with
+    /// 608 as fallback, or both as separate tracks. See `EmbeddedClosedCaptionPreference`. Default
+    /// `.prefer708` (`EmbeddedClosedCaptionPreference.engineDefault`). A caption track of its own in
+    /// the container (QuickTime `c608`) carries 608 only and is not affected.
+    public var embeddedClosedCaptionPreference: EmbeddedClosedCaptionPreference = .engineDefault
+
     /// Deinterlacer for the software-decode path: `.auto` (default) tries the Metal/VideoToolbox
     /// hardware graph and falls back to software bwdif; `.software` forces the CPU path. See
     /// `DeinterlaceMode`.
@@ -1688,8 +1756,8 @@ public struct LoadOptions: Sendable, Equatable {
     /// H.264 and HEVC that play on the software path decode through libavcodec's VideoToolbox hwaccel
     /// instead of on the CPU. libavcodec keeps parsing the stream, so A53 captions, timestamps and the
     /// deinterlacer work as before; a stream VideoToolbox refuses is decoded in software. Default false.
-    /// A session that only the upscaler or the picture processing moved to the software path decodes
-    /// through VideoToolbox without it (Sodalite#276).
+    /// A session that only the upscaler, the picture processing or the 8-bit PQ rule on tvOS moved to
+    /// the software path decodes through VideoToolbox without it (Sodalite#276).
     public var softwarePathHardwareDecode: Bool = false
 
     /// AE#461: which decode path this session runs on when the host needs to overrule the engine's
@@ -1817,6 +1885,7 @@ public struct LoadOptions: Sendable, Equatable {
         upscaleYieldsToAtmos: Bool = false,
         lineArt: LineArtSettings = LineArtSettings(),
         videoProcessing: VideoProcessingOptions? = nil,
+        convertsHDR10PlusToDolbyVision: Bool = false,
         matchContentEnabled: Bool = true,
         panelIsInHDRMode: Bool = false,
         attemptsHDRMasterOnUnprovenPanel: Bool = true,
@@ -1845,6 +1914,7 @@ public struct LoadOptions: Sendable, Equatable {
         liveRebufferResumeSeconds: Double? = nil,
         rejoinsLiveEdgeAfterStall: Bool = true,
         liveJoinsAtPlaylistStart: Bool = false,
+        liveStartAudioLeadSeconds: Double? = nil,
         clampsLiveResumeToWindow: Bool = true,
         nativeRemoteHLS: Bool = false,
         nativeRemoteHLSIngestFallback: Bool = true,
@@ -1883,6 +1953,7 @@ public struct LoadOptions: Sendable, Equatable {
         progressiveSegmentDelivery: Bool = true,
         autoplay: Bool = true,
         teletextPage: Int? = nil,
+        embeddedClosedCaptionPreference: EmbeddedClosedCaptionPreference = .engineDefault,
         audioDelaySeconds: Double = 0,
         audioShaping: AudioShaping = AudioShaping(),
         normalizationGainDB: Double? = nil,
@@ -1921,6 +1992,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.ewaLanczos = ewaLanczos
         self.upscaleYieldsToAtmos = upscaleYieldsToAtmos
         self.videoProcessing = videoProcessing
+        self.convertsHDR10PlusToDolbyVision = convertsHDR10PlusToDolbyVision
         self.matchContentEnabled = matchContentEnabled
         self.panelIsInHDRMode = panelIsInHDRMode
         self.attemptsHDRMasterOnUnprovenPanel = attemptsHDRMasterOnUnprovenPanel
@@ -1949,6 +2021,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.liveRebufferResumeSeconds = liveRebufferResumeSeconds
         self.rejoinsLiveEdgeAfterStall = rejoinsLiveEdgeAfterStall
         self.liveJoinsAtPlaylistStart = liveJoinsAtPlaylistStart
+        self.liveStartAudioLeadSeconds = liveStartAudioLeadSeconds
         self.clampsLiveResumeToWindow = clampsLiveResumeToWindow
         self.nativeRemoteHLS = nativeRemoteHLS
         self.nativeRemoteHLSIngestFallback = nativeRemoteHLSIngestFallback
@@ -1987,6 +2060,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.progressiveSegmentDelivery = progressiveSegmentDelivery
         self.autoplay = autoplay
         self.teletextPage = teletextPage
+        self.embeddedClosedCaptionPreference = embeddedClosedCaptionPreference
         self.audioDelaySeconds = audioDelaySeconds
         self.audioShaping = audioShaping.clamped
         self.normalizationGainDB = normalizationGainDB.flatMap {
@@ -2043,6 +2117,10 @@ public enum DolbyVisionConversion: Sendable, Equatable {
     /// discarded: a MEL carries next to nothing, and a FEL played on this route loses its refinement (a FEL
     /// on the software dual-layer route keeps it).
     case profile7ToProfile81
+    /// An HDR10 source with HDR10+ served as Dolby Vision Profile 8.1 on a display that presents Dolby
+    /// Vision (`LoadOptions.convertsHDR10PlusToDolbyVision`): one RPU per picture, generated from its HDR10+.
+    /// The base layer and its HDR10+ are unchanged; `sourceVideoFormat` keeps saying what the file carries.
+    case hdr10PlusToProfile81
 }
 
 /// What the Profile 7 FEL curve fold does in the current session (`AetherEngine.dolbyVisionFoldState`, AE#1158).

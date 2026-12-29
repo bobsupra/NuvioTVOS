@@ -849,6 +849,16 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// The holdback the first serve settled on for a bursting source, nil for a continuous one.
     var burstHoldbackSeconds: Double? { burstLock.withLock { _burstHoldbackSeconds } }
 
+    /// The edge cushion the first serve would take if it sealed `targetDuration` now. For an origin
+    /// remembered as bursting `decideBurstHoldback` raises it at the seal, to what is worked out here
+    /// without sealing. An unknown origin has nothing to add yet: the seal assumes a unit only for a
+    /// source that has stopped flowing.
+    private func edgeCushionSeconds(ifSealedAt targetDuration: Int) -> Double? {
+        let cushion = liveEdgeCushionSeconds
+        guard let unit = burstLock.withLock({ _rememberedBurstUnit }) else { return cushion }
+        return max(cushion ?? 0, LiveEdgePolicy.burstHoldBackSeconds(unitSeconds: unit, targetDuration: targetDuration))
+    }
+
     /// Called once, when the first serve seals its TARGETDURATION.
     private func decideBurstHoldback(targetDuration: Int) {
         stateLock.lock()
@@ -1060,6 +1070,11 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             stateLock.unlock()
         }
     }
+    /// AE#1494: a restart the engine fires itself (a revive, a wedge or seek recovery) moves the anchor
+    /// too. Left at the previous one, a request for that index took the restart it needed for one
+    /// already running and waited out its whole budget.
+    func noteEngineRestart(at index: Int) { lastRestartIndex = index }
+
     private var _lastRestartIndex: Int = 0
     /// The anchor of the last restart that actually ran. A gap restart writes `_lastRestartIndex`
     /// before it is queued; when it is dropped, the anchor goes back to this, never to another
@@ -1940,6 +1955,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             stateLock.unlock()
             return nil
         }
+        // A segment served from disk is part of the player's run too. Without it the restart for the next
+        // one was published as a seek, and a host saw `isSeeking` while the picture played on.
+        noteRequest(index)
         return url
     }
 
@@ -2027,7 +2045,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     func didServeMediaSegment(index: Int, delivered: Bool) {
         guard let segmentServedHandler else { return }
         segmentServedHandler(index, delivered, delivered ? cache.heldStartOffset(index) : nil,
-                             delivered ? cache.openingSyncSeconds(index) : nil)
+                             delivered ? cache.openingVideoSeconds(index) : nil)
     }
 
     /// AE#418 round 2: whether this request puts a segment into AVPlayer's timeline anew.
@@ -2216,8 +2234,11 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         let marchReaches = base.map {
             Self.producerMarchCovers(index: gap, base: $0, front: activeMarchFront)
         } ?? false
+        // A producer that opened at the target itself and has not stored it yet is re-cutting it for this
+        // very seek (AE#412). Stopped now, the seek would land in the old cut, which cannot start there.
+        let recutsTarget = base == index && cache.highestStoredIndex < index
         // A gap restart already aimed here, queued, running or done, needs no second one.
-        let reachesGap = !finished && (gap == anchor || marchReaches)
+        let reachesGap = !finished && (gap == anchor || marchReaches || recutsTarget)
         guard Self.residentTargetNeedsProducerAtGap(
             gap: gap, segmentCount: currentSegmentCount, producerReachesGap: reachesGap,
             gapFolded: cache.foldCount(gap) > 0
@@ -2356,8 +2377,12 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// `isSeeking` up the whole time (device run, both restarts after a seek back). A scrub asks for a
     /// segment away from the last request. Two ahead still continues the run, since AVPlayer can have
     /// two requests out.
-    static func requestContinuesRun(index: Int, previous: Int) -> Bool {
-        index > previous && index - previous <= 2
+    ///
+    /// The same segment again is the player's retry after a serve that ran out of time, not a jump (AE#1496). It is
+    /// whatever the first request for it was, `continuedBefore`.
+    static func requestContinuesRun(index: Int, previous: Int, continuedBefore: Bool = false) -> Bool {
+        if index == previous { return continuedBefore }
+        return index > previous && index - previous <= 2
     }
 
     private let requestRunLock = NSLock()
@@ -2371,7 +2396,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     private func noteRequest(_ index: Int) {
         requestRunLock.lock()
         defer { requestRunLock.unlock() }
-        if let last = lastRequestIndex, Self.requestContinuesRun(index: index, previous: last) {
+        if let last = lastRequestIndex, Self.requestContinuesRun(
+            index: index, previous: last, continuedBefore: continuingRequests.contains(index)) {
             // Bounded: only the requests still waiting on a restart decision matter.
             if continuingRequests.count > 32 { continuingRequests.removeAll() }
             continuingRequests.insert(index)
@@ -3024,7 +3050,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         stateLock.unlock()
         if index < anchor {
             // Only when a producer really is at the anchor, or on its way there. The anchor can be a
-            // gap restart still queued, and a restart the engine fired itself does not move it.
+            // gap restart still queued.
             let base = activeProducerBase?()
             let producerAtAnchor = base == anchor
                 || (base == nil && restartActivity?() == true)
@@ -4000,8 +4026,10 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// `firstSegmentCondition` held: at each moment the gate would otherwise serve, and on each look of
     /// a hold in progress. The first `true` admits the window and starts the hold, so its bound counts
     /// from when the manifest could have gone out; `admitting` is that exit's note. A backlog that lands
-    /// too slowly to move the start is not waited for (`connectBacklogCanMoveTheStart`).
-    /// `targetDuration` is the one a serve now would seal, which sets the holdback that takes.
+    /// too slowly to move the start is not waited for (`connectBacklogCanMoveTheStart`), once the source
+    /// has been read for a full second.
+    /// `targetDuration` is the one a serve now would seal, which sets the holdback that takes, the raised
+    /// one of an origin remembered as bursting included.
     private func connectBacklogHoldsServe(targetDuration: Int, admitting: String?) -> Bool {
         guard !firstManifestServed else { return false }
         let facts = liveWindowCacheFacts()
@@ -4011,6 +4039,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         let rate = _liveReadHead.rateSinceSample(olderThan: LiveEdgePolicy.connectBacklogCalmWindowSeconds, now: now)
         let pace = _liveReadHead.deliveryRate(now: now, window: LiveEdgePolicy.connectBacklogPaceWindowSeconds,
                                               minimumSpan: LiveEdgePolicy.connectBacklogCalmWindowSeconds)
+        let reading = _liveReadHead.secondsReading(now: now)
         let window = connectBacklogWindowLocked(facts)
         stateLock.unlock()
         // A burst probe waits for the backlog to land too: only a landed one says whether the source
@@ -4022,11 +4051,14 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         let read = rate.map { String(format: "%.1fx", $0) } ?? "not yet measurable"
         if LiveEdgePolicy.connectBacklogStillLanding(readRate: rate, heldSeconds: held) {
             // Too slow to move the start before the bound: holding would start from the same head, later.
-            if let pace, pace.isFinite, let window,
+            // Not judged on less than a full second of reads, when the connection is still speeding up.
+            if reading >= LiveEdgePolicy.connectBacklogPaceWindowSeconds,
+               let pace, pace.isFinite, let window,
                !LiveEdgePolicy.connectBacklogCanMoveTheStart(
                    readRate: pace, heldSeconds: held, window: window,
                    holdBackMilliseconds: LiveEdgePolicy.servedMilliseconds(LiveEdgePolicy.holdBackSeconds(
-                       targetDuration: targetDuration, edgeCushionSeconds: liveEdgeCushionSeconds))) {
+                       targetDuration: targetDuration,
+                       edgeCushionSeconds: edgeCushionSeconds(ifSealedAt: targetDuration)))) {
                 let paced = String(format: "%.1fx", pace)
                 connectBacklogHoldEnding = connectBacklogHold == nil
                     ? "connect backlog landing too slowly to move the start (read \(paced))"
@@ -4550,8 +4582,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         let waits = store.waitsForFill
         if !waits { noteServedWithoutFill(store: store, ordinal: ordinal) }
         while waits, !store.isFinished,
-              store.readMaxCueEnd() < end,
-              end <= store.readMaxCueEnd() + horizonSeconds || store.readMaxCueEnd() <= 0,
+              store.isAboutToCover(start: start, end: end, horizon: horizonSeconds),
               Date() < deadline {
             usleep(100_000)
         }
