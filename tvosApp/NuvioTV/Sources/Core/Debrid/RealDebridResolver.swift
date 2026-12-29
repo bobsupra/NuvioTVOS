@@ -69,7 +69,7 @@ struct RealDebridResolver: DebridProvider {
                 print("[RealDebridResolver] HTTP 429 rate limit reached from Real-Debrid API")
                 return .rateLimited
             }
-            return (error.status == 401 || error.status == 403) ? .error : .stale
+            return (error.status == 401 || error.status == 403) ? .unauthorized : .stale
         } catch is CancellationError {
             return .error
         } catch {

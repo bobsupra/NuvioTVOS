@@ -39,8 +39,17 @@ struct DebridDeviceAuthorization: Equatable {
     let expiresAt: Date?
 }
 
+struct RealDebridOAuthSession: Equatable, Sendable {
+    let accessToken: String
+    let refreshToken: String
+    let clientID: String
+    let clientSecret: String
+    let expiresAt: Date?
+}
+
 enum DebridDeviceAuthorizationResult {
     case authorized(String)
+    case authorizedRealDebrid(RealDebridOAuthSession)
     case pending
     case expired
     case failed(String?)
@@ -90,7 +99,13 @@ enum DebridCredentials {
     }
 
     @discardableResult
-    static func save(_ token: String, for provider: DebridAccountProvider, store: UserDefaults) -> Bool {
+    static func save(
+        _ token: String,
+        for provider: DebridAccountProvider,
+        store: UserDefaults,
+        profileScope: String? = nil,
+        keychain: ProviderCredentialKeychain = SystemProviderCredentialKeychain.shared
+    ) -> Bool {
         let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
         let key: String
         switch provider {
@@ -98,28 +113,178 @@ enum DebridCredentials {
         case .premiumize: key = SettingsKey.premiumizeAccessToken
         case .realDebrid: key = SettingsKey.realDebridAccessToken
         }
-        guard ProviderCredentialStore.set(value, forKey: key, in: store) else { return false }
+        guard ProviderCredentialStore.set(value, forKey: key, in: store, profileScope: profileScope, keychain: keychain) else {
+            return false
+        }
+
+        if provider == .realDebrid {
+            clearRealDebridOAuthMetadata(in: store, profileScope: profileScope, keychain: keychain)
+        }
 
         // Keep the legacy selected-provider value in step with a new device
         // connection so stream resolution works immediately.
         store.set(provider.debridKind.rawValue, forKey: SettingsKey.debridProvider)
-        _ = ProviderCredentialStore.set(value, forKey: SettingsKey.debridApiKey, in: store)
+        _ = ProviderCredentialStore.set(value, forKey: SettingsKey.debridApiKey, in: store, profileScope: profileScope, keychain: keychain)
+        markNeedsReconnect(false, for: provider.debridKind, store: store)
         return true
     }
 
-    static func remove(provider: DebridAccountProvider, store: UserDefaults) {
+    @discardableResult
+    static func saveRealDebridOAuth(
+        _ session: RealDebridOAuthSession,
+        store: UserDefaults,
+        profileScope: String? = nil,
+        keychain: ProviderCredentialKeychain = SystemProviderCredentialKeychain.shared
+    ) -> Bool {
+        let accessToken = session.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let refreshToken = session.refreshToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clientID = session.clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clientSecret = session.clientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !accessToken.isEmpty, !refreshToken.isEmpty, !clientID.isEmpty, !clientSecret.isEmpty else {
+            return false
+        }
+        guard ProviderCredentialStore.set(
+            accessToken,
+            forKey: SettingsKey.realDebridAccessToken,
+            in: store,
+            profileScope: profileScope,
+            keychain: keychain
+        ) else { return false }
+        guard ProviderCredentialStore.set(
+            refreshToken,
+            forKey: SettingsKey.realDebridRefreshToken,
+            in: store,
+            profileScope: profileScope,
+            keychain: keychain
+        ),
+        ProviderCredentialStore.set(
+            clientID,
+            forKey: SettingsKey.realDebridClientID,
+            in: store,
+            profileScope: profileScope,
+            keychain: keychain
+        ),
+        ProviderCredentialStore.set(
+            clientSecret,
+            forKey: SettingsKey.realDebridClientSecret,
+            in: store,
+            profileScope: profileScope,
+            keychain: keychain
+        ) else { return false }
+
+        if let expiresAt = session.expiresAt {
+            store.set(expiresAt.timeIntervalSince1970, forKey: SettingsKey.realDebridTokenExpiresAt)
+        } else {
+            store.removeObject(forKey: SettingsKey.realDebridTokenExpiresAt)
+        }
+
+        store.set(DebridProviderKind.realDebrid.rawValue, forKey: SettingsKey.debridProvider)
+        _ = ProviderCredentialStore.set(
+            accessToken,
+            forKey: SettingsKey.debridApiKey,
+            in: store,
+            profileScope: profileScope,
+            keychain: keychain
+        )
+        markNeedsReconnect(false, for: .realDebrid, store: store)
+        return true
+    }
+
+    static func realDebridOAuthSession(
+        in store: UserDefaults,
+        profileScope: String? = nil,
+        keychain: ProviderCredentialKeychain = SystemProviderCredentialKeychain.shared
+    ) -> RealDebridOAuthSession? {
+        let accessToken = token(for: DebridProviderKind.realDebrid, store: store, profileScope: profileScope, keychain: keychain)
+        let refreshToken = (ProviderCredentialStore.string(
+            forKey: SettingsKey.realDebridRefreshToken,
+            in: store,
+            profileScope: profileScope,
+            keychain: keychain
+        ) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let clientID = (ProviderCredentialStore.string(
+            forKey: SettingsKey.realDebridClientID,
+            in: store,
+            profileScope: profileScope,
+            keychain: keychain
+        ) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let clientSecret = (ProviderCredentialStore.string(
+            forKey: SettingsKey.realDebridClientSecret,
+            in: store,
+            profileScope: profileScope,
+            keychain: keychain
+        ) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !refreshToken.isEmpty, !clientID.isEmpty, !clientSecret.isEmpty else { return nil }
+        let expiresAt = (store.object(forKey: SettingsKey.realDebridTokenExpiresAt) as? Double)
+            .map { Date(timeIntervalSince1970: $0) }
+        return RealDebridOAuthSession(
+            accessToken: accessToken,
+            refreshToken: refreshToken,
+            clientID: clientID,
+            clientSecret: clientSecret,
+            expiresAt: expiresAt
+        )
+    }
+
+    static func remove(
+        provider: DebridAccountProvider,
+        store: UserDefaults,
+        profileScope: String? = nil,
+        keychain: ProviderCredentialKeychain = SystemProviderCredentialKeychain.shared
+    ) {
         let key: String
         switch provider {
         case .torbox: key = SettingsKey.torboxAccessToken
         case .premiumize: key = SettingsKey.premiumizeAccessToken
         case .realDebrid: key = SettingsKey.realDebridAccessToken
         }
-        guard ProviderCredentialStore.set(nil, forKey: key, in: store) else { return }
+        guard ProviderCredentialStore.set(nil, forKey: key, in: store, profileScope: profileScope, keychain: keychain) else {
+            return
+        }
+
+        if provider == .realDebrid {
+            clearRealDebridOAuthMetadata(in: store, profileScope: profileScope, keychain: keychain)
+        }
+        markNeedsReconnect(false, for: provider.debridKind, store: store)
 
         let selected = DebridProviderKind(settingsValue: store.string(forKey: SettingsKey.debridProvider))
         guard selected == provider.debridKind else { return }
-        _ = ProviderCredentialStore.set(nil, forKey: SettingsKey.debridApiKey, in: store)
+        _ = ProviderCredentialStore.set(nil, forKey: SettingsKey.debridApiKey, in: store, profileScope: profileScope, keychain: keychain)
         store.set(DebridProviderKind.none.rawValue, forKey: SettingsKey.debridProvider)
+    }
+
+    static func needsReconnect(for kind: DebridProviderKind, store: UserDefaults) -> Bool {
+        rejectedProviders(in: store).contains(kind.rawValue)
+    }
+
+    static func rejectedProviders(in store: UserDefaults) -> Set<String> {
+        guard let values = store.stringArray(forKey: SettingsKey.debridAuthRejectedProviders) else {
+            return []
+        }
+        return Set(values)
+    }
+
+    static func markNeedsReconnect(_ needed: Bool, for kind: DebridProviderKind, store: UserDefaults) {
+        guard kind.hasResolver else { return }
+        var current = rejectedProviders(in: store)
+        let changed = needed ? current.insert(kind.rawValue).inserted : (current.remove(kind.rawValue) != nil)
+        guard changed else { return }
+        if current.isEmpty {
+            store.removeObject(forKey: SettingsKey.debridAuthRejectedProviders)
+        } else {
+            store.set(current.sorted(), forKey: SettingsKey.debridAuthRejectedProviders)
+        }
+    }
+
+    private static func clearRealDebridOAuthMetadata(
+        in store: UserDefaults,
+        profileScope: String?,
+        keychain: ProviderCredentialKeychain
+    ) {
+        _ = ProviderCredentialStore.set(nil, forKey: SettingsKey.realDebridRefreshToken, in: store, profileScope: profileScope, keychain: keychain)
+        _ = ProviderCredentialStore.set(nil, forKey: SettingsKey.realDebridClientID, in: store, profileScope: profileScope, keychain: keychain)
+        _ = ProviderCredentialStore.set(nil, forKey: SettingsKey.realDebridClientSecret, in: store, profileScope: profileScope, keychain: keychain)
+        store.removeObject(forKey: SettingsKey.realDebridTokenExpiresAt)
     }
 }
 
@@ -272,6 +437,16 @@ struct DebridDeviceAuthorizationService {
         )
         let token = try? decoder.decode(RealDebridDeviceToken.self, from: data)
         if (200...299).contains(response.statusCode), let accessToken = token?.accessToken?.nonEmpty {
+            if let refreshToken = token?.refreshToken?.nonEmpty {
+                let expiresAt = token?.expiresIn.map { Date().addingTimeInterval(TimeInterval($0)) }
+                return .authorizedRealDebrid(RealDebridOAuthSession(
+                    accessToken: accessToken,
+                    refreshToken: refreshToken,
+                    clientID: clientID,
+                    clientSecret: clientSecret,
+                    expiresAt: expiresAt
+                ))
+            }
             return .authorized(accessToken)
         }
 
@@ -526,6 +701,15 @@ final class DebridAccountConnectionViewModel: ObservableObject {
             state = .connected
             statusMessage = "\(authorization.provider.displayName) connected."
             return true
+        case .authorizedRealDebrid(let session):
+            guard DebridCredentials.saveRealDebridOAuth(session, store: ProfileSettings.current) else {
+                state = .failed
+                statusMessage = "Approval succeeded, but this Apple TV could not save the credential."
+                return true
+            }
+            state = .connected
+            statusMessage = "\(authorization.provider.displayName) connected."
+            return true
         case .expired:
             state = .failed
             statusMessage = "The approval code expired. Try again."
@@ -650,12 +834,151 @@ private struct RealDebridDeviceCredentials: Decodable {
 
 private struct RealDebridDeviceToken: Decodable {
     let accessToken: String?
+    let refreshToken: String?
+    let expiresIn: Int?
     let error: String?
     let errorDescription: String?
 
     enum CodingKeys: String, CodingKey {
         case accessToken = "access_token"
+        case refreshToken = "refresh_token"
+        case expiresIn = "expires_in"
         case error
         case errorDescription = "error_description"
+    }
+}
+
+enum RealDebridTokenResolution: Equatable, Sendable {
+    case token(String)
+    case missing
+    case rejected
+    case transientFailure
+}
+
+/// Refreshes Real-Debrid OAuth access tokens (device flow) before expiry or after
+/// HTTP 401/403, coalescing concurrent refreshes for the same profile and refresh token.
+actor RealDebridTokenRefresher {
+    static let shared = RealDebridTokenRefresher()
+    static let proactiveRefreshLeadTime: TimeInterval = 300
+
+    private static let tokenEndpoint = URL(string: "https://api.real-debrid.com/oauth/v2/token")!
+    private static let deviceGrantType = "http://oauth.net/grant_type/device/1.0"
+
+    private var inFlight: [String: (id: UUID, task: Task<RealDebridTokenResolution, Never>)] = [:]
+
+    func validAccessToken(
+        in store: UserDefaults,
+        forceRefresh: Bool = false,
+        failedToken: String? = nil,
+        session: URLSession = .shared,
+        now: Date = Date(),
+        profileScope: String? = nil,
+        keychain: ProviderCredentialKeychain = SystemProviderCredentialKeychain.shared
+    ) async -> RealDebridTokenResolution {
+        let currentToken = DebridCredentials.token(
+            for: DebridProviderKind.realDebrid,
+            store: store,
+            profileScope: profileScope,
+            keychain: keychain
+        )
+        guard !currentToken.isEmpty else { return .missing }
+
+        if forceRefresh, let failedToken, !failedToken.isEmpty, currentToken != failedToken {
+            return .token(currentToken)
+        }
+
+        guard let oauth = DebridCredentials.realDebridOAuthSession(
+            in: store,
+            profileScope: profileScope,
+            keychain: keychain
+        ) else {
+            if forceRefresh {
+                DebridCredentials.markNeedsReconnect(true, for: .realDebrid, store: store)
+                return .rejected
+            }
+            return .token(currentToken)
+        }
+
+        let needsRefresh = forceRefresh || (oauth.expiresAt.map { $0.timeIntervalSince(now) <= Self.proactiveRefreshLeadTime } ?? false)
+        guard needsRefresh else { return .token(currentToken) }
+
+        let resolvedScope = profileScope ?? ProfileSettings.credentialScope(for: store)
+        let key = "\(resolvedScope):\(oauth.refreshToken)"
+        if let existing = inFlight[key] {
+            return await existing.task.value
+        }
+
+        let taskID = UUID()
+        let task = Task<RealDebridTokenResolution, Never> {
+            await Self.performRefresh(
+                oauth: oauth,
+                store: store,
+                session: session,
+                now: now,
+                profileScope: profileScope,
+                keychain: keychain
+            )
+        }
+        inFlight[key] = (taskID, task)
+        let result = await task.value
+        if inFlight[key]?.id == taskID {
+            inFlight.removeValue(forKey: key)
+        }
+        return result
+    }
+
+    private static func performRefresh(
+        oauth: RealDebridOAuthSession,
+        store: UserDefaults,
+        session: URLSession,
+        now: Date,
+        profileScope: String?,
+        keychain: ProviderCredentialKeychain
+    ) async -> RealDebridTokenResolution {
+        var components = URLComponents()
+        components.queryItems = [
+            URLQueryItem(name: "client_id", value: oauth.clientID),
+            URLQueryItem(name: "client_secret", value: oauth.clientSecret),
+            URLQueryItem(name: "code", value: oauth.refreshToken),
+            URLQueryItem(name: "grant_type", value: deviceGrantType)
+        ]
+        var request = URLRequest(url: tokenEndpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.httpBody = components.percentEncodedQuery?.data(using: .utf8)
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { return .transientFailure }
+            if (200...299).contains(http.statusCode),
+               let decoded = try? JSONDecoder().decode(RealDebridDeviceToken.self, from: data),
+               let newAccessToken = decoded.accessToken?.nonEmpty {
+                let updated = RealDebridOAuthSession(
+                    accessToken: newAccessToken,
+                    refreshToken: decoded.refreshToken?.nonEmpty ?? oauth.refreshToken,
+                    clientID: oauth.clientID,
+                    clientSecret: oauth.clientSecret,
+                    expiresAt: decoded.expiresIn.map { now.addingTimeInterval(TimeInterval($0)) }
+                )
+                guard DebridCredentials.saveRealDebridOAuth(
+                    updated,
+                    store: store,
+                    profileScope: profileScope,
+                    keychain: keychain
+                ) else {
+                    return .transientFailure
+                }
+                return .token(newAccessToken)
+            }
+            if http.statusCode == 400 || http.statusCode == 401 || http.statusCode == 403 {
+                DebridCredentials.markNeedsReconnect(true, for: .realDebrid, store: store)
+                return .rejected
+            }
+            return .transientFailure
+        } catch is CancellationError {
+            return .transientFailure
+        } catch {
+            return .transientFailure
+        }
     }
 }

@@ -830,7 +830,7 @@ final class DownloadManager: ObservableObject {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
         switch problem {
         case .served: break
-        case .notCached, .debridBusy, .debridFailed:
+        case .notCached, .debridBusy, .debridFailed, .debridUnauthorized:
             guard items[index].torrent != nil, TorrentSettings.isEnabled() else { return false }
         case .playlist, .refused: return false
         }

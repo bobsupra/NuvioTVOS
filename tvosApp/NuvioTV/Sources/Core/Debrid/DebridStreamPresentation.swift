@@ -33,7 +33,19 @@ struct DebridStreamPresentation {
     func present(streams: [NuvioStream]) async -> [NuvioStream] {
         guard isDebridEnabled else { return streams }
         let provider = activeProvider
-        let token = DebridCredentials.token(for: provider, store: store)
+        let token: String
+        if provider == .realDebrid {
+            switch await RealDebridTokenRefresher.shared.validAccessToken(in: store) {
+            case .token(let activeToken):
+                token = activeToken
+            case .transientFailure:
+                token = DebridCredentials.token(for: provider, store: store)
+            case .missing, .rejected:
+                return streams
+            }
+        } else {
+            token = DebridCredentials.token(for: provider, store: store)
+        }
         guard !token.isEmpty else { return streams }
 
         // Only check torrent-only streams that require debrid resolution

@@ -97,6 +97,8 @@ enum DebridResult: Equatable {
     case stale
     /// Auth failed or an unexpected error — caller should try the next stream.
     case error
+    /// Provider rejected the stored API key / OAuth token (HTTP 401/403 or refresh rejected).
+    case unauthorized
     /// Provider rate limit reached (HTTP 429) — caller should pause and avoid hammering remaining candidates.
     case rateLimited
 
@@ -107,6 +109,7 @@ enum DebridResult: Equatable {
         case .missingApiKey: return L10n.string("debrid_missing_api_key", fallback: "Add a Debrid API key in Settings.")
         case .stale: return DownloadLink.Problem.notCached.text
         case .error: return DownloadLink.Problem.debridFailed.text
+        case .unauthorized: return L10n.string("debrid_auth_expired", fallback: "Your debrid sign-in expired or was rejected. Reconnect it in Settings.")
         case .rateLimited: return DownloadLink.Problem.debridBusy.text
         }
     }

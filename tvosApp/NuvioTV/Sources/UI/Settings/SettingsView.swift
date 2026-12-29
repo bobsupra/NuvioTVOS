@@ -1040,6 +1040,11 @@ enum SettingsKey {
     static let torboxAccessToken = "nuvio.tv.settings.integrations.torboxAccessToken"
     static let premiumizeAccessToken = "nuvio.tv.settings.integrations.premiumizeAccessToken"
     static let realDebridAccessToken = "nuvio.tv.settings.integrations.realDebridAccessToken"
+    static let realDebridRefreshToken = "nuvio.tv.settings.integrations.realDebridRefreshToken"
+    static let realDebridClientID = "nuvio.tv.settings.integrations.realDebridClientID"
+    static let realDebridClientSecret = "nuvio.tv.settings.integrations.realDebridClientSecret"
+    static let realDebridTokenExpiresAt = "nuvio.tv.settings.integrations.realDebridTokenExpiresAt"
+    static let debridAuthRejectedProviders = "nuvio.tv.settings.integrations.debridAuthRejectedProviders"
     /// AI subtitle credentials are device-local. Subtitle text is sent to the
     /// selected provider only while the user has enabled AI subtitles.
     static let aiSubtitlesEnabled = "nuvio.tv.settings.integrations.aiSubtitlesEnabled"
@@ -1347,7 +1352,9 @@ enum SettingsKey {
     /// and never enter the account settings payload.
     static let deviceLocal = Set([
         traktConnected, traktClientID, traktClientSecret, traktRedirectURI, simklClientID, wetrakrClientID, wetrakrClientSecret, wetrakrConnected, aiSubtitlesGeminiAPIKey,
-        tmdbApiKey, mdbListApiKey, debridApiKey, torboxAccessToken, premiumizeAccessToken, realDebridAccessToken, seekrApiKey,
+        tmdbApiKey, mdbListApiKey, debridApiKey, torboxAccessToken, premiumizeAccessToken, realDebridAccessToken,
+        realDebridRefreshToken, realDebridClientID, realDebridClientSecret, realDebridTokenExpiresAt,
+        debridAuthRejectedProviders, seekrApiKey,
         simklAccessToken, simklRefreshToken, wetrakrAccessToken, wetrakrRefreshToken,
         p2pConsentAccepted, iCloudSyncEnabled, iCloudLastSyncDate, tmdbFollowAppLanguage,
         // Kept out of the account payload: other devices have no such
@@ -1413,6 +1420,8 @@ enum SettingsKey {
         debridProvider, debridApiKey, debridEnabled, p2pEnabled, p2pConsentAccepted, nativeIPTVEnabled, showLiveTVHomeRow,
         p2pHideTorrentStats, p2pCacheLimitGB, cloudLibraryEnabled,
         torboxAccessToken, premiumizeAccessToken, realDebridAccessToken,
+        realDebridRefreshToken, realDebridClientID, realDebridClientSecret, realDebridTokenExpiresAt,
+        debridAuthRejectedProviders,
         aiSubtitlesEnabled, aiSubtitlesProvider, aiSubtitlesGeminiAPIKey, aiSubtitlesGeminiModel,
         aiSubtitlesOpenRouterModel,
         aiSubtitlesTargetLanguage, aiSubtitlesAutoSelect, aiSubtitlesStripHearingImpaired,
@@ -12264,6 +12273,7 @@ private struct IntegrationSettingsView: View {
     @State private var torboxAccessToken = ""
     @State private var premiumizeAccessToken = ""
     @State private var realDebridAccessToken = ""
+    @State private var debridRejectedProviders: Set<String> = []
     @AppStorage(SettingsKey.aiSubtitlesEnabled) private var aiSubtitlesEnabled = false
     @AppStorage private var p2pEnabled: Bool
     @AppStorage private var p2pConsentAccepted: Bool
@@ -12858,7 +12868,7 @@ private struct IntegrationSettingsView: View {
                         "tvos_settings_real_debrid_qr_subtitle",
                         fallback: "Scan the QR and approve on real-debrid.com"
                     ),
-                    value: isConnected(.realDebrid) ? L10n.string("debrid_connected", fallback: "Connected") : L10n.string("debrid_not_set", fallback: "Not set"),
+                    value: connectionStatusLabel(.realDebrid),
                     accentColor: accentColor
                 ) {
                     debridAccountToConnect = .realDebrid
@@ -13003,15 +13013,18 @@ private struct IntegrationSettingsView: View {
             RemoteTrackingState.normalizeLibrarySource()
         }
         .sheet(item: $debridAccountToConnect, onDismiss: refreshDebridCredentials) { provider in
+            let needsReconnect = debridRejectedProviders.contains(provider.debridKind.rawValue)
             if provider == .premiumize && !PremiumizeOAuthConfiguration.isDeviceOAuthConfigured {
                 PremiumizeApiKeySheet(
                     isConnected: isConnected(.premiumize),
+                    needsReconnect: needsReconnect,
                     accentColor: accentColor
                 )
             } else {
                 DebridDeviceAuthorizationSheet(
                     provider: provider,
                     isConnected: isConnected(provider),
+                    needsReconnect: needsReconnect,
                     viewModel: debridConnection
                 )
             }
@@ -13280,6 +13293,8 @@ private struct IntegrationSettingsView: View {
         if debridApiKey != nextDebridApiKey { debridApiKey = nextDebridApiKey }
         let nextDebridProvider = store.string(forKey: SettingsKey.debridProvider) ?? "None"
         if debridProvider != nextDebridProvider { debridProvider = nextDebridProvider }
+        let nextRejected = DebridCredentials.rejectedProviders(in: store)
+        if debridRejectedProviders != nextRejected { debridRejectedProviders = nextRejected }
     }
 
     private func refreshTrackerCredentials() {
@@ -13340,6 +13355,16 @@ private struct IntegrationSettingsView: View {
 
     private var aiSubtitlesHasApiKey: Bool {
         !AISubtitleTranslationSettings.current().apiKey.isEmpty
+    }
+
+    private func connectionStatusLabel(_ provider: DebridAccountProvider) -> String {
+        guard isConnected(provider) else {
+            return L10n.string("debrid_not_set", fallback: "Not set")
+        }
+        if debridRejectedProviders.contains(provider.debridKind.rawValue) {
+            return L10n.string("debrid_reconnect_needed", fallback: "Reconnect needed")
+        }
+        return L10n.string("debrid_connected", fallback: "Connected")
     }
 
     private func isConnected(_ provider: DebridAccountProvider) -> Bool {
@@ -16804,28 +16829,50 @@ private struct AISubtitleOptionsSheet: View {
 /// Premiumize has no public open-source device OAuth — paste the account API key.
 private struct PremiumizeApiKeySheet: View {
     let isConnected: Bool
+    var needsReconnect: Bool = false
     let accentColor: Color
 
     @Environment(\.dismiss) private var dismiss
     @State private var apiKey = ""
+    @State private var isReconnecting = false
     @State private var statusMessage: String?
     @State private var isValidating = false
     @State private var validationFailed = false
 
     var body: some View {
+        let showingConnected = isConnected && !isReconnecting
         VStack(spacing: 28) {
-            Text(isConnected ? L10n.string("tvos_settings_premiumize_connected", fallback: "Premiumize Connected") : L10n.string("tvos_settings_connect_premiumize", fallback: "Connect Premiumize"))
+            Text(
+                showingConnected
+                    ? (needsReconnect
+                        ? L10n.format("tvos_settings_reconnect_provider", fallback: "Reconnect %@", "Premiumize")
+                        : L10n.string("tvos_settings_premiumize_connected", fallback: "Premiumize Connected"))
+                    : L10n.string("tvos_settings_connect_premiumize", fallback: "Connect Premiumize")
+            )
                 .font(.system(size: 42, weight: .regular))
                 .foregroundColor(.white)
 
-            if isConnected {
-                Text(L10n.string("tvos_settings_this_apple_tv_is_linked_with_your_premiu_0e52cefa", fallback: "This Apple TV is linked with your Premiumize API key."))
+            if showingConnected {
+                Text(
+                    needsReconnect
+                        ? L10n.format(
+                            "tvos_settings_provider_reconnect_message",
+                            fallback: "Your %@ sign-in expired or was rejected. Reconnect to resume resolving links.",
+                            "Premiumize"
+                        )
+                        : L10n.string("tvos_settings_this_apple_tv_is_linked_with_your_premiu_0e52cefa", fallback: "This Apple TV is linked with your Premiumize API key.")
+                )
                     .font(.system(size: 23, weight: .medium))
                     .foregroundColor(.white.opacity(0.66))
                     .multilineTextAlignment(.center)
 
                 HStack(spacing: 18) {
-                    dialogButton(title: L10n.string("debrid_disconnect", fallback: "Disconnect"), isPrimary: true) {
+                    if needsReconnect {
+                        dialogButton(title: L10n.string("tvos_settings_update_api_key", fallback: "Update API Key"), isPrimary: true) {
+                            isReconnecting = true
+                        }
+                    }
+                    dialogButton(title: L10n.string("debrid_disconnect", fallback: "Disconnect"), isPrimary: !needsReconnect) {
                         DebridCredentials.remove(provider: .premiumize, store: ProfileSettings.current)
                         dismiss()
                     }
@@ -16957,18 +17004,27 @@ private struct PremiumizeApiKeySheet: View {
 private struct DebridDeviceAuthorizationSheet: View {
     let provider: DebridAccountProvider
     let isConnected: Bool
+    var needsReconnect: Bool = false
     @ObservedObject var viewModel: DebridAccountConnectionViewModel
 
     @Environment(\.dismiss) private var dismiss
+    @State private var isReconnecting = false
     var body: some View {
+        let showingConnected = isConnected && !isReconnecting
         VStack(spacing: 28) {
             Text(
-                isConnected
-                    ? L10n.format(
-                        "tvos_settings_provider_connected",
-                        fallback: "%@ Connected",
-                        provider.displayName
-                    )
+                showingConnected
+                    ? (needsReconnect
+                        ? L10n.format(
+                            "tvos_settings_reconnect_provider",
+                            fallback: "Reconnect %@",
+                            provider.displayName
+                        )
+                        : L10n.format(
+                            "tvos_settings_provider_connected",
+                            fallback: "%@ Connected",
+                            provider.displayName
+                        ))
                     : L10n.format(
                         "tvos_settings_connect_provider",
                         fallback: "Connect %@",
@@ -16978,20 +17034,32 @@ private struct DebridDeviceAuthorizationSheet: View {
                 .font(.system(size: 42, weight: .regular))
                 .foregroundColor(.white)
 
-            if isConnected {
+            if showingConnected {
                 Text(
-                    L10n.format(
-                        "tvos_settings_linked_to_provider_account",
-                        fallback: "This Apple TV is linked to your %@ account.",
-                        provider.displayName
-                    )
+                    needsReconnect
+                        ? L10n.format(
+                            "tvos_settings_provider_reconnect_message",
+                            fallback: "Your %@ sign-in expired or was rejected. Reconnect to resume resolving links.",
+                            provider.displayName
+                        )
+                        : L10n.format(
+                            "tvos_settings_linked_to_provider_account",
+                            fallback: "This Apple TV is linked to your %@ account.",
+                            provider.displayName
+                        )
                 )
                     .font(.system(size: 23, weight: .medium))
                     .foregroundColor(.white.opacity(0.66))
                     .multilineTextAlignment(.center)
 
                 HStack(spacing: 18) {
-                    dialogButton(title: L10n.string("debrid_disconnect", fallback: "Disconnect"), isPrimary: true) {
+                    if needsReconnect {
+                        dialogButton(title: L10n.string("debrid_reconnect", fallback: "Reconnect"), isPrimary: true) {
+                            isReconnecting = true
+                            viewModel.connect(provider)
+                        }
+                    }
+                    dialogButton(title: L10n.string("debrid_disconnect", fallback: "Disconnect"), isPrimary: !needsReconnect) {
                         DebridCredentials.remove(provider: provider, store: ProfileSettings.current)
                         dismiss()
                     }

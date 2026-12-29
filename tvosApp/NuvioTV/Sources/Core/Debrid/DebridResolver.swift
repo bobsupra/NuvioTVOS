@@ -6,9 +6,17 @@ import Foundation
 /// "None") make this a no-op so playback falls back to the next stream.
 struct DebridResolver {
     private let store: UserDefaults
+    private let session: URLSession
+    private let refresher: RealDebridTokenRefresher
 
-    init(store: UserDefaults) {
+    init(
+        store: UserDefaults,
+        session: URLSession = .shared,
+        refresher: RealDebridTokenRefresher = .shared
+    ) {
         self.store = store
+        self.session = session
+        self.refresher = refresher
     }
 
     /// The provider currently selected in Settings → Integrations → Debrid.
@@ -52,7 +60,61 @@ struct DebridResolver {
             season: season,
             episode: episode
         )
-        return await provider.resolve(request, apiKey: apiKey)
+
+        if selectedKind == .realDebrid {
+            let activeToken: String
+            switch await refresher.validAccessToken(in: store, forceRefresh: false, session: session) {
+            case .token(let token):
+                activeToken = token
+            case .missing:
+                return .missingApiKey
+            case .rejected:
+                return .unauthorized
+            case .transientFailure:
+                let stored = apiKey
+                guard !stored.isEmpty else { return .error }
+                activeToken = stored
+            }
+
+            let firstResult = await provider.resolve(request, apiKey: activeToken)
+            switch firstResult {
+            case .success:
+                DebridCredentials.markNeedsReconnect(false, for: .realDebrid, store: store)
+                return firstResult
+            case .unauthorized:
+                switch await refresher.validAccessToken(
+                    in: store,
+                    forceRefresh: true,
+                    failedToken: activeToken,
+                    session: session
+                ) {
+                case .token(let refreshedToken):
+                    let retryResult = await provider.resolve(request, apiKey: refreshedToken)
+                    if case .unauthorized = retryResult {
+                        DebridCredentials.markNeedsReconnect(true, for: .realDebrid, store: store)
+                    } else if case .success = retryResult {
+                        DebridCredentials.markNeedsReconnect(false, for: .realDebrid, store: store)
+                    }
+                    return retryResult
+                case .rejected:
+                    return .unauthorized
+                case .transientFailure:
+                    return .error
+                case .missing:
+                    return .missingApiKey
+                }
+            default:
+                return firstResult
+            }
+        }
+
+        let result = await provider.resolve(request, apiKey: apiKey)
+        if case .unauthorized = result {
+            DebridCredentials.markNeedsReconnect(true, for: selectedKind, store: store)
+        } else if case .success = result {
+            DebridCredentials.markNeedsReconnect(false, for: selectedKind, store: store)
+        }
+        return result
     }
 
     /// Maps a provider kind to its implementation. Unimplemented kinds
@@ -60,9 +122,9 @@ struct DebridResolver {
     private func provider(for kind: DebridProviderKind) -> DebridProvider? {
         guard kind.hasResolver else { return nil }
         switch kind {
-        case .realDebrid: return RealDebridResolver()
-        case .premiumize: return PremiumizeResolver()
-        case .torbox: return TorboxResolver()
+        case .realDebrid: return RealDebridResolver(session: session)
+        case .premiumize: return PremiumizeResolver(session: session)
+        case .torbox: return TorboxResolver(session: session)
         case .none, .allDebrid, .debridLink: return nil
         }
     }

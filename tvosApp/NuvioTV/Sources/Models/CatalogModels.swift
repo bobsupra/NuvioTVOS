@@ -14392,6 +14392,11 @@ enum ProfileSettings {
         SettingsKey.torboxAccessToken,
         SettingsKey.premiumizeAccessToken,
         SettingsKey.realDebridAccessToken,
+        SettingsKey.realDebridRefreshToken,
+        SettingsKey.realDebridClientID,
+        SettingsKey.realDebridClientSecret,
+        SettingsKey.realDebridTokenExpiresAt,
+        SettingsKey.debridAuthRejectedProviders,
         SettingsKey.seekrApiKey
     ]
 

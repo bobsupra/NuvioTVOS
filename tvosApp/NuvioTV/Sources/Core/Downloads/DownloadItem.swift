@@ -225,6 +225,7 @@ enum DownloadLink {
         case notCached
         case debridBusy
         case debridFailed
+        case debridUnauthorized
 
         var text: String {
             switch self {
@@ -234,6 +235,7 @@ enum DownloadLink {
             case .notCached: return L10n.string("downloads_error_not_cached", fallback: "Your debrid service doesn't have this torrent ready. Pick another source.")
             case .debridBusy: return L10n.string("downloads_error_debrid_busy", fallback: "Your debrid service asks for a pause. Try again in a few minutes.")
             case .debridFailed: return L10n.string("downloads_error_debrid", fallback: "Your debrid service gave no link. Check it in Settings, Integrations.")
+            case .debridUnauthorized: return DebridResult.unauthorized.failureMessage ?? L10n.string("debrid_auth_expired", fallback: "Your debrid sign-in expired or was rejected. Reconnect it in Settings.")
             }
         }
     }
@@ -250,6 +252,7 @@ enum DownloadLink {
             return (url, filename, size)
         case .stale?: throw Problem.notCached
         case .rateLimited?: throw Problem.debridBusy
+        case .unauthorized?: throw Problem.debridUnauthorized
         case .missingApiKey?, .error?, nil: throw Problem.debridFailed
         }
     }

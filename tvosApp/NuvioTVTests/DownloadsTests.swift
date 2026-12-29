@@ -56,9 +56,10 @@ final class DownloadsTests: XCTestCase {
         XCTAssertEqual(file, .success("https://debrid.example.com/d/1 Show.S01E02.mkv 7"))
         let list = await found(.success(url: URL(string: "https://debrid.example.com/a.m3u8")!, filename: nil, videoSize: nil))
         XCTAssertEqual(list, .failure(.playlist))
-        let stale = await found(.stale), busy = await found(.rateLimited), noKey = await found(.missingApiKey), off = await found(nil)
+        let stale = await found(.stale), busy = await found(.rateLimited), noKey = await found(.missingApiKey), unauthorized = await found(.unauthorized), off = await found(nil)
         XCTAssertEqual(stale, .failure(.notCached))
         XCTAssertEqual(busy, .failure(.debridBusy))
+        XCTAssertEqual(unauthorized, .failure(.debridUnauthorized))
         XCTAssertEqual(noKey, .failure(.debridFailed))
         XCTAssertEqual(off, .failure(.debridFailed), "debrid was turned off since")
     }
