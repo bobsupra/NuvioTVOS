@@ -2,7 +2,7 @@ import SwiftUI
 
 enum WhatsNewSettings {
     static let dismissedVersionKey = "nuvio.tv.settings.whatsNew.dismissedVersion"
-    static let currentVersion = "3.6.1"
+    static let currentVersion = "3.6.2"
 
     static func isDismissed(defaults: UserDefaults = .standard) -> Bool {
         defaults.string(forKey: dismissedVersionKey) == currentVersion
@@ -50,6 +50,9 @@ struct WhatsNewSettingsView: View {
     @AppStorage(SettingsKey.openingBySound) private var openingBySound = true
     @AppStorage(SettingsKey.showDownloadsTab) private var showDownloadsTab = true
     @AppStorage(SettingsKey.useDesktopSettingsLayout) private var useDesktopSettingsLayout = false
+    @AppStorage(SettingsKey.catalogQualityBadges) private var catalogQualityBadges = false
+    @AppStorage(SettingsKey.showLibraryPremieres) private var showLibraryPremieres = true
+    @AppStorage(SubtitleStyleKey.shadowEnabled) private var shadowEnabled = SubtitleStyleDefaults.shadowEnabled
     @AppStorage(SettingsKey.nativeIPTVEnabled) private var nativeIPTVEnabled = false
     @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(SettingsKey.stillWatchingPromptEnabled) private var stillWatchingPromptEnabled = false
@@ -62,7 +65,109 @@ struct WhatsNewSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             SettingsGroup(
-                title: L10n.string("tvos_settings_whats_new_361", fallback: "Just Added in 3.6.1"),
+                title: L10n.string("tvos_settings_whats_new_362", fallback: "Just Added in 3.6.2"),
+                subtitle: ""
+            ) {
+                SettingsActionRow(
+                    title: L10n.string("phone_remote", fallback: "Phone Remote"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_phone_remote_subtitle",
+                        fallback: "Use your phone as a remote with a lasting address, live loading progress, auto-opening typing, flick gestures, and links."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { openSetting(title: "phone_remote", leaf: .cd, fallback: .layout) }
+                )
+                .settingsEntryAnchor()
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_layout_layout", fallback: "Layout"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_home_layout_subtitle",
+                        fallback: "Choose TV App (full-screen hero above catalog rows), Desktop (scrolling slideshow hero), or Grid View hero from collections — plus desktop options tvOS can honor."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { openSetting(title: "tvos_layout_layout", leaf: .home, fallback: .layout) }
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_layout_catalog_quality_badges", fallback: "Catalog Quality Badges"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_quality_badges_subtitle",
+                        fallback: "Show 4K/HD and Blu-ray/Digital badges on posters and the hero strip when available. Search also adds a dedicated People filter for actors and directors."
+                    ),
+                    isOn: $catalogQualityBadges,
+                    accentColor: accentColor
+                )
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_card_depth_title", fallback: "Card Depth Effect"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_card_depth_subtitle",
+                        fallback: "Subtle uses the Liquid Glass border; Balanced and Bold draw a brighter lit edge with fine-tuned glow, sheen, coverage, and per-surface toggles."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { openSetting(title: "tvos_settings_card_depth_title", leaf: .poster, fallback: .appearance) }
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("layout_show_premieres_in_cw", fallback: "Show Premieres in Continue Watching"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_premieres_subtitle",
+                        fallback: "Show the first episode of new Library series in Continue Watching for a week after release (and up to a week before with Show Unaired Next Up)."
+                    ),
+                    isOn: $showLibraryPremieres,
+                    accentColor: accentColor
+                )
+
+                SettingsActionRow(
+                    title: L10n.string("nav_downloads", fallback: "Downloads"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_downloads_362_subtitle",
+                        fallback: "Download Usenet and P2P torrents (in parts while asleep) with a shared download speed limit and libtorrent 2.1.3 for quicker starts and seeks."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { openSetting(title: "tvos_settings_p2p_enabled_title", leaf: .pbP2p, fallback: .integrations) }
+                )
+
+                SettingsActionRow(
+                    title: L10n.string("usenet_direct_title", fallback: "Usenet Direct"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_usenet_direct_subtitle",
+                        fallback: "Install Usenet Direct with one press and inspect plugin search activity in the new Statistics window."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { openSetting(title: "usenet_direct_title", leaf: .usenet, fallback: .integrations) }
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("subtitle_shadow", fallback: "Drop shadow"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_subtitle_shadow_subtitle",
+                        fallback: "Separate subtitles from bright scenes with soft drop shadow opacity and size controls in Subtitle Style and the in-player settings panel."
+                    ),
+                    isOn: $shadowEnabled,
+                    accentColor: accentColor
+                )
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_whats_new_automatic_fixes_title", fallback: "Automatic Improvements"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_automatic_fixes_362_subtitle",
+                        fallback: "Sound-based opening/ending recognition now in MPVKit too (with chapter snapping, next-episode prefetch, and cross-season fallback), faster launch, Home, Details & playback, and fixes across streams, sync, trailers, and voice search."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { onOpenCategory(.playback) }
+                )
+            }
+
+            SettingsGroup(
+                title: L10n.string("tvos_settings_whats_new_earlier_361", fallback: "Earlier in 3.6.1"),
                 subtitle: ""
             ) {
                 SettingsToggleRow(
@@ -74,7 +179,6 @@ struct WhatsNewSettingsView: View {
                     isOn: $openingBySound,
                     accentColor: accentColor
                 )
-                .settingsEntryAnchor()
 
                 SettingsToggleRow(
                     title: L10n.string("nav_downloads", fallback: "Downloads"),
