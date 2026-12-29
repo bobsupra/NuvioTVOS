@@ -157,17 +157,22 @@ Resuming in the middle of an opening works too: the button appears after a few s
 Leave it off if your service allows only one connection at a time, or if you pay for the data. Torrents and HLS streams are never read this way, and neither is anything in MPVKit.
 
 ## When the button is in the wrong place
-Tell Nuvio, and it looks for the right one. While the episode plays:
-1. Open the player's settings (the gear) and choose **Speed**.
-2. In the **Options** column press **Opening Doesn't Fit** or **Ending Doesn't Fit**. The row is there only when the episode has such a time. In a movie it is **Credits Don't Fit**.
+Tell Nuvio, and it looks for the right one. While the Skip button is on the screen:
+1. Hold it. Under the button it says **Hold if it doesn't fit** when **Themeprint** is on; holding works without it too.
+2. Choose the red **Opening Doesn't Fit** next to it. For an ending it is **Ending Doesn't Fit**, for a movie's credits and the scenes between them **Credits Don't Fit**, for a recap or a preview **Doesn't Fit**.
 
-![The player's settings, Speed: Opening Doesn't Fit in the Options column](images/openings-does-not-fit.jpg)
+![The Skip button held in the player, with the red Opening Doesn't Fit next to it](images/openings-hold-skip.jpg)
+
+The same is in the player under **•••** › **Speed** › **Options**, also when the button is gone. There you take it back too: press the row with the check mark once more. A recap or a preview has no row there and comes back the next time you play the file.
+
+![Options in the player, with the red rows Opening Doesn't Fit and Ending Doesn't Fit](images/openings-does-not-fit.jpg)
 
 What happens then:
 - The wrong time is gone, and Nuvio won't use it for this file again.
 - If another source has a time, that one is used, and you can refuse it in the same way. If there is none, the row has a check mark.
 - Nuvio goes through the sound it has heard so far and goes on listening. In a series without a fingerprint, two episodes of the season tell the opening together, once it's over.
 - What it finds is remembered for this file, and with sharing on it's sent as a correction.
+- With sharing on, the wrong time goes to the database as well, with what told it and where you were in the video, and is listed on the Themeprint website. That way the mistake can be made again and put right. A movie's goes at once, an episode's when it is over, so one you take back before that isn't sent.
 - A movie's credits aren't looked for again until Nuvio learns to look better. With sharing on, the database marks the time as wrong, so nobody else gets it.
 
 By voice: "the opening doesn't fit", "the ending is wrong", "the credits don't fit".
@@ -231,6 +236,7 @@ From then on just watch. Nuvio sends what the database doesn't have yet when an 
 | Where the opening and the ending are, and what told it | So the button is right for the others |
 | For a movie: its number at IMDb and TMDB and where its credits are, or that it has none | So nobody else has to look for them |
 | That a shared time doesn't fit, if you said so and no other was found | So the others stop getting it |
+| A time you said doesn't fit: the wrong start and end, what told it, where in the video you were and the player's engine. For a movie's credits also the text Nuvio read in the pictures of its end | So the mistake can be made again and put right |
 | The fingerprint of an opening or ending the database doesn't have | So it's recognized in other releases and episodes |
 | Nuvio's version and the language of the audio you played | A dub can have a different opening |
 
@@ -277,10 +283,10 @@ With sharing off, nothing about you or your files is sent. Nuvio only downloads 
 - **No button in an anime**: the episode may use another version of the song or talk over it, the opening may be too new for AnimeThemes, or the add-on's numbers may point to another season.
 - **No button in another series**: Nuvio needs two episodes of the season first, unless another season had the same opening. Openings under 30 seconds or with different music every time can't be learned.
 - **No button at all**: it doesn't work in an external player, or while a Plex, Jellyfin or Emby server converts the video.
-- **The button is in the wrong place**: the time most likely comes from IntroDB and was made for another release. Press **Opening Doesn't Fit**, see "When the button is in the wrong place".
-- **There is no Opening Doesn't Fit**: this episode has no opening marked, or [Openings and Endings by Sound](setting:tvos_settings_opening_by_sound) is off.
+- **The button is in the wrong place**: the time most likely comes from IntroDB and was made for another release. Hold the button and choose **Opening Doesn't Fit**, see "When the button is in the wrong place".
+- **There is no Opening Doesn't Fit in Options**: this episode has no opening marked, or [Openings and Endings by Sound](setting:tvos_settings_opening_by_sound) is off. Holding the Skip button works either way.
 - **No Skip Credits in a movie**: the search starts when 25 minutes are left, needs about half a minute of calm playback, then a minute or so. With little free memory it doesn't start. Jumping right to the end leaves it no time; the next time you play the file, the credits are there if they were found.
-- **Skip Credits came early or late, or a scene was skipped**: press **Credits Don't Fit**, see "When the button is in the wrong place".
+- **Skip Credits came early or late, or a scene was skipped**: hold the button and choose **Credits Don't Fit**, see "When the button is in the wrong place".
 - **"Nothing is sent from this Apple TV"**: the sign-in at GitHub has ended, or you chose how to share on another Apple TV only. Choose it in **Themeprint** here too.
 - **"The code has expired"**: the code works for 15 minutes. Choose **Retry** for a new one.
 - **"GitHub isn't answering"**: check the internet connection and choose **Retry**.

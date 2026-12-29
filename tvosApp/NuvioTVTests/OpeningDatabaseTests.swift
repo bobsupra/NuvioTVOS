@@ -442,6 +442,29 @@ final class OpeningDatabaseTests: XCTestCase {
         XCTAssertEqual(wrong.parts.count, 1)
     }
 
+    /// What the viewer said doesn't fit is told as it was, whoever told it, so the mistake can be looked into.
+    func testARefusalSaysWhatWasWrong() throws {
+        var told = finding()
+        (told.opening, told.ending) = (nil, nil)
+        let recap = OpeningContribution.Refusal(
+            .init(startTime: -0.4, endTime: 41.238, type: "recap", provider: "introdb"), at: 12.345, engine: "Aether"
+        )
+        XCTAssertEqual([recap.kind, recap.source, recap.engine], ["recap", "introdb", "Aether"])
+        XCTAssertEqual([recap.start, recap.end, recap.at], [0, 41.24, 12.35])
+        told.refused = [recap, .init(.init(startTime: 60, endTime: 150, type: "op", provider: "sound"), basis: "known", at: 70, engine: "MPV")]
+        XCTAssertFalse(told.isEmpty)
+        XCTAssertNotEqual(told.key, finding().key)
+        XCTAssertEqual(told.adding(to: nil)?.refused?.count, 2)
+        XCTAssertEqual(try JSONDecoder().decode(OpeningContribution.self, from: JSONEncoder().encode(told)).refused, told.refused)
+        // The songs go on their own, without it.
+        let link = try XCTUnwrap(URL(string: "https://a.animethemes.moe/One-OP1.ogg"))
+        told.themes = [.init(kind: .opening, link: link, episodes: [], seconds: 90, signature: Data([1]))]
+        XCTAssertEqual(told.parts.map { $0.refused?.count ?? 0 }, [2, 0])
+        XCTAssertNil(told.onlyOpening.refused)
+        (told.themes, told.size, told.nameHash, told.tracks) = ([], nil, nil, nil)
+        XCTAssertTrue(told.isEmpty, "nobody knows which file")
+    }
+
     /// A dub's own song has its place next to the original's.
     func testEachLanguageHasItsOpenings() {
         var known = SharedOpenings(openings: (1...OpeningSoundStore.maxKnown).map { .init(season: 1, sound: learned($0), language: "ja") })

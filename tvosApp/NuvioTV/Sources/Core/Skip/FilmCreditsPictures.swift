@@ -47,6 +47,27 @@ final class FilmCreditsPictures: @unchecked Sendable {
         return picture
     }
 
+    /// All the rule saw, for whoever looks into credits that don't fit: rows of [time, exact, near, rows, pieces, top, dark,
+    /// flat, text] as JSON, compressed (raw deflate) and in Base64. Of very long credits only what is near `place`.
+    func summary(near place: Double) -> String? { Self.summary(of: lock.withLock { looks }, near: place) }
+
+    /// Asked for by a time below zero, a picture is an exact one.
+    static func summary(of looks: [Double: CreditsPicture], near place: Double, atMost most: Int = 45_000) -> String? {
+        let all = looks.sorted { $0.value.time < $1.value.time }
+        guard !all.isEmpty else { return nil }
+        let round = { (value: Double) in (value * 1000).rounded() / 1000 }
+        for reach in [Double.infinity, 900, 300, 60] {
+            let rows: [[Any]] = all.filter { abs($0.value.time - place) <= reach }.map { asked, one in
+                [round(one.time), asked < 0 ? 1 : 0, one.isNearby ? 1 : 0, one.rows, one.count, round(one.top), round(one.dark), round(one.flat), one.text]
+            }
+            guard !rows.isEmpty, let json = try? JSONSerialization.data(withJSONObject: rows, options: .withoutEscapingSlashes),
+                  let small = try? (json as NSData).compressed(using: .zlib) as Data else { return nil }
+            let text = small.base64EncodedString()
+            if text.count <= most { return text }
+        }
+        return nil
+    }
+
     private func hasMemory() -> Bool {
         let free = Self.freeMemory
         return lock.withLock {

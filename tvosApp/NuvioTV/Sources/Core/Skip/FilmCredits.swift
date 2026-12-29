@@ -193,6 +193,10 @@ enum FilmCredits {
     static let near: Double = 3
     /// Times it looks closer at the turns, which mostly settle after a few.
     static let mostRounds = 12
+    /// The last speech in front of a banner, until the first card.
+    static let longestSign: Double = 60
+    /// Each shot has it somewhere else.
+    static let signMoves: Double = 0.03
     static let mostFailures = 6
     /// Longer than it is black between the last scene and the first card.
     static let longBlack: Double = 12
@@ -747,7 +751,7 @@ enum FilmCredits {
         let isOther: Bool, isProse: Bool
         /// A short sentence, like "Lena Sample died aged 90".
         let isStatement: Bool
-        let dark: Double
+        let dark: Double, top: Double
         /// A job, names for the most part, or a text on black.
         let isFirm: Bool
         /// Stars in large letters, the first name above the last one.
@@ -766,7 +770,7 @@ enum FilmCredits {
         init(_ picture: CreditsPicture) {
             (time, weight, names) = (picture.time, FilmCredits.weight(of: picture), FilmCredits.names(in: picture))
             card = FilmCredits.card(in: picture, names: names)
-            dark = picture.dark
+            (dark, top) = (picture.dark, picture.top)
             words = Set(picture.text.split { !$0.isLetter }.filter { $0.count >= 4 }.map { $0.uppercased() })
             saysJobs = FilmCredits.saysJobs(picture.text)
             // "Louka ........ Zdeněk Svěrák", in one piece or in two.
@@ -866,11 +870,17 @@ enum FilmCredits {
 
     /// The director's card comes first: one text in the picture right before it is a sign in the last scene.
     /// Should it be the title after all, the button is a little late, which costs less than the end of the scene.
+    /// So is one that several shots show, with nothing between it and the cards: a banner behind the last speech.
     private static func behindASign(_ first: Int, in seen: [Seen]) -> Int {
         let sign = seen[first]
-        guard !sign.saysJobs, sign.dark < 0.9, let director = seen[first...].firstIndex(where: \.isDirector), seen[director].time - sign.time <= scene,
-              seen[first..<director].allSatisfy({ $0.words.isEmpty || (!$0.saysJobs && $0.dark < 0.9 && isSame($0.words, sign.words)) }) else { return first }
-        return director
+        guard !sign.saysJobs, sign.dark < 0.9 else { return first }
+        let isPart = { (other: Seen) in other.words.isEmpty || (!other.saysJobs && other.dark < 0.9 && isSame(other.words, sign.words)) }
+        if let director = seen[first...].firstIndex(where: \.isDirector), seen[director].time - sign.time <= scene, seen[first..<director].allSatisfy(isPart) { return director }
+        guard !sign.words.isEmpty, let card = seen[first...].firstIndex(where: { !isPart($0) }), seen[card].time - sign.time <= longestSign,
+              let last = seen[..<card].lastIndex(where: { !$0.words.isEmpty }), last > first, card - last > 1 else { return first }
+        // A title stands still.
+        let tops = seen[first...last].filter { !$0.words.isEmpty }.map(\.top)
+        return tops.max()! - tops.min()! >= signMoves ? card : first
     }
 
     /// The director comes first: what can't be told from a sign before that card in the row isn't one of them.

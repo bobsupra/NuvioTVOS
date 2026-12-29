@@ -876,6 +876,10 @@ class PlayerViewModel: ObservableObject {
     var wrongSkipIntervals: [SkipInterval] = [] {
         didSet { publishSkipSegments() }
     }
+    /// The same in this playback, with who told it, for the database.
+    var refusals: [OpeningContribution.Refusal] = []
+    /// The menu of the Skip button is open: the button stays, even past the end of what it skips.
+    @Published var isSkipMenuOpen = false
     /// Plex's intro and credits markers for a Plex file: measured on the file,
     /// so they take the place of the other sources' segment of the same kind.
     private var plexSkipIntervals: [SkipInterval] = [] {
@@ -2311,6 +2315,8 @@ class PlayerViewModel: ObservableObject {
         self.animeSkipIntervals = []
         self.soundSkipIntervals = []
         self.wrongSkipIntervals = []
+        self.refusals = []
+        if isSkipMenuOpen { isSkipMenuOpen = false }
         self.didSeedIntroDBSeasonTemplate = false
         self.didRefreshIntroDBForKnownDuration = false
         self.activeSkipInterval = nil
@@ -3534,7 +3540,8 @@ class PlayerViewModel: ObservableObject {
 
     /// The row in the player's Options that says a time doesn't fit: nil without one, true when it was said.
     func isRefused(_ kind: PlaybackChapters.Kind) -> Bool? {
-        guard hasEpisodeWithOpening else { return nil }
+        // Without Themeprint the Skip button can still be held, and that can be taken back.
+        guard hasEpisodeWithOpening || !wrongSkipIntervals.isEmpty else { return nil }
         if segment(kind) != nil { return false }
         return wrongSkipIntervals.contains { kind == .opening ? $0.isIntro : $0.isEnding } ? true : nil
     }
@@ -3542,17 +3549,41 @@ class PlayerViewModel: ObservableObject {
     /// The viewer says that the opening or the ending isn't where Nuvio has it: another source's time
     /// takes its place, and the sound is listened to again. Said once more, it is taken back.
     func refuse(_ kind: PlaybackChapters.Kind) {
-        let name = kind == .opening ? "opening" : "ending"
-        if let wrong = segment(kind) {
-            wrongSkipIntervals.append(wrong)
+        if let wrong = segment(kind) { refuse(wrong); return }
+        wrongSkipIntervals.removeAll { kind == .opening ? $0.isIntro : $0.isEnding }
+        refusals.removeAll { $0.kind == (kind == .opening ? "opening" : "ending") }
+        keepRefused(kind)
+        showPlayerToast("The \(kind == .opening ? "opening" : "ending") is back")
+        updateSkipIntervalState()
+    }
+
+    /// The Skip button says that it can be held only where Themeprint is on, its switch for shows or the one for movies.
+    func isThemeprintOn(for interval: SkipInterval) -> Bool {
+        interval.isMovieCredits ? FilmCredits.isEnabled(in: ProfileSettings.current) : OpeningSound.isEnabled(in: ProfileSettings.current)
+    }
+
+    /// The same from the menu of the Skip button: what that button skips, whoever told it.
+    func refuseActiveInterval() {
+        guard let interval = activeSkipInterval else { return }
+        isSkipMenuOpen = false
+        if interval.provider == FilmCredits.provider { refuseCredits() } else { refuse(interval) }
+    }
+
+    private func refuse(_ wrong: SkipInterval) {
+        let name = wrong.kindName, verb = wrong.isMovieCredits ? "are" : "is"
+        let run = [OpeningSound.provider, OpeningSound.unsureProvider].contains(wrong.provider) ? openingSoundRuns[wrong.isIntro ? .opening : .ending] : nil
+        let basis = run?.basis.map { "\($0)" + (run?.isFallbackTheme == true ? "-fallback" : "") }
+        let refusal = OpeningContribution.Refusal(wrong, basis: basis, at: time.current, engine: activeEngineKind.rawValue)
+        wrongSkipIntervals.append(wrong)
+        var isListening = false
+        if wrong.isIntro || wrong.isEnding {
             refusedBySound(wrong)
-            if segment(kind) != nil { showPlayerToast("Another time for the \(name) is used") }
-            else { showPlayerToast(canHear(kind) ? "The \(name) is gone, Nuvio listens for the right one" : "The \(name) is gone") }
-        } else {
-            wrongSkipIntervals.removeAll { kind == .opening ? $0.isIntro : $0.isEnding }
-            keepRefused(kind)
-            showPlayerToast("The \(name) is back")
+            isListening = canHear(wrong.isIntro ? .opening : .ending)
         }
+        // An episode's are sent when it is over, so that one taken back isn't sent at all.
+        if hasEpisodeWithOpening { refusals.append(refusal) } else { shareRefused(refusal) }
+        if skipSegments.contains(where: { OpeningSound.isSameKind($0, wrong) }) { showPlayerToast("Another time for the \(name) is used") }
+        else { showPlayerToast("The \(name) \(verb) gone" + (isListening ? ", Nuvio listens for the right one" : "")) }
         updateSkipIntervalState()
     }
 
@@ -3650,6 +3681,11 @@ class PlayerViewModel: ObservableObject {
             if activeSkipTargetsPostCredits { activeSkipTargetsPostCredits = false }
             if skipSegmentCountdown != nil { skipSegmentCountdown = nil }
             skipSegmentAutoHideDeadline = nil
+            return
+        }
+
+        if isSkipMenuOpen, activeSkipInterval != nil {
+            skipSegmentAutoHideDeadline = Date().addingTimeInterval(Double(Self.skipSegmentAutoHideSeconds))
             return
         }
 

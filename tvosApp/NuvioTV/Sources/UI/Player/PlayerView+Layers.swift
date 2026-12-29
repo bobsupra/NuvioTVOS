@@ -802,6 +802,10 @@ extension PlayerView {
             .zIndex(3)
     }
 
+    private var isFocusAway: Bool {
+        !(skipSegmentFocused || nextEpisodeFocused || cancelAutoPlayFocused || remoteInputFocused)
+    }
+
     @ViewBuilder
     var skipSegmentLayer: some View {
         if viewModel.showSkipSegmentCard
@@ -820,13 +824,29 @@ extension PlayerView {
                 SkipSegmentOverlay(
                     interval: interval,
                     countdown: viewModel.skipSegmentCountdown,
-                    isFocused: skipSegmentFocused,
-                    targetsPostCredits: viewModel.activeSkipTargetsPostCredits
+                    isFocused: skipSegmentFocused || viewModel.isSkipMenuOpen,
+                    targetsPostCredits: viewModel.activeSkipTargetsPostCredits,
+                    showsHint: viewModel.isThemeprintOn(for: interval)
                 )
             }
             .buttonStyle(PosterCardButtonStyle())
             .focusEffectDisabledIfAvailable()
             .focused($skipSegmentFocused)
+            .contentShape(.contextMenuPreview, Capsule())
+            .contextMenu {
+                Button(role: .destructive) {
+                    viewModel.refuseActiveInterval()
+                } label: {
+                    Label(interval.refusalLabel, systemImage: "hand.thumbsdown")
+                }
+            }
+            // The system says nothing about an open menu, but it is the only thing that takes the focus
+            // from the button without anything here getting it.
+            .onChange(of: isFocusAway) { _, isAway in
+                let isOpen = isAway && !viewModel.showControls
+                if viewModel.isSkipMenuOpen != isOpen { viewModel.isSkipMenuOpen = isOpen }
+            }
+            .onDisappear { if viewModel.isSkipMenuOpen { viewModel.isSkipMenuOpen = false } }
             .onExitCommand(perform: handleRemoteBack)
             .onAppear {
                 guard !viewModel.showControls,

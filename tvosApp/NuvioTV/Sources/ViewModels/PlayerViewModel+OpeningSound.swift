@@ -29,6 +29,8 @@ final class OpeningSoundRun {
     var heardEnd: Double?
     /// Matched a fallback theme from another episode range of the same anime.
     var isFallbackTheme = false
+    /// What the last finding stands on.
+    var basis: OpeningMatcher.Basis?
     /// Found in samples taken ahead, before it was listened to.
     var ahead: (heard: HeardEpisode, basis: OpeningMatcher.Basis)?
     /// Where the opening ends. It is heard until then: its end may be elsewhere than in the other
@@ -561,7 +563,7 @@ extension PlayerViewModel {
             : OpeningContribution.times(skipSegments.first { $0.isIntro && !OpeningSound.isGuess($0) }, duration: duration)
         let ending = openingSoundRuns[.ending]?.isFallbackTheme == true ? nil
             : OpeningContribution.times(skipSegments.first { $0.isEnding && !OpeningSound.isGuess($0) }, duration: duration)
-        let refused = wrongSkipIntervals
+        let refused = wrongSkipIntervals, refusals = refusals
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         var numbersElsewhere = ["season": "\(numbers.season)", "episode": "\(numbers.episode)"]
         numbersElsewhere["imdb"] = imdbID
@@ -594,6 +596,7 @@ extension PlayerViewModel {
                 ids: numbersElsewhere.merging(animeIDs) { own, _ in own },
                 title: title, size: size, duration: duration, tracks: tracks, nameHash: nameHash,
                 audioLanguage: language, opening: opening, ending: ending, wrong: wrong.isEmpty ? nil : wrong,
+                refused: refusals.isEmpty ? nil : refusals,
                 themes: made.map { .init(kind: $0.theme.kind, link: $0.theme.link, episodes: $0.theme.episodes, seconds: $0.sound.seconds, signature: $0.sound.signature) }
             )
             let stored = opening == nil ? [] : OpeningSoundStore.load(show: showID, season: numbers.season)
@@ -735,6 +738,7 @@ extension PlayerViewModel {
         // An episode that isn't sure knows no better than what was refused, and a sound two episodes
         // share can be a scene played again: it has to agree with a time somebody told.
         run.isFallbackTheme = isFallback
+        run.basis = basis
         if part == .opening {
             if basis <= .unsure, !refused(part).isEmpty { return }
             let agrees = marked(shift: run.shift).map { OpeningSound.isSamePlace($0, heard) }

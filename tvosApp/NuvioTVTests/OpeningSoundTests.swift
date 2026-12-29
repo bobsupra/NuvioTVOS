@@ -617,6 +617,10 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(segments(without: [intro(101, 189, OpeningSound.keptProvider)], sound: []), [outro])
         let better = intro(400, 490, OpeningSound.provider)
         XCTAssertEqual(segments(without: [intro(100, 190, OpeningSound.provider)], sound: [better]), [better, outro])
+        // A recap is refused as one, too.
+        let recap = SkipInterval(startTime: 100, endTime: 190, type: "recap", provider: "introdb")
+        XCTAssertEqual(segments(without: [recap]), [shared, outro])
+        XCTAssertTrue(OpeningSound.isSameKind(recap, SkipInterval(startTime: 0, endTime: 30, type: "Recap", provider: "chapters")))
         // An opening's refusal says nothing about the ending.
         XCTAssertEqual(segments(without: [intro(1300, 1390, "introdb")]), [shared, outro])
     }

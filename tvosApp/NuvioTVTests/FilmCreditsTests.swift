@@ -463,6 +463,20 @@ final class FilmCreditsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(parts.first).start, 5704, accuracy: 4, "\(parts)")
     }
 
+    func testABannerBehindTheLastSpeechIsNotTheStart() async throws {
+        // Every shot shows it somewhere else, then the picture goes dark. A title stands still, and is the start.
+        for (moves, starts) in [(true, 5790.0...5804), (false, 5768...5780)] {
+            let parts = try await parts { time in
+                guard time >= 5768 else { return nil }
+                guard time < 5790 else { return .init(time: time, rows: 0, count: 0, top: 0, dark: 0.95, flat: 0.9, text: "") }
+                // Half hidden behind the speaker it is read a little differently.
+                let isOther = Int(time / 4) % 2 == 0, top = moves && isOther ? 0.86 : 0.95
+                return .init(time: time, rows: 2, count: 2, top: top, dark: 0.5, flat: 0.4, text: isOther ? "Nadeup City / SWIMMING TEACHERS" : "Madeup City / SWIMMING TEACHERS")
+            }
+            XCTAssertTrue(starts.contains(try XCTUnwrap(parts.first).start), "\(parts)")
+        }
+    }
+
     func testMinutesInTheDarkBeforeTheCreditsAreTheStory() async throws {
         // A gravestone, then six minutes of a night without a word, as black as between two cards.
         let parts = try await parts { time in
@@ -925,6 +939,30 @@ final class FilmCreditsTests: XCTestCase {
         // Pictures from behind the end belong to no part.
         let behind = await FilmCredits.search(duration: 100, earliest: 0) { _ in Shot.scroll.picture(at: 110) }
         XCTAssertEqual(behind, .init(parts: [], looked: 1))
+    }
+
+    /// What goes with credits that don't fit is all the rule saw, or what is near them when that is too long.
+    func testWhatTheRuleSawCanBeReadAgain() throws {
+        func rows(_ text: String?) throws -> [[Any]] {
+            let data = try XCTUnwrap(Data(base64Encoded: XCTUnwrap(text)))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: (data as NSData).decompressed(using: .zlib) as Data) as? [[Any]])
+        }
+        var looks: [Double: CreditsPicture] = [:]
+        for second in stride(from: 5000.0, to: 7000, by: 10) {
+            looks[second] = CreditsPicture(time: second + 0.12345, rows: 2, count: 3, top: 0.5, dark: 0.98765, flat: 0.9, text: "Directed by\nA \"B\" Č/D \(second * 7919)")
+        }
+        looks[-5004] = CreditsPicture(time: 5004, rows: 0, count: 0, top: 0, dark: 1, flat: 1, text: "")
+        let all = try rows(FilmCreditsPictures.summary(of: looks, near: 6000))
+        XCTAssertEqual(all.count, 201)
+        XCTAssertEqual(all.map { $0[0] as? Double }, looks.values.map { ($0.time * 1000).rounded() / 1000 }.sorted())
+        XCTAssertEqual(all[1][1] as? Int, 1, "the exact one")
+        XCTAssertEqual(all[0][6] as? Double, 0.988)
+        XCTAssertEqual(all[0][8] as? String, looks[5000]?.text)
+        let near = try rows(FilmCreditsPictures.summary(of: looks, near: 6000, atMost: 1500))
+        XCTAssertTrue(near.allSatisfy { abs(($0[0] as? Double ?? 0) - 6000) <= 300 })
+        XCTAssertGreaterThan(near.count, 5)
+        XCTAssertNil(FilmCreditsPictures.summary(of: looks, near: 6000, atMost: 10))
+        XCTAssertNil(FilmCreditsPictures.summary(of: [:], near: 0))
     }
 
     func testWhatWasFoundIsKeptForTheNextTime() throws {

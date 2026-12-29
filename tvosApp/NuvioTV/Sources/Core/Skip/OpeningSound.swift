@@ -168,7 +168,7 @@ enum OpeningSound {
     }
 
     static func isSameKind(_ a: SkipInterval, _ b: SkipInterval) -> Bool {
-        a.isIntro == b.isIntro && isEnding(a) == isEnding(b) && (a.isIntro || isEnding(a))
+        a.isIntro == b.isIntro && isEnding(a) == isEnding(b) && (a.isIntro || isEnding(a) || a.type.lowercased() == b.type.lowercased())
     }
 
     static func isEnding(_ interval: SkipInterval) -> Bool {

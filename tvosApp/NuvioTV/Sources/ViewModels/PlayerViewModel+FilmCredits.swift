@@ -201,13 +201,16 @@ extension PlayerViewModel {
             FilmCreditsStore.change(film: pictures.film, duration: pictures.duration) { $0.refused = refused }
         }
         if !pictureSkipIntervals.isEmpty, let wrong = filmCredits.shown {
+            // The part the viewer is in or comes to, though all of them go.
+            let place = time.current, part = pictureSkipIntervals.first { place < $0.endTime } ?? pictureSkipIntervals[pictureSkipIntervals.count - 1]
+            let refusal = OpeningContribution.Refusal(part, at: place, engine: activeEngineKind.rawValue)
             (filmCredits.refused, filmCredits.shown) = (wrong, nil)
             remember(wrong)
             pictureSkipIntervals = []
             // An older rule's from the database: this one may do better.
             if !wrong.isRecent, filmCredits.task == nil,
                FilmCreditsStore.load().entry(film: pictures.film, duration: pictures.duration)?.found?.isRecent != true { filmCredits.isDone = false }
-            shareCredits(wrong, areWrong: true)
+            shareCredits(wrong, areWrong: true, refused: refusal)
             updateSkipIntervalState()
             showPlayerToast(skipSegments.contains { $0.isMovieCredits || $0.isEnding } ? "Another time for the credits is used" : "The credits are gone")
         } else if let back = filmCredits.refused {
@@ -221,24 +224,36 @@ extension PlayerViewModel {
     }
 
     /// For everybody else who will play this file, unless sharing is turned off.
-    private func shareCredits(_ credits: SharedCredits, areWrong: Bool = false, areBack: Bool = false) {
-        guard OpeningShare.isEnabled(in: ProfileSettings.current), let meta = activeMeta, let duration = filmCredits.pictures?.duration else { return }
+    private func shareCredits(_ credits: SharedCredits, areWrong: Bool = false, areBack: Bool = false, refused: OpeningContribution.Refusal? = nil) {
+        shareFilm(credits: areWrong ? nil : credits, wrong: areWrong ? credits : nil, refused: refused, isSaid: areWrong || areBack)
+    }
+
+    /// Another source's credits don't fit.
+    func shareRefused(_ refused: OpeningContribution.Refusal) {
+        guard activeMeta?.isSeries == false else { return }
+        shareFilm(credits: nil, wrong: nil, refused: refused, isSaid: true)
+    }
+
+    private func shareFilm(credits: SharedCredits?, wrong: SharedCredits?, refused: OpeningContribution.Refusal?, isSaid: Bool) {
+        let duration = filmCredits.pictures?.duration ?? time.duration
+        guard OpeningShare.isEnabled(in: ProfileSettings.current), let meta = activeMeta, !isStandalonePlaybackSession, !isLiveStream, duration >= 60 else { return }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         var numbers = ["season": "\(OpeningFilm.numbers.season)", "episode": "\(OpeningFilm.numbers.episode)"]
         numbers["imdb"] = Self.imdbID(of: meta)
         numbers["tmdb"] = meta.tmdbId.map(String.init)
         let (size, tracks, nameHash, mayBeAnime) = (playingFileSize, fileTracks, SharedOpenings.nameHash(effectiveFilename), mayPlayAnime)
         let language = audioTracks.first(where: \.isSelected).map(\.language).flatMap { $0.isEmpty ? nil : $0 }
-        let profile = ProfileSettings.activeProfileScope
+        let profile = ProfileSettings.activeProfileScope, pictures = wrong == nil ? nil : filmCredits.pictures
         Task.detached(priority: .utility) { [numbers] in
             guard let way = OpeningShare.way(of: profile), let film = await Self.databaseFilm(meta, mayBeAnime: mayBeAnime) else { return }
             let finding = OpeningContribution(
                 app: version, show: film.show, season: film.season, episode: film.episode, ids: numbers, title: meta.name,
                 size: size, duration: duration, tracks: tracks, nameHash: nameHash, audioLanguage: language,
-                credits: areWrong ? nil : credits, wrong: areWrong ? ["credits"] : nil, refusedCredits: areWrong ? credits : nil
+                credits: credits, wrong: wrong == nil ? nil : ["credits"], refusedCredits: wrong, refused: refused.map { [$0] },
+                looks: refused.flatMap { pictures?.summary(near: $0.start) }
             )
             // What the viewer says counts right away; the database's file kept here may be from before they said the opposite.
-            let news = areWrong || areBack ? finding : await OpeningShare.news(in: finding, way: way)
+            let news = isSaid ? finding : await OpeningShare.news(in: finding, way: way)
             await OpeningShare.of(profile).add(news)
         }
     }

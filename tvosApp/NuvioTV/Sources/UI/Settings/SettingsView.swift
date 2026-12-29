@@ -19238,18 +19238,19 @@ struct ThemeprintSheet: View {
 
     /// In a language whose texts don't fit the screen it scrolls with the focus, so the last things are the buttons.
     private func page(isLong: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 16) {
             heading
             HStack(alignment: .top, spacing: 24) {
                 shows
                 movies
             }
             .fixedSize(horizontal: false, vertical: true)
+            doesNotFit
             sharing(buttonsLast: isLong)
         }
         .frame(width: 1_480)
         .padding(.horizontal, 56)
-        .padding(.vertical, 36)
+        .padding(.vertical, 32)
     }
 
     private var heading: some View {
@@ -19327,6 +19328,46 @@ struct ThemeprintSheet: View {
         }
     }
 
+    /// How to say that a time is wrong, with the button as it looks in the player.
+    private var doesNotFit: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "forward.end.fill").font(.system(size: 14, weight: .bold))
+                    .frame(width: 28, height: 28).background(Circle().fill(.black.opacity(0.1)))
+                Text(L10n.string("skip_intro", fallback: "Skip Intro")).font(.system(size: 18, weight: .bold))
+            }
+            .foregroundColor(.black)
+            .padding(.leading, 8)
+            .padding(.trailing, 18)
+            .frame(height: 44)
+            .background(.white, in: Capsule())
+            HStack(spacing: 10) {
+                Image(systemName: "hand.thumbsdown").font(.system(size: 16, weight: .semibold))
+                Text(L10n.string("player_opening_does_not_fit", fallback: "Opening Doesn't Fit")).font(.system(size: 17, weight: .medium))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 18)
+            .frame(height: 38)
+            .background(Color(red: 1, green: 0.26, blue: 0.27), in: Capsule())
+            .padding(3)
+            .background(.white.opacity(0.12), in: Capsule())
+            Text(L10n.string(
+                "tvos_share_found_wrong",
+                fallback: "Wrong time? Hold Skip and choose Doesn't Fit. If you share, it goes to the database and is listed on the Themeprint website. Take it back in the player: ••• → Speed → Options."
+            ))
+            .font(.appFont(size: 19, weight: .medium))
+            .foregroundColor(.white.opacity(0.8))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 10)
+        }
+        .lineLimit(2)
+        .padding(.horizontal, 28)
+        .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+        .background(AppPanelStyle.shape().fill(.white.opacity(0.07)))
+        .overlay(AppPanelStyle.shape().strokeBorder(.white.opacity(0.12), lineWidth: 1))
+        .accessibilityElement(children: .combine)
+    }
+
     private func sharing(buttonsLast: Bool) -> some View {
         card(
             "person.2.fill",
@@ -19344,6 +19385,14 @@ struct ThemeprintSheet: View {
                 }
                 choice(.gitHub, L10n.string("tvos_share_openings_account", fallback: "Share with GitHub"))
                 choice(.off, L10n.string("tvos_share_openings_off", fallback: "Don't Share"))
+                // As high as the buttons with any text, or the window would change its size with a choice and lose the focus.
+                Text(sharingState)
+                    .font(.appFont(size: 18, weight: .medium))
+                    .foregroundColor(.white.opacity(0.8))
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity, maxHeight: 58, alignment: .leading)
+                    .padding(.leading, 12)
             }
             .padding(.vertical, 4)
             .focusSection()
@@ -19354,7 +19403,6 @@ struct ThemeprintSheet: View {
 
     private var notes: some View {
         VStack(alignment: .leading, spacing: 6) {
-            note("person.crop.circle", sharingState)
             note("checkmark.seal", L10n.string(
                 "tvos_share_found_github_why",
                 fallback: "With GitHub: more trusted, because everybody sees who sent it. Nuvio uses these times first. Your username will be public."
@@ -19365,7 +19413,7 @@ struct ThemeprintSheet: View {
             ))
             note("checkmark.circle", L10n.string(
                 "tvos_share_found_shared",
-                fallback: "Shared: show and episode or movie, times, audio fingerprint, and basic file info (size, length, languages, hashed name)"
+                fallback: "Shared: title and episode, times (wrong ones too), audio fingerprint, text of wrongly found credits, and file info (size, length, languages, hashed name)"
             ))
             note("lock", L10n.string("tvos_share_found_never", fallback: "Never shared: stream links or personal data"))
         }
@@ -19381,7 +19429,6 @@ struct ThemeprintSheet: View {
         }
     }
 
-    /// Always one line, or the window would change its size with a choice and lose the focus.
     private var sharingState: String {
         switch (sharingWay, chosen) {
         case (.gitHub(let userName), _):
@@ -19426,7 +19473,7 @@ struct ThemeprintSheet: View {
         return Button { choose(choice) } label: {
             HStack(spacing: 12) {
                 if isChosen { Image(systemName: "checkmark").font(.system(size: 20, weight: .bold)) }
-                Text(title).font(.appFont(size: 22, weight: .semibold)).lineLimit(1)
+                Text(title).font(.appFont(size: 22, weight: .semibold)).lineLimit(1).fixedSize()
             }
             .foregroundColor(.white)
             .padding(.horizontal, 30)

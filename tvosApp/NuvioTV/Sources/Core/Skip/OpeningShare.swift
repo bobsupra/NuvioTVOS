@@ -14,6 +14,30 @@ struct OpeningContribution: Codable, Equatable, Sendable {
         var source: String
     }
 
+    /// A time the viewer said doesn't fit, as it was: with it the mistake can be made again and looked into.
+    /// It is no voice about the right time, that's what `wrong` is for.
+    struct Refusal: Codable, Equatable, Sendable {
+        /// "opening", "ending", "recap", "preview" or "credits".
+        var kind: String
+        var start: Double
+        var end: Double
+        /// What told it: "sound", "chapters", "introdb", "picture"…
+        var source: String
+        /// What the sound went by, `OpeningMatcher.Basis`: a known opening, two episodes that sound the same…
+        var basis: String?
+        /// Where in the video the viewer was.
+        var at: Double
+        /// The player's engine: each counts a file's time its own way.
+        var engine: String
+
+        init(_ wrong: SkipInterval, basis: String? = nil, at time: Double, engine: String) {
+            let round = { (seconds: Double) in (seconds * 100).rounded() / 100 }
+            kind = wrong.kindName
+            (start, end, at) = (round(max(wrong.startTime, 0)), round(wrong.endTime), round(max(time, 0)))
+            (source, self.basis, self.engine) = (wrong.provider, basis, engine)
+        }
+    }
+
     /// A theme of AnimeThemes the database doesn't have a fingerprint of yet.
     struct Theme: Codable, Equatable, Sendable {
         var kind: AnimeTheme.Kind
@@ -49,6 +73,10 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     /// "credits": the film's credits aren't where `refusedCredits` says.
     var wrong: [String]?
     var refusedCredits: SharedCredits?
+    var refused: [Refusal]?
+    /// With refused credits, what the rule saw in the film's pictures (`FilmCreditsPictures.summary`): the search
+    /// can be run again on it by whoever looks into the mistake, without the film.
+    var looks: String?
     /// How the opening sounds, when no AnimeThemes has it.
     var learned: HeardEpisode?
     var themes: [Theme] = []
@@ -116,7 +144,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
         main.themes = []
         let each = themes.map { theme in
             var one = self
-            (one.opening, one.ending, one.wrong, one.learned, one.themes, one.credits, one.refusedCredits) = (nil, nil, nil, nil, [theme], nil, nil)
+            (one.opening, one.ending, one.wrong, one.learned, one.themes, one.credits, one.refusedCredits, one.refused, one.looks) = (nil, nil, nil, nil, [theme], nil, nil, nil, nil)
             return one
         }
         return (main.isEmpty ? [] : [main]) + each
@@ -125,14 +153,14 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     /// What waits for a third episode; the rest goes at once.
     var onlyOpening: OpeningContribution {
         var one = self
-        (one.ending, one.wrong, one.themes, one.credits, one.refusedCredits) = (nil, nil, [], nil, nil)
+        (one.ending, one.wrong, one.themes, one.credits, one.refusedCredits, one.refused, one.looks) = (nil, nil, [], nil, nil, nil, nil)
         return one
     }
 
     /// Times say nothing without a way to tell the file.
     var isEmpty: Bool {
         let isKnownFile = (size ?? 0) > 0 || nameHash != nil || tracks?.audio.isEmpty == false
-        return !(isKnownFile && (opening != nil || ending != nil || wrong != nil || credits != nil)) && learned == nil && themes.isEmpty
+        return !(isKnownFile && (opening != nil || ending != nil || wrong != nil || credits != nil || refused?.isEmpty == false)) && learned == nil && themes.isEmpty
     }
 
     private func creditsKey(_ credits: SharedCredits) -> String {
@@ -143,6 +171,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     var takenBack: OpeningContribution? {
         guard credits != nil || refusedCredits != nil else { return nil }
         var other = self
+        (other.refused, other.looks) = (nil, nil)
         (other.credits, other.refusedCredits, other.wrong) = (refusedCredits, credits, credits == nil ? nil : ["credits"])
         return other
     }
@@ -153,6 +182,8 @@ struct OpeningContribution: Codable, Equatable, Sendable {
         let what = [opening.map { "opening\(about($0))" }, ending.map { "ending\(about($0))" }, learned.map { _ in "sound" }].compactMap { $0 }
             + (wrong ?? []).map { "wrong-" + $0 }
             + [credits.map { "credits" + creditsKey($0) }, refusedCredits.map { "refused" + creditsKey($0) }].compactMap { $0 }
+            // A film's refused credits are there already, and can be taken back.
+            + (refusedCredits == nil ? refused ?? [] : []).map { "refused-\($0.kind)\(Int($0.start.rounded()))" }
             + themes.map(\.link.lastPathComponent).sorted()
         let text = "\(show):\(season):\(episode):\(size ?? 0):\(Int(duration)):" + what.joined(separator: ",")
         return SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
