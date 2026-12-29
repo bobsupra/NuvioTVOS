@@ -475,6 +475,12 @@ public class LibraryViewModel: ObservableObject {
         isLoadingCachedLibrary = false
         updateLoadingState()
         validateFilters()
+        // A profile switch or a sync changes the statuses without going through `setStatus`.
+        let storedStatuses = LibraryStore.statusMap(forProfileId: currentContext.profileId)
+        if statusMap != storedStatuses {
+            statusMap = storedStatuses
+            itemsRevision &+= 1
+        }
         inFlightLibraryLoadTask = nil
         inFlightLibraryLoadIdentity = nil
     }

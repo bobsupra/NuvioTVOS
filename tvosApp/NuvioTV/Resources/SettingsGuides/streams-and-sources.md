@@ -9,7 +9,7 @@ Where: Settings › Playback › Smart Stream Selection and Source Filters & Sor
 Choosing Play on a movie or an episode (or an episode in the list) opens its source list, unless [Auto Select Stream](setting:tvos_settings_auto_select_stream) plays one by itself. Hold Select on the Play button of the details page to get the list anyway.
 
 Along the top:
-- **Refresh sources** (the round arrow): asks the add-ons again. Holding Up does the same.
+- **Refresh sources** (the round arrow): asks the add-ons again.
 - **All** and one pill per add-on (in your add-ons' order; "…" while it's still loading). A pill shows only that add-on's streams. Your own servers have pills too: **Local (SMB)**, **Jellyfin**, **Emby**, **Plex**.
 - **Sort streams by** (the round filter button, with a dot when something other than Quality is chosen): **Quality**, **Size**, **Name**, [Nuvio Recommended](setting:stream_sort_recommended), and **Cached only** / **All cache** for debrid streams. This changes the list for now; the defaults are in Source Filters & Sorting below.
 

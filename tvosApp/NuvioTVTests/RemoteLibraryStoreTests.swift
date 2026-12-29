@@ -39,8 +39,8 @@ final class RemoteLibraryStoreTests: XCTestCase {
         super.tearDown()
     }
 
-    private func makeItem(id: String, name: String, type: String) -> LibraryStoreItem {
-        LibraryStoreItem(meta: NuvioMeta(id: id, name: name, type: type), addedAt: Date())
+    private func makeItem(id: String, name: String, type: String, status: LibraryListStatus? = nil) -> LibraryStoreItem {
+        LibraryStoreItem(meta: NuvioMeta(id: id, name: name, type: type), addedAt: Date(), status: status)
     }
 
     func testSaveAndLoadRoundTrip() {
@@ -224,6 +224,59 @@ final class RemoteLibraryStoreTests: XCTestCase {
 
         XCTAssertEqual(viewModel.displayedWatchedContext?.source, .local)
         XCTAssertEqual(viewModel.items.map(\.id), [localItem.meta.id])
+    }
+
+    @MainActor
+    func testStatusesAreReadAgainAfterAProfileSwitch() async {
+        ProfileSettings.setActiveProfile(testProfileA, isPrimary: false)
+        LibraryStore.setActiveProfile(testProfileA)
+        TraktSettingsStore.librarySourceMode = .local
+        let viewModel = LibraryViewModel()
+        await viewModel.loadLibraryAndWait()
+
+        ProfileSettings.setActiveProfile(testProfileB, isPrimary: false)
+        LibraryStore.setActiveProfile(testProfileB)
+        TraktSettingsStore.librarySourceMode = .local
+        let watching = makeItem(id: "tt-watching", name: "Watching", type: "series", status: .watching)
+        let planned = makeItem(id: "tt-planned", name: "Planned", type: "series")
+        LibraryStore.replaceAll([watching, planned])
+        // The switch also starts loads of its own, which can replace the one awaited here.
+        for _ in 0..<10 where viewModel.items.isEmpty {
+            await viewModel.loadLibraryAndWait()
+        }
+
+        XCTAssertEqual(Set(viewModel.items.map(\.id)), ["tt-watching", "tt-planned"])
+        XCTAssertEqual(viewModel.status(for: watching.stremioMeta), .watching)
+        viewModel.statusFilter = .watching
+        XCTAssertEqual(viewModel.sortedAndGroupedItems["All"]?.map(\.id), ["tt-watching"])
+    }
+
+    @MainActor
+    func testStatusChangedByASyncIsPublishedOnce() async {
+        ProfileSettings.setActiveProfile(testProfileA, isPrimary: false)
+        LibraryStore.setActiveProfile(testProfileA)
+        TraktSettingsStore.librarySourceMode = .local
+        let saved = makeItem(id: "tt-synced", name: "Synced", type: "series")
+        LibraryStore.replaceAll([saved])
+        let viewModel = LibraryViewModel()
+        await viewModel.loadLibraryAndWait()
+        viewModel.statusFilter = .watching
+        XCTAssertEqual(viewModel.sortedAndGroupedItems["All"]?.map(\.id), [])
+
+        var publications = 0
+        let subscription = viewModel.$statusMap.dropFirst().sink { _ in publications += 1 }
+        let synced = LibraryStoreItem(meta: saved.meta, addedAt: saved.addedAt, status: .watching, statusUpdatedAt: Date())
+        let context = LibraryStore.capturePullContext(profileId: testProfileA)
+        XCTAssertTrue(LibraryStore.reconcileRemote([synced], context: context))
+        for _ in 0..<10 where viewModel.status(for: saved.stremioMeta) != .watching {
+            await viewModel.loadLibraryAndWait()
+        }
+        XCTAssertEqual(viewModel.status(for: saved.stremioMeta), .watching)
+        XCTAssertEqual(viewModel.sortedAndGroupedItems["All"]?.map(\.id), ["tt-synced"])
+
+        await viewModel.loadLibraryAndWait(forceReload: true)
+        XCTAssertEqual(publications, 1)
+        withExtendedLifetime(subscription) {}
     }
 
     @MainActor

@@ -201,7 +201,7 @@ final class AuthManager: ObservableObject {
         let service = makeService()
 
         do {
-            _ = try await service.getUser(accessToken: candidate.accessToken)
+            _ = try await service.getUser(accessToken: candidate.accessToken, timeout: 20)
             guard isCurrent(operation) else { return nil }
             return candidate
         } catch let error as AuthError where Self.isCredentialRejection(error) {
@@ -270,9 +270,10 @@ final class AuthManager: ObservableObject {
         refreshTask = nil
         refreshOperation = nil
         // Never resurrect a session after sign-out while refresh was in flight.
-        guard isAuthenticated,
-              isCurrent(operation),
-              currentSession?.refreshToken == session.refreshToken else { return nil }
+        guard isAuthenticated, isCurrent(operation) else { return nil }
+        // A caller that joined this refresh can resume first and apply its session.
+        if currentSession == refreshed { return refreshed }
+        guard currentSession?.refreshToken == session.refreshToken else { return nil }
         apply(session: refreshed)
         return refreshed
     }

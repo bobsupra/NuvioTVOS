@@ -894,6 +894,105 @@ enum TVGridHeroUpwardEntry {
     }
 }
 
+/// The grid layouts: keeps the hero slideshow's logo on screen above the first row. tvOS
+/// scrolls just enough to show the focused card, which cut the hero's logo at the top of the
+/// screen, or left only the hero's bottom edge there after Back from a lower row. Every scroll
+/// of the page passes here: tvOS's own for focus, and Home's `scrollTo`.
+struct TVGridHeroScrollTarget: ScrollTargetBehavior {
+    /// The hero's text, logo first, in the page's content. Nil without a hero.
+    let heroText: () -> CGRect?
+    /// Where the first row starts there: under the hero, or under a banner between the two.
+    let rowsTop: () -> CGFloat?
+    let heroHasFocus: Bool
+    /// Height of the first row, or of a catalog's first row of cards.
+    let firstRowHeight: CGFloat
+    /// Desktop: Home scrolls to its rows itself, on top of tvOS's scroll for focus, and
+    /// `firstRowHeight` is the row's as laid out.
+    var homePlacesRows = false
+
+    private static let topInset: CGFloat = 60
+    /// About what a full logo, details, ratings and two lines of description take. The slides
+    /// change by themselves: a short one leaves room for the next.
+    private static let tallestText: CGFloat = 288
+    /// From the description to the first row without a banner: the hero's buttons, then the page's spacing.
+    private static let textToRows = TVAppHeroButtonLook.side + 34 + 58 + TVHomeGridLayout.sectionSpacing
+
+    func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+        guard target.anchor != TVHomeLazyRows.jumpAnchor, let text = heroText(), let rowsTop = rowsTop() else { return }
+        if homePlacesRows || target.anchor == nil, let rect = rowTarget(
+            target.rect,
+            isPlaced: target.anchor != nil,
+            heroText: text,
+            rowsTop: rowsTop,
+            viewHeight: context.containerSize.height
+        ) {
+            target.rect = rect
+        } else if target.anchor == nil {
+            target.rect.origin.y = offset(
+                target.rect.minY,
+                from: context.originalTarget.rect.minY,
+                heroText: text,
+                rowsTop: rowsTop,
+                viewHeight: context.containerSize.height
+            )
+        } else if target.anchor == .top, target.rect.minY > text.maxY + Self.textToRows + 1 {
+            target.rect.origin.y -= Self.topInset
+        }
+    }
+
+    func offset(_ asked: CGFloat, from current: CGFloat, heroText: CGRect, rowsTop: CGFloat, viewHeight: CGFloat) -> CGFloat {
+        // Back to the hero: tvOS stops at its button, and ends Home's own scroll to the top.
+        if heroHasFocus, asked <= current { return 0 }
+        // A row keeps about this much room empty under its cards.
+        let rowBottom = rowsTop + firstRowHeight - (homePlacesRows ? 0 : 60)
+        guard let rest = firstRowOffset(rowBottom: rowBottom, heroText: heroText, rowsTop: rowsTop, viewHeight: viewHeight) else {
+            return asked
+        }
+        guard asked > min(rest, heroText.minY), asked < rowsTop - Self.topInset else { return asked }
+        // Going down, tvOS leaves about 170 pt under the card: more is a lower row of cards.
+        guard asked < current || asked + viewHeight - rowBottom < 240 else { return asked }
+        return rest
+    }
+
+    /// Where the page stops with the first row under the hero's text, or past the hero when a
+    /// banner takes the room. Nil when that row is too tall to fit there: the card comes first.
+    private func firstRowOffset(rowBottom: CGFloat, heroText: CGRect, rowsTop: CGFloat, viewHeight: CGFloat) -> CGFloat? {
+        let logoTop = min(heroText.minY, heroText.maxY - Self.tallestText)
+        // Desktop builds a row once it is on screen: Down needs the edge of the next one there.
+        let lowest = rowBottom - viewHeight + (homePlacesRows ? TVHomeGridLayout.sectionSpacing + 10 : 0)
+        guard lowest < logoTop + (homePlacesRows ? 0 : 40) else {
+            let heroEnd = heroText.maxY + Self.textToRows
+            return rowsTop > heroEnd + 1 ? heroEnd - Self.topInset : nil
+        }
+        return min(logoTop, max(logoTop - Self.topInset, lowest))
+    }
+
+    /// What to show for one of Home's own scrolls to a row, whose frame is `row`: Desktop's, placed
+    /// by an anchor, and those that only bring it into view. Nil for other scrolls; tvOS's own
+    /// have the screen's height.
+    func rowTarget(_ row: CGRect, isPlaced: Bool, heroText: CGRect, rowsTop: CGFloat, viewHeight: CGFloat) -> CGRect? {
+        guard row.height < viewHeight, row.minY > rowsTop - 1 else { return nil }
+        var shown = row
+        if row.minY <= rowsTop + 1 {
+            guard let rest = firstRowOffset(rowBottom: row.maxY, heroText: heroText, rowsTop: rowsTop, viewHeight: viewHeight) else {
+                return nil
+            }
+            // The whole screen, so that every anchor stops there.
+            shown.origin.y = rest
+            shown.size.height = viewHeight
+        } else {
+            guard !isPlaced else { return nil }
+            // With the room over its title, the edge of the next row, which Down needs there, and
+            // far enough down to leave nothing of the hero.
+            shown.origin.y -= Self.topInset
+            let heroEnd = heroText.maxY + Self.textToRows
+            let bottom = max(row.maxY + TVHomeGridLayout.sectionSpacing + 10, heroEnd - Self.topInset + viewHeight)
+            shown.size.height = bottom - shown.minY
+        }
+        return shown
+    }
+}
+
 enum TVHomeBackAction: Equatable {
     case returnToRowBeginning(sectionID: String, cardKey: String)
     case moveToContinueWatchingOrTop(sectionID: String, cardKey: String)
@@ -966,6 +1065,45 @@ enum CollectionFolderGridMetrics: ScalablePosterMetrics {
 final class TVRowCardStaging {
     var isDecided = false
     var isActive = false
+}
+
+/// The rows a grid layout's lazy stack holds at the moment. It takes down those far above the
+/// screen. Not observed: only a press of Back reads it.
+final class TVHomeLazyRows {
+    fileprivate var built: Set<String> = []
+
+    /// `.top` for a page, but known to `TVGridHeroScrollTarget`, which leaves the jump alone. SwiftUI
+    /// sets the jump's offset again without that rule once the row is built, then with it, while
+    /// tvOS scrolls for focus: the rule's correction counted twice and the page ended above its
+    /// top. tvOS's scroll follows the rule, so it puts the row in its place.
+    static let jumpAnchor = UnitPoint.topLeading
+
+    /// Desktop: Back from far down the page puts row `id` at the top at once when the stack has
+    /// taken it down; false when it is there to scroll to. SwiftUI's animated scroll goes by an
+    /// estimate of where such a row is, and ended below it: the row was never built, the card
+    /// Back asked focus for did not exist, and tvOS gave focus to a card of the second row.
+    @MainActor
+    func jump(to id: String, using proxy: ScrollViewProxy) -> Bool {
+        guard !built.contains(id) else { return false }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(id, anchor: Self.jumpAnchor)
+        }
+        return true
+    }
+}
+
+/// Records row `id` in `rows` while the lazy stack holds it.
+struct TVHomeLazyRowPresence: ViewModifier {
+    let id: String
+    let rows: TVHomeLazyRows
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { rows.built.insert(id) }
+            .onDisappear { rows.built.remove(id) }
+    }
 }
 
 /// Home asking a row (which holds its cards' focus, `TVCatalogRow.ownsCardFocus`) to put focus

@@ -4194,6 +4194,38 @@ final class ExternalPlayerTests: XCTestCase {
         XCTAssertEqual(labelsTrack.subtitle, "External")
     }
 
+    func testSubtitleMenuFormatterKeepsPairedBrackets() {
+        func menuTitle(_ label: String) -> String {
+            SubtitleMenuFormatter.groupedExternalMenuLabels(option: SubtitlePanelOption(
+                id: "ext-1",
+                kind: .external(NuvioSubtitle(url: "https://example.com/1.srt", language: "en", label: label, source: "SubDL")),
+                badge: "SubDL",
+                title: "English",
+                detail: label,
+                language: "English",
+                isSelected: false
+            )).title
+        }
+
+        // A bracket whose partner is inside the label is part of it.
+        for label in [
+            "English [CC]", "English [Forced]", "English (SDH)", "[Group] English",
+            "(Forced) English (SDH)", "English (SDH [CC])"
+        ] {
+            XCTAssertEqual(menuTitle(label), label)
+        }
+        XCTAssertEqual(menuTitle("English [CC] - "), "English [CC]")
+        XCTAssertEqual(menuTitle("English [CC] (1234567)"), "English [CC]")
+
+        // One without a partner, or around nothing or the whole label, is still trimmed.
+        XCTAssertEqual(menuTitle("English SDH]"), "English SDH")
+        XCTAssertEqual(menuTitle("(English SDH"), "English SDH")
+        XCTAssertEqual(menuTitle("Forced) English ("), "Forced) English")
+        XCTAssertEqual(menuTitle("English SDH (1234567)"), "English SDH")
+        XCTAssertEqual(menuTitle("[Forced]"), "Forced")
+        XCTAssertEqual(menuTitle("[1234567]"), "SubDL")
+    }
+
     func testSubtitleMenuFormatterBuiltInLabels() {
         // Built-in track with title and no extra detail:
         let optionStandard = SubtitlePanelOption(

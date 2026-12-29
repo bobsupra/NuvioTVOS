@@ -78,6 +78,12 @@ final class PlexServerStore: ObservableObject {
         accountName = ProfileSettings.current.string(forKey: SettingsKey.plexAccountName)
     }
 
+    /// Re-reads the account and its servers when a settings sync wrote others under this store.
+    func reloadIfChanged() {
+        if Self.loadServers() != servers
+            || ProfileSettings.current.string(forKey: SettingsKey.plexAccountName) != accountName { reload() }
+    }
+
     func server(id: String) -> PlexServerConfig? {
         servers.first { $0.id == id }
     }
@@ -98,9 +104,10 @@ final class PlexServerStore: ObservableObject {
     }
 
     /// Adds servers the account can reach and refreshes names and tokens of
-    /// ones already added, keeping each server's library choices.
+    /// ones already added, keeping each server's library choices. Starts from the
+    /// stored list, like every change here: a settings sync may have just written it.
     func merge(_ resources: [PlexResource]) {
-        var updated = servers
+        var updated = Self.loadServers()
         for resource in resources {
             if let token = resource.accessToken, !token.isEmpty {
                 PlexCredentialStore.save(token, forServerID: resource.clientIdentifier)
@@ -120,7 +127,7 @@ final class PlexServerStore: ObservableObject {
     }
 
     func upsert(_ server: PlexServerConfig) {
-        var updated = servers
+        var updated = Self.loadServers()
         if let index = updated.firstIndex(where: { $0.id == server.id }) {
             updated[index] = server
         } else {
@@ -130,7 +137,7 @@ final class PlexServerStore: ObservableObject {
     }
 
     func remove(_ serverID: String) {
-        persist(servers.filter { $0.id != serverID })
+        persist(Self.loadServers().filter { $0.id != serverID })
         PlexCredentialStore.remove(forServerID: serverID)
         PlexLibraryIndex.shared.removeAll(forServerID: serverID)
         PlexCollectionStore.shared.removeAll(forServerID: serverID)

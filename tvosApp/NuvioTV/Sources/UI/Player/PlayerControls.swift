@@ -4014,12 +4014,43 @@ enum SubtitleMenuFormatter {
         if raw.range(of: #"^\d{5,}$"#, options: .regularExpression) != nil {
             return nil
         }
-        let stripped = raw.replacingOccurrences(
+        let stripped = trimmingEdges(raw.replacingOccurrences(
             of: #"\b\d{5,}\b|[_\-]\d{5,}"#,
             with: "",
             options: .regularExpression
-        ).trimmingCharacters(in: CharacterSet(charactersIn: " -_()[]"))
+        ))
         return stripped.isEmpty ? nil : stripped
+    }
+
+    /// Trims separators and brackets from both ends, but keeps a bracket whose
+    /// partner is inside the label: "English [CC]" stays whole.
+    private static func trimmingEdges(_ text: String) -> String {
+        let isEdge: (Character) -> Bool = { " -_()[]".contains($0) }
+        guard let first = text.firstIndex(where: { !isEdge($0) }),
+              let last = text.lastIndex(where: { !isEdge($0) }) else { return "" }
+        var label = String(text[first...last])
+        let openers: [Character: Character] = [")": "(", "]": "["]
+        for closer in text[text.index(after: last)...] {
+            if let opener = openers[closer], leavesUnpaired(opener, by: closer, in: label) {
+                label.append(closer)
+            }
+        }
+        let closers: [Character: Character] = ["(": ")", "[": "]"]
+        for opener in text[..<first].reversed() {
+            if let closer = closers[opener], leavesUnpaired(closer, by: opener, in: label.reversed()) {
+                label.insert(opener, at: label.startIndex)
+            }
+        }
+        return label
+    }
+
+    private static func leavesUnpaired(
+        _ bracket: Character, by partner: Character, in characters: some Sequence<Character>
+    ) -> Bool {
+        characters.reduce(0) { count, character in
+            if character == bracket { return count + 1 }
+            return character == partner ? max(count - 1, 0) : count
+        } > 0
     }
 
     static func builtInMenuLabels(option: SubtitlePanelOption) -> (title: String, subtitle: String?) {

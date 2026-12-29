@@ -6622,12 +6622,13 @@ class PlayerViewModel: ObservableObject {
         let target = duration > 0
             ? min(max(seconds, 0), max(duration - 0.25, 0))
             : max(seconds, 0)
+        guard let milliseconds = Self.watchPartySeekMilliseconds(target) else { return }
         let prevCurrent = time.current
         trackingAddonReporter.seeked(trackingAddonItem, to: target, duration: duration)
         PlexPlaybackSync.shared.seeked(url: activeStreamURL, to: target, duration: duration)
         seekWatchdogLog("[SeekWatchdog][PlayerVM] 👆 User seek to \(String(format: "%.3f", seconds))s (target: \(String(format: "%.3f", target))s, current: \(String(format: "%.3f", time.current))s, duration: \(String(format: "%.3f", duration))s, exact: \(exact))")
         screensaverDebugLog("[ScreensaverDebug][PlayerVM] seek(to: \(seconds), exact: \(exact)) called: target=\(target), prevCurrent=\(time.current), duration=\(duration)")
-        engine.seekToMs(Int64(target * 1000), exact: exact)
+        engine.seekToMs(milliseconds, exact: exact)
         recordCommittedSeek(to: target, previous: prevCurrent, duration: duration)
     }
 

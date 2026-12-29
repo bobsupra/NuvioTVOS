@@ -194,6 +194,10 @@ extension PlayerView {
                     return
                 }
             }
+            // The room's host can change while an episode plays.
+            .onChange(of: allowsManualEpisodeSelection) { _, _ in
+                configureEpisodeControls()
+            }
             .onDisappear {
                 if let partyPlayback {
                     guard let surface = partySurface else { return }

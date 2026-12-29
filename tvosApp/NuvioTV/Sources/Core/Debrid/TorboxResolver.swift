@@ -73,6 +73,7 @@ struct TorboxResolver: DebridProvider {
         components?.queryItems = query
         guard let url = components?.url else { return nil }
         var req = URLRequest(url: url)
+        req.timeoutInterval = 15
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else { return nil }
@@ -83,6 +84,7 @@ struct TorboxResolver: DebridProvider {
         let boundary = "Boundary-\(UUID().uuidString)"
         var req = URLRequest(url: base.appendingPathComponent(path))
         req.httpMethod = "POST"
+        req.timeoutInterval = 15
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 

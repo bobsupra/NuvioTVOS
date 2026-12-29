@@ -191,16 +191,20 @@ actor SubtitleAutoSync {
         let descriptor = PlaybackThumbnailSourceFallback.isCacheProxyURL(playbackURL)
             ? await PlaybackStreamCacheManager.shared.thumbnailSource(for: playbackURL)
             : nil
+        let pluginLink = await PluginRoutes.link(behind: playbackURL)
         guard let origin = SeekPreviewNetworkPolicy.previewOrigin(
             playbackURL: playbackURL,
             headerSourceURL: nil,
             descriptorRemoteURL: descriptor?.remoteURL,
+            pluginLink: pluginLink,
             isLive: isLive,
             isKnownHLS: PlaybackThumbnailSourceFallback.isKnownHLSURL(playbackURL)
         ) else { return nil }
         let description: String
         if UsenetStreamServer.isStreamURL(playbackURL) {
             description = "Usenet (preview connection)"
+        } else if let pluginLink {
+            description = (pluginLink.host ?? "") + " (via plugin)"
         } else {
             description = (origin.host ?? origin.absoluteString) + (descriptor == nil ? "" : " (via cache)")
         }

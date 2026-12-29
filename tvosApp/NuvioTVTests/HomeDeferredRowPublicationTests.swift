@@ -1,4 +1,5 @@
 import Combine
+import SwiftUI
 import XCTest
 @testable import NuvioTV
 
@@ -9,6 +10,9 @@ import XCTest
 final class HomeDeferredRowPublicationTests: XCTestCase {
     /// An add-on with six catalogs. Each answers with one title, except "none".
     private final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
+        static let sixCatalogs = ["one", "two", "three", "four", "five", "none"].map { #"{"type":"movie","id":"\#($0)"}"# }
+        nonisolated(unsafe) static var catalogs = sixCatalogs
+
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
@@ -17,8 +21,7 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
             let name = url.deletingPathExtension().lastPathComponent
             let body: String
             if name == "manifest" {
-                let catalogs = ["one", "two", "three", "four", "five", "none"].map { #"{"type":"movie","id":"\#($0)"}"# }
-                body = #"{"id":"com.rows","name":"Rows","types":["movie"],"catalogs":[\#(catalogs.joined(separator: ","))]}"#
+                body = #"{"id":"com.rows","name":"Rows","types":["movie"],"catalogs":[\#(Self.catalogs.joined(separator: ","))]}"#
             } else if name == "none" {
                 body = #"{"metas":[]}"#
             } else {
@@ -61,6 +64,7 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
         await StremioManifestDataCache.shared.clear()
         CinemetaCatalogRepository.setNetworkSessionForTesting(nil)
         session.invalidateAndCancel()
+        FixtureURLProtocol.catalogs = FixtureURLProtocol.sixCatalogs
         let settings = ProfileSettings.current
         // Discovery records the add-on's rows for the profile.
         TVHomeCatalogOrder.clearOrder()
@@ -117,6 +121,88 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
         return announcedWhenDone ?? 0
     }
 
+    private struct FocusableView {
+        let frame: CGRect
+        let isInScrollView: Bool
+    }
+
+    /// Home with an expired session: what can take focus, once the banner can (after a card or
+    /// the hero had it). The banner's last button is told apart by its size.
+    @MainActor
+    private func signedOutHome(layout: String) async throws -> (dismiss: FocusableView, views: [CGRect]) {
+        ProfileSettings.current.set(layout, forKey: SettingsKey.homeLayout)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = UIWindow(windowScene: try XCTUnwrap(scene))
+        let store = await loadedHome()
+        window.rootViewController = UIHostingController(rootView: TVHomeView(
+            store: store, repository: MockCatalogRepository(), isActive: true,
+            isFullScreenOverlayPresented: false, isDetailsOrPlayerOverlayPresented: false,
+            isVisibleCardMenuPresented: false, detailsDidDisappearGeneration: 0,
+            contentIdentity: TVHomeContentIdentity(profileId: profileID, catalogRevision: 0),
+            collectionsRevision: 0, sessionNeedsReauthentication: true,
+            onNavigateToDetails: { _, _ in }, onPlayTitle: { _, _ in },
+            onOpenCollectionFolder: { _, _ in }, onResumePlayback: { _ in }
+        ).defaultAppStorage(ProfileSettings.current))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func views(in container: UIFocusItemContainer, isInScrollView: Bool) -> [FocusableView] {
+            let isInScrollView = isInScrollView || container is UIScrollView
+            return container.focusItems(in: CGRect(x: -10_000, y: -10_000, width: 20_000, height: 20_000)).flatMap {
+                [FocusableView(frame: container.coordinateSpace.convert($0.frame, to: window), isInScrollView: isInScrollView)]
+                    + ($0.focusItemContainer.map { views(in: $0, isInScrollView: isInScrollView) } ?? [])
+            }
+        }
+        for _ in 0..<600 {
+            try await Task.sleep(for: .milliseconds(100))
+            guard UIFocusSystem.focusSystem(for: window)?.focusedItem != nil,
+                  let container = window.rootViewController?.view.focusItemContainer else { continue }
+            let views = views(in: container, isInScrollView: false)
+            if let dismiss = views.first(where: { $0.frame.size == CGSize(width: 44, height: 44) }) {
+                return (dismiss, views.map(\.frame))
+            }
+        }
+        return try XCTUnwrap(nil, "The banner cannot take focus")
+    }
+
+    /// A row that takes focus scrolls to the top of the rows: a banner among them left the screen.
+    @MainActor
+    func testTheSignInBannerIsOnScreenOutsideTheRows() async throws {
+        let dismiss = try await signedOutHome(layout: "Modern").dismiss
+        XCTAssertTrue(UIScreen.main.bounds.contains(dismiss.frame), "\(dismiss.frame)")
+        XCTAssertFalse(dismiss.isInScrollView)
+    }
+
+    /// The hero scrolls to the top when it takes focus: a banner above it left the screen.
+    @MainActor
+    func testTheSignInBannerIsBetweenTheHeroAndTheRowsInTheGridLayouts() async throws {
+        for layout in ["Grid View", "TV App"] {
+            let home = try await signedOutHome(layout: layout)
+            let dismiss = home.dismiss.frame
+            let heroButton = try XCTUnwrap(home.views.first { $0.size == CGSize(width: 64, height: 64) }, layout)
+            let cards = home.views.filter { $0.width < 300 && $0.height > 300 }
+            XCTAssertLessThan(dismiss.maxX, UIScreen.main.bounds.maxX, layout)
+            XCTAssertGreaterThan(dismiss.minY, heroButton.maxY, layout)
+            XCTAssertLessThan(dismiss.maxY, try XCTUnwrap(cards.map(\.minY).min(), layout), layout)
+        }
+    }
+
+    /// Sign In sits on a white capsule without focus too: white text on it could not be read.
+    @MainActor
+    func testTheSignInLabelIsDarkOnItsWhiteCapsuleWithoutFocus() throws {
+        let banner = TVReauthBannerView(onSignIn: {}).fixedSize().background(Color.black)
+        let image = try XCTUnwrap(ImageRenderer(content: banner).cgImage)
+        // The end of the label: inside the padding of the banner (24) and of the capsule (22).
+        let label = CGRect(x: image.width - 24 - 22 - 60, y: image.height / 2 - 12, width: 60, height: 24)
+        var pixels = [UInt8](repeating: 0, count: 60 * 24)
+        let context = try XCTUnwrap(CGContext(
+            data: &pixels, width: 60, height: 24, bitsPerComponent: 8, bytesPerRow: 60,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(try XCTUnwrap(image.cropping(to: label)), in: CGRect(x: 0, y: 0, width: 60, height: 24))
+        XCTAssertGreaterThan(try XCTUnwrap(pixels.max()), 220, "the capsule")
+        XCTAssertLessThan(try XCTUnwrap(pixels.min()), 60, "the label")
+    }
+
     @MainActor
     func testARowLoadedOnDemandReachesHomeInOneChange() async {
         let store = await loadedHome()
@@ -134,5 +220,28 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
             !rows.contains { $0.id == empty }
         }
         XCTAssertEqual(changes, 1)
+    }
+
+    /// One malformed catalog entry, or an option that is not text, failed the whole manifest:
+    /// Home had no row of the add-on, and the stored manifest was discarded.
+    func testHomeHasTheOtherRowsOfAnAddonWithAMalformedCatalog() async throws {
+        FixtureURLProtocol.catalogs = [
+            #"{"type":"movie","id":"one"}"#,
+            #"{"type":"movie","id":"two","extra":[{"name":"genre","options":[2025,2026]}]}"#,
+            #"{"type":"movie"}"#,
+            #"{"id":"no-type"}"#,
+            "null",
+            #"{"type":"movie","id":"three"}"#,
+        ]
+
+        var rows: [TVHomeSection] = []
+        for try await update in CinemetaCatalogRepository().homeCatalogsForViewport() {
+            if case .addonRows(let sections) = update { rows = sections }
+        }
+
+        XCTAssertEqual(rows.map(\.id), ["one", "two", "three"].map(row))
+        let url = try XCTUnwrap(URL(string: manifestURL))
+        let stored = await StremioManifestDataCache.shared.cachedDataEntry(for: url)
+        XCTAssertNotNil(stored)
     }
 }

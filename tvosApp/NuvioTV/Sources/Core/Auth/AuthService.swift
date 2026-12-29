@@ -234,12 +234,13 @@ struct AuthService {
     }
 
     /// GET /auth/v1/user
-    func getUser(accessToken: String) async throws -> NuvioUser {
+    func getUser(accessToken: String, timeout: TimeInterval? = nil) async throws -> NuvioUser {
         try await request(
             path: "/auth/v1/user",
             method: "GET",
             bearer: accessToken,
-            json: nil
+            json: nil,
+            timeout: timeout
         )
     }
 
@@ -279,7 +280,8 @@ struct AuthService {
         query: [String: String] = [:],
         method: String,
         bearer: String,
-        json: [String: Any]?
+        json: [String: Any]?,
+        timeout: TimeInterval? = nil
     ) async throws -> T {
         guard !baseURL.isEmpty, !apiKey.isEmpty else {
             throw AuthError(message: "Account backend is not configured.")
@@ -302,6 +304,7 @@ struct AuthService {
         if let json {
             req.httpBody = try JSONSerialization.data(withJSONObject: json)
         }
+        if let timeout { req.timeoutInterval = timeout }
 
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else {

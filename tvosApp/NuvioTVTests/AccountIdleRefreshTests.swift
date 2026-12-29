@@ -19,6 +19,15 @@ final class AccountIdleRefreshTests: XCTestCase {
         XCTAssertFalse(shouldRefresh(completed: false, lastPullAge: nil))
     }
 
+    func testAPartlyFailedFirstPullIsTriedAgainAfterTheRefreshFloor() {
+        // Home shows neither this error nor its Retry.
+        XCTAssertTrue(shouldRefresh(completed: false, hasVisibleError: true, hasAccountProfiles: true, lastPullAge: 31))
+        XCTAssertFalse(shouldRefresh(completed: false, hasVisibleError: true, hasAccountProfiles: true, lastPullAge: 29))
+        XCTAssertFalse(
+            shouldRefresh(completed: false, isPulling: true, hasVisibleError: true, hasAccountProfiles: true, lastPullAge: 31)
+        )
+    }
+
     func testACompletedAccountKeepsRefreshingOnTheSameFloor() {
         XCTAssertTrue(shouldRefresh(completed: true, lastPullAge: 31))
         XCTAssertTrue(shouldRefresh(completed: true, hasVisibleError: true, lastPullAge: 31))
@@ -80,12 +89,14 @@ final class AccountIdleRefreshTests: XCTestCase {
         completed: Bool,
         isPulling: Bool = false,
         hasVisibleError: Bool = false,
+        hasAccountProfiles: Bool = false,
         lastPullAge: TimeInterval?
     ) -> Bool {
         NuvioSyncManager.shouldRefreshIdleAccount(
             completedInitialPull: completed,
             isPulling: isPulling,
             hasVisibleError: hasVisibleError,
+            hasAccountProfiles: hasAccountProfiles,
             isPlayerOpen: false,
             lastPulledAt: lastPullAge.map { now.addingTimeInterval(-$0) },
             now: now
@@ -117,6 +128,7 @@ private final class PulledAccount {
                 completedInitialPull: completed,
                 isPulling: false,
                 hasVisibleError: false,
+                hasAccountProfiles: true,
                 isPlayerOpen: isPlayerOpen,
                 lastPulledAt: lastPulledAt,
                 now: now

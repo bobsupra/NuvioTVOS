@@ -267,6 +267,18 @@ final class NASFolderTests: XCTestCase {
     }
 
     @MainActor
+    func testANASRemovedDuringItsCheckStaysRemoved() async {
+        let check = NASFolderCheck()
+        var saved: String? = "NAS"
+        let problem = await check.run {
+            check.remove { saved = nil }
+            return nil
+        } save: { saved = "NAS" }
+        XCTAssertNil(problem)
+        XCTAssertNil(saved, "Remove was pressed before the NAS answered")
+    }
+
+    @MainActor
     func testACheckThatWorksSavesTheFolder() async {
         var saves = 0
         let problem = await NASFolderCheck().run { nil } save: { saves += 1 }

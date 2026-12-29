@@ -87,6 +87,7 @@ enum AIHomeCatalogs {
     static let historyChangeForRebuild = 10
     static let lookupConcurrency = 6
     static let cacheKey = "nuvio.tv.aiCatalogs.cache"
+    private static let storageDirectoryName = "aiHomeCatalogs"
 
     static func isSectionID(_ id: String) -> Bool { id.hasPrefix(sectionIDPrefix) }
 
@@ -96,17 +97,45 @@ enum AIHomeCatalogs {
 
     // MARK: Cache
 
+    /// The rows hold a title's metadata each, so they are a file: tvOS aborts an
+    /// app whose settings grow large. Rows an earlier build left in the settings
+    /// move to the file on first read, and are kept if the file can't be written.
     static func loadCache(in defaults: UserDefaults = ProfileSettings.current) -> AIHomeCatalogCache? {
-        guard let data = defaults.data(forKey: cacheKey) else { return nil }
-        return try? JSONDecoder().decode(AIHomeCatalogCache.self, from: data)
+        let key = fileKey(for: defaults)
+        let data: Data?
+        if let legacy = defaults.data(forKey: cacheKey) {
+            data = legacy
+            if LargePayloadStore.write(legacy, key: key, directory: storageDirectoryName) {
+                defaults.removeObject(forKey: cacheKey)
+            }
+        } else {
+            data = LargePayloadStore.read(key: key, directory: storageDirectoryName)
+        }
+        return data.flatMap { try? JSONDecoder().decode(AIHomeCatalogCache.self, from: $0) }
     }
 
     static func saveCache(_ cache: AIHomeCatalogCache?, in defaults: UserDefaults = ProfileSettings.current) {
+        let key = fileKey(for: defaults)
         guard let cache, let data = try? JSONEncoder().encode(cache) else {
             defaults.removeObject(forKey: cacheKey)
+            LargePayloadStore.remove(key: key, directory: storageDirectoryName)
             return
         }
-        defaults.set(data, forKey: cacheKey)
+        // Rows still in the settings would be read instead of the file.
+        if LargePayloadStore.write(data, key: key, directory: storageDirectoryName),
+           defaults.object(forKey: cacheKey) != nil {
+            defaults.removeObject(forKey: cacheKey)
+        }
+    }
+
+    /// Sign-out cleanup: removing the settings suites doesn't remove the files.
+    static func eraseAll() {
+        LargePayloadStore.removeDirectory(storageDirectoryName)
+    }
+
+    /// One file per profile: the settings key is the same in every profile's store.
+    private static func fileKey(for defaults: UserDefaults) -> String {
+        "\(cacheKey).\(ProfileSettings.credentialScope(for: defaults))"
     }
 
     static func needsRebuild(

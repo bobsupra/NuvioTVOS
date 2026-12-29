@@ -63,6 +63,15 @@ final class HomeStartupFocusTests: XCTestCase {
         ))
     }
 
+    func testAHeroThatTakesFocusKeepsThePageAtItsTop() {
+        // The scroll to the row went on after the hero took focus: Play at y 203, not 708.
+        XCTAssertFalse(TVHomeStartupFocus.keepsRowUnderHero(coverGivesHeroFocus: true, hadFocus: true, lateHeroTakesFocus: false))
+        XCTAssertFalse(TVHomeStartupFocus.keepsRowUnderHero(coverGivesHeroFocus: false, hadFocus: false, lateHeroTakesFocus: false))
+        XCTAssertFalse(TVHomeStartupFocus.keepsRowUnderHero(coverGivesHeroFocus: false, hadFocus: true, lateHeroTakesFocus: true))
+        // A card was chosen before the titles came: its row was pushed to the bottom of the screen.
+        XCTAssertTrue(TVHomeStartupFocus.keepsRowUnderHero(coverGivesHeroFocus: false, hadFocus: true, lateHeroTakesFocus: false))
+    }
+
     func testTheLaunchCoverWaitsWhileAFirstRowIsOnItsWay() {
         // Loaded, nothing to focus: the rows are known and shown as placeholders.
         XCTAssertTrue(TVHomeStartupFocus.waitsForFirstRows(

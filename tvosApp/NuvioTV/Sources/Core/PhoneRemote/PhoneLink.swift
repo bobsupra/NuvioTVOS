@@ -392,8 +392,11 @@ final class PhonePageServer {
             c.receive(minimumIncompleteLength: 1, maximumLength: 8192) { d, _, _, _ in
                 let ask = String(decoding: d ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first.map(String.init) ?? ""
                 let isIcon = ask == "/icon.png"
-                let ok = isIcon || ask == "/" || ask.hasPrefix("/?")
-                let body = isIcon ? icon : ok ? page : Data()
+                // A page opened by the Apple TV's name asks for the address of today.
+                var here: Data?
+                if ask == "/where", case .hostPort(.ipv4(let own), _) = c.currentPath?.localEndpoint { here = Data("\(own)".prefix { $0 != "%" }.utf8) }
+                let ok = isIcon || here != nil || ask == "/" || ask.hasPrefix("/?")
+                let body = isIcon ? icon : here ?? (ok ? page : Data())
                 let head =
                     "HTTP/1.1 \(ok ? "200 OK" : "404 Not Found")\r\nContent-Type: \(isIcon ? "image/png" : "text/html; charset=utf-8")\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
                 c.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in c.cancel() })

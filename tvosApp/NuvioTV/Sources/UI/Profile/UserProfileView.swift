@@ -733,6 +733,20 @@ final class ProfileAvatarCache {
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         diskCacheDirectory = caches.appendingPathComponent("ProfileAvatars", isDirectory: true)
         try? FileManager.default.createDirectory(at: diskCacheDirectory, withIntermediateDirectories: true)
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                ProfileAvatarCache.shared.purge()
+            }
+        }
+    }
+
+    func purge() {
+        cache.removeAllObjects()
+        Self.tracker.reset()
     }
 
     private func diskFileURL(for url: URL) -> URL {

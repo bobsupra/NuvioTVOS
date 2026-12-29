@@ -4767,6 +4767,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             localOrDiskCache: isLocalOrDiskCacheStream
         ))
     }
+#endif
 
     private func readOptionalFlagProperty(_ name: String) -> Bool? {
         guard mpv != nil else { return nil }
@@ -4781,7 +4782,6 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         let result = String(cString: value)
         return result.isEmpty ? nil : result
     }
-#endif
 
     private func getDouble(_ name: String) -> Double {
         readDoubleProperty(name) ?? 0

@@ -95,6 +95,31 @@ final class VoiceCommandTests: XCTestCase {
         }
     }
 
+    /// Some files don't tell their length: the player then has no end to hold a time to, and seeks in milliseconds.
+    @MainActor
+    func testATimeWhoseMillisecondsNoInt64HoldsDoesNotMoveAVideoOfUnknownLength() {
+        let player = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(aetherControllerFactory: { nil }))
+        defer { player.shutdown() }
+        player.time = PlayerTime(current: 62, duration: 0)
+        guard case .player(let far) = command("go to 9300000000000000", inPlayer: true) else { return XCTFail("a time") }
+
+        for action in [far, .skip(seconds: 9_300_000_000_000_000, forward: true)] {
+            player.performVoice(action)
+            XCTAssertEqual(player.time.current, 62)
+            XCTAssertEqual(player.playerToast?.message, "The video is not that long")
+        }
+        player.seek(to: 9_300_000_000_000_000)
+        XCTAssertEqual(player.time.current, 62)
+
+        player.performVoice(.seek(seconds: 90))
+        XCTAssertEqual(player.time.current, 90)
+
+        player.time = PlayerTime(current: 62, duration: 600)
+        player.performVoice(.seek(seconds: 700))
+        XCTAssertEqual(player.time.current, 62)
+        XCTAssertEqual(player.playerToast?.message, "The video is not that long")
+    }
+
     func testDownloads() {
         // During a video too, which goes on.
         for inPlayer in [false, true] {

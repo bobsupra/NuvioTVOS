@@ -93,6 +93,7 @@ struct RealDebridResolver: DebridProvider {
     private func request(_ path: String, method: String, key: String, form: [String: String]?) -> URLRequest {
         var req = URLRequest(url: base.appendingPathComponent(path))
         req.httpMethod = method
+        req.timeoutInterval = 15
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         if let form {
             req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")

@@ -3,7 +3,8 @@ import XCTest
 
 /// The Continue Watching refresh waits for add-on metadata before it saves the
 /// row. A profile switch during that wait must not put the first profile's
-/// titles in the second profile's row.
+/// titles in the second profile's row, and a change made to the row during it
+/// must stay.
 @MainActor
 final class ContinueWatchingRefreshProfileTests: XCTestCase {
     /// Holds every metadata answer until the test releases it.
@@ -108,7 +109,8 @@ final class ContinueWatchingRefreshProfileTests: XCTestCase {
         whileWaiting()
         HeldMetadataURLProtocol.release(with: Data("""
         {"meta":{"id":"\(showID)","type":"series","name":"Show of profile A","videos":[
-        {"id":"\(showID):1:1","season":1,"episode":1,"title":"Pilot","overview":"The first episode."}]}}
+        {"id":"\(showID):1:1","season":1,"episode":1,"title":"Pilot","overview":"The first episode."},
+        {"id":"\(showID):1:2","season":1,"episode":2,"title":"Second","overview":"The second episode."}]}}
         """.utf8))
         await refresh.value
     }
@@ -123,5 +125,47 @@ final class ContinueWatchingRefreshProfileTests: XCTestCase {
         await refreshProfileA {}
         XCTAssertEqual(ContinueWatchingStore.items().map(\.meta.id), [showID])
         XCTAssertEqual(ContinueWatchingStore.items().first?.episodeOverview, "The first episode.")
+    }
+
+    func testACardRemovedDuringTheRefreshStaysRemoved() async {
+        await refreshProfileA { ContinueWatchingStore.remove(metaId: showID) }
+        XCTAssertEqual(ContinueWatchingStore.items().map(\.meta.id), [])
+    }
+
+    func testACardAddedDuringTheRefreshStays() async {
+        await refreshProfileA { save(id: "tt99590002", position: 300, episode: 1) }
+        XCTAssertEqual(Set(ContinueWatchingStore.items().map(\.meta.id)), [showID, "tt99590002"])
+        XCTAssertEqual(ContinueWatchingStore.item(for: showID)?.episodeOverview, "The first episode.")
+    }
+
+    func testAPositionSavedDuringTheRefreshIsKept() async {
+        await refreshProfileA { save(id: showID, position: 900, episode: 1) }
+        XCTAssertEqual(ContinueWatchingStore.items().map(\.position), [900])
+        XCTAssertEqual(ContinueWatchingStore.items().first?.episodeOverview, "The first episode.")
+    }
+
+    func testACardThatMovedToAnotherEpisodeGetsThatEpisodesDetails() async {
+        await refreshProfileA { save(id: showID, position: 60, episode: 2) }
+        XCTAssertEqual(ContinueWatchingStore.items().map(\.episode), [2])
+        XCTAssertEqual(ContinueWatchingStore.items().first?.episodeOverview, "The second episode.")
+    }
+
+    func testDetailsFoundDuringTheRefreshAreKept() async {
+        await refreshProfileA {
+            ContinueWatchingStore.enrichArtwork(with: NuvioMeta(
+                id: showID, name: "Show of profile A", type: "series",
+                videos: [NuvioVideo(id: "\(showID):1:1", title: "Pilot", season: 1, episode: 1,
+                                    overview: "Found meanwhile.")]
+            ))
+        }
+        XCTAssertEqual(ContinueWatchingStore.items().first?.episodeOverview, "Found meanwhile.")
+        XCTAssertEqual(ContinueWatchingStore.items().first?.meta.videos?.map(\.episode), [1])
+    }
+
+    private func save(id: String, position: Double, episode: Int) {
+        ContinueWatchingStore.save(
+            meta: NuvioMeta(id: id, name: "Show \(id)", type: "series"),
+            streamUrl: "", position: position, duration: 1_800, season: 1, episode: episode
+        )
     }
 }

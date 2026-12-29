@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import SwiftUI
 import XCTest
 @testable import NuvioTV
@@ -1252,6 +1253,78 @@ final class TrailerPlayerHolderTests: XCTestCase {
         XCTAssertFalse(holder.isTrailerUnavailable)
     }
 
+    func testFoundTrailerWhoseLinkFailsIsUnavailable() async {
+        let holder = TvDetailsTrailerPlayerHolder()
+        let item = AVPlayerItem(url: FileManager.default.temporaryDirectory.appendingPathComponent("missing.mp4"))
+        let player = AVPlayer(playerItem: item)
+
+        await holder.watchLoading(of: item)
+
+        XCTAssertTrue(holder.isTrailerUnavailable)
+        XCTAssertTrue(player.currentItem === item)
+    }
+
+    func testFoundTrailerWithAnInvalidAddressIsUnavailable() async {
+        let holder = TvDetailsTrailerPlayerHolder()
+
+        await holder.watchLoading(of: nil)
+
+        XCTAssertTrue(holder.isTrailerUnavailable)
+    }
+
+    func testFoundTrailerThatIsNeverReadyIsUnavailableUntilItCanPlay() async throws {
+        let holder = TvDetailsTrailerPlayerHolder()
+        // An item loads only once a player has it.
+        let item = AVPlayerItem(url: try makeSilentAudioFile())
+        let unavailable = expectation(description: "reported unavailable")
+        let reports = holder.$isTrailerUnavailable.filter { $0 }.first().sink { _ in unavailable.fulfill() }
+        let watch = Task { await holder.watchLoading(of: item, timeout: 0.2) }
+
+        await fulfillment(of: [unavailable], timeout: 5)
+        let player = AVPlayer(playerItem: item)
+        await watch.value
+
+        XCTAssertEqual(item.status, .readyToPlay)
+        XCTAssertFalse(holder.isTrailerUnavailable, "A slow trailer that gets ready plays")
+        withExtendedLifetime((reports, player)) {}
+    }
+
+    func testFoundTrailerThatLoadsIsAvailableAfterAFailedLookup() async throws {
+        let holder = TvDetailsTrailerPlayerHolder()
+        _ = await holder.findTrailer { nil }
+        let item = AVPlayerItem(url: try makeSilentAudioFile())
+        let player = AVPlayer(playerItem: item)
+
+        await holder.watchLoading(of: item)
+
+        XCTAssertFalse(holder.isTrailerUnavailable)
+        withExtendedLifetime(player) {}
+    }
+
+    func testFoundTrailerReplacedWhileLoadingIsNotReportedUnavailable() async {
+        let holder = TvDetailsTrailerPlayerHolder()
+        let item = AVPlayerItem(url: FileManager.default.temporaryDirectory.appendingPathComponent("missing.mp4"))
+        let player = AVPlayer(playerItem: item)
+        await TvDetailsTrailerPlayerHolder().watchLoading(of: item)
+        XCTAssertEqual(player.currentItem?.status, .failed)
+
+        let watch = Task { await holder.watchLoading(of: item) }
+        watch.cancel()
+        await watch.value
+
+        XCTAssertFalse(holder.isTrailerUnavailable)
+    }
+
+    private func makeSilentAudioFile() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).caf")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44_100))
+        buffer.frameLength = 44_100
+        try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+        return url
+    }
+
     func testFullscreenOverlayReplacesLoadingWithUnavailableMessage() {
         XCTAssertTrue(overlayShowsSpinner(isUnavailable: false))
         XCTAssertFalse(overlayShowsSpinner(isUnavailable: true))
@@ -1259,6 +1332,34 @@ final class TrailerPlayerHolderTests: XCTestCase {
             AVPlayerFullscreenOverlay.loadingMessage(isUnavailable: true),
             AVPlayerFullscreenOverlay.loadingMessage(isUnavailable: false)
         )
+    }
+
+    func testFullscreenOverlaySaysATrailerTakenOverWhileLoadingIsUnavailable() {
+        XCTAssertFalse(overlayShowsPanel(isUnavailable: false))
+        XCTAssertTrue(overlayShowsPanel(isUnavailable: true))
+    }
+
+    /// Whether anything is drawn in the middle of the overlay, black otherwise, once its trailer
+    /// counts as ready.
+    private func overlayShowsPanel(isUnavailable: Bool) -> Bool {
+        let host = UIHostingController(rootView: AVPlayerFullscreenOverlay(
+            player: AVPlayer(), title: "Title", year: nil, isLive: false, isReady: true,
+            isUnavailable: isUnavailable, onTrailerReady: {}, onDismiss: {}
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 60), format: format).image { _ in
+            host.view.drawHierarchy(in: CGRect(x: -810, y: -510, width: 1920, height: 1080), afterScreenUpdates: true)
+        }
+        guard let data = image.cgImage?.dataProvider?.data as Data? else { return false }
+        return Set(data).count > 2
     }
 
     /// Whether the fullscreen overlay shows its loading spinner while nothing plays.

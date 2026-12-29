@@ -65,6 +65,55 @@ final class AIHomeCatalogsTests: XCTestCase {
         XCTAssertTrue(AIHomeCatalogs.sections(from: cache, kinds: [.series]) { _ in false }.isEmpty)
     }
 
+    /// A settings store of its own for a throwaway profile; its rows and settings go when the test ends.
+    private func profileStore() -> UserDefaults {
+        let profileID = "ai-rows-\(UUID().uuidString)"
+        let store = ProfileSettings.store(for: profileID)
+        addTeardownBlock {
+            AIHomeCatalogs.saveCache(nil, in: store)
+            store.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profileID)")
+        }
+        return store
+    }
+
+    private func cache(_ title: String) -> AIHomeCatalogCache {
+        AIHomeCatalogCache(
+            rows: [.init(kind: .movies, items: [meta("tmdb:\(title)", title)])],
+            builtAt: Date(timeIntervalSinceReferenceDate: 800_000_000),
+            historyCount: 1,
+            provider: "Gemini"
+        )
+    }
+
+    func testRowsAreSavedOutsideTheSettingsStore() {
+        let store = profileStore()
+        store.set(Data("rows of an earlier build".utf8), forKey: AIHomeCatalogs.cacheKey)
+        AIHomeCatalogs.saveCache(cache("Arrival"), in: store)
+        XCTAssertNil(store.object(forKey: AIHomeCatalogs.cacheKey), "tvOS aborts an app whose settings grow large")
+        XCTAssertEqual(AIHomeCatalogs.loadCache(in: store), cache("Arrival"))
+
+        AIHomeCatalogs.saveCache(nil, in: store)
+        XCTAssertNil(AIHomeCatalogs.loadCache(in: store))
+    }
+
+    func testRowsFromAnEarlierBuildLeaveTheSettingsStoreOnFirstRead() throws {
+        let store = profileStore()
+        store.set(try JSONEncoder().encode(cache("Arrival")), forKey: AIHomeCatalogs.cacheKey)
+        XCTAssertEqual(AIHomeCatalogs.loadCache(in: store), cache("Arrival"))
+        XCTAssertNil(store.object(forKey: AIHomeCatalogs.cacheKey))
+        XCTAssertEqual(AIHomeCatalogs.loadCache(in: store), cache("Arrival"), "The moved rows are read from the file")
+    }
+
+    func testEachProfileReadsItsOwnRows() {
+        let first = profileStore()
+        let second = profileStore()
+        AIHomeCatalogs.saveCache(cache("Arrival"), in: first)
+        XCTAssertNil(AIHomeCatalogs.loadCache(in: second))
+        AIHomeCatalogs.saveCache(cache("Contact"), in: second)
+        XCTAssertEqual(AIHomeCatalogs.loadCache(in: first), cache("Arrival"))
+        XCTAssertEqual(AIHomeCatalogs.loadCache(in: second), cache("Contact"))
+    }
+
     func testPromptAsksForTheRightKindFromTheWholeHistory() {
         let history = SurpriseMeHistory(watched: [meta("tt1", "Akira", year: 1988)], library: [], continueWatching: [])
         let context = SurpriseMeAIContext(profile: .empty, history: history)
