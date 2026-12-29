@@ -27,6 +27,7 @@ struct SearchView: View {
     let detailsDidDisappearGeneration: UInt
     let isActive: Bool
     let onContentClick: (String, String) -> Void
+    var onPersonClick: ((TmdbPersonMetadata) -> Void)? = nil
     var onLongPress: ((NuvioMeta) -> Void)? = nil
     @Environment(\.cardAppearance) private var cardAppearance
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
@@ -64,6 +65,7 @@ struct SearchView: View {
         detailsDidDisappearGeneration: UInt = 0,
         isActive: Bool = true,
         onContentClick: @escaping (String, String) -> Void,
+        onPersonClick: ((TmdbPersonMetadata) -> Void)? = nil,
         onLongPress: ((NuvioMeta) -> Void)? = nil
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
@@ -73,6 +75,7 @@ struct SearchView: View {
         self.detailsDidDisappearGeneration = detailsDidDisappearGeneration
         self.isActive = isActive
         self.onContentClick = onContentClick
+        self.onPersonClick = onPersonClick
         self.onLongPress = onLongPress
     }
 
@@ -297,7 +300,7 @@ struct SearchView: View {
     private var typeFilter: some View {
         GlassControlsContainer(spacing: 8) {
             HStack(spacing: 16) {
-                ForEach(SearchContentType.allCases) { type in
+                ForEach(viewModel.availableTypes) { type in
                     GlassChip(title: type.title, isSelected: viewModel.selectedType == type) {
                         viewModel.setType(type)
                     }
@@ -305,13 +308,13 @@ struct SearchView: View {
 
                 Spacer()
 
-                if viewModel.isLoading && !visibleResults.isEmpty {
+                if isShowingInlineLoading {
                     ProgressView()
                         .scaleEffect(0.85)
                         .tint(.white.opacity(0.6))
                 }
 
-                if !visibleResults.isEmpty {
+                if currentResultCount > 0 {
                     Text(resultsCountLabel)
                         .font(.system(size: 22, weight: .medium))
                         .foregroundColor(.white.opacity(0.5))
@@ -327,23 +330,42 @@ struct SearchView: View {
         return viewModel.results.filter { !ContentReleasePolicy.isUnreleased($0) }
     }
 
+    private var shouldShowStrongPeopleRow: Bool {
+        viewModel.selectedType == .all && !viewModel.strongPeopleResults.isEmpty
+    }
+
+    private var currentResultCount: Int {
+        viewModel.selectedType == .people ? viewModel.peopleResults.count : visibleResults.count
+    }
+
+    private var isShowingInlineLoading: Bool {
+        viewModel.selectedType == .people
+            ? (viewModel.isLoadingPeople && !viewModel.peopleResults.isEmpty)
+            : (viewModel.isLoading && !visibleResults.isEmpty)
+    }
+
     private var isShowingBlockingLoading: Bool {
-        viewModel.isLoading && visibleResults.isEmpty
+        if viewModel.selectedType == .people {
+            return viewModel.isLoadingPeople && viewModel.peopleResults.isEmpty
+        }
+        return viewModel.isLoading && visibleResults.isEmpty && !shouldShowStrongPeopleRow
     }
 
     @ViewBuilder
     private var resultsContainer: some View {
-        if isShowingBlockingLoading {
+        if viewModel.selectedType == .people {
+            peopleResultsContainer
+        } else if isShowingBlockingLoading {
             centeredState {
                 ProgressView()
                     .scaleEffect(1.6)
                     .tint(.white)
             }
-        } else if let error = viewModel.error, visibleResults.isEmpty {
+        } else if let error = viewModel.error, visibleResults.isEmpty, !shouldShowStrongPeopleRow {
             centeredState {
                 messageState(icon: "wifi.exclamationmark", title: error)
             }
-        } else if visibleResults.isEmpty {
+        } else if visibleResults.isEmpty, !shouldShowStrongPeopleRow {
             let reason = viewModel.emptyStateReason ?? .noResults
             centeredState {
                 messageState(
@@ -357,8 +379,53 @@ struct SearchView: View {
         }
     }
 
+    @ViewBuilder
+    private var peopleResultsContainer: some View {
+        if isShowingBlockingLoading {
+            centeredState {
+                ProgressView()
+                    .scaleEffect(1.6)
+                    .tint(.white)
+            }
+        } else if viewModel.peopleResults.isEmpty {
+            centeredState {
+                messageState(
+                    icon: "person.2.slash",
+                    title: L10n.string("search_people_empty_title", fallback: "No people found"),
+                    subtitle: L10n.format(
+                        "search_people_empty_subtitle",
+                        fallback: "No actors or crew matched “%@”.",
+                        viewModel.searchText
+                    )
+                )
+            }
+        } else {
+            ScrollView {
+                SearchPeopleGrid(
+                    people: viewModel.peopleResults,
+                    externalFocus: $focusedResultID,
+                    overlayRestoreID: overlayRestoreResultID,
+                    onSelect: handlePersonClick
+                )
+                .padding(.top, 16)
+                .padding(.horizontal, SearchGridMetrics.gridContentInset)
+                .background(TVTopBarScrollAnchor())
+            }
+            .focusSection()
+            .defaultFocusIfAvailable($focusedResultID, defaultPersonFocusID)
+        }
+    }
+
+    private func handlePersonClick(_ person: TmdbPersonMetadata) {
+        let focusID = SearchPersonCard.focusID(for: person)
+        overlayRestoreResultID = focusID
+        lastFocusedResultID = focusID
+        viewModel.commitCurrentSearch()
+        onPersonClick?(person)
+    }
+
     private var resultsCountLabel: String {
-        let count = visibleResults.count
+        let count = currentResultCount
         if count == 1 {
             return L10n.format("tvos_search_result_count_one", fallback: "%d result", count)
         }
@@ -367,27 +434,41 @@ struct SearchView: View {
 
     private var resultsGrid: some View {
         ScrollView {
-            LazyVGrid(columns: gridColumns, alignment: .center, spacing: SearchGridMetrics.posterGap) {
-                ForEach(visibleResults) { item in
-                    PosterGridCard(
-                        meta: item,
-                        width: SearchGridMetrics.scaledWidth(cardSizeScale),
-                        height: SearchGridMetrics.scaledHeight(cardSizeScale),
+            VStack(alignment: .leading, spacing: 24) {
+                if shouldShowStrongPeopleRow {
+                    SearchPeopleRow(
+                        people: viewModel.strongPeopleResults,
                         externalFocus: $focusedResultID,
-                        retainFocusAppearance: overlayRestoreResultID == item.id,
-                        onLongPress: onLongPress.map { cb in { cb(item) } },
-                        forceShowLabels: true
-                    ) {
-                        overlayRestoreResultID = item.id
-                        lastFocusedResultID = item.id
-                        viewModel.commitCurrentSearch()
-                        onContentClick(item.id, item.type)
+                        overlayRestoreID: overlayRestoreResultID,
+                        onSelect: handlePersonClick
+                    )
+                    .padding(.top, 8)
+                }
+
+                if !visibleResults.isEmpty {
+                    LazyVGrid(columns: gridColumns, alignment: .center, spacing: SearchGridMetrics.posterGap) {
+                        ForEach(visibleResults) { item in
+                            PosterGridCard(
+                                meta: item,
+                                width: SearchGridMetrics.scaledWidth(cardSizeScale),
+                                height: SearchGridMetrics.scaledHeight(cardSizeScale),
+                                externalFocus: $focusedResultID,
+                                retainFocusAppearance: overlayRestoreResultID == item.id,
+                                onLongPress: onLongPress.map { cb in { cb(item) } },
+                                forceShowLabels: true
+                            ) {
+                                overlayRestoreResultID = item.id
+                                lastFocusedResultID = item.id
+                                viewModel.commitCurrentSearch()
+                                onContentClick(item.id, item.type)
+                            }
+                            .disabled(overlayRestoreResultID != nil && overlayRestoreResultID != item.id)
+                        }
                     }
-                    .disabled(overlayRestoreResultID != nil && overlayRestoreResultID != item.id)
+                    .padding(.top, shouldShowStrongPeopleRow ? 0 : 16)
+                    .padding(.horizontal, SearchGridMetrics.gridContentInset)
                 }
             }
-            .padding(.top, 16)
-            .padding(.horizontal, SearchGridMetrics.gridContentInset)
             .background(TVTopBarScrollAnchor())
         }
         .focusSection()
@@ -399,10 +480,23 @@ struct SearchView: View {
     private var defaultResultFocusID: String? {
         if shouldRestoreResultFocus,
            let saved = lastFocusedResultID,
-           visibleResults.contains(where: { $0.id == saved }) {
+           visibleResults.contains(where: { $0.id == saved })
+               || (shouldShowStrongPeopleRow && viewModel.strongPeopleResults.contains(where: { SearchPersonCard.focusID(for: $0) == saved })) {
             return saved
         }
+        if shouldShowStrongPeopleRow, let firstPerson = viewModel.strongPeopleResults.first {
+            return SearchPersonCard.focusID(for: firstPerson)
+        }
         return visibleResults.first?.id
+    }
+
+    private var defaultPersonFocusID: String? {
+        if shouldRestoreResultFocus,
+           let saved = lastFocusedResultID,
+           viewModel.peopleResults.contains(where: { SearchPersonCard.focusID(for: $0) == saved }) {
+            return saved
+        }
+        return viewModel.peopleResults.first.map(SearchPersonCard.focusID(for:))
     }
 
     private var gridColumns: [GridItem] {
@@ -568,6 +662,226 @@ struct HiddenSearchTextField: UIViewRepresentable {
 
 final class HiddenSearchUITextField: UITextField {
     override var canBecomeFocused: Bool { false }
+}
+
+// MARK: - People results
+
+struct SearchPeopleRow: View {
+    let people: [TmdbPersonMetadata]
+    var externalFocus: FocusState<String?>.Binding? = nil
+    var overlayRestoreID: String? = nil
+    var onMove: ((Int, MoveCommandDirection) -> Void)? = nil
+    let onSelect: (TmdbPersonMetadata) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L10n.string("search_type_people", fallback: "People"))
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundColor(.white.opacity(0.75))
+                .padding(.horizontal, 12)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 24) {
+                    ForEach(Array(people.enumerated()), id: \.element.id) { index, person in
+                        let focusID = SearchPersonCard.focusID(for: person)
+                        SearchPersonCard(
+                            person: person,
+                            compact: true,
+                            externalFocus: externalFocus,
+                            retainFocusAppearance: overlayRestoreID == focusID,
+                            onMove: onMove.map { handler in { direction in handler(index, direction) } },
+                            onSelect: { onSelect(person) }
+                        )
+                        .disabled(overlayRestoreID != nil && overlayRestoreID != focusID)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+            .scrollClipDisabledIfAvailable()
+        }
+    }
+}
+
+struct SearchPeopleGrid: View {
+    let people: [TmdbPersonMetadata]
+    var columnCount: Int? = nil
+    var externalFocus: FocusState<String?>.Binding? = nil
+    var overlayRestoreID: String? = nil
+    var onMove: ((Int, Int, MoveCommandDirection) -> Void)? = nil
+    let onSelect: (TmdbPersonMetadata) -> Void
+
+    private let cardWidth: CGFloat = 210
+    private let spacing: CGFloat = 28
+
+    private var columns: [GridItem] {
+        if let columnCount {
+            return Array(
+                repeating: GridItem(.fixed(cardWidth), spacing: spacing, alignment: .top),
+                count: max(1, columnCount)
+            )
+        }
+        return [GridItem(.adaptive(minimum: cardWidth, maximum: cardWidth), spacing: spacing, alignment: .top)]
+    }
+
+    var body: some View {
+        LazyVGrid(columns: columns, alignment: .center, spacing: 32) {
+            ForEach(Array(people.enumerated()), id: \.element.id) { index, person in
+                let focusID = SearchPersonCard.focusID(for: person)
+                SearchPersonCard(
+                    person: person,
+                    compact: false,
+                    externalFocus: externalFocus,
+                    retainFocusAppearance: overlayRestoreID == focusID,
+                    onMove: onMove.map { handler in { direction in handler(index, columnCount ?? 7, direction) } },
+                    onSelect: { onSelect(person) }
+                )
+                .disabled(overlayRestoreID != nil && overlayRestoreID != focusID)
+            }
+        }
+    }
+}
+
+struct SearchPersonCard: View {
+    let person: TmdbPersonMetadata
+    let compact: Bool
+    var externalFocus: FocusState<String?>.Binding? = nil
+    var retainFocusAppearance = false
+    var onMove: ((MoveCommandDirection) -> Void)? = nil
+    let onSelect: () -> Void
+
+    @FocusState private var isFocused: Bool
+    @State private var profileImage: UIImage?
+    @AppStorage(SettingsKey.focusHighlighter) private var focusHighlighter = false
+
+    static func focusID(for person: TmdbPersonMetadata) -> String {
+        "person:\(person.id)"
+    }
+
+    private var focusID: String { Self.focusID(for: person) }
+    private var avatarSize: CGFloat { compact ? 108 : 172 }
+    private var cardWidth: CGFloat { compact ? 156 : 210 }
+    private var nameSize: CGFloat { compact ? 20 : 22 }
+    private var roleSize: CGFloat { compact ? 17 : 19 }
+    private var showsFocusedAppearance: Bool {
+        isFocused || retainFocusAppearance || externalFocus?.wrappedValue == focusID
+    }
+
+    var body: some View {
+        Button(action: onSelect) {
+            VStack(spacing: compact ? 10 : 14) {
+                Circle()
+                    .fill(showsFocusedAppearance ? Color.white : Color.white.opacity(0.12))
+                    .frame(width: avatarSize, height: avatarSize)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(showsFocusedAppearance ? 0.0 : 0.22), lineWidth: 1)
+                    )
+                    .overlay {
+                        if let profileImage {
+                            Image(uiImage: profileImage)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: avatarSize, height: avatarSize)
+                                .clipShape(Circle())
+                        } else {
+                            Text(initials)
+                                .font(.system(size: compact ? 30 : 42, weight: .medium))
+                                .foregroundColor(showsFocusedAppearance ? .black : .white.opacity(0.9))
+                        }
+                    }
+                    .overlay {
+                        if showsFocusedAppearance {
+                            Circle()
+                                .stroke(
+                                    AppFocusOutline.color,
+                                    lineWidth: focusHighlighter ? AppFocusOutline.emphasizedWidth : AppFocusOutline.width
+                                )
+                        }
+                    }
+                    .shadow(
+                        color: Color.black.opacity(showsFocusedAppearance ? 0.55 : 0),
+                        radius: showsFocusedAppearance ? 14 : 0,
+                        y: showsFocusedAppearance ? 4 : 0
+                    )
+
+                Text(person.name)
+                    .font(.system(size: nameSize, weight: showsFocusedAppearance ? .semibold : .medium))
+                    .foregroundColor(showsFocusedAppearance ? .white : .white.opacity(0.85))
+                    .lineLimit(1)
+                    .frame(width: cardWidth)
+
+                if let role = person.displayRole {
+                    Text(role)
+                        .font(.system(size: roleSize, weight: .regular))
+                        .foregroundColor(.white.opacity(showsFocusedAppearance ? 0.8 : 0.5))
+                        .lineLimit(1)
+                        .frame(width: cardWidth)
+                }
+            }
+            .frame(width: cardWidth)
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .modifier(ExternalFocusBinding(binding: externalFocus, id: focusID))
+        .focusEffectDisabledIfAvailable()
+        .scaleEffect(showsFocusedAppearance ? 1.06 : 1.0)
+        .animation(.easeOut(duration: 0.14), value: showsFocusedAppearance)
+        .modifier(OptionalMoveCommandHandler(handler: onMove))
+        .task(id: person.profileURL) {
+            await loadProfileImage()
+        }
+    }
+
+    private var initials: String {
+        let words = person.name
+            .split(separator: " ")
+            .prefix(2)
+            .compactMap { $0.first }
+        let value = String(words).uppercased()
+        return value.isEmpty ? "?" : value
+    }
+
+    private func loadProfileImage() async {
+        guard profileImage == nil,
+              let raw = person.profileURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let url = URL(string: raw) else { return }
+        let cacheKey = url as NSURL
+        if let cached = await PersonProfileImageCache.shared.image(for: cacheKey) {
+            profileImage = cached
+            return
+        }
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              !Task.isCancelled else {
+            return
+        }
+        let maxPixel = Int((avatarSize * 2).rounded(.up))
+        let image = await Task.detached(priority: .userInitiated) {
+            Self.downsampled(from: data, maxPixelSize: CGFloat(maxPixel))
+        }.value
+        guard let image, !Task.isCancelled else { return }
+        await PersonProfileImageCache.shared.insert(image, for: cacheKey)
+        profileImage = image
+    }
+
+    nonisolated private static func downsampled(from data: Data, maxPixelSize: CGFloat) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage)
+    }
 }
 
 // MARK: - Glass components

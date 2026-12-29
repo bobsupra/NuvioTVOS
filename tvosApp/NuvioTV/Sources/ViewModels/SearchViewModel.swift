@@ -6,7 +6,7 @@ private let searchViewLogger = Logger(subsystem: "com.pyksel.nuviotvos", categor
 
 /// Content-type filter for the search screen.
 enum SearchContentType: String, CaseIterable, Identifiable {
-    case all, movie, series
+    case all, movie, series, people
     var id: String { rawValue }
 
     var title: String {
@@ -17,6 +17,8 @@ enum SearchContentType: String, CaseIterable, Identifiable {
             return L10n.string("type_movies", fallback: L10n.string("type_movie", fallback: "Movies"))
         case .series:
             return L10n.string("type_series_plural", fallback: L10n.string("type_series", fallback: "Series"))
+        case .people:
+            return L10n.string("search_type_people", fallback: "People")
         }
     }
 }
@@ -27,6 +29,10 @@ class SearchViewModel: ObservableObject {
     @Published var results: [NuvioMeta] = [] {
         didSet { resultsRevision &+= 1 }
     }
+    @Published var peopleResults: [TmdbPersonMetadata] = []
+    @Published var strongPeopleResults: [TmdbPersonMetadata] = []
+    @Published var isLoadingPeople = false
+    @Published private(set) var peopleSearchAvailable: Bool
     /// Changes whenever `results` is set (see `ReleasedTitlesMemo`).
     private(set) var resultsRevision = 0
     @Published var isLoading = false
@@ -39,11 +45,21 @@ class SearchViewModel: ObservableObject {
     /// returning restores that card instead of snapping to the first result.
     var lastFocusedResultID: String?
 
+    var availableTypes: [SearchContentType] {
+        peopleSearchAvailable
+            ? SearchContentType.allCases
+            : SearchContentType.allCases.filter { $0 != .people }
+    }
+
     private let repository: CatalogRepository
     private let searchTimeout: TimeInterval
+    private let peopleSearcher: (String) async -> [TmdbPersonMetadata]
+    private let isPeopleSearchAvailableProvider: () -> Bool
     private var allResults: [NuvioMeta] = []
     private var cancellables = Set<AnyCancellable>()
     private var searchTask: Task<Void, Never>?
+    private var peopleSearchTask: Task<Void, Never>?
+    private var peopleSearchGeneration: UInt64 = 0
     private var searchTimeoutTask: Task<Void, Never>?
     private var searchGeneration: UInt64 = 0
     /// Runs after the raw search grid is visible: refreshes the top results'
@@ -55,6 +71,8 @@ class SearchViewModel: ObservableObject {
     /// enriched results once the background enrichment finishes.
     private var cachedResults: [String: CatalogSearchOutcome] = [:]
     private var cacheOrder: [String] = []
+    private var cachedPeopleResults: [String: [TmdbPersonMetadata]] = [:]
+    private var peopleCacheOrder: [String] = []
     private var cachedSourceSignature = CinemetaCatalogRepository.searchSourceSignature
     private var sessionCommittedQuery: String?
     private var desiredQueryKey: String?
@@ -67,10 +85,19 @@ class SearchViewModel: ObservableObject {
 
     init(
         repository: CatalogRepository = CinemetaCatalogRepository(),
-        searchTimeout: TimeInterval = 10
+        searchTimeout: TimeInterval = 10,
+        peopleSearcher: @escaping (String) async -> [TmdbPersonMetadata] = {
+            await TmdbDetailsService.searchPeople(query: $0)
+        },
+        isPeopleSearchAvailable: @escaping () -> Bool = {
+            TmdbDetailsService.isPeopleSearchAvailable
+        }
     ) {
         self.repository = repository
         self.searchTimeout = searchTimeout
+        self.peopleSearcher = peopleSearcher
+        self.isPeopleSearchAvailableProvider = isPeopleSearchAvailable
+        self.peopleSearchAvailable = isPeopleSearchAvailable()
         historyProfileScope = ProfileSettings.activeProfileScope
         recentSearches = SearchHistoryStore.load()
 
@@ -125,11 +152,15 @@ class SearchViewModel: ObservableObject {
     /// history is re-read from the new profile instead of carried over.
     func activeProfileDidChange() {
         searchGeneration &+= 1
+        peopleSearchGeneration &+= 1
         searchTimeoutTask?.cancel()
         searchTask?.cancel()
+        peopleSearchTask?.cancel()
         enrichmentTask?.cancel()
         cachedResults = [:]
         cacheOrder = []
+        cachedPeopleResults = [:]
+        peopleCacheOrder = []
         cachedSourceSignature = CinemetaCatalogRepository.searchSourceSignature
         sessionCommittedQuery = nil
         desiredQueryKey = nil
@@ -138,6 +169,8 @@ class SearchViewModel: ObservableObject {
         hasReceivedResultsForGeneration = false
         lastFocusedResultID = nil
         allResults = []
+        clearPeopleState()
+        refreshPeopleSearchAvailability()
         applyFilter()
         showSettled(reason: nil)
         searchText = ""
@@ -150,9 +183,11 @@ class SearchViewModel: ObservableObject {
 
     private func handleQueryChange(_ query: String) {
         invalidateSourceCacheIfNeeded()
+        refreshPeopleSearchAvailability()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             searchGeneration &+= 1
+            peopleSearchGeneration &+= 1
             sessionCommittedQuery = nil
             desiredQueryKey = nil
             inFlightQueryKey = nil
@@ -160,8 +195,10 @@ class SearchViewModel: ObservableObject {
             hasReceivedResultsForGeneration = false
             searchTimeoutTask?.cancel()
             searchTask?.cancel()
+            peopleSearchTask?.cancel()
             enrichmentTask?.cancel()
             allResults = []
+            clearPeopleState()
             applyFilter()
             showSettled(reason: nil)
             return
@@ -169,6 +206,15 @@ class SearchViewModel: ObservableObject {
 
         let cacheKey = Self.normalizedQueryKey(trimmed)
         desiredQueryKey = cacheKey
+        if peopleSearchAvailable, let cachedPeople = cachedPeopleResults[cacheKey] {
+            peopleSearchGeneration &+= 1
+            peopleSearchTask?.cancel()
+            applyPeopleResults(cachedPeople, for: trimmed)
+        } else if !peopleSearchAvailable {
+            clearPeopleState()
+        } else if let displayedKey = displayedResultsQueryKey, !Self.sharesQueryPrefix(cacheKey, displayedKey) {
+            clearPeopleState()
+        }
         if let cached = cachedResults[cacheKey] {
             searchGeneration &+= 1
             searchTimeoutTask?.cancel()
@@ -223,6 +269,7 @@ class SearchViewModel: ObservableObject {
 
     func performSearch(query: String) {
         invalidateSourceCacheIfNeeded()
+        refreshPeopleSearchAvailability()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         // CloudStream searches for other words stop: nobody waits for them (CS3Bridge).
         CS3Runtime.shared.stop([.search], except: { $0 == .search(CS3Work.Purpose.words(trimmed)) })
@@ -238,13 +285,18 @@ class SearchViewModel: ObservableObject {
         hasReceivedResultsForGeneration = false
 
         guard !trimmed.isEmpty else {
+            peopleSearchGeneration &+= 1
+            peopleSearchTask?.cancel()
             inFlightQueryKey = nil
             displayedResultsQueryKey = nil
             allResults = []
+            clearPeopleState()
             applyFilter()
             showSettled(reason: nil)
             return
         }
+
+        performPeopleSearch(query: trimmed, cacheKey: cacheKey)
 
         if let cached = cachedResults[cacheKey] {
             searchViewLogger.notice(
@@ -442,9 +494,75 @@ class SearchViewModel: ObservableObject {
         case .all: allResults
         case .movie: allResults.filter { $0.type == "movie" }
         case .series: allResults.filter { $0.type == "series" }
+        case .people: []
         }
         // Every field is compared, so an enriched title with the same id still shows.
         if results != shown { results = shown }
+    }
+
+    private func refreshPeopleSearchAvailability() {
+        let available = isPeopleSearchAvailableProvider()
+        if peopleSearchAvailable != available {
+            peopleSearchAvailable = available
+        }
+        if !available {
+            peopleSearchGeneration &+= 1
+            peopleSearchTask?.cancel()
+            clearPeopleState()
+            if selectedType == .people {
+                selectedType = .all
+            }
+        }
+    }
+
+    private func clearPeopleState() {
+        if !peopleResults.isEmpty { peopleResults = [] }
+        if !strongPeopleResults.isEmpty { strongPeopleResults = [] }
+        if isLoadingPeople { isLoadingPeople = false }
+    }
+
+    private func applyPeopleResults(_ people: [TmdbPersonMetadata], for query: String) {
+        if peopleResults != people { peopleResults = people }
+        let strong = TmdbDetailsService.strongPersonMatches(from: people, for: query)
+        if strongPeopleResults != strong { strongPeopleResults = strong }
+        if isLoadingPeople { isLoadingPeople = false }
+    }
+
+    private func performPeopleSearch(query: String, cacheKey: String) {
+        peopleSearchGeneration &+= 1
+        let generation = peopleSearchGeneration
+        peopleSearchTask?.cancel()
+
+        guard peopleSearchAvailable, query.count >= 2 else {
+            clearPeopleState()
+            return
+        }
+
+        if let cached = cachedPeopleResults[cacheKey] {
+            applyPeopleResults(cached, for: query)
+            return
+        }
+
+        if !isLoadingPeople { isLoadingPeople = true }
+        peopleSearchTask = Task { [weak self] in
+            guard let self else { return }
+            let found = await self.peopleSearcher(query)
+            guard !Task.isCancelled,
+                  self.peopleSearchGeneration == generation,
+                  self.desiredQueryKey == cacheKey else { return }
+            self.cachePeople(found, for: cacheKey)
+            self.applyPeopleResults(found, for: query)
+        }
+    }
+
+    private func cachePeople(_ people: [TmdbPersonMetadata], for key: String) {
+        peopleCacheOrder.removeAll { $0 == key }
+        peopleCacheOrder.append(key)
+        cachedPeopleResults[key] = people
+
+        while peopleCacheOrder.count > 12 {
+            cachedPeopleResults.removeValue(forKey: peopleCacheOrder.removeFirst())
+        }
     }
 
     func applyRecent(_ term: String) {
@@ -467,6 +585,7 @@ class SearchViewModel: ObservableObject {
             activeProfileDidChange()
         } else {
             loadHistoryFromActiveProfile()
+            refreshPeopleSearchAvailability()
         }
     }
 

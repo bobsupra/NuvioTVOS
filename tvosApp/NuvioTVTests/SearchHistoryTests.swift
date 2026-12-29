@@ -2676,3 +2676,237 @@ final class NativeSearchKeyboardHostTests: XCTestCase {
     }
 }
 
+final class SearchPeopleTests: XCTestCase {
+    func testStrongPersonMatchesPrioritizesExactAndPrefixWithPhotos() {
+        let brad = TmdbPersonMetadata(name: "Brad Pitt", role: "Actor", profileURL: "https://img/brad.jpg", tmdbId: 287, credit: .cast)
+        let bradley = TmdbPersonMetadata(name: "Bradley Cooper", role: "Actor", profileURL: "https://img/cooper.jpg", tmdbId: 51329, credit: .cast)
+        let noise = TmdbPersonMetadata(name: "Some Crew Member", role: "Sound", profileURL: nil, tmdbId: 999, credit: nil)
+        let noPhotoExact = TmdbPersonMetadata(name: "Brad Pitt", role: "Actor", profileURL: nil, tmdbId: 998, credit: .cast)
+
+        let matches = TmdbDetailsService.strongPersonMatches(
+            from: [noise, bradley, noPhotoExact, brad],
+            for: "brad pitt"
+        )
+        XCTAssertEqual(matches.map(\.tmdbId), [287, 998])
+
+        let prefixMatches = TmdbDetailsService.strongPersonMatches(
+            from: [noise, bradley, brad],
+            for: "brad pi"
+        )
+        XCTAssertEqual(prefixMatches.map(\.tmdbId), [287])
+    }
+
+    func testStrongPersonMatchesFiltersMovieTitleNoise() {
+        let people = [
+            TmdbPersonMetadata(name: "John Smith", role: "Crew", profileURL: "https://img/1.jpg", tmdbId: 1, credit: nil),
+            TmdbPersonMetadata(name: "Jane Matrixx", role: "Crew", profileURL: nil, tmdbId: 2, credit: nil),
+            TmdbPersonMetadata(name: "Christopher Nolan", role: nil, profileURL: "https://img/nolan.jpg", tmdbId: 525, credit: .director)
+        ]
+
+        XCTAssertTrue(TmdbDetailsService.strongPersonMatches(from: people, for: "Inception").isEmpty)
+        XCTAssertTrue(TmdbDetailsService.strongPersonMatches(from: people, for: "Matrix").isEmpty)
+        XCTAssertEqual(TmdbDetailsService.strongPersonMatches(from: people, for: "Nolan").map(\.tmdbId), [525])
+    }
+
+    @MainActor
+    func testSearchViewModelHidesPeopleTypeWhenUnavailable() async {
+        let vm = SearchViewModel(
+            repository: StubSearchRepository(),
+            peopleSearcher: { _ in
+                XCTFail("People searcher should not run when TMDB is unavailable")
+                return []
+            },
+            isPeopleSearchAvailable: { false }
+        )
+
+        XCTAssertFalse(vm.availableTypes.contains(.people))
+        vm.performSearch(query: "Brad Pitt")
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(vm.peopleResults.isEmpty)
+        XCTAssertTrue(vm.strongPeopleResults.isEmpty)
+    }
+
+    @MainActor
+    func testSearchViewModelPopulatesPeopleAndStrongMatchesAndDropsStaleResults() async {
+        let brad = TmdbPersonMetadata(name: "Brad Pitt", role: "Actor", profileURL: "https://img/brad.jpg", tmdbId: 287, credit: .cast)
+        let extra = TmdbPersonMetadata(name: "Other Result", role: "Crew", profileURL: nil, tmdbId: 400, credit: nil)
+        let keanu = TmdbPersonMetadata(name: "Keanu Reeves", role: "Actor", profileURL: "https://img/keanu.jpg", tmdbId: 6384, credit: .cast)
+        let repo = StubSearchRepository()
+
+        let vm = SearchViewModel(
+            repository: repo,
+            peopleSearcher: { query in
+                if query.lowercased().contains("brad") {
+                    try? await Task.sleep(for: .milliseconds(120))
+                    return [brad, extra]
+                }
+                return [keanu]
+            },
+            isPeopleSearchAvailable: { true }
+        )
+
+        XCTAssertTrue(vm.availableTypes.contains(.people))
+
+        vm.performSearch(query: "Brad Pitt")
+        vm.performSearch(query: "Keanu")
+        try? await Task.sleep(for: .milliseconds(220))
+
+        XCTAssertEqual(vm.peopleResults.map(\.tmdbId), [6384])
+        XCTAssertEqual(vm.strongPeopleResults.map(\.tmdbId), [6384])
+
+        vm.setType(.people)
+        XCTAssertTrue(vm.results.isEmpty)
+        XCTAssertEqual(vm.peopleResults.map(\.tmdbId), [6384])
+    }
+
+    @MainActor
+    func testPeopleRowAndResultsGridDoNotOverlapAndStayFocusableInAllSearchViews() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let people = (1...5).map { idx in
+            TmdbPersonMetadata(
+                name: "Brad Test \(idx)",
+                role: "Actor",
+                profileURL: "https://example.invalid/brad\(idx).jpg",
+                tmdbId: idx,
+                credit: .cast
+            )
+        }
+        let repo = PeopleAndMoviesStubRepository()
+
+        func scrollFrames(in window: UIWindow) -> [CGRect] {
+            func walk(_ view: UIView) -> [CGRect] {
+                let current = (view is UIScrollView) ? [view.convert(view.bounds, to: window)] : []
+                return current + view.subviews.flatMap(walk)
+            }
+            return walk(window)
+        }
+
+        // Classic SearchView: outer ScrollView contains both the slim People row and LazyVGrid.
+        let classicWindow = UIWindow(windowScene: scene)
+        classicWindow.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        defer { classicWindow.isHidden = true }
+        let classicVM = SearchViewModel(
+            repository: repo,
+            peopleSearcher: { _ in people },
+            isPeopleSearchAvailable: { true }
+        )
+        classicVM.searchText = "Brad"
+        classicVM.performSearch(query: "Brad")
+        classicWindow.rootViewController = UIHostingController(rootView: AnyView(
+            SearchView(viewModel: classicVM, showDiscover: false, onContentClick: { _, _ in })
+                .environment(\.cardAppearance, CardAppearance())
+        ))
+        classicWindow.makeKeyAndVisible()
+        try await Task.sleep(for: .milliseconds(350))
+        classicWindow.layoutIfNeeded()
+        XCTAssertEqual(classicVM.results.count, 21)
+        XCTAssertEqual(classicVM.strongPeopleResults.count, 5)
+        let classicScrolls = scrollFrames(in: classicWindow)
+        XCTAssertEqual(classicScrolls.count, 2)
+        // Outer scroll view is tall enough to show People row plus content grid underneath.
+        XCTAssertGreaterThan(classicScrolls[0].height, classicScrolls[1].height + 200)
+
+        // Netflix SearchView: People row sits cleanly above both resultsList and resultsGrid without overlapping.
+        let netflixWindow = UIWindow(windowScene: scene)
+        netflixWindow.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        defer { netflixWindow.isHidden = true }
+        let netflixVM = NetflixSearchViewModel(
+            repository: repo,
+            peopleSearcher: { _ in people },
+            isPeopleSearchAvailable: { true }
+        )
+        netflixVM.searchText = "Brad"
+        netflixVM.performSearch(query: "Brad")
+        netflixWindow.rootViewController = UIHostingController(rootView: AnyView(
+            NetflixSearchView(viewModel: netflixVM, showDiscover: false, onContentClick: { _, _ in })
+                .environment(\.cardAppearance, CardAppearance())
+        ))
+        netflixWindow.makeKeyAndVisible()
+        try await Task.sleep(for: .milliseconds(350))
+        netflixWindow.layoutIfNeeded()
+        XCTAssertEqual(netflixVM.results.count, 21)
+        XCTAssertEqual(netflixVM.strongPeopleResults.count, 5)
+        let netflixScrolls = scrollFrames(in: netflixWindow).sorted { ($0.minY, $0.minX) < ($1.minY, $1.minX) }
+        XCTAssertEqual(netflixScrolls.count, 3)
+        let peopleRowFrame = netflixScrolls[0]
+        let listFrame = netflixScrolls[1]
+        let gridFrame = netflixScrolls[2]
+        XCTAssertLessThan(peopleRowFrame.maxY, listFrame.minY)
+        XCTAssertLessThan(peopleRowFrame.maxY, gridFrame.minY)
+        XCTAssertGreaterThan(listFrame.height, 250)
+        XCTAssertGreaterThan(gridFrame.height, 250)
+
+        // Verify SearchPersonCard does not install an unconditional onMoveCommand when onMove is nil.
+        let cardNoMove = SearchPersonCard(person: people[0], compact: true, onSelect: {})
+        XCTAssertNil(cardNoMove.onMove)
+
+        classicVM.searchText = ""
+        netflixVM.searchText = ""
+    }
+}
+
+private final class PeopleAndMoviesStubRepository: CatalogRepository {
+    func getHomeCatalogs() async throws -> [NuvioCatalog] { [] }
+    func getMetadata(id: String, type: String) async throws -> NuvioMeta { throw URLError(.badURL) }
+    func getStreams(id: String, type: String) async throws -> [NuvioStream] { [] }
+    func search(query: String) async throws -> [NuvioMeta] {
+        (1...21).map { i in
+            NuvioMeta(id: "m\(i)", name: "Movie \(i)", type: "movie", year: 2020)
+        }
+    }
+    func browseCatalog(contentType: String, catalogId: String, page: Int, genre: String?, year: Int?, sort: String?) async throws -> CatalogPage {
+        CatalogPage(items: [], hasMore: false, page: page)
+    }
+    func browseCatalog(contentType: String, catalogId: String, skip: Int, genre: String?) async throws -> CatalogPage {
+        CatalogPage(items: [], hasMore: false, page: 0, nextSkip: skip)
+    }
+    func browseCatalog(addonId: String?, contentType: String, catalogId: String, skip: Int, genre: String?) async throws -> CatalogPage {
+        CatalogPage(items: [], hasMore: false, page: 0, nextSkip: skip)
+    }
+    func getGenres(contentType: String) async throws -> [String] { [] }
+    func getCollectionFolderItems(sources: [NuvioCollectionCatalogSource], limit: Int) async -> [NuvioMeta] { [] }
+    func cacheCatalogMetadata(_ meta: NuvioMeta) {}
+    func cachedMetadata(for id: String) -> NuvioMeta? { nil }
+}
+
+private struct StubSearchRepository: CatalogRepository {
+    func getHomeCatalogs() async throws -> [NuvioCatalog] { [] }
+    func getMetadata(id: String, type: String) async throws -> NuvioMeta {
+        throw URLError(.badURL)
+    }
+    func getStreams(id: String, type: String) async throws -> [NuvioStream] { [] }
+    func search(query: String) async throws -> [NuvioMeta] { [] }
+    func browseCatalog(
+        contentType: String,
+        catalogId: String,
+        page: Int,
+        genre: String?,
+        year: Int?,
+        sort: String?
+    ) async throws -> CatalogPage {
+        CatalogPage(items: [], hasMore: false, page: page)
+    }
+    func browseCatalog(
+        contentType: String,
+        catalogId: String,
+        skip: Int,
+        genre: String?
+    ) async throws -> CatalogPage {
+        CatalogPage(items: [], hasMore: false, page: 0, nextSkip: skip)
+    }
+    func browseCatalog(
+        addonId: String?,
+        contentType: String,
+        catalogId: String,
+        skip: Int,
+        genre: String?
+    ) async throws -> CatalogPage {
+        CatalogPage(items: [], hasMore: false, page: 0, nextSkip: skip)
+    }
+    func getGenres(contentType: String) async throws -> [String] { [] }
+    func getCollectionFolderItems(sources: [NuvioCollectionCatalogSource], limit: Int) async -> [NuvioMeta] { [] }
+    func cacheCatalogMetadata(_ meta: NuvioMeta) {}
+    func cachedMetadata(for id: String) -> NuvioMeta? { nil }
+}
+
+

@@ -2669,7 +2669,9 @@ final class CinemetaCatalogRepository: CatalogRepository {
     func streamsProgressively(
         id: String,
         type: String,
-        finishAfterStreamResults: Bool
+        finishAfterStreamResults: Bool,
+        forceRefresh: Bool = false,
+        ignoresStoredAnswers: Bool = false
     ) -> AsyncStream<[NuvioStream]> {
         // Bridge shared discovery into a progressive flat list for callers that
         // still observe AsyncStream. Observation cancel must NOT cancel the
@@ -2688,7 +2690,8 @@ final class CinemetaCatalogRepository: CatalogRepository {
                     videoId: id,
                     season: se.season,
                     episode: se.episode,
-                    forceRefresh: false
+                    forceRefresh: forceRefresh,
+                    ignoresStoredAnswers: ignoresStoredAnswers
                 )
 
                 var lastCount = -1

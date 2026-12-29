@@ -249,6 +249,7 @@ struct NativeSearchView: View {
     let detailsDidDisappearGeneration: UInt
     let isActive: Bool
     let onContentClick: (String, String) -> Void
+    var onPersonClick: ((TmdbPersonMetadata) -> Void)? = nil
     var onLongPress: ((NuvioMeta) -> Void)? = nil
 
     @AppStorage("nuvio.keyboard.detectedLayout") private var detectedKeyboardMode: TVOSKeyboardLayoutMode = .linear
@@ -305,6 +306,7 @@ struct NativeSearchView: View {
         detailsDidDisappearGeneration: UInt = 0,
         isActive: Bool = true,
         onContentClick: @escaping (String, String) -> Void,
+        onPersonClick: ((TmdbPersonMetadata) -> Void)? = nil,
         onLongPress: ((NuvioMeta) -> Void)? = nil
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
@@ -315,6 +317,7 @@ struct NativeSearchView: View {
         self.detailsDidDisappearGeneration = detailsDidDisappearGeneration
         self.isActive = isActive
         self.onContentClick = onContentClick
+        self.onPersonClick = onPersonClick
         self.onLongPress = onLongPress
     }
 
@@ -648,7 +651,7 @@ struct NativeSearchView: View {
               !discoverOverlayTransitionActive,
               !isShowingBlockingLoading,
               viewModel.error == nil,
-              let firstResultID = visibleResults.first?.id else { return }
+              let firstResultID = firstGridFocusID else { return }
 
         resultFocusGeneration &+= 1
         let generation = resultFocusGeneration
@@ -669,10 +672,20 @@ struct NativeSearchView: View {
                   !discoverOverlayTransitionActive,
                   !isShowingBlockingLoading,
                   viewModel.error == nil,
-                  visibleResults.first?.id == firstResultID else { return }
+                  firstGridFocusID == firstResultID else { return }
             focusedFilterID = nil
             focusedResultID = firstResultID
         }
+    }
+
+    private var firstGridFocusID: String? {
+        if viewModel.selectedType == .people {
+            return viewModel.peopleResults.first.map(SearchPersonCard.focusID(for:))
+        }
+        if shouldShowStrongPeopleRow, let firstPerson = viewModel.strongPeopleResults.first {
+            return SearchPersonCard.focusID(for: firstPerson)
+        }
+        return visibleResults.first?.id
     }
 
     private func transferFocusToGridKeyboard() {
@@ -900,7 +913,7 @@ struct NativeSearchView: View {
 
     private func typeFilter(width: CGFloat, isGridMode: Bool) -> some View {
         HStack(spacing: 16) {
-            ForEach(SearchContentType.allCases) { type in
+            ForEach(viewModel.availableTypes) { type in
                 GlassChip(
                     title: type.title,
                     isSelected: viewModel.selectedType == type,
@@ -913,13 +926,13 @@ struct NativeSearchView: View {
 
             Spacer()
 
-            if viewModel.isLoading && !visibleResults.isEmpty {
+            if isShowingInlineLoading {
                 ProgressView()
                     .scaleEffect(0.85)
                     .tint(.white.opacity(0.6))
             }
 
-            if !visibleResults.isEmpty {
+            if currentResultCount > 0 {
                 Text(resultsCountLabel)
                     .font(.system(size: 22, weight: .medium))
                     .foregroundColor(.white.opacity(0.5))
@@ -931,7 +944,7 @@ struct NativeSearchView: View {
                 if direction == .down, focusedFilterID != nil {
                     transferFilterFocusToGridResults()
                 } else if direction == .left {
-                    let firstFilterID = SearchContentType.allCases.first.map { "type:\($0.rawValue)" }
+                    let firstFilterID = viewModel.availableTypes.first.map { "type:\($0.rawValue)" }
                     if focusedFilterID == nil || focusedFilterID == firstFilterID {
                         transferFocusToGridKeyboard()
                     }
@@ -956,8 +969,25 @@ struct NativeSearchView: View {
         return resultsMemo.ids
     }
 
+    private var shouldShowStrongPeopleRow: Bool {
+        viewModel.selectedType == .all && !viewModel.strongPeopleResults.isEmpty
+    }
+
+    private var currentResultCount: Int {
+        viewModel.selectedType == .people ? viewModel.peopleResults.count : visibleResults.count
+    }
+
+    private var isShowingInlineLoading: Bool {
+        viewModel.selectedType == .people
+            ? (viewModel.isLoadingPeople && !viewModel.peopleResults.isEmpty)
+            : (viewModel.isLoading && !visibleResults.isEmpty)
+    }
+
     private var isShowingBlockingLoading: Bool {
-        viewModel.isLoading && visibleResults.isEmpty
+        if viewModel.selectedType == .people {
+            return viewModel.isLoadingPeople && viewModel.peopleResults.isEmpty
+        }
+        return viewModel.isLoading && visibleResults.isEmpty && !shouldShowStrongPeopleRow
     }
 
     private var gridSuggestionTitles: [String] {
@@ -978,17 +1008,19 @@ struct NativeSearchView: View {
 
     @ViewBuilder
     private func resultsContainer(isGridMode: Bool) -> some View {
-        if isShowingBlockingLoading {
+        if viewModel.selectedType == .people {
+            peopleResultsContainer(isGridMode: isGridMode)
+        } else if isShowingBlockingLoading {
             centeredState {
                 ProgressView()
                     .scaleEffect(1.6)
                     .tint(.white)
             }
-        } else if let error = viewModel.error, visibleResults.isEmpty {
+        } else if let error = viewModel.error, visibleResults.isEmpty, !shouldShowStrongPeopleRow {
             centeredState {
                 messageState(icon: "wifi.exclamationmark", title: error)
             }
-        } else if visibleResults.isEmpty {
+        } else if visibleResults.isEmpty, !shouldShowStrongPeopleRow {
             let reason = viewModel.emptyStateReason ?? .noResults
             centeredState {
                 messageState(
@@ -1002,8 +1034,82 @@ struct NativeSearchView: View {
         }
     }
 
+    @ViewBuilder
+    private func peopleResultsContainer(isGridMode: Bool) -> some View {
+        if isShowingBlockingLoading {
+            centeredState {
+                ProgressView()
+                    .scaleEffect(1.6)
+                    .tint(.white)
+            }
+        } else if viewModel.peopleResults.isEmpty {
+            centeredState {
+                messageState(
+                    icon: "person.2.slash",
+                    title: L10n.string("search_people_empty_title", fallback: "No people found"),
+                    subtitle: L10n.format(
+                        "search_people_empty_subtitle",
+                        fallback: "No actors or crew matched “%@”.",
+                        viewModel.searchText
+                    )
+                )
+            }
+        } else {
+            let colCount = isGridMode ? effectiveGridColumnCount : nativeGridColumnCount
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Color.clear
+                        .frame(height: 1)
+                        .id("native-search-results-top")
+
+                    SearchPeopleGrid(
+                        people: viewModel.peopleResults,
+                        columnCount: isGridMode ? effectiveGridColumnCount : nil,
+                        externalFocus: $focusedResultID,
+                        overlayRestoreID: overlayRestoreResultID,
+                        onMove: { index, cols, direction in
+                            if isGridMode {
+                                if index % colCount == 0, direction == .left {
+                                    transferFocusToGridKeyboard()
+                                }
+                            } else {
+                                if index < cols, direction == .up {
+                                    transferFirstRowFocusToKeyboard()
+                                }
+                            }
+                        },
+                        onSelect: handlePersonClick
+                    )
+                    .padding(.top, 16)
+                    .padding(.horizontal, NativeSearchGridMetrics.gridContentInset)
+                    .background(TVTopBarScrollAnchor())
+                }
+                .onChange(of: resultsScrollTopGeneration) { _, _ in
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo("native-search-results-top", anchor: .top)
+                    }
+                }
+            }
+            .focusSection()
+            .defaultFocusIfAvailable($focusedResultID, defaultPersonFocusID)
+        }
+    }
+
+    private func handlePersonClick(_ person: TmdbPersonMetadata) {
+        let focusID = SearchPersonCard.focusID(for: person)
+        clearOverlayRestoreLeftPressState()
+        overlayRestoreGeneration &+= 1
+        overlayFocusRestoreStartedGeneration = nil
+        overlayFocusRestorationActive = true
+        suppressOverlayDismissalExit = true
+        overlayRestoreResultID = focusID
+        lastFocusedResultID = focusID
+        viewModel.commitCurrentSearch()
+        onPersonClick?(person)
+    }
+
     private var resultsCountLabel: String {
-        let count = visibleResults.count
+        let count = currentResultCount
         if count == 1 {
             return L10n.format("tvos_search_result_count_one", fallback: "%d result", count)
         }
@@ -1026,60 +1132,85 @@ struct NativeSearchView: View {
                     .frame(height: 1)
                     .id("native-search-results-top")
 
-                LazyVGrid(columns: cols, alignment: .center, spacing: NativeSearchGridMetrics.linearPosterGap) {
-                    ForEach(Array(visibleResults.enumerated()), id: \.element.id) { index, item in
-                        PosterGridCard(
-                            meta: item,
-                            width: cardWidth,
-                            height: cardHeight,
+                VStack(alignment: .leading, spacing: 24) {
+                    if shouldShowStrongPeopleRow {
+                        SearchPeopleRow(
+                            people: viewModel.strongPeopleResults,
                             externalFocus: $focusedResultID,
-                            retainFocusAppearance: overlayRestoreResultID == item.id,
-                            onFocus: { _ in handleNativeResultFocusChange(true, focusID: item.id) },
-                            onBlur: { _ in handleNativeResultFocusChange(false, focusID: item.id) },
-                            onLongPress: onLongPress.map { cb in { cb(item) } },
-                            forceShowLabels: true,
-                            onMove: { direction in
-                                if isGridMode {
-                                    if index % colCount == 0, direction == .left {
+                            overlayRestoreID: overlayRestoreResultID,
+                            onMove: { index, direction in
+                                if direction == .down, let firstID = visibleResults.first?.id {
+                                    focusedResultID = firstID
+                                } else if isGridMode {
+                                    if index == 0, direction == .left {
                                         transferFocusToGridKeyboard()
                                     }
-                                } else {
-                                    if index < colCount, direction == .up {
-                                        transferFirstRowFocusToKeyboard()
-                                    }
+                                } else if direction == .up {
+                                    transferFirstRowFocusToKeyboard()
                                 }
+                            },
+                            onSelect: handlePersonClick
+                        )
+                        .padding(.top, 8)
+                    }
+
+                    if !visibleResults.isEmpty {
+                        LazyVGrid(columns: cols, alignment: .center, spacing: NativeSearchGridMetrics.linearPosterGap) {
+                            ForEach(Array(visibleResults.enumerated()), id: \.element.id) { index, item in
+                                PosterGridCard(
+                                    meta: item,
+                                    width: cardWidth,
+                                    height: cardHeight,
+                                    externalFocus: $focusedResultID,
+                                    retainFocusAppearance: overlayRestoreResultID == item.id,
+                                    onFocus: { _ in handleNativeResultFocusChange(true, focusID: item.id) },
+                                    onBlur: { _ in handleNativeResultFocusChange(false, focusID: item.id) },
+                                    onLongPress: onLongPress.map { cb in { cb(item) } },
+                                    forceShowLabels: true,
+                                    onMove: { direction in
+                                        if isGridMode {
+                                            if index % colCount == 0, direction == .left {
+                                                transferFocusToGridKeyboard()
+                                            }
+                                        } else {
+                                            if !shouldShowStrongPeopleRow, index < colCount, direction == .up {
+                                                transferFirstRowFocusToKeyboard()
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    clearOverlayRestoreLeftPressState()
+                                    overlayRestoreGeneration &+= 1
+                                    overlayFocusRestoreStartedGeneration = nil
+                                    overlayFocusRestorationActive = true
+                                    suppressOverlayDismissalExit = true
+                                    overlayRestorePresentationGeneration &+= 1
+                                    overlayRestoreLeftPressSourceID = item.id
+                                    overlayRestoreResultsSnapshot = visibleResultIDs
+                                    overlayRestoreResultID = item.id
+                                    lastFocusedResultID = item.id
+                                    viewModel.commitCurrentSearch()
+                                    onContentClick(item.id, item.type)
+                                }
+                                .accessibilityIdentifier("native-search-result-\(item.id)")
+                                // Kept as it was while it shows the same: every move along the results
+                                // redraws this screen, which rebuilt every card on it. The lock for
+                                // putting focus back stays outside it.
+                                .cardSnapshot(GridCardSnapshotKey(
+                                    meta: item,
+                                    index: index,
+                                    columns: colCount,
+                                    mode: isGridMode ? 1 : 0,
+                                    retainsFocusAppearance: overlayRestoreResultID == item.id,
+                                    width: cardWidth
+                                ))
+                                .disabled(overlayRestoreResultID != nil && overlayRestoreResultID != item.id)
                             }
-                        ) {
-                            clearOverlayRestoreLeftPressState()
-                            overlayRestoreGeneration &+= 1
-                            overlayFocusRestoreStartedGeneration = nil
-                            overlayFocusRestorationActive = true
-                            suppressOverlayDismissalExit = true
-                            overlayRestorePresentationGeneration &+= 1
-                            overlayRestoreLeftPressSourceID = item.id
-                            overlayRestoreResultsSnapshot = visibleResultIDs
-                            overlayRestoreResultID = item.id
-                            lastFocusedResultID = item.id
-                            viewModel.commitCurrentSearch()
-                            onContentClick(item.id, item.type)
                         }
-                        .accessibilityIdentifier("native-search-result-\(item.id)")
-                        // Kept as it was while it shows the same: every move along the results
-                        // redraws this screen, which rebuilt every card on it. The lock for
-                        // putting focus back stays outside it.
-                        .cardSnapshot(GridCardSnapshotKey(
-                            meta: item,
-                            index: index,
-                            columns: colCount,
-                            mode: isGridMode ? 1 : 0,
-                            retainsFocusAppearance: overlayRestoreResultID == item.id,
-                            width: cardWidth
-                        ))
-                        .disabled(overlayRestoreResultID != nil && overlayRestoreResultID != item.id)
+                        .padding(.top, shouldShowStrongPeopleRow ? 0 : 16)
+                        .padding(.horizontal, NativeSearchGridMetrics.gridContentInset)
                     }
                 }
-                .padding(.top, 16)
-                .padding(.horizontal, NativeSearchGridMetrics.gridContentInset)
                 .background(TVTopBarScrollAnchor())
             }
             .onChange(of: resultsScrollTopGeneration) { _, _ in
@@ -1109,10 +1240,23 @@ struct NativeSearchView: View {
     private var defaultResultFocusID: String? {
         if shouldRestoreResultFocus,
            let saved = lastFocusedResultID,
-           visibleResults.contains(where: { $0.id == saved }) {
+           visibleResults.contains(where: { $0.id == saved })
+               || (shouldShowStrongPeopleRow && viewModel.strongPeopleResults.contains(where: { SearchPersonCard.focusID(for: $0) == saved })) {
             return saved
         }
+        if shouldShowStrongPeopleRow, let firstPerson = viewModel.strongPeopleResults.first {
+            return SearchPersonCard.focusID(for: firstPerson)
+        }
         return visibleResults.first?.id
+    }
+
+    private var defaultPersonFocusID: String? {
+        if shouldRestoreResultFocus,
+           let saved = lastFocusedResultID,
+           viewModel.peopleResults.contains(where: { SearchPersonCard.focusID(for: $0) == saved }) {
+            return saved
+        }
+        return viewModel.peopleResults.first.map(SearchPersonCard.focusID(for:))
     }
 
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
