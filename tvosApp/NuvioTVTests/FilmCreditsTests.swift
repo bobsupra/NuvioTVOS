@@ -540,6 +540,36 @@ final class FilmCreditsTests: XCTestCase {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.creditsAhead))
     }
 
+    func testAnEpisodesCreditsAreItsEnding() throws {
+        let credits = SharedCredits(rule: FilmCredits.rule, parts: [.init(start: 2_700, end: 2_760), .init(start: 2_800, end: 2_841)], duration: 2_840)
+        let segments = FilmCredits.segments(of: credits, duration: 2_840, isEpisode: true)
+        // The scene between them stays, and the next episode comes only after the last ones.
+        XCTAssertEqual(segments.map(\.isEnding), [false, true])
+        XCTAssertEqual(segments.map(\.label), ["Skip Credits", "Skip Ending"])
+        XCTAssertEqual(segments.map(\.endTime), [2_760, 2_840])
+        XCTAssertNil(segments[1].followingPostCreditsScene(intervals: segments, duration: 2_840))
+        XCTAssertEqual(FilmCredits.segments(of: credits, duration: 2_840, isEpisode: false).filter(\.isMovieCredits).count, 2)
+        // They go to the database as the credits they are, with the rule that found them.
+        XCTAssertEqual(OpeningContribution.Refusal(segments[1], at: 2_810, engine: "aether").kind, "credits")
+        XCTAssertNil(OpeningContribution.times(segments[1], duration: 2_840), "not as an ending somebody measured")
+    }
+
+    func testAnEpisodeIsLookedAtInItsSecondHalf() throws {
+        let settings = try XCTUnwrap(UserDefaults(suiteName: "FilmCreditsTests.episode"))
+        defer { settings.removePersistentDomain(forName: "FilmCreditsTests.episode") }
+        XCTAssertFalse(FilmCredits.mayLook(at: 1_400, of: 3_000, isEpisode: true, settings: settings))
+        XCTAssertTrue(FilmCredits.mayLook(at: 1_800, of: 3_000, isEpisode: true, settings: settings))
+        XCTAssertFalse(FilmCredits.mayLook(at: 600, of: 1_320, isEpisode: true, settings: settings), "a short one's story isn't half over")
+        // The switch of the shows counts, not the movies' one.
+        settings.set(true, forKey: SettingsKey.creditsAhead)
+        XCTAssertFalse(FilmCredits.mayLook(at: 60, of: 3_000, isEpisode: true, settings: settings))
+        settings.set(true, forKey: SettingsKey.openingAhead)
+        XCTAssertTrue(FilmCredits.mayLook(at: 60, of: 3_000, isEpisode: true, settings: settings))
+        XCTAssertEqual(FilmCredits.earliest(in: 1_320, isEpisode: true), 924, accuracy: 0.1)
+        XCTAssertEqual(FilmCredits.earliest(in: 3_600, isEpisode: true), 2_700)
+        XCTAssertEqual(FilmCredits.earliest(in: 7_200), 4_500)
+    }
+
     func testClosingSentencesInCapitalsStillBelongToTheFilm() async throws {
         // "The ship was never found." is as short as a name, and "as" is between an actor and a part, too.
         let result = await FilmCredits.search(duration: 6000, earliest: 3600) { second in

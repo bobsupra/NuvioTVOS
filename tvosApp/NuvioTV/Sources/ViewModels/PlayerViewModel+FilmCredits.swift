@@ -19,22 +19,39 @@ extension FilmCredits {
     static let mostTries = 3
     /// Unless Look Right After the Start is on the search waits until so little is left: enough for long credits and the search itself.
     static let lateStart: Double = 25 * 60
+    /// An episode's are shorter, and the story goes on until them.
+    static let shortestEpisode: Double = 10 * 60, furthestOfEpisode: Double = 15 * 60, lateStartOfEpisode: Double = 20 * 60
     /// Searches that still hold a decoder and what they loaded, a stopped one included, whichever player began them.
     @MainActor static var running = 0
 
     /// On unless turned off, by its own switch or by Skip Intro, which looks nothing up when it is off.
+    /// For an episode it is what openings and endings are left to when nothing else tells them, under their switch.
     static func isEnabled(in settings: UserDefaults) -> Bool {
         let isOn = { (key: String) in settings.object(forKey: key) as? Bool ?? true }
         return isOn(SettingsKey.skipIntroEnabled) && isOn(SettingsKey.creditsByPicture)
     }
 
     /// Whether playback is far enough to look. What is known already is used from the start either way.
-    static func mayLook(at time: Double, of duration: Double, settings: UserDefaults) -> Bool {
-        settings.bool(forKey: SettingsKey.creditsAhead) || time >= duration - lateStart
+    static func mayLook(at time: Double, of duration: Double, isEpisode: Bool = false, settings: UserDefaults) -> Bool {
+        if isEpisode { return OpeningSound.readsAhead(in: settings) || time >= max(duration / 2, duration - lateStartOfEpisode) }
+        return settings.bool(forKey: SettingsKey.creditsAhead) || time >= duration - lateStart
+    }
+
+    /// Nothing before this can be the credits.
+    static func earliest(in duration: Double, isEpisode: Bool = false) -> Double {
+        isEpisode ? max(duration * 0.7, duration - furthestOfEpisode) : max(duration * 0.6, duration - furthest)
+    }
+
+    /// What the player skips. After an episode's last part comes the next episode, so that one is its ending.
+    static func segments(of credits: SharedCredits, duration: Double, isEpisode: Bool) -> [SkipInterval] {
+        credits.parts.enumerated().map { index, part in
+            let type = !isEpisode ? "movie-credits" : index == credits.parts.count - 1 ? "outro" : SkipInterval.creditsBeforeSceneType
+            return SkipInterval(startTime: part.start, endTime: min(part.end, duration), type: type, provider: provider)
+        }
     }
 }
 
-/// What the player knows about the search for this film's credits.
+/// What the player knows about the search for the credits of this film or episode.
 struct FilmCreditsState {
     var pictures: FilmCreditsPictures?
     var task: Task<Void, Never>?
@@ -46,6 +63,8 @@ struct FilmCreditsState {
     /// What the button goes by, and what the viewer said doesn't fit.
     var shown: SharedCredits?
     var refused: SharedCredits?
+    /// An episode's go to the database when it is over, together with its opening.
+    var news: (found: SharedCredits?, refused: SharedCredits?, looks: String?)?
     /// No search before this.
     var notBefore = Date.distantPast
     /// The last place of playback and when it was there, to notice a jump.
@@ -53,21 +72,34 @@ struct FilmCreditsState {
     var seen = Date.distantPast
 }
 
-/// Finds a film's closing credits by looking at single pictures of its end, while it plays.
+/// Finds a film's closing credits by looking at single pictures of its end, while it plays. An episode's too, when
+/// neither the database nor its sound nor anybody else told where they begin.
 extension PlayerViewModel {
+    /// What is played, when its credits can be looked for: a film, or an episode with its numbers.
+    private var titleWithCredits: (meta: NuvioMeta, episode: (season: Int, episode: Int)?)? {
+        guard !didShutdown, !isStandalonePlaybackSession, !isLiveStream, let meta = activeMeta else { return nil }
+        if meta.isMovie {
+            guard FilmCredits.isEnabled(in: ProfileSettings.current), time.duration >= OpeningSound.shortestFilm else { return nil }
+            return (meta, nil)
+        }
+        guard meta.isSeries, let numbers = activeEpisodeNumbers, numbers.season > 0, time.duration >= FilmCredits.shortestEpisode,
+              OpeningSound.isEnabled(in: ProfileSettings.current) else { return nil }
+        return (meta, numbers)
+    }
+
+    private var isEndingTold: Bool { toldSkipIntervals.contains(where: \.isEnding) }
+
     /// Called with every sample of the playback clock.
     func filmCreditsTick() {
         aetherController?.noteLinkForCredits()
-        guard !didShutdown, !isStandalonePlaybackSession, !isLiveStream, let meta = activeMeta, meta.isMovie, activeEngineKind == .aether,
-              let controller = aetherController, time.duration >= OpeningSound.shortestFilm,
-              FilmCredits.isEnabled(in: ProfileSettings.current) else { return }
+        guard activeEngineKind == .aether, let controller = aetherController, let (meta, episode) = titleWithCredits else { return }
         noticeJump()
-        let duration = time.duration
+        let duration = time.duration, title = episode.map { "\(meta.id):\($0.season):\($0.episode)" } ?? meta.id
         if filmCredits.pictures.map({ abs($0.duration - duration) > 1 }) ?? true, filmCredits.task == nil {
-            let known = FilmCreditsStore.load().entry(film: meta.id, duration: duration)
+            let known = FilmCreditsStore.load().entry(film: title, duration: duration)
             filmCredits.lookup?.cancel()
             filmCredits = FilmCreditsState(
-                pictures: FilmCreditsPictures(film: meta.id, duration: duration), refused: known?.refused, notBefore: Date() + FilmCredits.calm,
+                pictures: FilmCreditsPictures(film: title, duration: duration), refused: known?.refused, notBefore: Date() + FilmCredits.calm,
                 place: filmCredits.place, seen: filmCredits.seen
             )
             if let found = known?.found, found.isRecent {
@@ -75,11 +107,12 @@ extension PlayerViewModel {
                 showCredits(found)
             }
         }
-        lookUpCredits(meta)
+        lookUpCredits(meta, episode)
         let now = Date()
         guard status == .playing, !filmCredits.isDone, filmCredits.task == nil, now >= filmCredits.notBefore,
               filmCredits.isLookedUp || now >= filmCredits.notBefore + FilmCredits.calm,
-              FilmCredits.mayLook(at: time.current, of: duration, settings: ProfileSettings.current), let pictures = filmCredits.pictures else { return }
+              FilmCredits.mayLook(at: time.current, of: duration, isEpisode: episode != nil, settings: ProfileSettings.current),
+              episode == nil || !isEndingTold, let pictures = filmCredits.pictures else { return }
         // The one before may still be closing its file, and two would take twice the memory.
         guard FilmCredits.running == 0 else {
             filmCredits.notBefore = now + 5
@@ -114,10 +147,11 @@ extension PlayerViewModel {
             return
         }
         pictures.begin()
+        let earliest = FilmCredits.earliest(in: duration, isEpisode: activeMeta?.isSeries == true)
         let marks = chapters.map(\.startSeconds), told = chapterSkipIntervals.first { $0.isEnding || $0.isMovieCredits }?.startTime
         let search = Task.detached(priority: .utility) {
             let result = await FilmCredits.search(
-                duration: duration, earliest: max(duration * 0.6, duration - FilmCredits.furthest), chapters: marks, told: told,
+                duration: duration, earliest: earliest, chapters: marks, told: told,
                 between: { await pictures.between(at: $0, in: stills) }, look: { await pictures.look(at: $0, in: stills) }
             )
             await stills.close()
@@ -148,27 +182,27 @@ extension PlayerViewModel {
     }
 
     private func showCredits(_ credits: SharedCredits) {
-        let duration = time.duration
         // The same ones again don't fit either.
         guard filmCredits.refused.map(credits.isSame) != true else { return }
         filmCredits.shown = credits
-        pictureSkipIntervals = credits.parts.map {
-            SkipInterval(startTime: $0.start, endTime: min($0.end, duration), type: "movie-credits", provider: FilmCredits.provider)
-        }
+        pictureSkipIntervals = FilmCredits.segments(of: credits, duration: time.duration, isEpisode: activeMeta?.isSeries == true)
     }
 
     // MARK: The database
 
     /// Somebody may have this very file's credits already: then nothing is looked for, unless by a newer rule.
-    private func lookUpCredits(_ meta: NuvioMeta) {
+    private func lookUpCredits(_ meta: NuvioMeta, _ episode: (season: Int, episode: Int)?) {
         guard !filmCredits.isDone, !filmCredits.isLookedUp, filmCredits.lookup == nil, let pictures = filmCredits.pictures else { return }
         let duration = pictures.duration, size = playingFileSize, tracks = fileTracks, name = SharedOpenings.nameHash(effectiveFilename)
         // The size can come a moment later; without it the tracks have to do.
         guard (size ?? 0) > 0 || (tracks != nil && time.current >= 10) else { return }
-        let mayBeAnime = mayPlayAnime
+        let mayBeAnime = mayPlayAnime, ids = episode.map { animeEpisodeIDs(season: $0.season, episode: $0.episode) } ?? []
         filmCredits.lookup = Task(priority: .utility) { [weak self] in
             var known: SharedOpenings.File?
-            if let film = await Self.databaseFilm(meta, mayBeAnime: mayBeAnime) {
+            let place = if let episode {
+                await Self.databaseEpisode(anime: ids, imdbID: Self.imdbID(of: meta), season: episode.season, episode: episode.episode)
+            } else { await Self.databaseFilm(meta, mayBeAnime: mayBeAnime) }
+            if let film = place {
                 let ofThisFile = { @Sendable (shared: SharedOpenings) in
                     shared.file(season: film.season, episode: film.episode, size: size, duration: duration, tracks: tracks, name: name)
                 }
@@ -187,11 +221,17 @@ extension PlayerViewModel {
         }
     }
 
-    /// The row in the player's Options: nil without credits, true when they were refused.
+    /// The row in the player's Options: nil without credits, true when they were refused. An episode's are its ending.
     var areCreditsRefused: Bool? {
+        guard activeMeta?.isSeries != true else { return nil }
         if !pictureSkipIntervals.isEmpty { return false }
-        return filmCredits.refused?.parts.isEmpty == false ? true : nil
+        return hasRefusedCredits ? true : nil
     }
+
+    private var hasRefusedCredits: Bool { pictureSkipIntervals.isEmpty && filmCredits.refused?.parts.isEmpty == false }
+
+    /// The picture told this episode's ending, and the viewer said it isn't there.
+    var hasRefusedEnding: Bool { activeMeta?.isSeries == true && hasRefusedCredits }
 
     /// The viewer says that the credits aren't there. The button is gone, and what another source or a newer rule says
     /// takes its place. Said once more, it is taken back.
@@ -212,19 +252,27 @@ extension PlayerViewModel {
                FilmCreditsStore.load().entry(film: pictures.film, duration: pictures.duration)?.found?.isRecent != true { filmCredits.isDone = false }
             shareCredits(wrong, areWrong: true, refused: refusal)
             updateSkipIntervalState()
-            showPlayerToast(skipSegments.contains { $0.isMovieCredits || $0.isEnding } ? "Another time for the credits is used" : "The credits are gone")
+            let isAnother = skipSegments.contains { $0.isMovieCredits || $0.isEnding }
+            if activeMeta?.isSeries == true { showPlayerToast(isAnother ? "Another time for the ending is used" : "The ending is gone") }
+            else { showPlayerToast(isAnother ? "Another time for the credits is used" : "The credits are gone") }
         } else if let back = filmCredits.refused {
             filmCredits.refused = nil
             remember(nil)
             showCredits(back)
             shareCredits(back, areBack: true)
             updateSkipIntervalState()
-            showPlayerToast("The credits are back")
+            showPlayerToast(activeMeta?.isSeries == true ? "The ending is back" : "The credits are back")
         }
     }
 
     /// For everybody else who will play this file, unless sharing is turned off.
     private func shareCredits(_ credits: SharedCredits, areWrong: Bool = false, areBack: Bool = false, refused: OpeningContribution.Refusal? = nil) {
+        guard activeMeta?.isSeries != true else {
+            filmCredits.news = (areWrong ? nil : credits, areWrong ? credits : nil, areWrong ? filmCredits.pictures?.summary(near: refused?.start ?? 0) : nil)
+            refusals.removeAll { $0.source == FilmCredits.provider }
+            if let refused { refusals.append(refused) }
+            return
+        }
         shareFilm(credits: areWrong ? nil : credits, wrong: areWrong ? credits : nil, refused: refused, isSaid: areWrong || areBack)
     }
 

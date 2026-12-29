@@ -32,7 +32,8 @@ struct OpeningContribution: Codable, Equatable, Sendable {
 
         init(_ wrong: SkipInterval, basis: String? = nil, at time: Double, engine: String) {
             let round = { (seconds: Double) in (seconds * 100).rounded() / 100 }
-            kind = wrong.kindName
+            // An episode's ending the picture told is there with the credits it told, not with the endings.
+            kind = wrong.provider == FilmCredits.provider ? "credits" : wrong.kindName
             (start, end, at) = (round(max(wrong.startTime, 0)), round(wrong.endTime), round(max(time, 0)))
             (source, self.basis, self.engine) = (wrong.provider, basis, engine)
         }
@@ -67,10 +68,10 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     var audioLanguage: String?
     var opening: Times?
     var ending: Times?
-    /// A film's closing credits, seen in its picture. They are sent on their own.
+    /// The closing credits, seen in the picture. A film's are sent on their own.
     var credits: SharedCredits?
     /// "opening" or "ending": the database's time for the file doesn't fit, and no other was found.
-    /// "credits": the film's credits aren't where `refusedCredits` says.
+    /// "credits": the credits aren't where `refusedCredits` says.
     var wrong: [String]?
     var refusedCredits: SharedCredits?
     var refused: [Refusal]?
@@ -182,8 +183,8 @@ struct OpeningContribution: Codable, Equatable, Sendable {
         let what = [opening.map { "opening\(about($0))" }, ending.map { "ending\(about($0))" }, learned.map { _ in "sound" }].compactMap { $0 }
             + (wrong ?? []).map { "wrong-" + $0 }
             + [credits.map { "credits" + creditsKey($0) }, refusedCredits.map { "refused" + creditsKey($0) }].compactMap { $0 }
-            // A film's refused credits are there already, and can be taken back.
-            + (refusedCredits == nil ? refused ?? [] : []).map { "refused-\($0.kind)\(Int($0.start.rounded()))" }
+            // Refused credits are there already, and can be taken back.
+            + (refused ?? []).filter { refusedCredits == nil || $0.kind != "credits" }.map { "refused-\($0.kind)\(Int($0.start.rounded()))" }
             + themes.map(\.link.lastPathComponent).sorted()
         let text = "\(show):\(season):\(episode):\(size ?? 0):\(Int(duration)):" + what.joined(separator: ",")
         return SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()

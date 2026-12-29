@@ -221,7 +221,7 @@ extension PlayerViewModel {
     var mayPlayAnime: Bool { activeMeta.map(OpeningSound.mayBeAnime) ?? false }
 
     /// The ids AnimeThemes' number for the playing episode is looked up by.
-    private func animeEpisodeIDs(season: Int, episode: Int) -> [String] {
+    func animeEpisodeIDs(season: Int, episode: Int) -> [String] {
         if let openingFilm { return ["mal:\(openingFilm.malID):\(episode)"] }
         guard mayPlayAnime else { return [] }
         return [currentEpisodeVideo?.id, activeMeta?.imdbId.map { "\($0):\(season):\(episode)" }].compactMap { $0 }
@@ -254,7 +254,7 @@ extension PlayerViewModel {
     }
 
     /// The episode in the database: by the anime's ids, else the show's own IMDb id.
-    private nonisolated static func databaseEpisode(anime ids: [String], imdbID: String?, season: Int, episode: Int) async -> OpeningEpisode? {
+    nonisolated static func databaseEpisode(anime ids: [String], imdbID: String?, season: Int, episode: Int) async -> OpeningEpisode? {
         if let target = await malTarget(for: ids) { return OpeningEpisode(malID: target.malID, episode: target.episode) }
         return imdbID.flatMap { OpeningEpisode(imdbID: $0, season: season, episode: episode) }
     }
@@ -563,7 +563,7 @@ extension PlayerViewModel {
             : OpeningContribution.times(skipSegments.first { $0.isIntro && !OpeningSound.isGuess($0) }, duration: duration)
         let ending = openingSoundRuns[.ending]?.isFallbackTheme == true ? nil
             : OpeningContribution.times(skipSegments.first { $0.isEnding && !OpeningSound.isGuess($0) }, duration: duration)
-        let refused = wrongSkipIntervals, refusals = refusals
+        let refused = wrongSkipIntervals, refusals = refusals, credits = filmCredits.news
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         var numbersElsewhere = ["season": "\(numbers.season)", "episode": "\(numbers.episode)"]
         numbersElsewhere["imdb"] = imdbID
@@ -579,9 +579,10 @@ extension PlayerViewModel {
             guard let way = OpeningShare.way(of: profile),
                   let episode = await Self.databaseEpisode(anime: ids, imdbID: imdbID, season: numbers.season, episode: numbers.episode) else { return }
             // Another viewer's time that doesn't fit, with nothing to put in its place.
-            let wrong = [("opening", opening == nil, true), ("ending", ending == nil, false)].filter { _, isMissing, isIntro in
+            var wrong = [("opening", opening == nil, true), ("ending", ending == nil, false)].filter { _, isMissing, isIntro in
                 isMissing && refused.contains { $0.isIntro == isIntro && $0.provider == way.kind.provider }
             }.map(\.0)
+            if credits?.refused != nil { wrong.append("credits") }
             var made: [(theme: AnimeTheme, sound: AnimeThemes.Sound)] = [], hasTheme = false
             if let malID = episode.malID {
                 // The database takes them only from accounts.
@@ -595,8 +596,9 @@ extension PlayerViewModel {
                 app: version, show: episode.show, season: episode.season, episode: episode.episode,
                 ids: numbersElsewhere.merging(animeIDs) { own, _ in own },
                 title: title, size: size, duration: duration, tracks: tracks, nameHash: nameHash,
-                audioLanguage: language, opening: opening, ending: ending, wrong: wrong.isEmpty ? nil : wrong,
-                refused: refusals.isEmpty ? nil : refusals,
+                audioLanguage: language, opening: opening, ending: ending,
+                credits: credits?.found, wrong: wrong.isEmpty ? nil : wrong, refusedCredits: credits?.refused,
+                refused: refusals.isEmpty ? nil : refusals, looks: credits?.looks,
                 themes: made.map { .init(kind: $0.theme.kind, link: $0.theme.link, episodes: $0.theme.episodes, seconds: $0.sound.seconds, signature: $0.sound.signature) }
             )
             let stored = opening == nil ? [] : OpeningSoundStore.load(show: showID, season: numbers.season)

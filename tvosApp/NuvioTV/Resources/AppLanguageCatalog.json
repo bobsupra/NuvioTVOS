@@ -5396,7 +5396,8 @@
     "tvos_share_found_update": "يجد Nuvio بنفسه ما يمكن تخطيه، فتناسب أزرار التخطي الملف الذي تشغله تمامًا.",
     "player_skip_hold": "اضغط مطولًا إن لم يكن مطابقًا",
     "player_time_does_not_fit": "غير مطابق",
-    "tvos_share_found_wrong": "الوقت خاطئ؟ اضغط مطولًا على زر التخطي واختر «غير مطابق». عند تفعيل المشاركة يُرسل إلى قاعدة البيانات ويظهر على موقع Themeprint. يمكنك التراجع في المشغل: ••• ← Speed ← خيارات."
+    "tvos_share_found_wrong": "الوقت خاطئ؟ اضغط مطولًا على زر التخطي واختر «غير مطابق». عند تفعيل المشاركة يُرسل إلى قاعدة البيانات ويظهر على موقع Themeprint. يمكنك التراجع في المشغل: ••• ← Speed ← خيارات.",
+    "tvos_share_found_shows_picture": "وإن لم يكشف شيء عن النهاية، يبحث عن شارة النهاية في صور الدقائق الأخيرة."
   },
   "bg": {
     "about_check_updates": "Провери за актуализации",
@@ -10795,7 +10796,8 @@
     "tvos_share_found_update": "Nuvio само намира какво може да се пропусне, така че бутоните съвпадат точно с файла, който пускате.",
     "player_skip_hold": "Задръж, ако не съвпада",
     "player_time_does_not_fit": "Не съвпада",
-    "tvos_share_found_wrong": "Грешно време? Задръж „Пропускане“ и избери „Не съвпада“. Ако споделяш, то отива в базата данни и се вижда на сайта на Themeprint. Връща се в плейъра: ••• → Speed → Опции."
+    "tvos_share_found_wrong": "Грешно време? Задръж „Пропускане“ и избери „Не съвпада“. Ако споделяш, то отива в базата данни и се вижда на сайта на Themeprint. Връща се в плейъра: ••• → Speed → Опции.",
+    "tvos_share_found_shows_picture": "Ако нищо не показва края, търси финалните надписи в кадри от последните минути."
   },
   "bn": {
     "about_check_updates": "আপডেটের জন্য চেক করুন",
@@ -16194,7 +16196,8 @@
     "tvos_share_found_update": "Nuvio নিজেই খুঁজে পায় কী স্কিপ করা যায়, তাই স্কিপ বোতাম ঠিক আপনার ফাইলের সঙ্গে মেলে।",
     "player_skip_hold": "না মিললে চেপে ধরুন",
     "player_time_does_not_fit": "মিলছে না",
-    "tvos_share_found_wrong": "সময় ভুল? স্কিপ বোতাম চেপে ধরে “মিলছে না” বেছে নিন। শেয়ার চালু থাকলে এটি ডেটাবেসে যায় ও Themeprint ওয়েবসাইটে দেখা যায়। প্লেয়ারে ফিরিয়ে নিন: ••• → Speed → অপশন।"
+    "tvos_share_found_wrong": "সময় ভুল? স্কিপ বোতাম চেপে ধরে “মিলছে না” বেছে নিন। শেয়ার চালু থাকলে এটি ডেটাবেসে যায় ও Themeprint ওয়েবসাইটে দেখা যায়। প্লেয়ারে ফিরিয়ে নিন: ••• → Speed → অপশন।",
+    "tvos_share_found_shows_picture": "এন্ডিং অন্য কিছুতে জানা না গেলে শেষ কয়েক মিনিটের ছবিতে সমাপ্তি ক্রেডিট খোঁজে।"
   },
   "bs": {
     "about_check_updates": "Provjeri ažuriranja",
@@ -21593,7 +21596,8 @@
     "tvos_share_found_update": "Nuvio sam pronalazi šta se može preskočiti, pa dugmad Preskoči tačno odgovaraju fajlu koji reprodukujete.",
     "player_skip_hold": "Drži ako se ne poklapa",
     "player_time_does_not_fit": "Ne poklapa se",
-    "tvos_share_found_wrong": "Pogrešno vrijeme? Drži dugme Preskoči i izaberi „Ne poklapa se“. Ako dijeliš, ide u bazu i vidi se na stranici Themeprint. Vraćanje u plejeru: ••• → Speed → Opcije."
+    "tvos_share_found_wrong": "Pogrešno vrijeme? Drži dugme Preskoči i izaberi „Ne poklapa se“. Ako dijeliš, ide u bazu i vidi se na stranici Themeprint. Vraćanje u plejeru: ••• → Speed → Opcije.",
+    "tvos_share_found_shows_picture": "Ako ništa ne otkrije kraj, traži odjavnu špicu na slikama posljednjih minuta."
   },
   "cs": {
     "about_check_updates": "Zkontrolovat aktualizace",
@@ -26992,7 +26996,8 @@
     "tvos_share_found_update": "Nuvio samo pozná, co se dá přeskočit, takže tlačítko Přeskočit sedí přesně na soubor, který hraje.",
     "player_skip_hold": "Podrž, pokud nesedí",
     "player_time_does_not_fit": "Nesedí",
-    "tvos_share_found_wrong": "Čas nesedí? Podrž Přeskočit a vyber „Nesedí“. Pokud sdílíš, pošle se do databáze a je vidět na webu Themeprint. Vrátit to jde v přehrávači: ••• → Speed → Možnosti."
+    "tvos_share_found_wrong": "Čas nesedí? Podrž Přeskočit a vyber „Nesedí“. Pokud sdílíš, pošle se do databáze a je vidět na webu Themeprint. Vrátit to jde v přehrávači: ••• → Speed → Možnosti.",
+    "tvos_share_found_shows_picture": "Když konec nic neprozradí, hledá závěrečné titulky na snímcích z posledních minut."
   },
   "da": {
     "about_check_updates": "Søg efter opdateringer",
@@ -32391,7 +32396,8 @@
     "tvos_share_found_update": "Nuvio finder selv, hvad der kan springes over, så knapperne passer til netop den fil, du afspiller.",
     "player_skip_hold": "Hold nede, hvis det ikke passer",
     "player_time_does_not_fit": "Passer ikke",
-    "tvos_share_found_wrong": "Forkert tid? Hold Spring over nede, og vælg “Passer ikke”. Hvis du deler, sendes den til databasen og vises på Themeprints websted. Fortryd i afspilleren: ••• → Speed → Valgmuligheder."
+    "tvos_share_found_wrong": "Forkert tid? Hold Spring over nede, og vælg “Passer ikke”. Hvis du deler, sendes den til databasen og vises på Themeprints websted. Fortryd i afspilleren: ••• → Speed → Valgmuligheder.",
+    "tvos_share_found_shows_picture": "Hvis intet fortæller, hvor slutningen er, leder den efter rulleteksterne i billeder fra de sidste minutter."
   },
   "de": {
     "about_check_updates": "Nach Updates suchen",
@@ -37790,7 +37796,8 @@
     "tvos_share_found_update": "Nuvio findet selbst, was sich überspringen lässt, damit die Tasten genau zu deiner Datei passen.",
     "player_skip_hold": "Halten, wenn es nicht passt",
     "player_time_does_not_fit": "Passt nicht",
-    "tvos_share_found_wrong": "Falsche Zeit? Halte Überspringen gedrückt und wähle „Passt nicht“. Wenn du teilst, geht sie in die Datenbank und steht auf der Themeprint-Website. Zurücknehmen im Player: ••• → Speed → Optionen."
+    "tvos_share_found_wrong": "Falsche Zeit? Halte Überspringen gedrückt und wähle „Passt nicht“. Wenn du teilst, geht sie in die Datenbank und steht auf der Themeprint-Website. Zurücknehmen im Player: ••• → Speed → Optionen.",
+    "tvos_share_found_shows_picture": "Verrät nichts das Ende, sucht es in Bildern der letzten Minuten nach dem Abspann."
   },
   "el": {
     "about_check_updates": "Έλεγχος ενημερώσεων",
@@ -43189,7 +43196,8 @@
     "tvos_share_found_update": "Το Nuvio βρίσκει μόνο του τι μπορεί να παραλειφθεί, ώστε τα κουμπιά να ταιριάζουν ακριβώς στο αρχείο που παίζετε.",
     "player_skip_hold": "Κράτα πατημένο αν δεν ταιριάζει",
     "player_time_does_not_fit": "Δεν ταιριάζει",
-    "tvos_share_found_wrong": "Λάθος χρόνος; Κράτα πατημένη την Παράλειψη και διάλεξε «Δεν ταιριάζει». Αν κοινοποιείς, πάει στη βάση δεδομένων και φαίνεται στον ιστότοπο Themeprint. Αναίρεση στο πρόγραμμα αναπαραγωγής: ••• → Speed → Επιλογές."
+    "tvos_share_found_wrong": "Λάθος χρόνος; Κράτα πατημένη την Παράλειψη και διάλεξε «Δεν ταιριάζει». Αν κοινοποιείς, πάει στη βάση δεδομένων και φαίνεται στον ιστότοπο Themeprint. Αναίρεση στο πρόγραμμα αναπαραγωγής: ••• → Speed → Επιλογές.",
+    "tvos_share_found_shows_picture": "Αν τίποτα δεν δείχνει το τέλος, ψάχνει τους τίτλους τέλους σε εικόνες των τελευταίων λεπτών."
   },
   "en": {
     "about_check_updates": "Check for updates",
@@ -48588,7 +48596,8 @@
     "tvos_share_found_update": "Nuvio finds by itself where to skip, so the Skip buttons fit the very file you play.",
     "player_skip_hold": "Hold if it doesn't fit",
     "player_time_does_not_fit": "Doesn't Fit",
-    "tvos_share_found_wrong": "Wrong time? Hold Skip and choose Doesn't Fit. If you share, it goes to the database and is listed on the Themeprint website. Take it back in the player: ••• → Speed → Options."
+    "tvos_share_found_wrong": "Wrong time? Hold Skip and choose Doesn't Fit. If you share, it goes to the database and is listed on the Themeprint website. Take it back in the player: ••• → Speed → Options.",
+    "tvos_share_found_shows_picture": "When nothing else tells the ending, it looks for the closing credits in pictures of the last minutes."
   },
   "es": {
     "about_check_updates": "Buscar actualizaciones",
@@ -53987,7 +53996,8 @@
     "tvos_share_found_update": "Nuvio encuentra solo qué saltar, así los botones Saltar encajan justo con el archivo que reproduces.",
     "player_skip_hold": "Mantén pulsado si no encaja",
     "player_time_does_not_fit": "No encaja",
-    "tvos_share_found_wrong": "¿Tiempo equivocado? Mantén pulsado Saltar y elige «No encaja». Si compartes, va a la base de datos y aparece en la web de Themeprint. Se deshace en el reproductor: ••• → Speed → Opciones."
+    "tvos_share_found_wrong": "¿Tiempo equivocado? Mantén pulsado Saltar y elige «No encaja». Si compartes, va a la base de datos y aparece en la web de Themeprint. Se deshace en el reproductor: ••• → Speed → Opciones.",
+    "tvos_share_found_shows_picture": "Si nada indica el final, busca los créditos en imágenes de los últimos minutos."
   },
   "es-419": {
     "about_check_updates": "Buscar actualizaciones",
@@ -59386,7 +59396,8 @@
     "tvos_share_found_update": "Nuvio encuentra solo qué omitir, así los botones Omitir encajan justo con el archivo que reproduces.",
     "player_skip_hold": "Mantén presionado si no coincide",
     "player_time_does_not_fit": "No coincide",
-    "tvos_share_found_wrong": "¿Tiempo equivocado? Mantén presionado Saltar y elige “No coincide”. Si compartes, va a la base de datos y aparece en el sitio de Themeprint. Se deshace en el reproductor: ••• → Speed → Opciones."
+    "tvos_share_found_wrong": "¿Tiempo equivocado? Mantén presionado Saltar y elige “No coincide”. Si compartes, va a la base de datos y aparece en el sitio de Themeprint. Se deshace en el reproductor: ••• → Speed → Opciones.",
+    "tvos_share_found_shows_picture": "Si nada indica el final, busca los créditos en imágenes de los últimos minutos."
   },
   "fr": {
     "about_check_updates": "Vérifier les mises à jour",
@@ -64785,7 +64796,8 @@
     "tvos_share_found_update": "Nuvio trouve tout seul quoi passer : les boutons Passer correspondent exactement au fichier que vous lisez.",
     "player_skip_hold": "Maintenir si ça ne correspond pas",
     "player_time_does_not_fit": "Ne correspond pas",
-    "tvos_share_found_wrong": "Mauvais moment ? Maintiens Passer et choisis « Ne correspond pas ». Si tu partages, il part dans la base de données et figure sur le site Themeprint. Annulation dans le lecteur : ••• → Speed → Possibilités."
+    "tvos_share_found_wrong": "Mauvais moment ? Maintiens Passer et choisis « Ne correspond pas ». Si tu partages, il part dans la base de données et figure sur le site Themeprint. Annulation dans le lecteur : ••• → Speed → Possibilités.",
+    "tvos_share_found_shows_picture": "Si rien n’indique la fin, il cherche le générique dans des images des dernières minutes."
   },
   "he": {
     "about_check_updates": "בדוק עדכונים",
@@ -70184,7 +70196,8 @@
     "tvos_share_found_update": "Nuvio מוצא לבד על מה אפשר לדלג, כך שכפתורי הדילוג מתאימים בדיוק לקובץ שמתנגן.",
     "player_skip_hold": "לחיצה ארוכה אם זה לא תואם",
     "player_time_does_not_fit": "לא תואם",
-    "tvos_share_found_wrong": "הזמן שגוי? לחצו לחיצה ארוכה על דילוג ובחרו „לא תואם”. אם השיתוף פעיל, הזמן נשלח למסד הנתונים ומופיע באתר Themeprint. אפשר לבטל בנגן: ••• ← Speed ← אפשרויות."
+    "tvos_share_found_wrong": "הזמן שגוי? לחצו לחיצה ארוכה על דילוג ובחרו „לא תואם”. אם השיתוף פעיל, הזמן נשלח למסד הנתונים ומופיע באתר Themeprint. אפשר לבטל בנגן: ••• ← Speed ← אפשרויות.",
+    "tvos_share_found_shows_picture": "אם שום דבר לא מגלה היכן הסיום, הוא מחפש את כתוביות הסיום בתמונות מהדקות האחרונות."
   },
   "hi": {
     "about_check_updates": "अपडेट जांचें",
@@ -75583,7 +75596,8 @@
     "tvos_share_found_update": "Nuvio ख़ुद ढूँढता है कि क्या स्किप हो सकता है, इसलिए स्किप बटन ठीक आपकी फ़ाइल से मेल खाते हैं।",
     "player_skip_hold": "मेल न खाए तो दबाए रखें",
     "player_time_does_not_fit": "मेल नहीं खाता",
-    "tvos_share_found_wrong": "समय गलत है? स्किप को दबाए रखें और “मेल नहीं खाता” चुनें। साझा करने पर यह डेटाबेस में जाता है और Themeprint वेबसाइट पर दिखता है। प्लेयर में वापस लें: ••• → Speed → विकल्प।"
+    "tvos_share_found_wrong": "समय गलत है? स्किप को दबाए रखें और “मेल नहीं खाता” चुनें। साझा करने पर यह डेटाबेस में जाता है और Themeprint वेबसाइट पर दिखता है। प्लेयर में वापस लें: ••• → Speed → विकल्प।",
+    "tvos_share_found_shows_picture": "अगर एंडिंग का पता न चले, तो आख़िरी मिनटों की तस्वीरों में समापन क्रेडिट ढूँढता है।"
   },
   "hr": {
     "about_check_updates": "Provjeri ažuriranja",
@@ -80982,7 +80996,8 @@
     "tvos_share_found_update": "Nuvio sam pronalazi što se može preskočiti, pa gumbi Preskoči točno odgovaraju datoteci koju reproducirate.",
     "player_skip_hold": "Drži ako ne odgovara",
     "player_time_does_not_fit": "Ne odgovara",
-    "tvos_share_found_wrong": "Pogrešno vrijeme? Drži gumb Preskoči i odaberi „Ne odgovara”. Ako dijeliš, ide u bazu podataka i vidi se na stranici Themeprint. Vraćanje u playeru: ••• → Speed → Mogućnosti."
+    "tvos_share_found_wrong": "Pogrešno vrijeme? Drži gumb Preskoči i odaberi „Ne odgovara”. Ako dijeliš, ide u bazu podataka i vidi se na stranici Themeprint. Vraćanje u playeru: ••• → Speed → Mogućnosti.",
+    "tvos_share_found_shows_picture": "Ako ništa ne otkrije kraj, traži odjavnu špicu na slikama posljednjih minuta."
   },
   "hu": {
     "about_check_updates": "Frissítések keresése",
@@ -86381,7 +86396,8 @@
     "tvos_share_found_update": "A Nuvio magától megtalálja, mit lehet átugrani, így az Átugrás gombok pontosan a lejátszott fájlhoz illenek.",
     "player_skip_hold": "Tartsd nyomva, ha nem passzol",
     "player_time_does_not_fit": "Nem passzol",
-    "tvos_share_found_wrong": "Rossz az idő? Tartsd nyomva az Átugrást, és válaszd ezt: „Nem passzol”. Ha megosztasz, bekerül az adatbázisba, és látszik a Themeprint weboldalán. Visszavonás a lejátszóban: ••• → Speed → Opciók."
+    "tvos_share_found_wrong": "Rossz az idő? Tartsd nyomva az Átugrást, és válaszd ezt: „Nem passzol”. Ha megosztasz, bekerül az adatbázisba, és látszik a Themeprint weboldalán. Visszavonás a lejátszóban: ••• → Speed → Opciók.",
+    "tvos_share_found_shows_picture": "Ha semmi sem árulja el a befejezést, az utolsó percek képein keresi a stáblistát."
   },
   "in": {
     "about_check_updates": "Periksa pembaruan",
@@ -91780,7 +91796,8 @@
     "tvos_share_found_update": "Nuvio menemukan sendiri bagian yang bisa dilewati, jadi tombol Lewati pas dengan file yang Anda putar.",
     "player_skip_hold": "Tahan jika tidak cocok",
     "player_time_does_not_fit": "Tidak Cocok",
-    "tvos_share_found_wrong": "Waktunya salah? Tahan Lewati lalu pilih “Tidak Cocok”. Jika Anda berbagi, waktu itu masuk ke database dan tampil di situs Themeprint. Batalkan di pemutar: ••• → Speed → Pilihan."
+    "tvos_share_found_wrong": "Waktunya salah? Tahan Lewati lalu pilih “Tidak Cocok”. Jika Anda berbagi, waktu itu masuk ke database dan tampil di situs Themeprint. Batalkan di pemutar: ••• → Speed → Pilihan.",
+    "tvos_share_found_shows_picture": "Jika tidak ada yang menunjukkan ending, Nuvio mencari kredit penutup di gambar menit-menit terakhir."
   },
   "it": {
     "about_check_updates": "Controlla aggiornamenti",
@@ -97179,7 +97196,8 @@
     "tvos_share_found_update": "Nuvio trova da solo cosa saltare, così i pulsanti Salta corrispondono proprio al file che riproduci.",
     "player_skip_hold": "Tieni premuto se non corrisponde",
     "player_time_does_not_fit": "Non corrisponde",
-    "tvos_share_found_wrong": "Tempo sbagliato? Tieni premuto Salta e scegli “Non corrisponde”. Se condividi, va nel database e compare sul sito di Themeprint. Si annulla nel player: ••• → Speed → Opzioni."
+    "tvos_share_found_wrong": "Tempo sbagliato? Tieni premuto Salta e scegli “Non corrisponde”. Se condividi, va nel database e compare sul sito di Themeprint. Si annulla nel player: ••• → Speed → Opzioni.",
+    "tvos_share_found_shows_picture": "Se nulla indica il finale, cerca i titoli di coda nelle immagini degli ultimi minuti."
   },
   "ja": {
     "about_check_updates": "アップデートを確認",
@@ -102578,7 +102596,8 @@
     "tvos_share_found_update": "Nuvioがスキップできる場所を自動で見つけるので、再生中のファイルにぴったり合います。",
     "player_skip_hold": "合わないときは長押し",
     "player_time_does_not_fit": "時間が合わない",
-    "tvos_share_found_wrong": "時間が違うときは、スキップを長押しして「時間が合わない」を選びます。共有中ならデータベースに送られ、Themeprintのウェブサイトに載ります。取り消しはプレーヤーで：••• → Speed → オプション。"
+    "tvos_share_found_wrong": "時間が違うときは、スキップを長押しして「時間が合わない」を選びます。共有中ならデータベースに送られ、Themeprintのウェブサイトに載ります。取り消しはプレーヤーで：••• → Speed → オプション。",
+    "tvos_share_found_shows_picture": "エンディングがほかの方法でわからないときは、最後の数分の映像からエンドクレジットを探します。"
   },
   "lt": {
     "about_check_updates": "Tikrinti atnaujinimus",
@@ -107977,7 +107996,8 @@
     "tvos_share_found_update": "„Nuvio“ pati randa, ką galima praleisti, todėl mygtukai tiksliai tinka jūsų leidžiamam failui.",
     "player_skip_hold": "Palaikyk, jei nesutampa",
     "player_time_does_not_fit": "Nesutampa",
-    "tvos_share_found_wrong": "Netinkamas laikas? Palaikyk „Praleisti“ ir pasirink „Nesutampa“. Jei daliniesi, jis patenka į duomenų bazę ir matomas „Themeprint“ svetainėje. Atšaukti grotuve: ••• → Speed → Parinktys."
+    "tvos_share_found_wrong": "Netinkamas laikas? Palaikyk „Praleisti“ ir pasirink „Nesutampa“. Jei daliniesi, jis patenka į duomenų bazę ir matomas „Themeprint“ svetainėje. Atšaukti grotuve: ••• → Speed → Parinktys.",
+    "tvos_share_found_shows_picture": "Jei niekas nenurodo pabaigos, ieško baigiamųjų titrų paskutinių minučių vaizduose."
   },
   "nl": {
     "about_check_updates": "Controleren op updates",
@@ -113376,7 +113396,8 @@
     "tvos_share_found_update": "Nuvio vindt zelf wat je kunt overslaan, zodat de knoppen precies passen bij het bestand dat je afspeelt.",
     "player_skip_hold": "Houd ingedrukt als het niet klopt",
     "player_time_does_not_fit": "Klopt niet",
-    "tvos_share_found_wrong": "Verkeerde tijd? Houd Overslaan ingedrukt en kies “Klopt niet”. Als je deelt, gaat die naar de database en staat hij op de Themeprint-website. Terugdraaien in de speler: ••• → Speed → Opties."
+    "tvos_share_found_wrong": "Verkeerde tijd? Houd Overslaan ingedrukt en kies “Klopt niet”. Als je deelt, gaat die naar de database en staat hij op de Themeprint-website. Terugdraaien in de speler: ••• → Speed → Opties.",
+    "tvos_share_found_shows_picture": "Als niets het einde aangeeft, zoekt het de aftiteling in beelden van de laatste minuten."
   },
   "no": {
     "about_check_updates": "Se etter oppdateringer",
@@ -118775,7 +118796,8 @@
     "tvos_share_found_update": "Nuvio finner selv hva som kan hoppes over, så knappene passer til akkurat den filen du spiller av.",
     "player_skip_hold": "Hold inne hvis det ikke passer",
     "player_time_does_not_fit": "Passer ikke",
-    "tvos_share_found_wrong": "Feil tid? Hold inne Hopp over og velg «Passer ikke». Hvis du deler, går den til databasen og vises på nettstedet til Themeprint. Angre i spilleren: ••• → Speed → Alternativer."
+    "tvos_share_found_wrong": "Feil tid? Hold inne Hopp over og velg «Passer ikke». Hvis du deler, går den til databasen og vises på nettstedet til Themeprint. Angre i spilleren: ••• → Speed → Alternativer.",
+    "tvos_share_found_shows_picture": "Hvis ingenting viser hvor slutten er, leter den etter rulleteksten i bilder fra de siste minuttene."
   },
   "pl": {
     "about_check_updates": "Sprawdź aktualizacje",
@@ -124174,7 +124196,8 @@
     "tvos_share_found_update": "Nuvio samo znajduje, co można pominąć, więc przyciski Pomiń pasują dokładnie do odtwarzanego pliku.",
     "player_skip_hold": "Przytrzymaj, jeśli nie pasuje",
     "player_time_does_not_fit": "Nie pasuje",
-    "tvos_share_found_wrong": "Zły czas? Przytrzymaj Pomiń i wybierz „Nie pasuje”. Jeśli udostępniasz, trafi do bazy danych i będzie widoczny na stronie Themeprint. Cofniesz to w odtwarzaczu: ••• → Speed → Opcje."
+    "tvos_share_found_wrong": "Zły czas? Przytrzymaj Pomiń i wybierz „Nie pasuje”. Jeśli udostępniasz, trafi do bazy danych i będzie widoczny na stronie Themeprint. Cofniesz to w odtwarzaczu: ••• → Speed → Opcje.",
+    "tvos_share_found_shows_picture": "Gdy nic nie wskazuje zakończenia, szuka napisów końcowych na obrazach z ostatnich minut."
   },
   "pt-BR": {
     "about_check_updates": "Verificar atualizações",
@@ -129573,7 +129596,8 @@
     "tvos_share_found_update": "O Nuvio encontra sozinho o que pular, e os botões Pular se encaixam exatamente no arquivo que você reproduz.",
     "player_skip_hold": "Segure se não bater",
     "player_time_does_not_fit": "Não bate",
-    "tvos_share_found_wrong": "Tempo errado? Segure Pular e escolha “Não bate”. Se você compartilha, ele vai para o banco de dados e aparece no site do Themeprint. Desfaça no player: ••• → Speed → Opções."
+    "tvos_share_found_wrong": "Tempo errado? Segure Pular e escolha “Não bate”. Se você compartilha, ele vai para o banco de dados e aparece no site do Themeprint. Desfaça no player: ••• → Speed → Opções.",
+    "tvos_share_found_shows_picture": "Se nada indicar o encerramento, procura os créditos finais em imagens dos últimos minutos."
   },
   "pt-PT": {
     "about_check_updates": "Procurar atualizações",
@@ -134972,7 +134996,8 @@
     "tvos_share_found_update": "O Nuvio encontra sozinho o que saltar, e os botões Saltar correspondem exatamente ao ficheiro que reproduz.",
     "player_skip_hold": "Mantém premido se não bater certo",
     "player_time_does_not_fit": "Não bate certo",
-    "tvos_share_found_wrong": "Tempo errado? Mantém premido Saltar e escolhe “Não bate certo”. Se partilhas, vai para a base de dados e aparece no site do Themeprint. Anula-se no leitor: ••• → Speed → Opções."
+    "tvos_share_found_wrong": "Tempo errado? Mantém premido Saltar e escolhe “Não bate certo”. Se partilhas, vai para a base de dados e aparece no site do Themeprint. Anula-se no leitor: ••• → Speed → Opções.",
+    "tvos_share_found_shows_picture": "Se nada indicar o encerramento, procura os créditos finais em imagens dos últimos minutos."
   },
   "ro": {
     "about_check_updates": "Verifică actualizările",
@@ -140371,7 +140396,8 @@
     "tvos_share_found_update": "Nuvio găsește singur ce se poate sări, așa că butoanele Omite se potrivesc exact cu fișierul pe care îl redai.",
     "player_skip_hold": "Ține apăsat dacă nu se potrivește",
     "player_time_does_not_fit": "Nu se potrivește",
-    "tvos_share_found_wrong": "Timp greșit? Ține apăsat Omite și alege „Nu se potrivește”. Dacă distribui, ajunge în baza de date și apare pe site-ul Themeprint. Se anulează în player: ••• → Speed → Opțiuni."
+    "tvos_share_found_wrong": "Timp greșit? Ține apăsat Omite și alege „Nu se potrivește”. Dacă distribui, ajunge în baza de date și apare pe site-ul Themeprint. Se anulează în player: ••• → Speed → Opțiuni.",
+    "tvos_share_found_shows_picture": "Dacă nimic nu arată finalul, caută genericul de final în imagini din ultimele minute."
   },
   "ru": {
     "about_check_updates": "Проверить обновления",
@@ -145770,7 +145796,8 @@
     "tvos_share_found_update": "Nuvio само находит, что можно пропустить, поэтому кнопки точно подходят к файлу, который вы смотрите.",
     "player_skip_hold": "Удерживайте, если не совпадает",
     "player_time_does_not_fit": "Не совпадает",
-    "tvos_share_found_wrong": "Время неверное? Удерживайте «Пропустить» и выберите «Не совпадает». Если вы делитесь, оно попадёт в базу данных и на сайт Themeprint. Отменить можно в плеере: ••• → Speed → Опции."
+    "tvos_share_found_wrong": "Время неверное? Удерживайте «Пропустить» и выберите «Не совпадает». Если вы делитесь, оно попадёт в базу данных и на сайт Themeprint. Отменить можно в плеере: ••• → Speed → Опции.",
+    "tvos_share_found_shows_picture": "Если ничто не указывает на эндинг, ищет финальные титры на кадрах последних минут."
   },
   "sk": {
     "about_check_updates": "Skontrolovať aktualizácie",
@@ -151169,7 +151196,8 @@
     "tvos_share_found_update": "Nuvio samo nájde, čo sa dá preskočiť, takže tlačidlá Preskočiť sedia presne na súbor, ktorý prehrávate.",
     "player_skip_hold": "Podrž, ak nesedí",
     "player_time_does_not_fit": "Nesedí",
-    "tvos_share_found_wrong": "Čas nesedí? Podrž Preskočiť a vyber „Nesedí“. Ak zdieľaš, pošle sa do databázy a je vidieť na webe Themeprint. Vrátiť sa to dá v prehrávači: ••• → Speed → Možnosti."
+    "tvos_share_found_wrong": "Čas nesedí? Podrž Preskočiť a vyber „Nesedí“. Ak zdieľaš, pošle sa do databázy a je vidieť na webe Themeprint. Vrátiť sa to dá v prehrávači: ••• → Speed → Možnosti.",
+    "tvos_share_found_shows_picture": "Keď koniec nič neprezradí, hľadá záverečné titulky na snímkach z posledných minút."
   },
   "sl": {
     "about_check_updates": "Preveri za posodobitve",
@@ -156568,7 +156596,8 @@
     "tvos_share_found_update": "Nuvio sam najde, kaj je mogoče preskočiti, zato se gumbi Preskoči ujemajo prav z datoteko, ki jo predvajate.",
     "player_skip_hold": "Drži, če se ne ujema",
     "player_time_does_not_fit": "Se ne ujema",
-    "tvos_share_found_wrong": "Napačen čas? Drži Preskoči in izberi »Se ne ujema«. Če deliš, gre v zbirko podatkov in je viden na spletnem mestu Themeprint. Preklic v predvajalniku: ••• → Speed → Možnosti."
+    "tvos_share_found_wrong": "Napačen čas? Drži Preskoči in izberi »Se ne ujema«. Če deliš, gre v zbirko podatkov in je viden na spletnem mestu Themeprint. Preklic v predvajalniku: ••• → Speed → Možnosti.",
+    "tvos_share_found_shows_picture": "Če nič ne razkrije konca, išče odjavno špico na slikah zadnjih minut."
   },
   "sq": {
     "about_check_updates": "Kontrollo për përditësime",
@@ -161967,7 +161996,8 @@
     "tvos_share_found_update": "Nuvio gjen vetë çfarë mund të kapërcehet, kështu që butonat përputhen pikërisht me skedarin që luani.",
     "player_skip_hold": "Mbaje shtypur nëse nuk përputhet",
     "player_time_does_not_fit": "Nuk përputhet",
-    "tvos_share_found_wrong": "Kohë e gabuar? Mbaj shtypur Kapërce dhe zgjidh “Nuk përputhet”. Nëse ndan, shkon në bazën e të dhënave dhe duket në faqen Themeprint. Zhbëhet te luajtësi: ••• → Speed → Opsionet."
+    "tvos_share_found_wrong": "Kohë e gabuar? Mbaj shtypur Kapërce dhe zgjidh “Nuk përputhet”. Nëse ndan, shkon në bazën e të dhënave dhe duket në faqen Themeprint. Zhbëhet te luajtësi: ••• → Speed → Opsionet.",
+    "tvos_share_found_shows_picture": "Kur asgjë nuk e tregon mbylljen, kërkon titrat e fundit në pamje nga minutat e fundit."
   },
   "sr-Latn": {
     "about_check_updates": "Proveri ažuriranja",
@@ -167366,7 +167396,8 @@
     "tvos_share_found_update": "Nuvio sam pronalazi šta može da se preskoči, pa dugmad Preskoči tačno odgovaraju fajlu koji puštate.",
     "player_skip_hold": "Drži ako se ne poklapa",
     "player_time_does_not_fit": "Ne poklapa se",
-    "tvos_share_found_wrong": "Pogrešno vreme? Drži Preskoči i izaberi „Ne poklapa se“. Ako deliš, ide u bazu i vidi se na sajtu Themeprint. Vraćanje u plejeru: ••• → Speed → Opcije."
+    "tvos_share_found_wrong": "Pogrešno vreme? Drži Preskoči i izaberi „Ne poklapa se“. Ako deliš, ide u bazu i vidi se na sajtu Themeprint. Vraćanje u plejeru: ••• → Speed → Opcije.",
+    "tvos_share_found_shows_picture": "Ako ništa ne otkrije kraj, traži odjavnu špicu na slikama poslednjih minuta."
   },
   "sv": {
     "about_check_updates": "Sök efter uppdateringar",
@@ -172765,7 +172796,8 @@
     "tvos_share_found_update": "Nuvio hittar själv vad som kan hoppas över, så att knapparna passar just den fil du spelar.",
     "player_skip_hold": "Håll in om det inte stämmer",
     "player_time_does_not_fit": "Stämmer inte",
-    "tvos_share_found_wrong": "Fel tid? Håll in Hoppa över och välj ”Stämmer inte”. Om du delar hamnar den i databasen och syns på Themeprints webbplats. Ångra i spelaren: ••• → Speed → Alternativ."
+    "tvos_share_found_wrong": "Fel tid? Håll in Hoppa över och välj ”Stämmer inte”. Om du delar hamnar den i databasen och syns på Themeprints webbplats. Ångra i spelaren: ••• → Speed → Alternativ.",
+    "tvos_share_found_shows_picture": "Om inget visar var slutet är letar den efter eftertexterna i bilder från de sista minuterna."
   },
   "ta": {
     "about_check_updates": "புதுப்பிப்புகளை சரிபார்",
@@ -178164,7 +178196,8 @@
     "tvos_share_found_update": "எதைத் தவிர்க்கலாம் என்று Nuvio தானே கண்டறியும்; தவிர் பொத்தான்கள் நீங்கள் இயக்கும் கோப்புக்குச் சரியாகப் பொருந்தும்.",
     "player_skip_hold": "பொருந்தவில்லை எனில் அழுத்திப் பிடி",
     "player_time_does_not_fit": "பொருந்தவில்லை",
-    "tvos_share_found_wrong": "நேரம் தவறா? தவிர் பொத்தானை அழுத்திப் பிடித்து “பொருந்தவில்லை” தேர்ந்தெடு. பகிர்ந்தால் அது தரவுத்தளத்திற்குச் சென்று Themeprint இணையதளத்தில் தெரியும். பிளேயரில் திரும்பப் பெற: ••• → Speed → விருப்பங்கள்."
+    "tvos_share_found_wrong": "நேரம் தவறா? தவிர் பொத்தானை அழுத்திப் பிடித்து “பொருந்தவில்லை” தேர்ந்தெடு. பகிர்ந்தால் அது தரவுத்தளத்திற்குச் சென்று Themeprint இணையதளத்தில் தெரியும். பிளேயரில் திரும்பப் பெற: ••• → Speed → விருப்பங்கள்.",
+    "tvos_share_found_shows_picture": "முடிவு வேறு வழியில் தெரியாவிட்டால், கடைசி நிமிடங்களின் படங்களில் இறுதிப் பெயர்ப் பட்டியலைத் தேடும்."
   },
   "tr": {
     "about_check_updates": "Güncellemeleri kontrol et",
@@ -183563,7 +183596,8 @@
     "tvos_share_found_update": "Nuvio nelerin atlanabileceğini kendisi bulur; böylece Atla düğmeleri tam oynattığın dosyaya uyar.",
     "player_skip_hold": "Uymuyorsa basılı tut",
     "player_time_does_not_fit": "Uymuyor",
-    "tvos_share_found_wrong": "Süre yanlış mı? Atla düğmesini basılı tut ve “Uymuyor” seç. Paylaşım açıksa veritabanına gider ve Themeprint sitesinde görünür. Oynatıcıda geri al: ••• → Speed → Seçenekler."
+    "tvos_share_found_wrong": "Süre yanlış mı? Atla düğmesini basılı tut ve “Uymuyor” seç. Paylaşım açıksa veritabanına gider ve Themeprint sitesinde görünür. Oynatıcıda geri al: ••• → Speed → Seçenekler.",
+    "tvos_share_found_shows_picture": "Kapanışı hiçbir şey göstermezse, son dakikaların görüntülerinde kapanış jeneriğini arar."
   },
   "uk": {
     "about_check_updates": "Перевірити оновлення",
@@ -188962,7 +188996,8 @@
     "tvos_share_found_update": "Nuvio саме знаходить, що можна пропустити, тож кнопки точно пасують до файлу, який ви дивитеся.",
     "player_skip_hold": "Утримуй, якщо не збігається",
     "player_time_does_not_fit": "Не збігається",
-    "tvos_share_found_wrong": "Час неправильний? Утримуй «Пропустити» й вибери «Не збігається». Якщо ділишся, він потрапить у базу даних і на сайт Themeprint. Скасувати можна в плеєрі: ••• → Speed → Опції."
+    "tvos_share_found_wrong": "Час неправильний? Утримуй «Пропустити» й вибери «Не збігається». Якщо ділишся, він потрапить у базу даних і на сайт Themeprint. Скасувати можна в плеєрі: ••• → Speed → Опції.",
+    "tvos_share_found_shows_picture": "Якщо ніщо не вказує на ендінг, шукає фінальні титри на кадрах останніх хвилин."
   },
   "vi": {
     "about_check_updates": "Kiểm tra cập nhật",
@@ -194361,7 +194396,8 @@
     "tvos_share_found_update": "Nuvio tự tìm đoạn có thể bỏ qua, nên các nút Bỏ qua khớp đúng với tệp bạn đang phát.",
     "player_skip_hold": "Giữ nút nếu không khớp",
     "player_time_does_not_fit": "Không khớp",
-    "tvos_share_found_wrong": "Sai thời điểm? Giữ nút Bỏ qua rồi chọn “Không khớp”. Nếu bạn chia sẻ, mốc này được gửi vào cơ sở dữ liệu và hiện trên trang web Themeprint. Hoàn tác trong trình phát: ••• → Speed → Tùy chọn."
+    "tvos_share_found_wrong": "Sai thời điểm? Giữ nút Bỏ qua rồi chọn “Không khớp”. Nếu bạn chia sẻ, mốc này được gửi vào cơ sở dữ liệu và hiện trên trang web Themeprint. Hoàn tác trong trình phát: ••• → Speed → Tùy chọn.",
+    "tvos_share_found_shows_picture": "Nếu không có gì cho biết đoạn kết, Nuvio tìm phần chữ cuối phim trong hình ảnh của những phút cuối."
   },
   "zh-CN": {
     "about_check_updates": "检查更新",
@@ -199760,7 +199796,8 @@
     "tvos_share_found_update": "Nuvio 会自动找到可以跳过的部分，让“跳过”按钮与你播放的文件完全吻合。",
     "player_skip_hold": "不匹配时请长按",
     "player_time_does_not_fit": "时间不匹配",
-    "tvos_share_found_wrong": "时间不对？长按“跳过”并选择“时间不匹配”。如果开启了分享，它会进入数据库并显示在 Themeprint 网站上。在播放器中撤回：••• → Speed → 选项。"
+    "tvos_share_found_wrong": "时间不对？长按“跳过”并选择“时间不匹配”。如果开启了分享，它会进入数据库并显示在 Themeprint 网站上。在播放器中撤回：••• → Speed → 选项。",
+    "tvos_share_found_shows_picture": "如果无法得知片尾，就在最后几分钟的画面中寻找片尾字幕。"
   },
   "zh-TW": {
     "about_check_updates": "檢查更新",
@@ -205159,6 +205196,7 @@
     "tvos_share_found_update": "Nuvio 會自動找到可以跳過的部分，讓「跳過」按鈕與你播放的檔案完全吻合。",
     "player_skip_hold": "不符時請長按",
     "player_time_does_not_fit": "時間不符",
-    "tvos_share_found_wrong": "時間不對？長按「跳過」並選擇「時間不符」。如果開啟了分享，它會進入資料庫並顯示在 Themeprint 網站上。在播放器中撤回：••• → Speed → 選項。"
+    "tvos_share_found_wrong": "時間不對？長按「跳過」並選擇「時間不符」。如果開啟了分享，它會進入資料庫並顯示在 Themeprint 網站上。在播放器中撤回：••• → Speed → 選項。",
+    "tvos_share_found_shows_picture": "如果無法得知片尾，就在最後幾分鐘的畫面中尋找片尾字幕。"
   }
 }

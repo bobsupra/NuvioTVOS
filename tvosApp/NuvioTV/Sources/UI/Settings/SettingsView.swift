@@ -19283,6 +19283,9 @@ struct ThemeprintSheet: View {
             L10n.string(
                 "tvos_share_found_shows_how",
                 fallback: "Nuvio knows an opening and an ending by the sound of the song, in anime movies too. An anime's songs are ready, another show's are learned from the episodes you watch."
+            ) + " " + L10n.string(
+                "tvos_share_found_shows_picture",
+                fallback: "When nothing else tells the ending, it looks for the closing credits in pictures of the last minutes."
             )
         ) {
             SettingsToggleRow(

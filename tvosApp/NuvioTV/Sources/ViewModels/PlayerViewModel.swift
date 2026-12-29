@@ -846,11 +846,14 @@ class PlayerViewModel: ObservableObject {
     /// keeps learning from `skipIntervals` alone.
     private var effectiveSkipIntervals: [SkipInterval] {
         guard skipSegmentsEnabled else { return [] }
-        // What the picture showed comes before what others know: it is from this very file.
         let told = toldSkipIntervals
-        return pictureSkipIntervals.isEmpty ? told : told.filter { !$0.isEnding && !$0.isMovieCredits } + pictureSkipIntervals
+        guard !pictureSkipIntervals.isEmpty else { return told }
+        // An episode's ending is told by the picture only when nothing else tells it.
+        if activeMeta?.isSeries == true { return told.contains(where: \.isEnding) ? told : told + pictureSkipIntervals }
+        // A film's comes before what others know: it is from this very file.
+        return told.filter { !$0.isEnding && !$0.isMovieCredits } + pictureSkipIntervals
     }
-    /// A film's credits found by the picture.
+    /// The credits found by the picture.
     var pictureSkipIntervals: [SkipInterval] = [] {
         didSet { publishSkipSegments() }
     }
@@ -3543,13 +3546,21 @@ class PlayerViewModel: ObservableObject {
         // Without Themeprint the Skip button can still be held, and that can be taken back.
         guard hasEpisodeWithOpening || !wrongSkipIntervals.isEmpty else { return nil }
         if segment(kind) != nil { return false }
+        if kind == .ending, hasRefusedEnding { return true }
         return wrongSkipIntervals.contains { kind == .opening ? $0.isIntro : $0.isEnding } ? true : nil
     }
 
     /// The viewer says that the opening or the ending isn't where Nuvio has it: another source's time
     /// takes its place, and the sound is listened to again. Said once more, it is taken back.
     func refuse(_ kind: PlaybackChapters.Kind) {
-        if let wrong = segment(kind) { refuse(wrong); return }
+        if let wrong = segment(kind) {
+            if wrong.provider == FilmCredits.provider { refuseCredits() } else { refuse(wrong) }
+            return
+        }
+        if kind == .ending, hasRefusedEnding {
+            refuseCredits()
+            guard wrongSkipIntervals.contains(where: \.isEnding) else { return }
+        }
         wrongSkipIntervals.removeAll { kind == .opening ? $0.isIntro : $0.isEnding }
         refusals.removeAll { $0.kind == (kind == .opening ? "opening" : "ending") }
         keepRefused(kind)
@@ -3608,11 +3619,12 @@ class PlayerViewModel: ObservableObject {
         if interval.isRecap && autoSkipRecapEnabled {
             return true
         }
+        // Found by the picture they may be a little off: only the button, never by itself.
+        guard interval.provider != FilmCredits.provider else { return false }
         if interval.isEnding && autoSkipOutroEnabled {
             return true
         }
-        // Found by the picture they may be a little off: only the button, never by itself.
-        if interval.isMovieCredits && autoSkipMovieCreditsEnabled && interval.provider != FilmCredits.provider {
+        if interval.isMovieCredits && autoSkipMovieCreditsEnabled {
             return true
         }
         return false
@@ -5640,7 +5652,8 @@ class PlayerViewModel: ObservableObject {
         if !isStandalonePlaybackSession && !isLiveStream && watchPartyPlayerBridge == nil {
             let postPlayEnabled = ProfileSettings.current.object(forKey: SettingsKey.postPlayRecommendationsEnabled) as? Bool ?? true
             let hasBlockingOverlay = showSettingsPanel || showScenePanel || isSceneDetailVisible || sidePanel != nil || isScrubbing || showPauseOverlay
-            let endingInterval = effectiveSkipIntervals.first(where: \.isEnding)
+            // What the picture told can be a little early, and this covers the video.
+            let endingInterval = effectiveSkipIntervals.first { $0.isEnding && $0.provider != FilmCredits.provider }
             let postCredits = endingInterval?.followingPostCreditsScene(intervals: effectiveSkipIntervals, duration: time.duration)
             let endingStartTime: Double? = (postCredits == nil) ? endingInterval?.startTime : nil
             postPlayController.updateTimeline(
