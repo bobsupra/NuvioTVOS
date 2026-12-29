@@ -676,7 +676,9 @@
         "ukázk",
         "ukazk",
         "whole file",
-        "second connection"
+        "second connection",
+        "skip source",
+        "show skip source"
       ]
     },
     {
@@ -1101,7 +1103,9 @@
         "nova verze",
         "changelog",
         "release notes",
-        "what's new"
+        "what's new",
+        "skip source",
+        "show skip source"
       ]
     },
     {

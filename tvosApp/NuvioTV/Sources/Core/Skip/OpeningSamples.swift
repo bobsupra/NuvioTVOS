@@ -89,11 +89,19 @@ enum OpeningSamples {
     /// A place that can't be read yet lets the others go first, and one that isn't wanted any more is
     /// left out.
     static func find(
-        _ songs: [HeardEpisode], in episode: Int, at places: [Double], refused: [HeardOpening] = [],
+        _ songs: [HeardEpisode], unsure: [HeardEpisode] = [], in episode: Int, at places: [Double], refused: [HeardOpening] = [],
         wants: @MainActor (Double) -> Bool = { _ in true }, sample: Sample, isRight: @Sendable (HeardOpening) -> Bool = { _ in true }
     ) async -> (heard: HeardEpisode, basis: OpeningMatcher.Basis, isFallback: Bool)? {
         let listener = OpeningListener(episode: episode, others: songs) { _, _ in }
         await listener.lookAgain(without: refused)
+        let normalizedUnsureSongs = normalizedUnsure(unsure)
+        let unsureListener: OpeningListener? = normalizedUnsureSongs.isEmpty
+            ? nil
+            : OpeningListener(episode: episode, others: normalizedUnsureSongs) { _, _ in }
+        var unsureRejected = refused
+        if let unsureListener {
+            await unsureListener.lookAgain(without: unsureRejected)
+        }
         var left = places, misses = 0
         while !left.isEmpty {
             var next = 0
@@ -120,11 +128,34 @@ enum OpeningSamples {
                 }
                 misses = 0
                 for buffer in sound { await listener.hear(buffer) }
-                guard let basis = await listener.basis, basis >= .paired, let opening = await listener.heard.opening else { continue }
-                if isRight(opening) {
-                    return (await listener.heard, basis, listener.isFallbackTheme.withLock { $0 })
+                if let basis = await listener.basis, basis >= .paired, let opening = await listener.heard.opening {
+                    if isRight(opening) {
+                        return (await listener.heard, basis, listener.isFallbackTheme.withLock { $0 })
+                    }
+                    await listener.forgetOpening()
                 }
-                await listener.forgetOpening()
+                if let unsureListener {
+                    for buffer in sound { await unsureListener.hear(buffer) }
+                    if let unsureBasis = await unsureListener.basis, unsureBasis >= .paired,
+                       let candidate = await unsureListener.heard.opening {
+                        if !isRight(candidate) {
+                            await unsureListener.forgetOpening()
+                        } else {
+                            switch await confirmEdges(
+                                candidate: candidate, sampleSound: sound, others: normalizedUnsureSongs,
+                                in: episode, sample: sample, wants: wants, misses: &misses
+                            ) {
+                            case .confirmed:
+                                return await unsureResult(from: unsureListener, episode: episode)
+                            case .aborted:
+                                return nil
+                            case .rejected:
+                                unsureRejected.append(candidate)
+                                await unsureListener.lookAgain(without: unsureRejected)
+                            }
+                        }
+                    }
+                }
             }
             if !left.isEmpty, (try? await Task.sleep(for: wait)) == nil { return nil }
         }
@@ -142,8 +173,119 @@ enum OpeningSamples {
             copy.isOfAnotherSeason = nil
             return copy
         }
+        guard let match = await findVerified(
+            normalized, in: episode, at: places, refused: refused, wants: wants, sample: sample, isRight: isRight
+        ) else { return nil }
+        var heard = match.heard
+        heard.isInherited = true
+        heard.sameIn = nil
+        return (heard, .inherited, false)
+    }
+
+    /// Finds an opening taught by another episode in the same season whose times were not confirmed
+    /// yet (e.g., IntroDB on Episode 1), verifying both start and end edges so an inaccurate mark or
+    /// brief cue is never falsely skipped.
+    static func findUnsure(
+        _ songs: [HeardEpisode], in episode: Int, at places: [Double], refused: [HeardOpening] = [],
+        wants: @MainActor (Double) -> Bool = { _ in true }, sample: Sample, isRight: @Sendable (HeardOpening) -> Bool = { _ in true }
+    ) async -> (heard: HeardEpisode, basis: OpeningMatcher.Basis, isFallback: Bool)? {
+        let normalized = normalizedUnsure(songs)
+        guard let match = await findVerified(
+            normalized, in: episode, at: places, refused: refused, wants: wants, sample: sample, isRight: isRight
+        ) else { return nil }
+        var heard = match.heard
+        heard.isUnsure = nil
+        heard.isInherited = nil
+        let pair = Set([match.matchedEpisode, episode].compactMap { $0 }).sorted()
+        heard.sameIn = pair.count >= 2 ? pair : nil
+        return (heard, .repeated, false)
+    }
+
+    private static func normalizedUnsure(_ songs: [HeardEpisode]) -> [HeardEpisode] {
+        songs.map { song in
+            var copy = song
+            copy.isUnsure = nil
+            copy.sameIn = nil
+            copy.isOfAnotherSeason = nil
+            return copy
+        }
+    }
+
+    private static func unsureResult(
+        from listener: OpeningListener, episode: Int
+    ) async -> (heard: HeardEpisode, basis: OpeningMatcher.Basis, isFallback: Bool) {
+        var heard = await listener.heard
+        heard.isUnsure = nil
+        heard.isInherited = nil
+        let pair = Set([await listener.matchedEpisode, episode].compactMap { $0 }).sorted()
+        heard.sameIn = pair.count >= 2 ? pair : nil
+        return (heard, .repeated, false)
+    }
+
+    private enum EdgeConfirmation {
+        case confirmed
+        case rejected
+        case aborted
+    }
+
+    private static func confirmEdges(
+        candidate: HeardOpening, sampleSound: [AudioTapBuffer], others: [HeardEpisode],
+        in episode: Int, sample: Sample, wants: @MainActor (Double) -> Bool, misses: inout Int
+    ) async -> EdgeConfirmation {
+        let sampleStart = sampleSound.first?.sourceTime ?? .infinity
+        let sampleEnd = sampleSound.last.map {
+            $0.sourceTime + Double($0.buffer.frameLength) / $0.buffer.format.sampleRate
+        } ?? -.infinity
+        var edgePlaces: [Double] = []
+        if sampleStart > candidate.start + OtherSeasonsMatcher.quietEdge {
+            let startPlace = candidate.end - candidate.start > keyframeDistance + seconds
+                ? min(candidate.end - seconds, candidate.start + keyframeDistance)
+                : candidate.start
+            edgePlaces.append(startPlace)
+        }
+        if sampleEnd < candidate.end - OtherSeasonsMatcher.quietEdge {
+            let endPlace = candidate.end - candidate.start >= 30
+                ? max(candidate.start, candidate.end - seconds - OtherSeasonsMatcher.quietEdge)
+                : max(candidate.start, candidate.end - seconds)
+            edgePlaces.append(endPlace)
+        }
+        for edgePlace in edgePlaces {
+            var edgeSound: [AudioTapBuffer]?
+            while !Task.isCancelled {
+                guard await wants(edgePlace) else { return .aborted }
+                let edgeOutcome = await sample(edgePlace)
+                switch edgeOutcome {
+                case .yielded:
+                    if (try? await Task.sleep(for: wait)) == nil { return .aborted }
+                case .unavailable:
+                    misses += 1
+                    if misses > 1 { return .aborted }
+                    return .rejected
+                case .sound(let buffers):
+                    misses = 0
+                    edgeSound = buffers
+                }
+                if edgeSound != nil { break }
+            }
+            guard !Task.isCancelled else { return .aborted }
+            guard let edgeSound, !edgeSound.isEmpty else { return .rejected }
+            let edgeListener = OpeningListener(episode: episode, others: others) { _, _ in }
+            for buffer in edgeSound { await edgeListener.hear(buffer) }
+            guard let edgeBasis = await edgeListener.basis, edgeBasis >= .paired,
+                  let confirmed = await edgeListener.heard.opening,
+                  candidate.isSame(as: confirmed) else {
+                return .rejected
+            }
+        }
+        return .confirmed
+    }
+
+    private static func findVerified(
+        _ songs: [HeardEpisode], in episode: Int, at places: [Double], refused: [HeardOpening],
+        wants: @MainActor (Double) -> Bool, sample: Sample, isRight: @Sendable (HeardOpening) -> Bool
+    ) async -> (heard: HeardEpisode, matchedEpisode: Int?)? {
         var rejected = refused
-        let listener = OpeningListener(episode: episode, others: normalized) { _, _ in }
+        let listener = OpeningListener(episode: episode, others: songs) { _, _ in }
         await listener.lookAgain(without: rejected)
         var left = places, misses = 0
         while !left.isEmpty {
@@ -175,63 +317,18 @@ enum OpeningSamples {
                     await listener.forgetOpening()
                     continue
                 }
-                let sampleStart = sound.first?.sourceTime ?? .infinity
-                let sampleEnd = sound.last.map {
-                    $0.sourceTime + Double($0.buffer.frameLength) / $0.buffer.format.sampleRate
-                } ?? -.infinity
-                var edgePlaces: [Double] = []
-                if candidate.end - candidate.start > keyframeDistance + seconds,
-                   sampleStart > candidate.start + OtherSeasonsMatcher.quietEdge {
-                    edgePlaces.append(min(candidate.end - seconds, candidate.start + keyframeDistance))
+                switch await confirmEdges(
+                    candidate: candidate, sampleSound: sound, others: songs,
+                    in: episode, sample: sample, wants: wants, misses: &misses
+                ) {
+                case .confirmed:
+                    return (await listener.heard, await listener.matchedEpisode)
+                case .aborted:
+                    return nil
+                case .rejected:
+                    rejected.append(candidate)
+                    await listener.lookAgain(without: rejected)
                 }
-                if sampleEnd < candidate.end - OtherSeasonsMatcher.quietEdge {
-                    let endPlace = candidate.end - candidate.start >= 30
-                        ? max(candidate.start, candidate.end - seconds - OtherSeasonsMatcher.quietEdge)
-                        : max(candidate.start, candidate.end - seconds)
-                    edgePlaces.append(endPlace)
-                }
-                var allConfirmed = true
-                for edgePlace in edgePlaces {
-                    var edgeSound: [AudioTapBuffer]?
-                    while !Task.isCancelled {
-                        guard await wants(edgePlace) else { return nil }
-                        let edgeOutcome = await sample(edgePlace)
-                        switch edgeOutcome {
-                        case .yielded:
-                            if (try? await Task.sleep(for: wait)) == nil { return nil }
-                        case .unavailable:
-                            misses += 1
-                            if misses > 1 { return nil }
-                            allConfirmed = false
-                            edgeSound = []
-                        case .sound(let buffers):
-                            misses = 0
-                            edgeSound = buffers
-                        }
-                        if edgeSound != nil { break }
-                    }
-                    guard !Task.isCancelled else { return nil }
-                    guard allConfirmed, let edgeSound, !edgeSound.isEmpty else {
-                        allConfirmed = false
-                        break
-                    }
-                    let edgeListener = OpeningListener(episode: episode, others: normalized) { _, _ in }
-                    for buffer in edgeSound { await edgeListener.hear(buffer) }
-                    guard let edgeBasis = await edgeListener.basis, edgeBasis >= .paired,
-                          let confirmed = await edgeListener.heard.opening,
-                          candidate.isSame(as: confirmed) else {
-                        allConfirmed = false
-                        break
-                    }
-                }
-                if allConfirmed {
-                    var heard = await listener.heard
-                    heard.isInherited = true
-                    heard.sameIn = nil
-                    return (heard, .inherited, false)
-                }
-                rejected.append(candidate)
-                await listener.lookAgain(without: rejected)
             }
             if !left.isEmpty, (try? await Task.sleep(for: wait)) == nil { return nil }
         }

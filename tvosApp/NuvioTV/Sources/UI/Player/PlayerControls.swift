@@ -3765,6 +3765,7 @@ struct SkipSegmentOverlay: View {
     let countdown: Int?
     var isFocused: Bool
     var targetsPostCredits: Bool = false
+    @AppStorage(SettingsKey.showSkipSource) private var showSkipSource = false
 
     var body: some View {
         // A capsule as wide as its text, like the transport buttons: glass at rest, plain white
@@ -3783,8 +3784,8 @@ struct SkipSegmentOverlay: View {
                     .font(.system(size: 26, weight: .bold))
                     .foregroundColor(isFocused ? .black : .white)
                 // Where another season's opening ends in this one isn't known until it was heard.
-                if interval.provider != OpeningSound.unsureProvider {
-                    Text(detailText)
+                if let detail = Self.detailText(for: interval, showSource: showSkipSource) {
+                    Text(detail)
                         .font(.system(size: 18, weight: .medium))
                         .foregroundColor(isFocused ? .black.opacity(0.62) : .white.opacity(0.62))
                         .contentTransition(.numericText())
@@ -3800,8 +3801,25 @@ struct SkipSegmentOverlay: View {
         .animation(.easeInOut(duration: 0.18), value: countdown)
     }
 
-    private var detailText: String {
-        return "Ends at \(PlayerTime.formatted(time: interval.endTime))"
+    static func detailText(for interval: SkipInterval, showSource: Bool) -> String? {
+        let source = showSource ? interval.sourceLabel : nil
+        if interval.provider == OpeningSound.unsureProvider {
+            return source
+        }
+        let ends = "Ends at \(PlayerTime.formatted(time: interval.endTime))"
+        if let source {
+            return "\(ends) · \(source)"
+        }
+        return ends
+    }
+
+    static func optionSubtitle(for interval: SkipInterval?, showSource: Bool) -> String? {
+        guard showSource, let interval else { return nil }
+        let range = "\(PlayerTime.formatted(time: interval.startTime))–\(PlayerTime.formatted(time: interval.endTime))"
+        if let source = interval.sourceLabel {
+            return "\(range) · \(source)"
+        }
+        return range
     }
 }
 
@@ -4217,6 +4235,7 @@ struct PlayerSettingsPanel: View {
     @ObservedObject var viewModel: PlayerViewModel
     let didReportPlaybackStarted: Bool
     var onClose: () -> Void
+    @AppStorage(SettingsKey.showSkipSource) private var showSkipSource = false
     /// The subtitle page's two readings, replaceable so that a test can count them.
     var subtitleOptions: @MainActor (PlayerViewModel, SubtitleSelectionSlot) -> [SubtitlePanelOption] = {
         subtitlePanelOptions(for: $0, slot: $1)
@@ -5973,7 +5992,12 @@ struct PlayerSettingsPanel: View {
     @ViewBuilder
     private func refuseRow(_ kind: PlaybackChapters.Kind, title: String) -> some View {
         if let isRefused = viewModel.isRefused(kind) {
-            simpleRow(title: title, isSelected: isRefused, focusKey: .refused(kind)) { viewModel.refuse(kind) }
+            simpleRow(
+                title: title,
+                subtitle: SkipSegmentOverlay.optionSubtitle(for: viewModel.segment(kind), showSource: showSkipSource),
+                isSelected: isRefused,
+                focusKey: .refused(kind)
+            ) { viewModel.refuse(kind) }
         }
     }
 
@@ -6316,6 +6340,7 @@ struct PlayerSettingsPanel: View {
 
     private func simpleRow(
         title: String,
+        subtitle: String? = nil,
         isSelected: Bool,
         focusKey: Focus,
         action: @escaping () -> Void
@@ -6323,10 +6348,23 @@ struct PlayerSettingsPanel: View {
         let isFocused = focus == focusKey
         return Button(action: action) {
             HStack(spacing: 14) {
-                Text(title)
-                    .font(.system(size: 27, weight: .semibold))
-                    .foregroundColor(isFocused ? .black : .white)
-                    .lineLimit(1)
+                if let subtitle {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.system(size: 27, weight: .semibold))
+                            .foregroundColor(isFocused ? .black : .white)
+                            .lineLimit(1)
+                        Text(subtitle)
+                            .font(.system(size: 19, weight: .medium))
+                            .foregroundColor(isFocused ? .black.opacity(0.65) : .white.opacity(0.62))
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text(title)
+                        .font(.system(size: 27, weight: .semibold))
+                        .foregroundColor(isFocused ? .black : .white)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 8)
                 if isSelected {
                     Image(systemName: "checkmark")
@@ -6335,7 +6373,9 @@ struct PlayerSettingsPanel: View {
                 }
             }
             .padding(.horizontal, 26)
-            .frame(height: 68)
+            .padding(.vertical, subtitle == nil ? 0 : 10)
+            .frame(minHeight: 68)
+            .frame(height: subtitle == nil ? 68 : nil)
             .background(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(isFocused ? Color.white : Color.white.opacity(0.07))

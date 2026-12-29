@@ -247,6 +247,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_settings_text_size": ["font size", "subtitle size", "caption size"],
     # Advanced & About
     "tvos_settings_playback_debug_overlay": ["stats", "hud", "nerd stats", "bitrate", "codec", "telemetry", "runway"],
+    "tvos_settings_show_skip_source": ["skip intro", "skip ending", "introdb", "chapters", "opening", "sound", "provider", "source", "debug"],
     "release_update_details": ["changelog", "release notes", "what's new"],
     "settings_clear_cache": ["storage", "reset cache"],
     "sideload_updates_title": ["ota", "ipa", "sideload", "atvloadly"],

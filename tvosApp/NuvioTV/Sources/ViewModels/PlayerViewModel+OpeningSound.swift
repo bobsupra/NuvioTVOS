@@ -317,40 +317,59 @@ extension PlayerViewModel {
             for part in OpeningSoundRun.Part.allCases {
                 guard !Task.isCancelled, self?.wantsSamples(of: part) == true else { continue }
                 let songs = await Self.knownSongs(part, show: meta.id, season: season, episode: episode, ids: ids, imdbID: imdbID)
-                let inherited: [HeardEpisode]
-                if songs.isEmpty, part == .opening {
-                    inherited = await Self.sounds(ofOtherSeasons: otherSeasons, of: meta.id, imdbID: ids.isEmpty ? imdbID : nil)
-                } else {
-                    inherited = []
-                }
-                let candidates = songs.isEmpty ? inherited : songs
-                guard !candidates.isEmpty, !Task.isCancelled, self?.wantsSamples(of: part) == true else { continue }
-                if sampler == nil {
-                    sampler = await self?.aetherController?.makeOpeningSampler { [weak self] in (self?.clock.buffered ?? 0) - shift }
-                }
-                // This can go on for most of the episode, so it mustn't hold the player: in Picture in
-                // Picture nothing else would end it.
-                guard let reader = sampler, !Task.isCancelled, let duration = self?.time.duration,
-                      let places = self?.samplePlaces(part, songs: candidates), let refused = self?.refusedPlaces(part, shift: shift) else { return }
-                let found: (heard: HeardEpisode, basis: OpeningMatcher.Basis, isFallback: Bool)?
+                let unsure = part == .opening
+                    ? await Self.unsureSongs(show: meta.id, season: season, episode: episode)
+                    : []
+                var found: (heard: HeardEpisode, basis: OpeningMatcher.Basis, isFallback: Bool)?
                 if !songs.isEmpty {
+                    guard !Task.isCancelled, self?.wantsSamples(of: part) == true else { continue }
+                    if sampler == nil {
+                        sampler = await self?.aetherController?.makeOpeningSampler { [weak self] in (self?.clock.buffered ?? 0) - shift }
+                    }
+                    // This can go on for most of the episode, so it mustn't hold the player: in Picture in
+                    // Picture nothing else would end it.
+                    guard let reader = sampler, !Task.isCancelled, let duration = self?.time.duration,
+                          let places = self?.samplePlaces(part, songs: songs + unsure), let refused = self?.refusedPlaces(part, shift: shift) else { return }
                     found = await OpeningSamples.find(
-                        songs, in: episode, at: places, refused: refused,
+                        songs, unsure: unsure, in: episode, at: places, refused: refused,
                         wants: { [weak self] place in
                             self.map { $0.wantsSamples(of: part) && place > $0.time.current - OpeningSamples.keyframeDistance } ?? false
                         },
                         sample: { await reader.sample(at: $0 - shift) },
                         isRight: { part == .opening || OpeningSound.ending(start: $0.start + shift, end: $0.end + shift, duration: duration) != nil }
                     )
-                } else {
-                    found = await OpeningSamples.findInherited(
-                        inherited, in: episode, at: places, refused: refused,
+                } else if !unsure.isEmpty, !Task.isCancelled, self?.wantsSamples(of: part) == true {
+                    if sampler == nil {
+                        sampler = await self?.aetherController?.makeOpeningSampler { [weak self] in (self?.clock.buffered ?? 0) - shift }
+                    }
+                    guard let reader = sampler, !Task.isCancelled, let duration = self?.time.duration,
+                          let places = self?.samplePlaces(part, songs: unsure), let refused = self?.refusedPlaces(part, shift: shift) else { return }
+                    found = await OpeningSamples.findUnsure(
+                        unsure, in: episode, at: places, refused: refused,
                         wants: { [weak self] place in
                             self.map { $0.wantsSamples(of: part) && place > $0.time.current - OpeningSamples.keyframeDistance } ?? false
                         },
                         sample: { await reader.sample(at: $0 - shift) },
                         isRight: { part == .opening || OpeningSound.ending(start: $0.start + shift, end: $0.end + shift, duration: duration) != nil }
                     )
+                }
+                if found == nil, part == .opening, !Task.isCancelled, self?.wantsSamples(of: part) == true {
+                    let inherited = await Self.sounds(ofOtherSeasons: otherSeasons, of: meta.id, imdbID: ids.isEmpty ? imdbID : nil)
+                    if !inherited.isEmpty, !Task.isCancelled, self?.wantsSamples(of: part) == true {
+                        if sampler == nil {
+                            sampler = await self?.aetherController?.makeOpeningSampler { [weak self] in (self?.clock.buffered ?? 0) - shift }
+                        }
+                        guard let reader = sampler, !Task.isCancelled, let duration = self?.time.duration,
+                              let places = self?.samplePlaces(part, songs: inherited), let refused = self?.refusedPlaces(part, shift: shift) else { return }
+                        found = await OpeningSamples.findInherited(
+                            inherited, in: episode, at: places, refused: refused,
+                            wants: { [weak self] place in
+                                self.map { $0.wantsSamples(of: part) && place > $0.time.current - OpeningSamples.keyframeDistance } ?? false
+                            },
+                            sample: { await reader.sample(at: $0 - shift) },
+                            isRight: { part == .opening || OpeningSound.ending(start: $0.start + shift, end: $0.end + shift, duration: duration) != nil }
+                        )
+                    }
                 }
                 // Heard as it plays meanwhile, it needs no more.
                 guard let found, let opening = found.heard.opening, !Task.isCancelled, let self, self.wantsSamples(of: part) else { continue }
@@ -410,6 +429,13 @@ extension PlayerViewModel {
             songs += await OpeningDatabase.shared.sounds(known.show, season: known.season)
         }
         return songs
+    }
+
+    private nonisolated static func unsureSongs(show: String, season: Int, episode: Int) async -> [HeardEpisode] {
+        await Task.detached(priority: .utility) {
+            OpeningSoundStore.load(show: show, season: season)
+                .filter { $0.episode != episode && $0.opening != nil && $0.isUnsure == true && $0.hasWholeOpening }
+        }.value
     }
 
     private func showMeasured(opening: HeardOpening?, ending: HeardOpening?, by provider: String, duration: Double) {

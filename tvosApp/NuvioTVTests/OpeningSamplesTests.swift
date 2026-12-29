@@ -71,8 +71,8 @@ final class OpeningSamplesTests: XCTestCase {
         }
     }
 
-    private func song(_ samples: [Float]) async -> HeardEpisode {
-        let listener = OpeningListener(episode: 0, others: []) { _, _ in }
+    private func song(_ samples: [Float], episode: Int = 0) async -> HeardEpisode {
+        let listener = OpeningListener(episode: episode, others: []) { _, _ in }
         for buffer in Self.buffers(samples, from: 0, seconds: 1000) { await listener.hear(buffer) }
         var song = await listener.finish()
         song.opening = HeardOpening(start: 0, end: Double(samples.count) / 48_000)
@@ -292,5 +292,87 @@ final class OpeningSamplesTests: XCTestCase {
         XCTAssertEqual(cueFound?.heard.isInherited, true)
         XCTAssertEqual(try XCTUnwrap(cueFound?.heard.opening).start, 75, accuracy: 0.5)
         XCTAssertEqual(try XCTUnwrap(cueFound?.heard.opening).end, 135, accuracy: 0.5)
+    }
+
+    func testFindUnsureConfirmsSameSeasonIntroDBOpeningAndRejectsShortOrWrongMarks() async throws {
+        let theme = melody(seconds: 60, seed: 23)
+        var unsureSong = await song(theme, episode: 1)
+        unsureSong.isUnsure = true
+
+        // 1. Full 60 s opening taught by Ep 1 matches in Ep 2 and confirms both edges.
+        let fullEpisode = melody(seconds: 40, seed: 1) + theme + melody(seconds: 40, seed: 2)
+        let fullFound = await OpeningSamples.findUnsure(
+            [unsureSong], in: 2, at: [65],
+            sample: { .sound(Self.buffers(fullEpisode, from: $0, seconds: OpeningSamples.seconds)) }
+        )
+        XCTAssertEqual(fullFound?.basis, .repeated)
+        XCTAssertNil(fullFound?.heard.isUnsure)
+        XCTAssertNil(fullFound?.heard.isInherited)
+        XCTAssertEqual(fullFound?.heard.sameIn, [1, 2])
+        XCTAssertEqual(fullFound?.isFallback, false)
+        XCTAssertEqual(try XCTUnwrap(fullFound?.heard.opening).start, 40, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(fullFound?.heard.opening).end, 100, accuracy: 0.5)
+
+        // 2. Short 18 s opening taught by Ep 1 sampled near its end still verifies both edges.
+        let shortTheme = melody(seconds: 18, seed: 29)
+        var shortUnsure = await song(shortTheme, episode: 1)
+        shortUnsure.isUnsure = true
+        let shortIntroEpisode = melody(seconds: 30, seed: 3) + shortTheme + melody(seconds: 40, seed: 4)
+        let shortIntroFound = await OpeningSamples.findUnsure(
+            [shortUnsure], in: 2, at: [38],
+            sample: { .sound(Self.buffers(shortIntroEpisode, from: $0, seconds: OpeningSamples.seconds)) }
+        )
+        XCTAssertEqual(shortIntroFound?.basis, .repeated)
+        XCTAssertEqual(shortIntroFound?.heard.sameIn, [1, 2])
+        XCTAssertEqual(try XCTUnwrap(shortIntroFound?.heard.opening).start, 30, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(shortIntroFound?.heard.opening).end, 48, accuracy: 0.5)
+
+        // 3. Partial/wrong IntroDB mark (Ep 2 only plays 25 s of Ep 1's 60 s opening) is rejected.
+        let partialEpisode = melody(seconds: 40, seed: 5) + Array(theme.prefix(25 * 48_000)) + melody(seconds: 60, seed: 6)
+        let partialFound = await OpeningSamples.findUnsure(
+            [unsureSong], in: 2, at: [45, 70],
+            sample: { .sound(Self.buffers(partialEpisode, from: $0, seconds: OpeningSamples.seconds)) }
+        )
+        XCTAssertNil(partialFound)
+
+        // 4. Brief 15 s cue in cold open is rejected and the real 60 s opening later is still found.
+        let cueAndFull = melody(seconds: 10, seed: 7)
+            + Array(theme.prefix(15 * 48_000))
+            + melody(seconds: 50, seed: 8)
+            + theme
+            + melody(seconds: 30, seed: 9)
+        let cueFound = await OpeningSamples.findUnsure(
+            [unsureSong], in: 2, at: [12, 100],
+            sample: { .sound(Self.buffers(cueAndFull, from: $0, seconds: OpeningSamples.seconds)) }
+        )
+        XCTAssertEqual(cueFound?.basis, .repeated)
+        XCTAssertEqual(cueFound?.heard.sameIn, [1, 2])
+        XCTAssertEqual(try XCTUnwrap(cueFound?.heard.opening).start, 75, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(cueFound?.heard.opening).end, 135, accuracy: 0.5)
+    }
+
+    func testFindFallsBackToUnsureOnSameSampleWhenKnownSongIsShifted() async throws {
+        let theme = melody(seconds: 60, seed: 31)
+        var shiftedKnown = await song(theme, episode: 2)
+        shiftedKnown.opening = HeardOpening(start: 60, end: 120)
+
+        var unsureSong = await song(theme, episode: 1)
+        unsureSong.isUnsure = true
+
+        let fullEpisode = melody(seconds: 40, seed: 10) + theme + melody(seconds: 40, seed: 11)
+        var sampleCount = 0
+        let found = await OpeningSamples.find(
+            [shiftedKnown], unsure: [unsureSong], in: 2, at: [65],
+            sample: { place in
+                sampleCount += 1
+                return .sound(Self.buffers(fullEpisode, from: place, seconds: OpeningSamples.seconds))
+            }
+        )
+        XCTAssertEqual(found?.basis, .repeated)
+        XCTAssertEqual(found?.heard.sameIn, [1, 2])
+        XCTAssertEqual(found?.isFallback, false)
+        XCTAssertEqual(try XCTUnwrap(found?.heard.opening).start, 40, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(found?.heard.opening).end, 100, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(sampleCount, 3)
     }
 }

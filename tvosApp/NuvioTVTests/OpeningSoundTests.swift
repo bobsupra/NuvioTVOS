@@ -715,6 +715,32 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(season, [known])
     }
 
+    func testConflictingFreshOpeningReplacesStaleEntry() {
+        let stale = episode(1, heard: 320...400, opening: .init(start: 326, end: 386))
+        XCTAssertTrue(stale.isCertain)
+
+        var fresh = episode(1, heard: 266...326, opening: .init(start: 266, end: 325))
+        fresh.isUnsure = true
+
+        let replaced = OpeningSoundStore.merged([stale], with: fresh, taught: [:])
+        XCTAssertEqual(replaced.first { $0.episode == 1 }?.opening, .init(start: 266, end: 325))
+        XCTAssertEqual(replaced.first { $0.episode == 1 }?.isUnsure, true)
+
+        var unheardFresh = episode(1, heard: 0...30, opening: .init(start: 266, end: 325))
+        unheardFresh.isUnsure = true
+        let preserved = OpeningSoundStore.merged([stale], with: unheardFresh, taught: [:])
+        XCTAssertEqual(preserved.first { $0.episode == 1 }, stale)
+    }
+
+    func testUnknownEpisodeMergesNonOverlappingPiecesOnRewatch() {
+        let first = episode(1, heard: 0...250)
+        let rewatch = episode(1, heard: 260...320)
+        let merged = OpeningSoundStore.merged([first], with: rewatch, taught: [:])
+        let kept = merged.first { $0.episode == 1 }
+        XCTAssertEqual(kept?.covers(0, 250), true)
+        XCTAssertEqual(kept?.covers(260, 320), true)
+    }
+
     func testASeasonIsWrittenAndReadBack() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -1217,5 +1243,109 @@ final class OpeningSoundTests: XCTestCase {
         let exactBasis = await exactListener.basis
         XCTAssertEqual(exactBasis, .known)
         XCTAssertFalse(exactListener.isFallbackTheme.withLock { $0 })
+    }
+
+    func testBriefChorusInColdOpenDoesNotClampToZero() throws {
+        var matcher = OpeningMatcher(episodes: [episode(1, opening: .init(start: 0, end: 90))])
+        // A ~6s chorus clip from offset 60s playing at t=15s gives shift=-45, projectedStart=-45 < -lateStart (-10).
+        let chorus = findings(&matcher, to: 30, same: 15...21, shift: -45)
+        XCTAssertTrue(chorus.isEmpty)
+
+        // The real opening later at 53...143 still matches cleanly.
+        let real = findings(&matcher, from: 30, to: 160, same: 53...143, shift: 53)
+        let first = try XCTUnwrap(real.first?.finding)
+        XCTAssertEqual(first.basis, .known)
+        XCTAssertEqual(first.opening, HeardOpening(start: 53, end: 143))
+
+        // A slightly trimmed opening at 0:00 (shift=-4, projectedStart=-4 >= -10) still matches and clamps to 0.
+        var trimmed = OpeningMatcher(episodes: [episode(1, opening: .init(start: 0, end: 90))])
+        let trimmedFound = findings(&trimmed, to: 40, same: 0...10, shift: -4)
+        let clamped = try XCTUnwrap(trimmedFound.first?.finding)
+        XCTAssertEqual(clamped.basis, .known)
+        XCTAssertEqual(clamped.opening, HeardOpening(start: 0, end: 86))
+    }
+
+    func testShowSkipSourceDefaultsOffAndFormatsLabels() {
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.showSkipSource))
+        let suiteName = "OpeningSoundTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        XCTAssertFalse(defaults.bool(forKey: SettingsKey.showSkipSource))
+
+        XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: OpeningSound.provider).sourceLabel, "Sound")
+        XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: OpeningSound.keptProvider).sourceLabel, "Sound")
+        XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: OpeningSound.unsureProvider).sourceLabel, "Sound")
+        XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: OpeningSound.sharedProvider).sourceLabel, "Shared")
+        XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: OpeningSound.anonymousProvider).sourceLabel, "Shared")
+        XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: "chapters").sourceLabel, "Chapters")
+        XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: PlexSkipMarkers.provider).sourceLabel, "Plex")
+        XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: "introdb").sourceLabel, "IntroDB")
+        XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: "introdb-season").sourceLabel, "IntroDB (Est.)")
+        XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: "animeskip").sourceLabel, "AnimeSkip")
+        XCTAssertNil(SkipInterval(startTime: 0, endTime: 90, type: "post-credits", provider: "heuristic").sourceLabel)
+
+        let introDB = SkipInterval(startTime: 53, endTime: 143, type: "intro", provider: "introdb")
+        XCTAssertEqual(SkipSegmentOverlay.detailText(for: introDB, showSource: false), "Ends at 02:23")
+        XCTAssertEqual(SkipSegmentOverlay.detailText(for: introDB, showSource: true), "Ends at 02:23 · IntroDB")
+
+        let unsure = SkipInterval(startTime: 53, endTime: 143, type: "intro", provider: OpeningSound.unsureProvider)
+        XCTAssertNil(SkipSegmentOverlay.detailText(for: unsure, showSource: false))
+        XCTAssertEqual(SkipSegmentOverlay.detailText(for: unsure, showSource: true), "Sound")
+
+        let sound = SkipInterval(startTime: 53, endTime: 143, type: "intro", provider: OpeningSound.provider)
+        XCTAssertNil(SkipSegmentOverlay.optionSubtitle(for: sound, showSource: false))
+        XCTAssertEqual(SkipSegmentOverlay.optionSubtitle(for: sound, showSource: true), "00:53–02:23 · Sound")
+        XCTAssertNil(SkipSegmentOverlay.optionSubtitle(for: nil, showSource: true))
+    }
+
+    @MainActor
+    func testSeasonGuessIntervalsAreNeverAutoSkipped() {
+        let defaults = ProfileSettings.current
+        let keys = [SettingsKey.autoSkipIntro, SettingsKey.autoSkipRecap, SettingsKey.autoSkipOutro]
+        let previous = Dictionary(uniqueKeysWithValues: keys.map { ($0, defaults.object(forKey: $0)) })
+        defer {
+            for (key, value) in previous {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+        for key in keys { defaults.set(true, forKey: key) }
+
+        let viewModel = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(aetherControllerFactory: { nil }))
+        defer { viewModel.shutdown() }
+
+        for type in ["intro", "recap", "outro"] {
+            let guess = SkipInterval(startTime: 10, endTime: 90, type: type, provider: "introdb-season")
+            let exact = SkipInterval(startTime: 10, endTime: 90, type: type, provider: "introdb")
+            XCTAssertFalse(viewModel.shouldAutoSkip(interval: guess), "season guess \(type) must not auto-skip")
+            XCTAssertTrue(viewModel.shouldAutoSkip(interval: exact), "exact introdb \(type) should auto-skip")
+        }
+    }
+
+    func testHitsBeforeOpeningStartCannotTriggerKnownFindingOnSingleBoundaryHit() throws {
+        let ref = episode(4, heard: 480...600, opening: .init(start: 526.27, end: 586.77))
+
+        // 45 hits before opening.start + 1 boundary hit at t=325 (there=525.29 > 526.27-1.0) must not trigger.
+        var oneBoundary = OpeningMatcher(episodes: [ref])
+        XCTAssertTrue(findings(&oneBoundary, from: 280, to: 326, same: 280...325, shift: -200.29).isEmpty)
+
+        // Shifted reference with 45 hits before opening.start + 10 fadeout hits inside opening still must not trigger.
+        var fadeoutOverlap = OpeningMatcher(episodes: [ref])
+        XCTAssertTrue(findings(&fadeoutOverlap, from: 280, to: 335, same: 280...334, shift: -200.29).isEmpty)
+
+        // Shared recap + full real opening (45 hits before + 50 hits inside >= 30) still matches.
+        var recapAndOpening = OpeningMatcher(episodes: [ref])
+        let recapFound = findings(&recapAndOpening, from: 280, to: 376, same: 280...375, shift: -200.29)
+        let recapFirst = try XCTUnwrap(recapFound.first?.finding)
+        XCTAssertEqual(recapFirst.basis, .known)
+        XCTAssertEqual(recapFirst.opening.start, 325.98, accuracy: 0.1)
+        XCTAssertEqual(recapFirst.opening.end, 386.48, accuracy: 0.1)
+
+        // Normal opening without pre-opening match (hitsBeforeOpening == 0, hitsInOpening >= 3) triggers immediately.
+        var normal = OpeningMatcher(episodes: [ref])
+        let normalFound = findings(&normal, from: 320, to: 335, same: 325...330, shift: -200.29)
+        let normalFirst = try XCTUnwrap(normalFound.first?.finding)
+        XCTAssertEqual(normalFirst.basis, .known)
+        XCTAssertEqual(normalFirst.opening.start, 325.98, accuracy: 0.1)
+        XCTAssertEqual(normalFirst.opening.end, 386.48, accuracy: 0.1)
     }
 }

@@ -5703,4 +5703,71 @@ final class PlayerParentalGuideTests: XCTestCase {
         XCTAssertTrue(model.contentWarnings.isEmpty)
         XCTAssertFalse(model.showContentWarnings)
     }
+
+    func testPreResolvedNextStreamFreshnessPolicy() {
+        let now = Date()
+        let fresh = now.addingTimeInterval(-(PlayerViewModel.nextEpisodePreResolveLifetime - 10))
+        let oneHourOld = now.addingTimeInterval(-3600)
+        let exactExpiry = now.addingTimeInterval(-PlayerViewModel.nextEpisodePreResolveLifetime)
+        let future = now.addingTimeInterval(30)
+
+        XCTAssertTrue(PlayerViewModel.isPreResolvedNextStreamFresh(resolvedAt: fresh, now: now))
+        XCTAssertFalse(PlayerViewModel.isPreResolvedNextStreamFresh(resolvedAt: nil, now: now))
+        XCTAssertFalse(PlayerViewModel.isPreResolvedNextStreamFresh(resolvedAt: exactExpiry, now: now))
+        XCTAssertFalse(PlayerViewModel.isPreResolvedNextStreamFresh(resolvedAt: oneHourOld, now: now))
+        XCTAssertFalse(PlayerViewModel.isPreResolvedNextStreamFresh(resolvedAt: future, now: now))
+    }
+
+    @MainActor
+    func testRetryCurrentPlaybackWithStartupErrorReloadsFreshWhenFailoverAvailable() async throws {
+        let previousFallback = ProfileSettings.current.object(forKey: SettingsKey.sourceFallbackOnFailure)
+        ProfileSettings.current.set(false, forKey: SettingsKey.sourceFallbackOnFailure)
+        defer {
+            if let previousFallback {
+                ProfileSettings.current.set(previousFallback, forKey: SettingsKey.sourceFallbackOnFailure)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.sourceFallbackOnFailure)
+            }
+        }
+
+        let aether = try XCTUnwrap(AetherPlaybackController())
+        let coordinator = PlaybackSessionCoordinator(
+            aetherController: aether,
+            aetherControllerFactory: { aether },
+            engineSettingProvider: { "AetherEngine" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        defer { model.shutdown() }
+
+        let meta = NuvioMeta(id: "tt-retry-fresh", name: "Test Movie", type: "movie")
+        var reloadExcludedCalls: [[String]] = []
+        let freshURL = try XCTUnwrap(URL(string: "https://example.test/fresh.mkv"))
+        model.reloadCurrentStream = { _, excluded in
+            reloadExcludedCalls.append(excluded)
+            return PreparedNextStream(
+                url: freshURL,
+                httpHeaders: [:],
+                subtitleLine: "",
+                subtitles: []
+            )
+        }
+        model.load(url: try XCTUnwrap(URL(string: "https://example.test/dead-404.mkv")), meta: meta, subtitle: "", resumeFrom: nil)
+        // Trigger a coordinator terminal error (forced Aether suppresses MPV fallback and latches lastLoadError).
+        aether.onTerminalError?("HTTP 404")
+
+        let deadline = Date().addingTimeInterval(5)
+        while model.playbackStartupError == nil, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(model.playbackStartupError, "HTTP 404")
+
+        model.retryCurrentPlayback()
+        let reloadDeadline = Date().addingTimeInterval(5)
+        while reloadExcludedCalls.isEmpty, Date() < reloadDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(reloadExcludedCalls.count, 1)
+        XCTAssertEqual(reloadExcludedCalls.first, [])
+    }
 }

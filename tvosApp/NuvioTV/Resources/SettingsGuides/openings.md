@@ -138,6 +138,8 @@ What happens then:
 
 Pressed by mistake? While the row has a check mark, press it again and everything you refused in this episode is back.
 
+To see which source supplied the time (Sound, Shared, Chapters, Plex, IntroDB, AnimeSkip), turn on [Show Skip Source](setting:tvos_settings_show_skip_source) in Settings › Advanced › Diagnostics. It adds the source label to the Skip button and shows the time range and source under **Opening Doesn't Fit** and **Ending Doesn't Fit**.
+
 ## Share what your Apple TV found
 
 ![Settings › Playback › Chapters & Skip › Share Found Openings and Endings](images/playback-chapters-skip-share-found-openings-and-endings.jpg)
