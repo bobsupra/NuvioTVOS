@@ -104,7 +104,7 @@ final class CardDisintegration: ObservableObject {
 
     private func afterContextMenuCloses(checksLeft: Int, _ work: @escaping () -> Void) {
         guard checksLeft > 0, CardContextMenuPresence.isPresented else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.menuCloseSettle, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.menuCloseSettle) { work() }
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.menuCloseInterval) { [weak self] in
