@@ -76,6 +76,7 @@ enum AudioSubtitleSync {
         firstFrame: Int,
         lines: [ClosedRange<Double>],
         maxShift: Double = maxShift,
+        centerShift: Double = 0,
         allowScaleSearch: Bool = false,
         isProbability: Bool = false
     ) -> AudioSyncEstimate? {
@@ -86,6 +87,7 @@ enum AudioSubtitleSync {
             prepared: prepared,
             lines: lines,
             maxShift: maxShift,
+            centerShift: centerShift,
             scale: 1.0) else {
             return nil
         }
@@ -100,6 +102,7 @@ enum AudioSubtitleSync {
                 prepared: prepared,
                 lines: lines,
                 maxShift: maxShift,
+                centerShift: 0,
                 scale: scale),
                   candidate.isSure,
                   candidate.peakScore >= unit.peakScore * nonUnitScaleMargin,
@@ -118,6 +121,7 @@ enum AudioSubtitleSync {
         let count: Int
         let heardCount: Int
         let speakingCount: Int
+        let anchorTime: Double
         let level: [Float]
         let onset: [Float]
         let levelSumSq: Float
@@ -142,7 +146,12 @@ enum AudioSubtitleSync {
                 scores = speech.scores
                 heard = speech.heard
             }
-            let heardCount = heard.reduce(0) { $0 + ($1 ? 1 : 0) }
+            var heardCount = 0
+            var heardFrameSum = 0.0
+            for i in 0..<count where heard[i] {
+                heardCount += 1
+                heardFrameSum += Double(firstFrame + i)
+            }
             guard heardCount >= framesPerSecond * 20 else { return nil }
 
             let wide = AudioSubtitleSync.movingAverage(scores, half: 100)
@@ -162,6 +171,7 @@ enum AudioSubtitleSync {
             self.count = count
             self.heardCount = heardCount
             self.speakingCount = zip(scores, heard).reduce(0) { $0 + ($1.1 && $1.0 >= 0.5 ? 1 : 0) }
+            self.anchorTime = heardFrameSum / Double(heardCount) / Double(framesPerSecond)
             self.level = level
             self.onset = onset
             self.levelSumSq = AudioSubtitleSync.sumOfSquares(level)
@@ -173,17 +183,19 @@ enum AudioSubtitleSync {
         prepared: PreparedAudioWindow,
         lines: [ClosedRange<Double>],
         maxShift: Double,
+        centerShift: Double,
         scale: Double
     ) -> AudioSyncEstimate? {
         let fps = Double(framesPerSecond)
         let count = prepared.count
         let firstFrame = prepared.firstFrame
         let shiftFrames = Int(maxShift * fps)
+        let centerFrames = Int((centerShift * fps).rounded())
         guard !lines.isEmpty else { return nil }
 
-        // The lines over the window and as far as they may be shifted either way.
+        // The lines over the window and as far as they may be shifted around `centerShift`.
         let extent = count + 2 * shiftFrames
-        let origin = firstFrame - shiftFrames
+        let origin = firstFrame - centerFrames - shiftFrames
         var mask = [Float](repeating: 0, count: extent)
         var starts = [Float](repeating: 0, count: extent)
         for line in lines {
@@ -220,7 +232,7 @@ enum AudioSubtitleSync {
         let both = zip(first, second).map { $0 + $1 }
 
         func shift(at peak: (index: Int, offset: Double)) -> Double {
-            (Double(shiftFrames) - (Double(peak.index) + peak.offset)) / fps
+            (Double(centerFrames + shiftFrames) - (Double(peak.index) + peak.offset)) / fps
         }
         let best = peakOf(both)
         let bestShift = shift(at: best)
@@ -251,7 +263,8 @@ enum AudioSubtitleSync {
             speech: Double(prepared.speakingCount) / Double(prepared.heardCount),
             scale: scale,
             peakScore: Double(top),
-            isProvisional: heardSeconds < minHeard)
+            isProvisional: heardSeconds < minHeard,
+            anchorTime: prepared.anchorTime)
     }
 
     /// 0…1 per frame: how far above the quiet of its surroundings the speech band is.
@@ -449,6 +462,8 @@ struct AudioSyncEstimate: Equatable, Sendable {
     var peakScore: Double = 0
     /// True when produced from 20–40 s of heard audio (before confirmed lock threshold).
     var isProvisional: Bool = false
+    /// Mean media time (seconds) of the heard audio frames backing this estimate.
+    var anchorTime: Double = 0
 
     static let minStandout = 4.0
     static let maxRival = 0.9
@@ -684,6 +699,242 @@ struct AudioJumpGuard: Equatable {
 
     /// How long the waiting move has held.
     func held(at heard: Double) -> Double { waiting == nil ? 0 : max(0, heard - heardAtFirst) }
+}
+
+/// Fits a continuous linear drift (`mediaTime = scale * subtitleTime + offset`) across
+/// confirmed Audio Sync checkpoints so small frame-rate or clock mismatches (e.g. `24` vs
+/// `23.976` fps ≈ 0.1%, ~1 s per 17 min) are tracked smoothly instead of drifting and stepping.
+///
+/// Checkpoints are bucketed in 30 s slices so overlapping sliding windows don't inflate confidence.
+/// Fitting uses a Theil-Sen median slope, inlier filtering, weighted OLS refit, and a single-step
+/// comparison so outliers and sudden scene cuts never create a fake drift slope.
+struct AudioDriftTracker: Equatable, Sendable {
+    struct Point: Equatable, Sendable {
+        var bucket: Int
+        var subtitleTime: Double
+        var shift: Double
+        var weight: Double
+    }
+
+    struct Model: Equatable, Sendable {
+        /// `mediaTime = scale * subtitleTime + offset`
+        var scale: Double
+        var offset: Double
+        var span: Double
+        var points: Int
+        var mad: Double
+
+        var slope: Double { scale - 1.0 }
+
+        func delay(atSubtitleTime subtitleTime: Double) -> Double {
+            slope * subtitleTime + offset
+        }
+
+        /// Delay `mediaTime - subtitleTime` evaluated on the media clock.
+        func delay(atMediaTime mediaTime: Double) -> Double {
+            guard scale > 0 else { return offset }
+            return (1.0 - 1.0 / scale) * mediaTime + offset / scale
+        }
+
+        var mapping: SubtitleSyncMapping {
+            SubtitleSyncMapping(scale: scale, offset: offset)
+        }
+    }
+
+    static let bucketSeconds: Double = 30.0
+    static let maxPoints = 240
+    static let minPoints = 5
+    static let minSpan: Double = 300.0
+    static let minPairDX: Double = 15.0
+    static let minTotalDrift: Double = 0.35
+    static let minAbsSlope: Double = 0.00015
+    static let maxAbsSlope: Double = 0.05
+    static let maxLinearMAD: Double = 0.16
+    static let constantMADRatio: Double = 0.65
+    static let minInlierShare: Double = 0.75
+    static let inlierTolerance: Double = 0.25
+    static let stepSSEMargin: Double = 0.85
+    /// A confirmed shift this far from the current expectation starts a fresh segment (scene cut).
+    static let resetJumpThreshold: Double = 0.75
+    private static let maxTheilSenSamples = 64
+
+    private(set) var points: [Point] = []
+    private(set) var model: Model?
+
+    mutating func reset() {
+        points.removeAll()
+        model = nil
+    }
+
+    /// Records a confident checkpoint (`shift = mediaTime - subtitleTime`). Returns the updated
+    /// drift model when linear drift is statistically supported, or `nil` otherwise.
+    @discardableResult
+    mutating func record(subtitleTime: Double, shift: Double, standout: Double = 8.0) -> Model? {
+        guard subtitleTime.isFinite, shift.isFinite, subtitleTime >= 0 else { return model }
+        let bucket = Int((subtitleTime / Self.bucketSeconds).rounded(.down))
+        let weight = min(max(standout, 1.0), 12.0)
+        if let existing = points.firstIndex(where: { $0.bucket == bucket }) {
+            if weight >= points[existing].weight {
+                points[existing] = Point(bucket: bucket, subtitleTime: subtitleTime, shift: shift, weight: weight)
+            }
+        } else {
+            let point = Point(bucket: bucket, subtitleTime: subtitleTime, shift: shift, weight: weight)
+            let insertAt = points.firstIndex(where: { $0.subtitleTime > subtitleTime }) ?? points.count
+            points.insert(point, at: insertAt)
+            if points.count > Self.maxPoints, points.count > 2 {
+                // Drop the weakest interior point to preserve the full observed span.
+                var weakest = 1
+                for i in 2..<(points.count - 1) where points[i].weight < points[weakest].weight {
+                    weakest = i
+                }
+                points.remove(at: weakest)
+            }
+        }
+        refit()
+        return model
+    }
+
+    private mutating func refit() {
+        guard points.count >= Self.minPoints,
+              let first = points.first,
+              let last = points.last,
+              last.subtitleTime - first.subtitleTime >= Self.minSpan else {
+            model = nil
+            return
+        }
+
+        // Subsample evenly for Theil-Sen when many buckets have accumulated.
+        let sample: [Point]
+        if points.count <= Self.maxTheilSenSamples {
+            sample = points
+        } else {
+            sample = (0..<Self.maxTheilSenSamples).map { i in
+                let idx = i * (points.count - 1) / (Self.maxTheilSenSamples - 1)
+                return points[idx]
+            }
+        }
+        var slopes: [Double] = []
+        slopes.reserveCapacity(sample.count * (sample.count - 1) / 2)
+        for i in 0..<sample.count {
+            for j in (i + 1)..<sample.count {
+                let dx = sample[j].subtitleTime - sample[i].subtitleTime
+                guard dx >= Self.minPairDX else { continue }
+                slopes.append((sample[j].shift - sample[i].shift) / dx)
+            }
+        }
+        guard !slopes.isEmpty else {
+            model = nil
+            return
+        }
+        let medianSlope = Self.median(slopes)
+        let medianIntercept = Self.median(points.map { $0.shift - medianSlope * $0.subtitleTime })
+
+        let inliers = points.filter {
+            abs($0.shift - (medianSlope * $0.subtitleTime + medianIntercept)) <= Self.inlierTolerance
+        }
+        guard inliers.count >= Self.minPoints,
+              Double(inliers.count) / Double(points.count) >= Self.minInlierShare,
+              let inlierFirst = inliers.first,
+              let inlierLast = inliers.last else {
+            model = nil
+            return
+        }
+        let inlierSpan = inlierLast.subtitleTime - inlierFirst.subtitleTime
+        guard inlierSpan >= Self.minSpan else {
+            model = nil
+            return
+        }
+
+        // Weighted OLS over inliers.
+        var wSum = 0.0
+        var wxSum = 0.0
+        var wySum = 0.0
+        for p in inliers {
+            wSum += p.weight
+            wxSum += p.weight * p.subtitleTime
+            wySum += p.weight * p.shift
+        }
+        guard wSum > 0 else {
+            model = nil
+            return
+        }
+        let meanX = wxSum / wSum
+        let meanY = wySum / wSum
+        var sxx = 0.0
+        var sxy = 0.0
+        for p in inliers {
+            let dx = p.subtitleTime - meanX
+            sxx += p.weight * dx * dx
+            sxy += p.weight * dx * (p.shift - meanY)
+        }
+        guard sxx > 0 else {
+            model = nil
+            return
+        }
+        let slope = sxy / sxx
+        let offset = meanY - slope * meanX
+
+        guard abs(slope) >= Self.minAbsSlope,
+              abs(slope) <= Self.maxAbsSlope,
+              abs(slope) * inlierSpan >= Self.minTotalDrift else {
+            model = nil
+            return
+        }
+
+        let madLinear = Self.median(inliers.map { abs($0.shift - (slope * $0.subtitleTime + offset)) })
+        let constantShift = Self.median(inliers.map(\.shift))
+        let madConstant = Self.median(inliers.map { abs($0.shift - constantShift) })
+        guard madLinear <= Self.maxLinearMAD,
+              madConstant > 0,
+              madLinear <= Self.constantMADRatio * madConstant else {
+            model = nil
+            return
+        }
+
+        // Reject step cuts where a single piecewise-constant split fits better than a line.
+        let sseLinear = inliers.reduce(0.0) { acc, p in
+            let r = p.shift - (slope * p.subtitleTime + offset)
+            return acc + r * r
+        }
+        var prefixY = [Double](repeating: 0, count: inliers.count + 1)
+        var prefixY2 = [Double](repeating: 0, count: inliers.count + 1)
+        for (idx, p) in inliers.enumerated() {
+            prefixY[idx + 1] = prefixY[idx] + p.shift
+            prefixY2[idx + 1] = prefixY2[idx] + p.shift * p.shift
+        }
+        let totalY = prefixY[inliers.count]
+        let totalY2 = prefixY2[inliers.count]
+        var bestStepSSE = Double.infinity
+        if inliers.count >= 4 {
+            for split in 2...(inliers.count - 2) {
+                let leftN = Double(split)
+                let rightN = Double(inliers.count - split)
+                let leftY = prefixY[split]
+                let rightY = totalY - leftY
+                let leftSSE = max(0, prefixY2[split] - (leftY * leftY) / leftN)
+                let rightSSE = max(0, (totalY2 - prefixY2[split]) - (rightY * rightY) / rightN)
+                bestStepSSE = min(bestStepSSE, leftSSE + rightSSE)
+            }
+        }
+        guard bestStepSSE >= sseLinear * Self.stepSSEMargin else {
+            model = nil
+            return
+        }
+
+        model = Model(
+            scale: 1.0 + slope,
+            offset: offset,
+            span: inlierSpan,
+            points: inliers.count,
+            mad: madLinear)
+    }
+
+    private static func median(_ values: [Double]) -> Double {
+        let sorted = values.sorted()
+        let mid = sorted.count / 2
+        if sorted.count % 2 == 1 { return sorted[mid] }
+        return 0.5 * (sorted[mid - 1] + sorted[mid])
+    }
 }
 
 enum AudioSyncGap {

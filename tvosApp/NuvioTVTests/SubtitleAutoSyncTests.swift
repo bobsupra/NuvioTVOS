@@ -1134,6 +1134,40 @@ final class SubtitleAutoSyncTests: XCTestCase {
         XCTAssertEqual(plan(2000) - 2000, -6.0, accuracy: 0.25)
     }
 
+    func test24vs23976SmallDriftIsKeptInsteadOfDemotedToUnitScale() throws {
+        let target = Self.dialogue(seed: 131, count: 600)
+        let scale = 24.0 / 23.976
+        let offset = 1.5
+        let reference = target.map { SubtitleTimingCue(start: $0.start * scale + offset, end: $0.end * scale + offset) }
+        let alignment = SubtitleSyncAligner.align(target: target, reference: reference)
+        XCTAssertEqual(alignment.verdict, .confident)
+        let plan = try XCTUnwrap(alignment.plan)
+        XCTAssertEqual(plan.main.scale, scale, accuracy: 0.00015)
+        XCTAssertEqual(plan.main.offset, offset, accuracy: 0.15)
+        XCTAssertEqual(plan(2000) - (2000 * scale + offset), 0, accuracy: 0.2)
+    }
+
+    func testProbeLocalShiftsRecoversNonStandardGradualDrift() throws {
+        var target = Self.dialogue(seed: 149, count: 320)
+        // 0.25% non-standard drift (not in preset scales) across ~24 minutes, with a +2.0 s offset.
+        let scale = 1.0025
+        let offset = 2.0
+        let reference = target.map { SubtitleTimingCue(start: $0.start * scale + offset, end: $0.end * scale + offset) }
+        // Skew target's total span with trailing trailer lines so candidateScales (refSpan / targetSpan)
+        // misses the true rate and probeLocalShifts / affine refit must recover it.
+        let tailStart = (target.last?.end ?? 1400) + 60
+        for i in 0..<6 {
+            let s = tailStart + Double(i) * 5
+            target.append(SubtitleTimingCue(start: s, end: s + 2))
+        }
+        let alignment = SubtitleSyncAligner.align(target: target, reference: reference)
+        XCTAssertEqual(alignment.verdict, .confident)
+        let plan = try XCTUnwrap(alignment.plan)
+        XCTAssertEqual(plan.main.scale, scale, accuracy: 0.0003)
+        XCTAssertEqual(plan(100) - (100 * scale + offset), 0, accuracy: 0.25)
+        XCTAssertEqual(plan(1200) - (1200 * scale + offset), 0, accuracy: 0.25)
+    }
+
     // Minimal MP4 file with ftyp + moov (mvhd + optional mvex + one tx3g/wvtt text track).
     static func mp4WithTextTrack(
         codec: String,

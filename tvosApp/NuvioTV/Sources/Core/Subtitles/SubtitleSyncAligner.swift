@@ -338,11 +338,16 @@ enum SubtitleSyncAligner {
         guard var best = fits.max(by: { better($1, than: $0) }) else {
             return SubtitleSyncAlignment(fit: nil, verdict: .noMatch)
         }
-        // A frame rate change only when it clearly fits better than none.
+        // A frame rate change stays when it beats scale = 1 in starts, coverage, or absolute error.
         if best.mapping.scale != 1,
-           let plain = fits.filter({ $0.mapping.scale == 1 }).max(by: { better($1, than: $0) }),
-           Double(plain.startMatches) >= Double(best.startMatches) - 0.02 * Double(lines.count) {
-            best = plain
+           let plain = fits.filter({ $0.mapping.scale == 1 }).max(by: { better($1, than: $0) }) {
+            let bestAbsErr = medianAbsError(lines: lines, referenceStarts: starts, mapping: best.mapping)
+            let plainAbsErr = medianAbsError(lines: lines, referenceStarts: starts, mapping: plain.mapping)
+            if Double(plain.startMatches) >= Double(best.startMatches) - 0.02 * Double(lines.count),
+               plain.coverage >= best.coverage - 0.015,
+               plainAbsErr <= bestAbsErr + 0.03 {
+                best = plain
+            }
         }
 
         // Parts with shifts of their own, once the main mapping explains most of the subtitle.
@@ -366,8 +371,8 @@ enum SubtitleSyncAligner {
             }
         }
 
-        // 13-probe gradual drift & piecewise cut/edit refinement for long tracks not already split.
-        if lines.count >= 400, referenceCues.count >= 400, !plan.isSplit {
+        // 13-probe gradual drift & piecewise cut/edit refinement for episodes and films not already split.
+        if lines.count >= 200, referenceCues.count >= 200, !plan.isSplit {
             let initialFit = evaluate(lines: lines, referenceStarts: starts, intervals: intervals, plan: plan, timeline: timeline)
             if let probed = probeLocalShifts(
                 lines: lines,
@@ -433,23 +438,46 @@ enum SubtitleSyncAligner {
             let upper = index + 1 < plan.parts.count ? min(plan.parts[index + 1].from, span.upperBound) : span.upperBound
             return (part.mapping, lower...max(lower, upper))
         }
+        // Compare rivals against the stronger of the initial and refined (drift/split) start counts,
+        // so a recovered drift solution that beats both mediocre initial peaks isn't marked ambiguous.
+        let rivalBaseline = max(best.startMatches, fit.startMatches)
         let rival = fits.contains { other in
-            other.mapping.distance(to: best.mapping, over: span) > distinctMappings
+            other.mapping.distance(to: plan.main, over: span) > distinctMappings
+                && other.mapping.distance(to: best.mapping, over: span) > distinctMappings
                 && !partRanges.contains { other.mapping.distance(to: $0.mapping, over: $0.range) <= distinctMappings }
-                && Double(other.startMatches) >= Double(best.startMatches) * rivalShare
+                && Double(other.startMatches) >= Double(rivalBaseline) * rivalShare
         }
         let verdict: SubtitleSyncVerdict = rival ? .ambiguous : .confident
         // Fast path: skip heavy group DP on slam-dunk constant-delay matches.
+        let baseAbsErr = medianAbsError(lines: lines, referenceStarts: starts, mapping: plan.main)
         let isFastExactMatch = verdict == .confident
             && !plan.isSplit
             && abs(plan.main.scale - 1.0) <= 0.0001
             && fit.coverage >= 0.99
             && Double(fit.startMatches) / Double(max(fit.checkable, 1)) >= 0.92
             && fit.longestMiss <= 2
-            && fit.medianError <= 0.05
-        let groupSummary = (verdict == .confident && !plan.isSplit && !isFastExactMatch)
+            && baseAbsErr <= 0.05
+        var groupSummary = (verdict == .confident && !plan.isSplit && !isFastExactMatch)
             ? alignGroups(target: lines, reference: referenceCues, mapping: plan.main)
             : nil
+        if verdict == .confident, !plan.isSplit, let summary = groupSummary,
+           let refitted = refitAffine(pairs: summary.matchedPairs, base: plan.main) {
+            let refinedPlan = SubtitleSyncPlan.single(refitted, lines: lines.count)
+            var refinedFit = evaluate(lines: lines, referenceStarts: starts, intervals: intervals, plan: refinedPlan, timeline: timeline)
+            refinedFit.mapping = refitted
+            let refinedAbsErr = medianAbsError(lines: lines, referenceStarts: starts, mapping: refitted)
+            let improvedStarts = refinedFit.startMatches >= fit.startMatches + 5
+            let improvedErr = refinedFit.startMatches >= fit.startMatches && refinedAbsErr + 0.02 < baseAbsErr
+            if refinedFit.coverage >= fit.coverage - 0.005,
+               refinedFit.longestMiss <= max(fit.longestMiss, allowedMissRun),
+               (improvedStarts || improvedErr) {
+                plan = refinedPlan
+                fit = refinedFit
+                remarks.append(.drift(startShift: refitted(span.lowerBound) - span.lowerBound,
+                                      endShift: refitted(span.upperBound) - span.upperBound))
+                groupSummary = alignGroups(target: lines, reference: referenceCues, mapping: refitted)
+            }
+        }
         let quality = verdict == .confident ? SubtitleSyncQuality.score(fit: fit, plan: plan, group: groupSummary) : 0
         return SubtitleSyncAlignment(fit: fit, verdict: verdict, plan: plan, remarks: remarks, qualityScore: quality)
     }
@@ -599,21 +627,45 @@ enum SubtitleSyncAligner {
 
     static func refitAffine(
         pairs: [(targetCenter: Double, refCenter: Double)],
-        base: SubtitleSyncMapping
+        base: SubtitleSyncMapping,
+        minPairs: Int = 30
     ) -> SubtitleSyncMapping? {
-        guard pairs.count >= 30 else { return nil }
-        let count = Double(pairs.count)
-        let meanX = pairs.reduce(0) { $0 + $1.targetCenter } / count
-        let meanY = pairs.reduce(0) { $0 + $1.refCenter } / count
-        let sxx = pairs.reduce(0) { $0 + ($1.targetCenter - meanX) * ($1.targetCenter - meanX) }
-        guard sxx > 0 else { return nil }
-        let slope = pairs.reduce(0) { $0 + ($1.targetCenter - meanX) * ($1.refCenter - meanY) } / sxx
-        let intercept = meanY - slope * meanX
+        guard pairs.count >= minPairs else { return nil }
+        var active = pairs
+        var slope = base.scale
+        var intercept = base.offset
+        for _ in 0..<3 {
+            let count = Double(active.count)
+            let meanX = active.reduce(0) { $0 + $1.targetCenter } / count
+            let meanY = active.reduce(0) { $0 + $1.refCenter } / count
+            let sxx = active.reduce(0) { $0 + ($1.targetCenter - meanX) * ($1.targetCenter - meanX) }
+            guard sxx > 0 else { return nil }
+            slope = active.reduce(0) { $0 + ($1.targetCenter - meanX) * ($1.refCenter - meanY) } / sxx
+            intercept = meanY - slope * meanX
+            let kept = active.filter { abs($0.refCenter - (slope * $0.targetCenter + intercept)) <= 0.35 }
+            if kept.count == active.count || kept.count < minPairs { break }
+            active = kept
+        }
         guard spanScaleRange.contains(slope) else { return nil }
         let dScale = abs(slope - base.scale)
         let dOffset = abs(intercept - base.offset)
         guard dScale >= 0.00015 || dOffset >= 0.15 else { return nil }
         return SubtitleSyncMapping(scale: slope, offset: intercept)
+    }
+
+    static func medianAbsError(
+        lines: [SubtitleTimingCue],
+        referenceStarts starts: [Double],
+        mapping: SubtitleSyncMapping
+    ) -> Double {
+        let absErrors: [Double] = lines.compactMap { line in
+            let mapped = mapping(line.start)
+            guard let near = nearest(starts, to: mapped) else { return nil }
+            let err = abs(near - mapped)
+            return err <= startTolerance ? err : nil
+        }.sorted()
+        guard !absErrors.isEmpty else { return startTolerance }
+        return absErrors[absErrors.count / 2]
     }
 
     // MARK: 13-Probe Gradual Drift & Piecewise Edit Detection
@@ -664,8 +716,15 @@ enum SubtitleSyncAligner {
         let firstPeak = localPeak(startIndex: 0, count: fastWindow)
         let middlePeak = localPeak(startIndex: (lines.count - fastWindow) / 2, count: fastWindow)
         let lastPeak = localPeak(startIndex: lines.count - fastWindow, count: fastWindow)
+        let fastDriftSpread: Double
+        if let f = firstPeak, let l = lastPeak {
+            fastDriftSpread = abs(l - f)
+        } else {
+            fastDriftSpread = 0
+        }
         if let f = firstPeak, let m = middlePeak, let l = lastPeak,
            abs(f) < minStep, abs(m) < minStep, abs(l) < minStep,
+           fastDriftSpread < 0.6,
            baseFit.medianError <= looseResidual {
             return nil
         }
@@ -689,16 +748,17 @@ enum SubtitleSyncAligner {
         // Gradual drift check.
         let adjacentSmooth = zip(probes, probes.dropFirst()).allSatisfy { abs($1.shift - $0.shift) <= 1.5 }
         if adjacentSmooth,
-           probes.allSatisfy({ abs($0.shift) <= 5.0 }),
+           probes.allSatisfy({ abs($0.shift) <= 15.0 }),
            (maxShift - minShift) >= 0.5 {
             let pairs = probes.map { probe -> (targetCenter: Double, refCenter: Double) in
                 let mid = (lines[probe.startIndex].start + lines[min(lines.count - 1, probe.endIndex - 1)].end) * 0.5
                 return (mid, baseMapping(mid) + probe.shift)
             }
-            if let refitted = refitAffine(pairs: pairs, base: baseMapping) {
+            if let refitted = refitAffine(pairs: pairs, base: baseMapping, minPairs: 4) {
                 let candidatePlan = SubtitleSyncPlan.single(refitted, lines: lines.count)
                 let candidateFit = evaluate(lines: lines, referenceStarts: starts, intervals: intervals, plan: candidatePlan, timeline: timeline)
-                if candidateFit.startMatches >= baseFit.startMatches + 8,
+                let minStartGain = min(8, max(5, lines.count / 40))
+                if candidateFit.startMatches >= baseFit.startMatches + minStartGain,
                    candidateFit.coverage >= baseFit.coverage - 0.01 {
                     let spanStart = lines[0].start
                     let spanEnd = lines[lines.count - 1].end
@@ -827,7 +887,19 @@ enum SubtitleSyncAligner {
         func covered(_ mapping: SubtitleSyncMapping) -> Double {
             SubtitleSyncParts.overlap(SubtitleSyncParts.spans(lines, mapping, 0), timeline.merged)
         }
-        return covered(candidate) > covered(mapping) * 1.002 ? candidate : nil
+        func startHits(_ mapping: SubtitleSyncMapping) -> Int {
+            lines.reduce(0) { count, line in
+                let mapped = mapping(line.start)
+                guard let near = nearest(starts, to: mapped) else { return count }
+                return count + (abs(near - mapped) <= startTolerance ? 1 : 0)
+            }
+        }
+        let newCoverage = covered(candidate)
+        let oldCoverage = covered(mapping)
+        return (newCoverage > oldCoverage * 1.002
+                || (newCoverage >= oldCoverage * 0.999 && startHits(candidate) >= startHits(mapping) + 5))
+            ? candidate
+            : nil
     }
 
     /// The final fit under a plan, counted over the lines the reference can check.

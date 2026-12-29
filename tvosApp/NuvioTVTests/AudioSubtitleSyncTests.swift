@@ -531,4 +531,100 @@ final class AudioSubtitleSyncTests: XCTestCase {
         XCTAssertFalse(SubtitleTiming.isDialogue(style: "Title", text: "Episode 1"))
         XCTAssertFalse(SubtitleTiming.isDialogue(style: "TitleCard", text: "Chapter 2"))
     }
+
+    // MARK: Linear Drift Tracking & Search Centering
+
+    func testEstimateCentersSearchWindowAroundLargeShift() throws {
+        let subtitle = lines(seed: 42)
+        let (levels, first) = window(soundtrack(subtitle, shift: 82.4))
+        // Without centering, ±60 s cannot see an +82.4 s offset.
+        let uncentered = AudioSubtitleSync.estimate(levels: levels, firstFrame: first, lines: subtitle)
+        XCTAssertFalse(uncentered?.isSure ?? false)
+
+        let centered = try XCTUnwrap(AudioSubtitleSync.estimate(
+            levels: levels, firstFrame: first, lines: subtitle, centerShift: 80.0))
+        XCTAssertEqual(centered.shift, 82.5, accuracy: 0.2)
+        XCTAssertTrue(centered.isSure, centered.doubt ?? "")
+        XCTAssertGreaterThan(centered.anchorTime, Double(first) / Double(AudioSubtitleSync.framesPerSecond))
+    }
+
+    func testDriftTrackerDetects24vs23976MismatchAndPredictsAcrossMovie() throws {
+        var tracker = AudioDriftTracker()
+        let trueScale = 24.0 / 23.976
+        let trueOffset = 2.0
+        let jitter: [Double] = [0.03, -0.02, 0.04, -0.03, 0.01, -0.04, 0.02, -0.01]
+
+        // Too short a span shouldn't lock yet.
+        for i in 0..<5 {
+            let u = 600.0 + Double(i) * 60.0
+            let s = (trueScale - 1.0) * u + trueOffset + jitter[i]
+            XCTAssertNil(tracker.record(subtitleTime: u, shift: s, standout: 10.0))
+        }
+
+        // Once span >= 300 s and total drift >= 0.35 s, the linear drift model locks.
+        for i in 5..<8 {
+            let u = 600.0 + Double(i) * 60.0
+            let s = (trueScale - 1.0) * u + trueOffset + jitter[i]
+            _ = tracker.record(subtitleTime: u, shift: s, standout: 10.0)
+        }
+        let model = try XCTUnwrap(tracker.model)
+        XCTAssertEqual(model.scale, trueScale, accuracy: 0.00025)
+        // Predicted delay at 90 minutes should stay accurate within ~0.3 s (instead of drifting > 5 s).
+        let mediaAt90Min = 5400.0 * trueScale + trueOffset
+        let expectedDelay = mediaAt90Min - 5400.0
+        XCTAssertEqual(model.delay(atMediaTime: mediaAt90Min), expectedDelay, accuracy: 0.4)
+    }
+
+    func testDriftTrackerIgnoresFlatJitterAndOutliers() throws {
+        // Pure flat jitter around +1.5 s must not invent a slope.
+        var flat = AudioDriftTracker()
+        let noise: [Double] = [0.04, -0.05, 0.06, -0.03, 0.02, -0.06, 0.05, -0.04, 0.03, -0.02]
+        for (i, n) in noise.enumerated() {
+            XCTAssertNil(flat.record(subtitleTime: 300.0 + Double(i) * 60.0, shift: 1.5 + n, standout: 9.0))
+        }
+
+        // A single large outlier in the middle of a real drift ramp shouldn't break the fit.
+        var robust = AudioDriftTracker()
+        let trueScale = 23.976 / 24.0
+        let trueOffset = 4.0
+        for i in 0..<8 {
+            let u = 500.0 + Double(i) * 90.0
+            let s = (trueScale - 1.0) * u + trueOffset + (i == 3 ? 2.5 : 0.0)
+            _ = robust.record(subtitleTime: u, shift: s, standout: 9.0)
+        }
+        let model = try XCTUnwrap(robust.model)
+        XCTAssertEqual(model.scale, trueScale, accuracy: 0.0001)
+        XCTAssertEqual(model.offset, trueOffset, accuracy: 0.1)
+    }
+
+    func testDriftTrackerRejectsSceneCutStepFunction() {
+        var tracker = AudioDriftTracker()
+        // Step jump of +0.8 s halfway through must be rejected as a cut, not fit as drift.
+        for i in 0..<10 {
+            let u = 300.0 + Double(i) * 60.0
+            let s = i < 5 ? 1.0 : 1.8
+            _ = tracker.record(subtitleTime: u, shift: s, standout: 9.0)
+        }
+        XCTAssertNil(tracker.model)
+
+        // Resetting at a cut allows a new segment to track cleanly afterwards.
+        tracker.reset()
+        let slope = 0.001
+        for i in 0..<8 {
+            let u = 1200.0 + Double(i) * 60.0
+            _ = tracker.record(subtitleTime: u, shift: 1.8 + slope * (u - 1200.0), standout: 9.0)
+        }
+        XCTAssertNotNil(tracker.model)
+        XCTAssertEqual(tracker.model?.scale ?? 1.0, 1.0 + slope, accuracy: 0.0001)
+    }
+
+    func testDriftTrackerBucketsOverlappingWindows() {
+        var tracker = AudioDriftTracker()
+        // 12 readings all within 90 s (3 buckets) shouldn't meet minPoints = 5.
+        for i in 0..<12 {
+            let u = 500.0 + Double(i) * 7.0
+            XCTAssertNil(tracker.record(subtitleTime: u, shift: 1.0 + 0.002 * u, standout: 8.0))
+        }
+        XCTAssertLessThanOrEqual(tracker.points.count, 4)
+    }
 }

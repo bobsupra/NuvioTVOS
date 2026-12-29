@@ -104,8 +104,8 @@ actor AudioSyncListener {
     }
 
     /// The audio around the playhead against the lines: seconds heard there, and the estimate
-    /// once there is enough.
-    func estimate(around playhead: Double, lines: [ClosedRange<Double>]) -> (heard: Double, estimate: AudioSyncEstimate?) {
+    /// once there is enough. `centerShift` keeps the ±60 s search locked when drift is large.
+    func estimate(around playhead: Double, lines: [ClosedRange<Double>], centerShift: Double = 0) -> (heard: Double, estimate: AudioSyncEstimate?) {
         let fps = Double(AudioSubtitleSync.framesPerSecond)
         let first = max(0, Int(((playhead - AudioSubtitleSync.windowBefore) * fps).rounded(.down)))
         let last = max(first, Int(((playhead + AudioSubtitleSync.windowAfter) * fps).rounded(.up)))
@@ -116,6 +116,7 @@ actor AudioSyncListener {
             levels: levels,
             firstFrame: first,
             lines: lines,
+            centerShift: centerShift,
             allowScaleSearch: heard >= AudioSubtitleSync.minHeard,
             isProbability: vadMeter != nil))
     }
@@ -124,24 +125,42 @@ actor AudioSyncListener {
 /// One Sync by Audio run.
 @MainActor
 final class AudioSyncRun {
+    struct PendingRetime {
+        var mapping: SubtitleSyncMapping
+        var estimate: AudioSyncEstimate
+        var since: TimeInterval
+    }
+
     let subtitleURL: String
-    /// The file the engine shows (the add-on subtitle or its AutoSubSync copy).
-    let loadedURL: String
+    /// The file the engine shows (the add-on subtitle or its AutoSubSync/retimed copy).
+    var loadedURL: String
     let language: String?
     let generation: UInt64
     let listener: AudioSyncListener
     var rawText: String?
     var format: SubtitleTextFormat?
+    /// Un-retimed cues matching `rawText`, so refined retimes never double-scale.
+    var originalCues: [SubtitleTimingCue]?
+    /// Mapping already baked into `loadedURL` relative to `rawText`.
+    var appliedMapping = SubtitleSyncMapping.identity
     var lines: [ClosedRange<Double>] = []
     var shown: [ClosedRange<Double>] = []
     var tracker = AudioShiftTracker()
+    var driftTracker = AudioDriftTracker()
+    var driftResidualExceeds = false
+    var didAnnounceDrift = false
     var jumpGuard = AudioJumpGuard()
     /// The delay as Sync by Audio left it: anything else means it was changed by hand.
     var expectedDelayMs: Int
+    var lastSavedDelayMs: Int
     var pending: Double?
     var pendingScale: Double = 1.0
     var pendingIsProvisional = false
+    var pendingAnchorTime: Double?
+    var pendingStandout: Double = 8.0
+    var pendingFromASR = false
     var pendingSince: TimeInterval = 0
+    var pendingRetime: PendingRetime?
     var subscription: UUID?
     var subscribedAt: TimeInterval = 0
     var startedAt: TimeInterval = 0
@@ -194,6 +213,7 @@ final class AudioSyncRun {
         self.generation = generation
         self.listener = listener
         expectedDelayMs = delayMs
+        lastSavedDelayMs = delayMs
         self.isAutoFallback = isAutoFallback
         self.allowCandidatePool = allowCandidatePool
         startedAt = ProcessInfo.processInfo.systemUptime
@@ -324,6 +344,7 @@ extension PlayerViewModel {
             guard !Task.isCancelled, let self, self.audioSyncRun === run else { return }
             run.rawText = loaded?.text
             run.format = loaded?.format
+            run.originalCues = loaded?.cues
             self.beginListening(run, cues: loaded?.cues)
         }
     }
@@ -423,7 +444,9 @@ extension PlayerViewModel {
            !CohereMemoryGuard.canGoOn(freeMB: CohereMemoryGuard.freeMB) {
             stopSpeechTimingForMemory(run)
         }
+        applyPendingRetime(run)
         applyPendingAudioShift(run)
+        applyDriftPrediction(run)
         let now = ProcessInfo.processInfo.systemUptime
 
         // The tap ends with an audio-track switch or a reload: listen again.
@@ -450,9 +473,11 @@ extension PlayerViewModel {
         } else {
             run.nextEstimateAt = now + (isUnlocked ? AudioSubtitleSync.searchEvery : AudioSubtitleSync.followEvery)
         }
-        // Duty cycle 1 min in 3 once locked for >10 min to save CPU/heat on Apple TV.
+        // Duty cycle 1 min in 3 once locked for >10 min (and steady) to save CPU/heat on Apple TV.
+        // Smooth drift prediction above still glides on every tick during the quiet windows.
         if let lockedAt = run.lockedAt,
            !run.tracker.appliedIsProvisional,
+           !run.driftResidualExceeds,
            (now - lockedAt) >= AudioSubtitleSync.dutyCycleAfter {
             let cyclePos = (now - lockedAt - AudioSubtitleSync.dutyCycleAfter)
                 .truncatingRemainder(dividingBy: AudioSubtitleSync.dutyWindow * Double(AudioSubtitleSync.dutyCycle))
@@ -481,7 +506,11 @@ extension PlayerViewModel {
                 stopAudioSyncASR(run)
             }
         }
-        let reading = await run.listener.estimate(around: clock, lines: run.lines)
+        let predictedShift = run.driftTracker.model?.delay(atMediaTime: clock)
+            ?? run.tracker.applied
+            ?? (Double(run.expectedDelayMs) / 1000.0)
+        let searchCenter = abs(predictedShift) > 15.0 ? predictedShift : 0
+        let reading = await run.listener.estimate(around: clock, lines: run.lines, centerShift: searchCenter)
         guard audioSyncRun === run else { return }
         audioSyncStatus?.heard = reading.heard
         // If ASR word-anchor or live generated-cue bridge can lock from already-heard words, check now.
@@ -522,8 +551,12 @@ extension PlayerViewModel {
     private func takeAudioEstimate(_ estimate: AudioSyncEstimate, run: AudioSyncRun, heard: Double) {
         audioSyncStatus?.last = estimate
         audioSyncStatus?.estimates += 1
+        let priorModel = run.driftTracker.model
+        let expectedAtAnchor = priorModel?.delay(atMediaTime: estimate.anchorTime)
+            ?? run.tracker.applied
+            ?? (Double(run.expectedDelayMs) / 1000.0)
         if estimate.isSure,
-           !run.jumpGuard.allows(estimate, from: run.tracker.applied ?? Double(run.expectedDelayMs) / 1000, heard: heard) {
+           !run.jumpGuard.allows(estimate, from: expectedAtAnchor, heard: heard) {
             audioSyncStatus?.note = String(
                 format: "Fits at %+.1f s (×%.3f); checking that it holds (%.0f of %.0f s)",
                 estimate.shift, estimate.scale, run.jumpGuard.held(at: heard), AudioJumpGuard.holdFor)
@@ -531,18 +564,72 @@ extension PlayerViewModel {
         }
         let needsRetimeCopy = abs(estimate.shift) > AudioSubtitleSync.maxDelay || abs(estimate.scale - 1.0) > 0.0005
         if estimate.isSure, needsRetimeCopy {
-            // Apply shifts beyond ±30 s or FPS rate changes via a retimed copy (preserving ASS/VTT styling).
-            guard !estimate.isProvisional, applyAudioSyncRetimedCopy(estimate: estimate, run: run) else {
+            // Apply shifts beyond ±30 s or FPS rate changes via a retimed copy (preserving ASS/VTT styling)
+            // while keeping Audio Sync alive to follow residual drift or later cuts.
+            guard !estimate.isProvisional else {
                 audioSyncStatus?.note = String(format: "Fits at %+.1f s (×%.3f); gathering more audio", estimate.shift, estimate.scale)
                 return
             }
+            let full = Self.composedMapping(
+                for: SubtitleSyncMapping(scale: estimate.scale, offset: estimate.shift),
+                run: run)
+            if queueAudioSyncRetime(mapping: full, estimate: estimate, run: run) {
+                return
+            }
+            audioSyncStatus?.note = String(format: "Fits at %+.1f s (×%.3f); gathering more audio", estimate.shift, estimate.scale)
             return
+        }
+        // Track continuous linear drift across confirmed unit-scale checkpoints. Large jumps
+        // wait for AudioShiftTracker to confirm twice before resetting the drift segment.
+        let residualFromExpected = abs(estimate.shift - expectedAtAnchor)
+        let isPotentialCut = run.tracker.applied != nil && residualFromExpected > AudioDriftTracker.resetJumpThreshold
+        if estimate.isSure, !estimate.isProvisional, abs(estimate.scale - 1.0) <= 0.0005 {
+            run.driftResidualExceeds = residualFromExpected > 0.25
+            if !isPotentialCut {
+                let anchorSubtitleTime = estimate.anchorTime - estimate.shift
+                let updated = run.driftTracker.record(
+                    subtitleTime: anchorSubtitleTime,
+                    shift: estimate.shift,
+                    standout: estimate.standout)
+                if let updated {
+                    let totalScale = run.appliedMapping.scale * updated.scale
+                    audioSyncStatus?.scale = totalScale
+                    if !run.didAnnounceDrift {
+                        run.didAnnounceDrift = true
+                        audioSyncStatus?.note = String(format: "Tracking drift (×%.4f)", totalScale)
+                    }
+                    if run.tracker.applied != nil,
+                       abs(estimate.shift - updated.delay(atMediaTime: estimate.anchorTime)) <= AudioShiftTracker.changeAbove {
+                        run.unsureEstimates = 0
+                        run.driftResidualExceeds = false
+                        audioSyncStatus?.isProvisional = false
+                        if run.lockedAt == nil {
+                            run.lockedAt = ProcessInfo.processInfo.systemUptime
+                        }
+                        applyDriftPrediction(run)
+                        return
+                    }
+                } else if priorModel != nil {
+                    run.didAnnounceDrift = false
+                    audioSyncStatus?.scale = run.appliedMapping.scale
+                }
+            }
         }
         switch run.tracker.take(estimate) {
         case .apply(let shift):
+            if run.tracker.applied != nil,
+               abs(shift - expectedAtAnchor) > AudioDriftTracker.resetJumpThreshold {
+                run.driftTracker.reset()
+                run.didAnnounceDrift = false
+                run.driftResidualExceeds = false
+                audioSyncStatus?.scale = run.appliedMapping.scale
+            }
             run.pending = shift
             run.pendingScale = estimate.scale
             run.pendingIsProvisional = estimate.isProvisional
+            run.pendingAnchorTime = estimate.anchorTime
+            run.pendingStandout = estimate.standout
+            run.pendingFromASR = false
             run.pendingSince = ProcessInfo.processInfo.systemUptime
             audioSyncStatus?.pending = shift
             audioSyncStatus?.note = nil
@@ -709,27 +796,159 @@ extension PlayerViewModel {
         showPlayerToast(String(format: "Audio sync: Switched to %@ (%+.2f s)", name, estimate.shift))
     }
 
-    private func applyAudioSyncRetimedCopy(estimate: AudioSyncEstimate, run: AudioSyncRun) -> Bool {
+    private static func composedMapping(for delta: SubtitleSyncMapping, run: AudioSyncRun) -> SubtitleSyncMapping {
+        SubtitleSyncMapping(
+            scale: delta.scale * run.appliedMapping.scale,
+            offset: delta.scale * run.appliedMapping.offset + delta.offset)
+    }
+
+    /// Glides `subtitleDelayMs` smoothly along the fitted linear drift line on quiet gaps so
+    /// small FPS/clock mismatches never visibly slip or wait for a coarse 0.3 s jump.
+    private func applyDriftPrediction(_ run: AudioSyncRun) {
+        guard let model = run.driftTracker.model,
+              run.pending == nil,
+              run.pendingRetime == nil,
+              audioSyncStatus?.isOriginalTimingSelected != true else { return }
+        let at = audioSyncClock
+        guard at.isFinite, at >= 0 else { return }
+        let predicted = model.delay(atMediaTime: at)
+        if abs(predicted) > AudioSubtitleSync.maxDelay - 2.0 {
+            let full = Self.composedMapping(for: model.mapping, run: run)
+            let est = AudioSyncEstimate(
+                shift: predicted, standout: 10, rival: 0.3, halvesApart: 0,
+                lines: run.lines.count, heard: AudioSubtitleSync.minHeard, speech: 1,
+                scale: full.scale, peakScore: 1, isProvisional: false, anchorTime: at)
+            _ = queueAudioSyncRetime(mapping: full, estimate: est, run: run)
+            return
+        }
+        let current = Double(subtitleDelayMs) / 1000.0
+        let delta = abs(predicted - current)
+        guard delta >= SubtitleAutoSyncSettings.minimumCorrection else { return }
+        guard delta >= 0.25
+                || AudioSyncGap.isClear(at: at, shown: run.shown, from: current, to: predicted) else {
+            return
+        }
+        let ms = min(max(Int((predicted * 1000).rounded()), -30_000), 30_000)
+        guard ms != subtitleDelayMs else { return }
+        run.expectedDelayMs = ms
+        run.tracker.didApply(predicted)
+        setSubtitleDelayMs(ms, fromAudioSync: true)
+        if abs(ms - run.lastSavedDelayMs) >= 250 {
+            run.lastSavedDelayMs = ms
+            saveAudioSyncDelay(
+                subtitleURL: run.subtitleURL,
+                loadedURL: run.loadedURL,
+                delayMs: ms,
+                originalDelayMs: audioSyncStatus?.originalDelayMs ?? 0)
+        }
+        audioSyncStatus?.applied = predicted
+        audioSyncStatus?.syncedDelayMs = ms
+        audioSyncStatus?.scale = run.appliedMapping.scale * model.scale
+    }
+
+    private func queueAudioSyncRetime(
+        mapping: SubtitleSyncMapping,
+        estimate: AudioSyncEstimate,
+        run: AudioSyncRun
+    ) -> Bool {
+        guard run.rawText != nil,
+              run.format != nil,
+              subtitleAutoSyncPlayback != nil,
+              let subtitle = activeAddonSubtitle,
+              subtitle.url == run.subtitleURL else { return false }
+        if let existing = run.pendingRetime,
+           abs(existing.mapping.scale - mapping.scale) <= 0.0001,
+           abs(existing.mapping.offset - mapping.offset) <= 0.1 {
+            return true
+        }
+        run.pendingRetime = AudioSyncRun.PendingRetime(
+            mapping: mapping,
+            estimate: estimate,
+            since: ProcessInfo.processInfo.systemUptime)
+        audioSyncStatus?.note = String(format: "Applying retimed copy (×%.4f)…", mapping.scale)
+        applyPendingRetime(run)
+        return true
+    }
+
+    private func applyPendingRetime(_ run: AudioSyncRun) {
+        guard let pending = run.pendingRetime,
+              audioSyncStatus?.isOriginalTimingSelected != true else { return }
+        let at = audioSyncClock
+        let first = run.tracker.applied == nil
+        let waited = ProcessInfo.processInfo.systemUptime - pending.since
+        guard first || status != .playing || waited >= AudioSubtitleSync.maxGapWait
+                || AudioSyncGap.isClear(at: at, shown: run.shown, from: Double(subtitleDelayMs) / 1000.0, to: 0) else {
+            return
+        }
+        guard applyAudioSyncRetimedCopy(mapping: pending.mapping, estimate: pending.estimate, run: run) else {
+            run.pendingRetime = nil
+            return
+        }
+    }
+
+    /// Writes and swaps a retimed copy built from the un-retimed `run.rawText`, then keeps Audio
+    /// Sync active against the retimed cues so residual drift or later scene cuts are still caught.
+    private func applyAudioSyncRetimedCopy(
+        mapping: SubtitleSyncMapping,
+        estimate: AudioSyncEstimate,
+        run: AudioSyncRun
+    ) -> Bool {
         guard let text = run.rawText,
               let format = run.format,
               let source = subtitleAutoSyncPlayback,
               let subtitle = activeAddonSubtitle,
               subtitle.url == run.subtitleURL else { return false }
-        let mapping = SubtitleSyncMapping(scale: estimate.scale, offset: estimate.shift)
-        let plan = SubtitleSyncPlan.single(mapping, lines: run.lines.count)
+        let cueCount = run.originalCues?.count ?? run.lines.count
+        let plan = SubtitleSyncPlan.single(mapping, lines: cueCount)
         guard let retimed = SubtitleRetimer.retime(text, format: format, plan: plan) else { return false }
         let key = SubtitleAutoSync.cacheKey(fileKey: source.fileKey, subtitleURL: subtitle.url)
         guard let fileURL = SubtitleAutoSync.writeCopy(retimed, key: key, plan: plan, format: format) else { return false }
         var result = SubtitleAutoSyncResult(
             mapping: mapping, coverage: 1.0, reference: "Audio sync", elapsedMs: 0)
-        result.notes = [String(format: "Audio sync retimed copy (%+.2f s ×%.3f)", estimate.shift, estimate.scale)]
+        result.notes = [String(format: "Audio sync retimed copy (%+.2f s ×%.4f)", mapping.offset, mapping.scale)]
         let runReport = SubtitleAutoSyncRun(
             outcome: .synced(fileURL: fileURL, result: result),
             report: SubtitleAutoSyncReport(source: "Audio sync", result: result.shortLabel, notes: result.notes ?? []))
+        finishSubtitleAutoSync(subtitle, run: runReport, announce: true, deferUntilGap: false)
+        guard selectedAudioSyncExternalSubtitleURL == fileURL.absoluteString
+                || selectedAudioSyncExternalSubtitleURL == nil else {
+            return false
+        }
+        let mappedCues: [SubtitleTimingCue] = (run.originalCues ?? []).map { cue in
+            let (start, end) = SubtitleRetimer.mapped(start: cue.start, end: cue.end, mapping: mapping)
+            return SubtitleTimingCue(
+                start: start, end: end,
+                isDialogue: cue.isDialogue, isSongLike: cue.isSongLike, isSDH: cue.isSDH)
+        }
+        run.loadedURL = fileURL.absoluteString
+        run.appliedMapping = mapping
+        if !mappedCues.isEmpty {
+            run.lines = AudioSubtitleSync.intervals(of: mappedCues)
+            run.shown = AudioSubtitleSync.shown(mappedCues)
+        }
+        run.expectedDelayMs = 0
+        run.lastSavedDelayMs = 0
+        run.pending = nil
+        run.pendingRetime = nil
+        run.driftTracker.reset()
+        run.driftResidualExceeds = false
+        run.didAnnounceDrift = false
+        run.tracker = AudioShiftTracker()
+        run.tracker.didApply(0)
+        run.jumpGuard = AudioJumpGuard()
+        run.lockedAt = ProcessInfo.processInfo.systemUptime
         setSubtitleDelayMs(0, fromAudioSync: true)
         clearSavedAudioSyncDelay(for: subtitle.url)
-        stopAudioSync(reason: String(format: "Retimed copy applied (%@)", result.shortLabel))
-        finishSubtitleAutoSync(subtitle, run: runReport, announce: true)
+        audioSyncStatus?.phase = .following
+        audioSyncStatus?.loadedURL = fileURL.absoluteString
+        audioSyncStatus?.originalDelayMs = 0
+        audioSyncStatus?.syncedDelayMs = 0
+        audioSyncStatus?.isOriginalTimingSelected = false
+        audioSyncStatus?.applied = 0
+        audioSyncStatus?.isProvisional = false
+        audioSyncStatus?.scale = mapping.scale
+        audioSyncStatus?.pending = nil
+        audioSyncStatus?.note = String(format: "Retimed copy active (×%.4f); monitoring", mapping.scale)
         return true
     }
 
@@ -1116,6 +1335,7 @@ extension PlayerViewModel {
         let finalMapping: SubtitleSyncMapping
         let synthetic: AudioSyncEstimate
         let toastTag: String
+        let anchorMediaTime: Double
 
         if run.asrUsesLiveGeneratedBridge {
             guard let targetCues = run.asrTargetCues else { return }
@@ -1134,6 +1354,7 @@ extension PlayerViewModel {
                 return
             }
             finalMapping = bridged.mapping
+            anchorMediaTime = ((generatedCues.first?.start ?? 0) + (generatedCues.last?.end ?? 0)) * 0.5
             synthetic = AudioSyncEstimate(
                 shift: finalMapping.offset,
                 standout: max(7.0, bridged.fit.coverage * 10.0),
@@ -1144,7 +1365,8 @@ extension PlayerViewModel {
                 speech: 1.0,
                 scale: finalMapping.scale,
                 peakScore: bridged.fit.coverage,
-                isProvisional: false)
+                isProvisional: false,
+                anchorTime: anchorMediaTime)
             if run.asrByTiming {
                 toastTag = "Synced by heard speech"
             } else {
@@ -1174,6 +1396,7 @@ extension PlayerViewModel {
                 finalMapping = SubtitleSyncMapping(scale: fit.scale, offset: fit.shift)
                 toastTag = "Synced by speech words"
             }
+            anchorMediaTime = fit.anchorTime * fit.scale + fit.shift
             synthetic = AudioSyncEstimate(
                 shift: finalMapping.offset,
                 standout: max(8.0, fit.score * 2.0),
@@ -1184,10 +1407,11 @@ extension PlayerViewModel {
                 speech: 1.0,
                 scale: finalMapping.scale,
                 peakScore: fit.score,
-                isProvisional: false)
+                isProvisional: false,
+                anchorTime: anchorMediaTime)
         }
 
-        // Stop ASR immediately once locked to free memory and CPU/ANE.
+        // Stop ASR immediately once locked to free memory and CPU/ANE; VAD keeps following drift.
         run.asrDone = true
         stopAudioSyncASR(run)
         audioSyncStatus?.asrMatchedByWords = true
@@ -1195,12 +1419,16 @@ extension PlayerViewModel {
         audioSyncStatus?.estimates += 1
 
         if abs(finalMapping.offset) > AudioSubtitleSync.maxDelay || abs(finalMapping.scale - 1.0) > 0.0005 {
-            _ = applyAudioSyncRetimedCopy(estimate: synthetic, run: run)
+            let full = Self.composedMapping(for: finalMapping, run: run)
+            _ = queueAudioSyncRetime(mapping: full, estimate: synthetic, run: run)
             return
         }
         run.pending = finalMapping.offset
         run.pendingScale = finalMapping.scale
         run.pendingIsProvisional = false
+        run.pendingAnchorTime = anchorMediaTime
+        run.pendingStandout = 10.0
+        run.pendingFromASR = true
         run.pendingSince = ProcessInfo.processInfo.systemUptime
         applyPendingAudioShift(run, toastOverride: String(format: "%@ (%+.2f s)", toastTag, finalMapping.offset))
     }
@@ -1218,6 +1446,23 @@ extension PlayerViewModel {
         let ms = min(max(Int((shift * 1000).rounded()), -30_000), 30_000)
         run.expectedDelayMs = ms
         run.pending = nil
+        let anchorTime = run.pendingAnchorTime
+        let standout = run.pendingStandout
+        let fromASR = run.pendingFromASR
+        run.pendingAnchorTime = nil
+        run.pendingFromASR = false
+        if !isProvisional, let anchorTime, abs(run.pendingScale - 1.0) <= 0.0005,
+           fromASR || run.driftTracker.points.isEmpty {
+            if fromASR, let prior = run.driftTracker.model?.delay(atMediaTime: anchorTime) ?? run.tracker.applied,
+               abs(shift - prior) > AudioDriftTracker.resetJumpThreshold {
+                run.driftTracker.reset()
+                run.didAnnounceDrift = false
+            }
+            _ = run.driftTracker.record(
+                subtitleTime: anchorTime - shift,
+                shift: shift,
+                standout: standout)
+        }
         run.tracker.didApply(shift, provisional: isProvisional)
         // Heard words only count until a shift is applied: let the speech model go, whichever of
         // the two found it, instead of transcribing the rest of the video for nothing. Speech that
@@ -1229,6 +1474,7 @@ extension PlayerViewModel {
         }
         setSubtitleDelayMs(ms, fromAudioSync: true)
         if !isProvisional {
+            run.lastSavedDelayMs = ms
             saveAudioSyncDelay(
                 subtitleURL: run.subtitleURL,
                 loadedURL: run.loadedURL,
@@ -1238,7 +1484,8 @@ extension PlayerViewModel {
         }
         audioSyncStatus?.phase = .following
         audioSyncStatus?.applied = shift
-        audioSyncStatus?.scale = run.pendingScale
+        let activeScale = run.driftTracker.model?.scale ?? 1.0
+        audioSyncStatus?.scale = run.appliedMapping.scale * (abs(run.pendingScale - 1.0) > 0.0005 ? run.pendingScale : activeScale)
         audioSyncStatus?.isProvisional = isProvisional
         audioSyncStatus?.syncedDelayMs = ms
         audioSyncStatus?.isOriginalTimingSelected = false
