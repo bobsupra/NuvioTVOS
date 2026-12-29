@@ -532,13 +532,14 @@ final class OpeningSoundTests: XCTestCase {
     }
 
     /// Many shows play another song after every episode.
-    func testTwoEndingsWithAnotherSongAreEnoughToAskNoMore() {
+    func testThreeEndingsWithAnotherSongAreEnoughToAskNoMore() {
         var one = episode(1, opening: .init(start: 1300, end: 1340))
         let two = episode(2, opening: .init(start: 1300, end: 1340))
-        XCTAssertTrue(OpeningSoundStore.areEndingsAlike([one]))
-        XCTAssertFalse(OpeningSoundStore.areEndingsAlike([one, two]))
-        one.isAlike = true
+        let three = episode(3, opening: .init(start: 1300, end: 1340))
         XCTAssertTrue(OpeningSoundStore.areEndingsAlike([one, two]))
+        XCTAssertFalse(OpeningSoundStore.areEndingsAlike([one, two, three]))
+        one.isAlike = true
+        XCTAssertTrue(OpeningSoundStore.areEndingsAlike([one, two, three]))
     }
 
     func testOnlyAnOpeningSomebodyMarkedIsLearned() {

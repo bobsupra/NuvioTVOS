@@ -1001,9 +1001,9 @@ enum OpeningSoundStore {
         }
     }
 
-    /// Whether a show's endings may be known by their music: many play another song after every episode, and two of
-    /// them tell that already.
-    static func areEndingsAlike(_ songs: [HeardEpisode]) -> Bool { songs.count < 2 || songs.contains { $0.isAlike == true } }
+    /// Whether a show's endings may be known by their music: many play another song after every episode. Two of them
+    /// don't tell that yet, because some shows have two endings in turn.
+    static func areEndingsAlike(_ songs: [HeardEpisode]) -> Bool { songs.count < 3 || songs.contains { $0.isAlike == true } }
 
     /// The other seasons' certain openings, the nearest season first.
     static func load(show: String, otherSeasons seasons: [Int], in folder: URL = folder) -> [HeardEpisode] {

@@ -131,7 +131,7 @@ These have no song of their own, so the sound can't tell them. A recap comes fro
 ## Episodes: the ending by the sound and the picture
 Nobody has fingerprints of ordinary series' endings. When neither the database, the file's chapters nor IntroDB tells where an episode ends, Nuvio finds it by itself:
 1. **The sound goes first.** Some series play the same music under every ending. Nuvio learns it from an episode whose ending is known, and in the season's next one it only listens to a few seconds around the place where the credits should begin. That takes a moment and hardly any memory.
-2. **Then the picture.** Many series end with another song every time, and the first episode has nothing to compare with. There Nuvio looks for the closing credits just like in a movie. When two episodes of a season ended with different music, the sound isn't asked any more.
+2. **Then the picture.** Many series end with another song every time, and the first episode has nothing to compare with. There Nuvio looks for the closing credits just like in a movie. When three episodes in a row ended with different music, the sound isn't asked any more.
 
 This is what happens while you watch:
 1. It looks when about 20 minutes of the episode are left, in a short episode after its first half, and after half a minute without a jump. With [Look Through the Whole File](setting:tvos_settings_opening_ahead) on, it looks right after the start.
