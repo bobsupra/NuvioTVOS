@@ -57,7 +57,7 @@ Releases of the same episode often start differently: a studio logo, a recap, a 
 | Any other series, and an anime so new that AnimeThemes has no song yet | Your own Apple TV learns the opening from the episodes you watch | The second or third episode |
 
 - **Openings** are looked for in the first 15 minutes.
-- **Endings** are looked for in the last 8 minutes of an episode and the last 15 of a movie, and only for anime whose ending has a fingerprint. They aren't learned from episodes. Where no song, no chapter and nobody else tells the ending, the picture does, see "Episodes: the ending by the picture".
+- **Endings** are looked for in the last 8 minutes of an episode and the last 15 of a movie. An anime's ending has a fingerprint, an ordinary series' music is learned from the episodes you watch. Where no song, no chapter and nobody else tells the ending, the picture does, see "Episodes: the ending by the sound and the picture".
 - Specials (season 0), trailers and live TV are left out. Other movies have no song to know: their credits are found by the picture, see "Movies: closing credits by the picture".
 - **In an anime movie both work together.** The song gives the opening and, while nothing better is known, the ending. Once the credits are found by the picture, the button goes to their end, and a scene after them still plays.
 - An anime is found by its number at AniList, Kitsu, AniDB or MyAnimeList, which most anime catalogs give. The database knows all four, so nothing has to be converted. With an IMDb number Nuvio looks the anime up in its own tables.
@@ -98,7 +98,7 @@ The order above is the same for everything. But an ordinary series has no finger
 | **The first episode** | The sound: the fingerprint is ready | Another viewer's times or fingerprint if somebody shared them, otherwise IntroDB |
 | **The second episode** | The sound | The same. If nobody has a time, the opening the first two episodes share |
 | **From the third episode on** | The sound | The sound, once Nuvio has learned the opening; IntroDB where it hasn't |
-| **The ending** | The sound; the picture if no song is known | The file's chapters, another viewer's times or IntroDB; the picture if none of them has it |
+| **The ending** | The sound; the picture if no song is known | The file's chapters, another viewer's times or IntroDB; if none of them has it, the music of the season's other endings, then the picture |
 
 - **IntroDB comes last, but it isn't switched off.** Its time is there from the start of the episode, and it stays until Nuvio hears the song somewhere else in this very file.
 - **Two episodes aren't enough to overrule IntroDB.** When the music that only two episodes share is somewhere else than IntroDB says, IntroDB's time stays. A third episode with the same music decides.
@@ -128,8 +128,12 @@ These have no song of their own, so the sound can't tell them. A recap comes fro
 - **The start can be a few seconds off**, because only some pictures of a file can be read by themselves. Credits written into the last scene, or in letters that can't be read, may be found late or not at all.
 - It works for movies of 40 minutes and more that play in Nuvio's own player, AetherEngine.
 
-## Episodes: the ending by the picture
-Most ordinary series end with music that is different every time, so there is no song to know. When neither the database, the file's chapters, IntroDB nor the sound tells where an episode ends, Nuvio looks for its closing credits just like in a movie:
+## Episodes: the ending by the sound and the picture
+Nobody has fingerprints of ordinary series' endings. When neither the database, the file's chapters nor IntroDB tells where an episode ends, Nuvio finds it by itself:
+1. **The sound goes first.** Some series play the same music under every ending. Nuvio learns it from an episode whose ending is known, and in the season's next one it only listens to a few seconds around the place where the credits should begin. That takes a moment and hardly any memory.
+2. **Then the picture.** Many series end with another song every time, and the first episode has nothing to compare with. There Nuvio looks for the closing credits just like in a movie. When two episodes of a season ended with different music, the sound isn't asked any more.
+
+This is what happens while you watch:
 1. It looks when about 20 minutes of the episode are left, in a short episode after its first half, and after half a minute without a jump. With [Look Through the Whole File](setting:tvos_settings_opening_ahead) on, it looks right after the start.
 2. **Skip Ending** comes when the credits begin, together with **Next Episode**. A scene between the credits isn't skipped, there it says **Skip Credits**.
 3. When the episode is over, the time goes to the database with the opening, if you share. The next viewer of the same file has it from the start.
@@ -137,7 +141,8 @@ Most ordinary series end with music that is different every time, so there is no
 - **There is only the button.** Nothing skips an ending found this way by itself, not even with [Outro / Ending](setting:auto_skip_outro) on.
 - As soon as something better tells the ending, such as the song of an anime, that time is used.
 - It belongs to [Openings and Endings by Sound](setting:tvos_settings_opening_by_sound): with that off, episodes aren't looked at either. The switch for movies doesn't change it.
-- It works for episodes of 10 minutes and more that play in Nuvio's own player, AetherEngine, and never when memory is short.
+- **Ending Doesn't Fit** on an ending the sound told: Nuvio forgets this season's endings and looks at the picture instead.
+- It works for episodes of 10 minutes and more that play in Nuvio's own player, AetherEngine. The picture is never looked at when memory is short.
 
 ## How far ahead it listens
 As far as your Apple TV has downloaded the video. So how early the button is ready depends on what you play:
