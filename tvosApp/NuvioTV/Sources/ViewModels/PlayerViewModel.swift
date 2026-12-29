@@ -849,7 +849,13 @@ class PlayerViewModel: ObservableObject {
         let told = toldSkipIntervals
         guard !pictureSkipIntervals.isEmpty else { return told }
         // An episode's ending is told by the picture only when nothing else tells it.
-        if activeMeta?.isSeries == true { return told.contains(where: \.isEnding) ? told : told + pictureSkipIntervals }
+        if activeMeta?.isSeries == true {
+            guard !told.contains(where: \.isEnding) else { return told }
+            // Not where the viewer said already that it isn't.
+            return told + pictureSkipIntervals.filter { one in
+                !wrongSkipIntervals.contains { OpeningSound.isSameKind($0, one) && OpeningSound.hasSameTimes($0, one) }
+            }
+        }
         // A film's comes before what others know: it is from this very file.
         return told.filter { !$0.isEnding && !$0.isMovieCredits } + pictureSkipIntervals
     }
