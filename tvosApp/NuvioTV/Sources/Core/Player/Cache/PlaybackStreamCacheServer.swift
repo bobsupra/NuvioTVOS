@@ -455,6 +455,52 @@ actor PlaybackStreamCacheServer {
         diskWriteRetryAfter.map { Date() < $0 } ?? false
     }
     private var stopped = false
+    private enum TerminalUpstreamFailure: Equatable, Sendable {
+        case httpStatus(Int)
+        case certificateError(Int)
+    }
+    private var terminalUpstreamFailure: TerminalUpstreamFailure?
+
+    static func isTerminalUpstreamHTTPStatus(_ status: Int) -> Bool {
+        [401, 403, 404, 410].contains(status)
+    }
+
+    static func terminalCertificateErrorCode(for error: Error) -> Int? {
+        let nsError = error as NSError
+        guard nsError.domain == NSURLErrorDomain,
+              (-1206 ... -1200).contains(nsError.code) else {
+            return nil
+        }
+        return nsError.code
+    }
+
+    private static func httpStatusReason(_ status: Int) -> String {
+        switch status {
+        case 401: return "Unauthorized"
+        case 403: return "Forbidden"
+        case 404: return "Not Found"
+        case 410: return "Gone"
+        default: return "Bad Gateway"
+        }
+    }
+
+    private func recordTerminalUpstreamFailure(_ failure: TerminalUpstreamFailure) {
+        guard terminalUpstreamFailure == nil else { return }
+        terminalUpstreamFailure = failure
+        forwardFillTask?.cancel()
+        forwardFillTask = nil
+        archiveTask?.cancel()
+        archiveTask = nil
+        switch failure {
+        case .httpStatus(let status):
+            diskCacheLog.warning("Terminal upstream HTTP \(status); stopping background prefetch")
+            recordDiagnostic("terminal upstream failure HTTP \(status); background prefetch stopped")
+        case .certificateError(let code):
+            diskCacheLog.warning("Terminal upstream TLS certificate error (\(code)); stopping background prefetch")
+            recordDiagnostic("terminal upstream failure TLS errorCode=\(code); background prefetch stopped")
+        }
+    }
+
     private var activeUpstreamFetches = 0
     private var queuedDemandWaiters = 0
     private var activeDemandFetches = 0
@@ -1058,6 +1104,7 @@ actor PlaybackStreamCacheServer {
     /// Returns `true` if the buffer ahead is still actively building toward the target lead.
     @discardableResult
     private func performForwardFillStep() async -> Bool {
+        guard terminalUpstreamFailure == nil else { return false }
         guard !diskWriteCoolingDown else { return false }
         guard pendingWrites.count < maxBatchChunks * 2 else { return false }
         guard initialChunkStreamBatchID == nil, activeTailDemandCount == 0 else { return true }
@@ -1176,6 +1223,7 @@ actor PlaybackStreamCacheServer {
     /// Dispatches background archive chunks from 0 to EOF once forward fill is healthy.
     @discardableResult
     private func performArchiveStep() async -> Bool {
+        guard terminalUpstreamFailure == nil else { return false }
         let thermalState = thermalStateProvider()
         guard thermalState != .serious && thermalState != .critical else { return false }
         guard !diskWriteCoolingDown else { return false }
@@ -1430,11 +1478,20 @@ actor PlaybackStreamCacheServer {
                 releaseFetchSlot(priority: .demand)
                 holdsDemandSlot = false
             }
-            if case let PlaybackStreamRangeError.httpStatus(status, retryAfter) = error,
-               status == 429 || status == 503 {
-                let delay = applyRateLimitThrottle(retryAfter: retryAfter)
-                recordDiagnostic("demand upstream HTTP \(status); cooldownSeconds=\(String(format: "%.1f", delay))")
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            if let certCode = Self.terminalCertificateErrorCode(for: error) {
+                recordTerminalUpstreamFailure(.certificateError(certCode))
+                return nil
+            }
+            if case let PlaybackStreamRangeError.httpStatus(status, retryAfter) = error {
+                if Self.isTerminalUpstreamHTTPStatus(status) {
+                    recordTerminalUpstreamFailure(.httpStatus(status))
+                    return nil
+                }
+                if status == 429 || status == 503 {
+                    let delay = applyRateLimitThrottle(retryAfter: retryAfter)
+                    recordDiagnostic("demand upstream HTTP \(status); cooldownSeconds=\(String(format: "%.1f", delay))")
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
             }
             let nsError = error as NSError
             noteTransportFailure(error, priority: .demand)
@@ -1465,6 +1522,7 @@ actor PlaybackStreamCacheServer {
             knownDiskChunks.insert(index)
             return cached
         }
+        guard terminalUpstreamFailure == nil else { return nil }
 
         var singleChunkDemand = false
         if let existing = inFlightBatchFetches[index] {
@@ -1577,6 +1635,7 @@ actor PlaybackStreamCacheServer {
            let cached = await diskCache.readChunk(startChunk) {
             return [startChunk: cached]
         }
+        guard terminalUpstreamFailure == nil else { return nil }
 
         if let existing = inFlightBatchFetches[startChunk] {
             if awaitFirstChunk {
@@ -1643,7 +1702,7 @@ actor PlaybackStreamCacheServer {
                 return [startChunk: firstChunk]
             }
             // Multi-chunk demand fetch failed to yield the first chunk; fall back to a single chunk demand fetch
-            if actualCount > 1 && priority == .demand {
+            if actualCount > 1 && priority == .demand && terminalUpstreamFailure == nil {
                 task.cancel()
                 removeCompletedBatch(batch, count: actualCount)
                 return await fetchAndCacheBatch(startingAt: startChunk, count: 1, priority: .demand, awaitFirstChunk: true)
@@ -1693,7 +1752,7 @@ actor PlaybackStreamCacheServer {
 
         defer { batch.finish() }
         for attempt in 1...3 {
-            if Task.isCancelled || stopped { return false }
+            if Task.isCancelled || stopped || terminalUpstreamFailure != nil { return false }
             guard await acquireFetchSlot(priority: priority) else { return false }
             guard !stopped, !Task.isCancelled else {
                 releaseFetchSlot(priority: priority)
@@ -1760,8 +1819,20 @@ actor PlaybackStreamCacheServer {
                 if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorTimedOut {
                     noteUpstreamTimeout()
                 }
+                if let certCode = Self.terminalCertificateErrorCode(for: error) {
+                    diskCacheLog.warning("Upstream \(String(describing: priority)) batch [\(startChunk)..<(\(startChunk + actualCount))] non-retryable TLS error \(certCode)")
+                    recordDiagnostic("upstream batch priority=\(priority) chunks=\(startChunk)..<\(startChunk + actualCount) TLS errorCode=\(certCode) non-retryable")
+                    recordTerminalUpstreamFailure(.certificateError(certCode))
+                    break
+                }
                 if case let PlaybackStreamRangeError.httpStatus(status, retryAfter) = error {
-                    if status == 401 || status == 403 || status == 404 || status == 410 || status == 416 {
+                    if Self.isTerminalUpstreamHTTPStatus(status) {
+                        diskCacheLog.warning("Upstream \(String(describing: priority)) batch [\(startChunk)..<(\(startChunk + actualCount))] non-retryable HTTP \(status)")
+                        recordDiagnostic("upstream batch priority=\(priority) chunks=\(startChunk)..<\(startChunk + actualCount) HTTP \(status) non-retryable")
+                        recordTerminalUpstreamFailure(.httpStatus(status))
+                        break
+                    }
+                    if status == 416 {
                         diskCacheLog.warning("Upstream \(String(describing: priority)) batch [\(startChunk)..<(\(startChunk + actualCount))] non-retryable HTTP \(status)")
                         recordDiagnostic("upstream batch priority=\(priority) chunks=\(startChunk)..<\(startChunk + actualCount) HTTP \(status) non-retryable")
                         break
@@ -2178,15 +2249,22 @@ actor PlaybackStreamCacheServer {
             }
         }
 
-        try await NetworkIO.send(connection, Data(headers.utf8))
-        if method.uppercased() == "HEAD" { return false }
+        if method.uppercased() == "HEAD" {
+            try await NetworkIO.send(connection, Data(headers.utf8))
+            return false
+        }
         if let prefetchedTailData {
+            try await NetworkIO.send(connection, Data(headers.utf8))
             try await NetworkIO.send(connection, prefetchedTailData)
             diskCacheLog.debug("[DiskCacheWatchdog] 📤 Served tail range from complete cache or bounded span (\(prefetchedTailData.count)B)")
             return false
         }
 
-        // Stream range to client using Demand Priority, clamped to chunk boundaries
+        // Stream range to client using Demand Priority, clamped to chunk boundaries.
+        // Defer sending 206/200 headers until the first chunk is ready so upstream
+        // terminal failures (e.g. HTTP 404/401/403/410 or TLS errors) return a real
+        // HTTP error status instead of 206 followed by abrupt EOF.
+        var headersSent = false
         var firstChunkDelivered = false
         while currentOffset <= requestedEnd && !Task.isCancelled {
             let chunkIdx = diskCache.chunkIndex(forByteOffset: currentOffset)
@@ -2210,7 +2288,7 @@ actor PlaybackStreamCacheServer {
                         break
                     }
                 }
-                guard !Task.isCancelled, !stopped else { break }
+                guard !Task.isCancelled, !stopped, terminalUpstreamFailure == nil else { break }
                 if retry < 2 {
                     try? await Task.sleep(nanoseconds: 50_000_000 * UInt64(retry + 1))
                 }
@@ -2218,9 +2296,28 @@ actor PlaybackStreamCacheServer {
             let chunkElapsedMs = (CFAbsoluteTimeGetCurrent() - chunkStartTime) * 1000
 
             guard let bytesToSend = data, !bytesToSend.isEmpty else {
-                diskCacheLog.error("[DiskCacheWatchdog] ❌ Demand fetch failed for offset \(currentOffset) in chunk \(chunkIdx) after retries. Aborting range response.")
-                recordDiagnostic("demand exhausted offset=\(currentOffset) chunk=\(chunkIdx) attempts=3; range response aborted")
+                if !headersSent {
+                    let status: Int
+                    if case .httpStatus(let upstreamStatus) = terminalUpstreamFailure {
+                        status = upstreamStatus
+                    } else {
+                        status = 502
+                    }
+                    let reason = Self.httpStatusReason(status)
+                    let errorResponse = "HTTP/1.1 \(status) \(reason)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    try await NetworkIO.send(connection, Data(errorResponse.utf8))
+                    headersSent = true
+                    diskCacheLog.error("[DiskCacheWatchdog] ❌ Demand fetch failed before headers for offset \(currentOffset) in chunk \(chunkIdx); responded HTTP \(status).")
+                    recordDiagnostic("demand failed before headers offset=\(currentOffset) chunk=\(chunkIdx); responded HTTP \(status)")
+                } else {
+                    diskCacheLog.error("[DiskCacheWatchdog] ❌ Demand fetch failed for offset \(currentOffset) in chunk \(chunkIdx) after retries. Aborting range response.")
+                    recordDiagnostic("demand exhausted offset=\(currentOffset) chunk=\(chunkIdx) attempts=3; range response aborted")
+                }
                 break
+            }
+            if !headersSent {
+                try await NetworkIO.send(connection, Data(headers.utf8))
+                headersSent = true
             }
             try await NetworkIO.send(connection, bytesToSend)
             if !firstChunkDelivered {

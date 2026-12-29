@@ -10,6 +10,8 @@ struct StreamProbeResult: Sendable {
     let lastModified: String?
     let resolvedURL: URL?
     let initialChunk: Data?
+    let terminalHTTPStatus: Int?
+    let certificateErrorCode: Int?
 
     init(
         supportsRange: Bool,
@@ -17,7 +19,9 @@ struct StreamProbeResult: Sendable {
         etag: String?,
         lastModified: String?,
         resolvedURL: URL? = nil,
-        initialChunk: Data? = nil
+        initialChunk: Data? = nil,
+        terminalHTTPStatus: Int? = nil,
+        certificateErrorCode: Int? = nil
     ) {
         self.supportsRange = supportsRange
         self.contentLength = contentLength
@@ -25,6 +29,8 @@ struct StreamProbeResult: Sendable {
         self.lastModified = lastModified
         self.resolvedURL = resolvedURL
         self.initialChunk = initialChunk
+        self.terminalHTTPStatus = terminalHTTPStatus
+        self.certificateErrorCode = certificateErrorCode
     }
 }
 
@@ -206,6 +212,8 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
     private let allowsEOFClamp: Bool
     private let lock = NSLock()
     private var storedResolvedURL: URL?
+    private var storedTerminalHTTPStatus: Int?
+    private var storedCertificateErrorCode: Int?
     private var response: HTTPURLResponse?
     private var body = Data()
     private var continuation: CheckedContinuation<(Data, HTTPURLResponse)?, Error>?
@@ -217,6 +225,18 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
         lock.lock()
         defer { lock.unlock() }
         return storedResolvedURL
+    }
+
+    var terminalHTTPStatus: Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedTerminalHTTPStatus
+    }
+
+    var certificateErrorCode: Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedCertificateErrorCode
     }
 
     init(originalURL: URL, customHeaders: [String: String], expectedRange: Range<Int64>?, allowsEOFClamp: Bool = false) {
@@ -324,6 +344,11 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
             valid = http.statusCode == 200 || http.statusCode == 206
         }
         guard valid else {
+            if PlaybackStreamCacheServer.isTerminalUpstreamHTTPStatus(http.statusCode) {
+                lock.lock()
+                storedTerminalHTTPStatus = http.statusCode
+                lock.unlock()
+            }
             completionHandler(.cancel)
             finish(returning: nil)
             dataTask.cancel()
@@ -357,6 +382,11 @@ private final class RangeProbeDelegate: NSObject, URLSessionDataDelegate, @unche
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error {
+            if let certCode = PlaybackStreamCacheServer.terminalCertificateErrorCode(for: error) {
+                lock.lock()
+                storedCertificateErrorCode = certCode
+                lock.unlock()
+            }
             finish(throwing: error)
             return
         }
@@ -769,7 +799,14 @@ actor PlaybackStreamCacheManager {
            parsedRange.start == 0, parsedRange.end == 1,
            let total = parsedRange.total, total >= 2, data.count == 2 else {
             diskCacheLog.warning("Cache probe phase=range outcome=failed elapsed_ms=\(elapsedMilliseconds())")
-            return StreamProbeResult(supportsRange: false, contentLength: 0, etag: nil, lastModified: nil)
+            return StreamProbeResult(
+                supportsRange: false,
+                contentLength: 0,
+                etag: nil,
+                lastModified: nil,
+                terminalHTTPStatus: rangeDelegate.terminalHTTPStatus,
+                certificateErrorCode: rangeDelegate.certificateErrorCode
+            )
         }
 
         var etag = Self.nonemptyHeader("ETag", in: http)
@@ -1240,6 +1277,20 @@ actor PlaybackStreamCacheManager {
             return
         }
         guard result.supportsRange else {
+            if result.terminalHTTPStatus != nil || result.certificateErrorCode != nil {
+                let reason = result.terminalHTTPStatus.map { "http_\($0)" }
+                    ?? result.certificateErrorCode.map { "tls_\($0)" }
+                    ?? "terminal"
+                diskCacheLog.warning("Cache probe phase=warm_revalidate outcome=terminal_failure reason=\(reason) session=\(warm.sessionID) elapsed_ms=\(elapsedMs)")
+                activeServer = nil
+                activeSessionURL = nil
+                activeSessionID = nil
+                activeSessionToken = nil
+                let proxyURL = await server.localURL
+                AetherEngine.discardPrewarmedSource(url: proxyURL)
+                await serverStopper(server)
+                return
+            }
             diskCacheLog.info("Cache probe phase=warm_revalidate outcome=probe_failed elapsed_ms=\(elapsedMs)")
             return
         }
