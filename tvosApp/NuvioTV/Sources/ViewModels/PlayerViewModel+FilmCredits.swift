@@ -57,6 +57,8 @@ struct FilmCreditsState {
     var task: Task<Void, Never>?
     var tries = 0
     var isDone = false
+    /// The sound was asked for an episode's ending, which goes first.
+    var isHeard = false
     /// Asking whether somebody has them already.
     var lookup: Task<Void, Never>?
     var isLookedUp = false
@@ -89,6 +91,14 @@ extension PlayerViewModel {
 
     private var isEndingTold: Bool { toldSkipIntervals.contains(where: \.isEnding) }
 
+    private func hearEnding(over controller: AetherPlaybackController) async {
+        await findEndingBySound(over: controller)
+        guard !Task.isCancelled else { return }
+        (filmCredits.task, filmCredits.isHeard) = (nil, true)
+        filmCredits.tries -= 1
+        PlaybackDiagnosticLogStore.shared.append(source: "Credits", message: isEndingTold ? "ending by sound" : "no ending by sound")
+    }
+
     /// Called with every sample of the playback clock.
     func filmCreditsTick() {
         aetherController?.noteLinkForCredits()
@@ -116,6 +126,12 @@ extension PlayerViewModel {
         // The one before may still be closing its file, and two would take twice the memory.
         guard FilmCredits.running == 0 else {
             filmCredits.notBefore = now + 5
+            return
+        }
+        // It takes no memory worth speaking of, so it is asked even when there is too little for the pictures.
+        if episode != nil, !filmCredits.isHeard {
+            filmCredits.tries += 1
+            filmCredits.task = Task(priority: .utility) { [weak self] in await self?.hearEnding(over: controller) }
             return
         }
         guard FilmCreditsPictures.freeMemory >= FilmCredits.memoryToStart else {
@@ -247,6 +263,7 @@ extension PlayerViewModel {
             (filmCredits.refused, filmCredits.shown) = (wrong, nil)
             remember(wrong)
             pictureSkipIntervals = []
+            forgetEnding()
             // An older rule's from the database: this one may do better.
             if !wrong.isRecent, filmCredits.task == nil,
                FilmCreditsStore.load().entry(film: pictures.film, duration: pictures.duration)?.found?.isRecent != true { filmCredits.isDone = false }

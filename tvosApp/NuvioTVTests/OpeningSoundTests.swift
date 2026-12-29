@@ -479,6 +479,64 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertFalse(OpeningSound.hasMarkedEnding(in: [outro("introdb-season"), outro(OpeningSound.provider), intro(1, 91, "introdb")]))
     }
 
+    /// Every episode closes with the same jingle, and the credits before it can be longer or shorter.
+    func testAnEndingIsToldByItsBeginningOnly() {
+        var known = episode(1, heard: 1300...1340, opening: .init(start: 1300, end: 1340))
+        known.isToldByBeginning = true
+        var matcher = OpeningMatcher(episodes: [known])
+        XCTAssertTrue(findings(&matcher, to: 1500, same: 1430...1440, shift: 100).isEmpty)
+        matcher = OpeningMatcher(episodes: [known])
+        XCTAssertEqual(findings(&matcher, to: 1500, same: 1405...1440, shift: 100).map(\.finding.opening), [.init(start: 1400, end: 1440)])
+    }
+
+    func testOnlyAWholeEndingMeasuredOnThisFileTeachesTheNextEpisodes() {
+        func ending(_ provider: String, _ start: Double = 1300, _ end: Double = 1340, _ type: String = "outro") -> SkipInterval {
+            SkipInterval(startTime: start, endTime: end, type: type, provider: provider)
+        }
+        let measured = { OpeningSound.measuredEnding(in: $0, duration: 1340) }
+        XCTAssertEqual(measured([intro(60, 90, "chapters"), ending(FilmCredits.provider, 1300, 1345)]), .init(start: 1300, end: 1340))
+        XCTAssertNotNil(measured([ending("chapters")]))
+        XCTAssertNil(measured([ending("introdb")]))
+        XCTAssertNil(measured([ending(OpeningSound.provider)]))
+        XCTAssertNil(measured([]))
+        // A scene between them isn't skipped, and the music doesn't know about it.
+        XCTAssertNil(measured([ending(FilmCredits.provider, 1200, 1230, SkipInterval.creditsBeforeSceneType), ending(FilmCredits.provider)]))
+    }
+
+    func testAnEndingIsListenedToWhereTheOtherEpisodesHadIt() {
+        let songs = [episode(1, opening: .init(start: 1300, end: 1340)), episode(2, opening: .init(start: 1262, end: 1300))]
+        XCTAssertEqual(OpeningSamples.endingPlaces(like: songs, duration: 2000), [1970, 1978])
+        XCTAssertEqual(OpeningSamples.endingPlaces(like: songs + [episode(3, opening: .init(start: 1200, end: 1300))], duration: 2000), [1970, 1978, 1910, 1918])
+        XCTAssertEqual(OpeningSamples.endingPlaces(like: [], duration: 2000), [])
+    }
+
+    func testTheEndingsOfAShowStandBesideItsOpenings() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let show = OpeningSoundStore.endings(of: "tt1"), whole = 1300.0...1340.0
+        OpeningSoundStore.save(episode(1, opening: .init(start: 60, end: 90)), taught: [:], show: "tt1", season: 2, in: folder)
+        for (season, number) in [(1, 10), (2, 1), (2, 2)] {
+            OpeningSoundStore.save(episode(number, heard: whole, opening: .init(start: 1300, end: 1340)), taught: [:], show: show, season: season, in: folder)
+        }
+        var unsure = episode(3, heard: whole, opening: .init(start: 1300, end: 1340))
+        unsure.isUnsure = true
+        OpeningSoundStore.save(unsure, taught: [:], show: show, season: 2, in: folder)
+        let songs = OpeningSoundStore.loadEndings(show: "tt1", season: 2, without: 2, in: folder)
+        XCTAssertEqual(songs.map(\.episode), [1, 10])
+        XCTAssertTrue(songs.allSatisfy { $0.isToldByBeginning == true })
+        XCTAssertEqual(OpeningSoundStore.load(show: "tt1", season: 2, in: folder).count, 1)
+    }
+
+    /// Many shows play another song after every episode.
+    func testTwoEndingsWithAnotherSongAreEnoughToAskNoMore() {
+        var one = episode(1, opening: .init(start: 1300, end: 1340))
+        let two = episode(2, opening: .init(start: 1300, end: 1340))
+        XCTAssertTrue(OpeningSoundStore.areEndingsAlike([one]))
+        XCTAssertFalse(OpeningSoundStore.areEndingsAlike([one, two]))
+        one.isAlike = true
+        XCTAssertTrue(OpeningSoundStore.areEndingsAlike([one, two]))
+    }
+
     func testOnlyAnOpeningSomebodyMarkedIsLearned() {
         XCTAssertNil(OpeningSound.marked(in: [intro(200, 290, OpeningSound.provider), intro(200, 290, "introdb-season")]))
         XCTAssertNil(OpeningSound.marked(in: [intro(0, 400, "introdb"), intro(0, 2, "introdb")]))

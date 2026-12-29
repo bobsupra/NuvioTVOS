@@ -3929,12 +3929,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     /// from what is downloaded already (a Usenet stream's up to `loadedUntil`, in seconds), another remote
     /// one's over a connection of its own, never the one playback holds. Nil for a torrent, whose pieces come in the
     /// order they are played, and for HLS.
-    func makeOpeningSampler(loadedUntil: @escaping @MainActor () -> Double) async -> OpeningSampler? {
+    /// `forCredits`: as freely as the pictures of the credits are read, instead of which it is asked first.
+    func makeOpeningSampler(forCredits: Bool = false, loadedUntil: @escaping @MainActor () -> Double = { 0 }) async -> OpeningSampler? {
         guard !isAwaitingEngineLoad, let context = thumbnailSourceContext, !context.isLive, !context.isKnownHLS else { return nil }
         if context.playbackURL?.isFileURL == true {
             return SoundSampler { [weak self] in self?.engine.makeAudioSampler().map { ($0, nil, nil) } }
         }
-        if !OpeningSound.readsAhead(in: ProfileSettings.current), let url = context.playbackURL,
+        if !forCredits, !OpeningSound.readsAhead(in: ProfileSettings.current), let url = context.playbackURL,
            let cached = await PlaybackStreamCacheManager.shared.thumbnailSource(for: url) {
             guard thumbnailSourceContext == context, durationMs > 0 else { return nil }
             let bytesPerSecond = Double(cached.fileLength) / (Double(durationMs) / 1000)
@@ -3949,7 +3950,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                     && OpeningSamples.isCached(place, in: ranges, of: cached.fileLength, bytesPerSecond: bytesPerSecond)
             }
         }
-        guard let origin = await SeekPreviewLaneHost.origin(of: context), thumbnailSourceContext == context else { return nil }
+        guard let origin = await SeekPreviewLaneHost.origin(of: context), thumbnailSourceContext == context else {
+            // A torrent's credits are looked at like this too.
+            return forCredits ? SoundSampler { [weak self] in self?.engine.makeAudioSampler().map { ($0, nil, nil) } } : nil
+        }
         let transport = SeekPreviewRangeTransport(originURL: origin.url, headers: origin.headers)
         let isUsenet = UsenetStreamServer.isStreamURL(context.playbackURL)
         let sampler = SoundSampler(over: transport) { [weak self] in
@@ -3959,9 +3963,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             return self?.engine.makeAudioSampler(reader: reader).map { ($0, reader, nil) }
         } mayRead: { [weak self] place in
             guard let self, self.thumbnailSourceContext == context else { return false }
+            if forCredits { return self.mayReadCredits(of: context) }
             return (isUsenet && OpeningSamples.isLoaded(place, playing: self.engine.sourceTime, until: loadedUntil()))
                 || self.mayReadBesidePlayback(context)
         }
+        guard !forCredits else { return sampler }
         openingSampler = sampler
         openingLinkMbps = 0
         return sampler
@@ -3981,11 +3987,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             return engine.makeFrameExtractor().map { CreditsStills(extractor: $0) }
         }
         let stills = CreditsStills(from: origin.url, headers: origin.headers)
-        stills.mayRead = { [weak self] in
-            guard let self, self.thumbnailSourceContext == context else { return false }
-            return self.secondConnectionDecision(duringPlayback: true, linkMbps: self.creditsLinkMbps, forwardBufferSeconds: self.secondsLoadedAhead) == .allowed
-        }
+        stills.mayRead = { [weak self] in self?.mayReadCredits(of: context) ?? false }
         return stills
+    }
+
+    private func mayReadCredits(of context: PlaybackThumbnailSourceContext) -> Bool {
+        guard thumbnailSourceContext == context else { return false }
+        return secondConnectionDecision(duringPlayback: true, linkMbps: creditsLinkMbps, forwardBufferSeconds: secondsLoadedAhead) == .allowed
     }
 
     private var secondsLoadedAhead: Double {

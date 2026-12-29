@@ -41,6 +41,19 @@ enum OpeningSamples {
         return places + sweep
     }
 
+    /// Where a show without ready-made songs would have its ending if it is as long as in these episodes: a few seconds
+    /// into it. Nowhere else, because the picture finds it with less loaded than samples of the whole end would take.
+    static func endingPlaces(like songs: [HeardEpisode], duration: Double) -> [Double] {
+        var places: [Double] = []
+        for ending in songs.compactMap(\.opening) {
+            let start = max(duration / 2, duration - (ending.end - ending.start))
+            // Somebody may speak over the first one.
+            for place in [start + keyframeDistance, start + keyframeDistance + seconds]
+            where place < duration - seconds && !places.contains(where: { abs($0 - place) < seconds / 2 }) { places.append(place) }
+        }
+        return places
+    }
+
     /// Midpoints of container chapters in `stretch` whose length fits an opening or an ending,
     /// closest to `songSeconds` first. Explicit recaps, previews, and chapters of the other song
     /// are left out so look-ahead tries likely song chapters before sweeping the whole stretch.

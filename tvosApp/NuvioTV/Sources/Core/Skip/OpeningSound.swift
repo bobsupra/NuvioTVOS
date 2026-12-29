@@ -175,6 +175,16 @@ enum OpeningSound {
         interval.isEnding || interval.type == SkipInterval.creditsBeforeSceneType
     }
 
+    /// The ending measured on this very file, for the season's next episodes to know its music. Not one that goes on
+    /// after a scene: the music would lead past that scene.
+    static func measuredEnding(in segments: [SkipInterval], duration: Double) -> HeardOpening? {
+        let endings = segments.filter(isEnding)
+        guard endings.count == 1, let ending = endings.first, ending.isEnding, ending.provider != provider, isSure(ending),
+              ending.endTime - ending.startTime >= shortestSkip,
+              ending.endTime - ending.startTime <= longestEnding(ofDuration: duration) else { return nil }
+        return HeardOpening(start: ending.startTime, end: min(ending.endTime, duration))
+    }
+
     /// Whether nothing better than what is known of the file's ending can be heard.
     static func hasMarkedEnding(in segments: [SkipInterval]) -> Bool {
         segments.contains { isEnding($0) && $0.provider != provider && isSure($0) }
@@ -293,6 +303,11 @@ struct HeardEpisode: Codable, Equatable, Sendable {
     /// Only another season told it so far, and this one may play more: nil once two of its episodes
     /// were compared past both ends.
     var isInherited: Bool?
+    /// Set only to compare with, for the ending of a show without ready-made songs: every episode closes
+    /// with the same studio jingles, so only the ending's beginning tells where it begins.
+    var isToldByBeginning: Bool?
+    /// The music of this ending was heard in another episode as well.
+    var isAlike: Bool?
     /// Set only in memory for ready-made themes from another episode range of the same anime:
     /// lower priority than the episode's listed theme and never shared under this episode number.
     var isOtherEpisodeTheme: Bool?
@@ -350,6 +365,8 @@ struct OpeningMatcher {
     static let mostHits = 0.6
     /// A longer silence between hits ends the stretch; speech over the music makes shorter ones.
     static let patience: Double = 6
+    /// So much of an ending is its beginning, in seconds and as a share of it: the jingles come after that.
+    static let beginning = (seconds: 25.0, share: 0.6)
     /// The player's sound arrives a few seconds late, so an opening right at the start is first
     /// heard from its middle. Heard this early, it is taken to have begun with the episode.
     static let lateStart: Double = 10
@@ -536,7 +553,9 @@ struct OpeningMatcher {
             : Double(Self.hitsToKnow)
         guard Double(run.hitsInOpening) >= neededHits else { return nil }
         let there = run.last - run.shift, end = opening.end + run.shift
-        guard there > opening.start - Self.overlap, there < opening.end - Self.overlap, end > 0 else { return nil }
+        guard there > opening.start - Self.overlap, there < opening.end - Self.overlap, end > 0,
+              other.isToldByBeginning != true
+                || there <= opening.start + min(Self.beginning.seconds, Self.beginning.share * (opening.end - opening.start)) else { return nil }
         let isFallback = other.isOtherEpisodeTheme == true
         let basis: Basis = isFallback ? .paired : other.isInherited == true ? .inherited : other.isCertain ? .known : other.hasSureOpening ? .paired : .unsure
         func finding(_ index: Int, _ basis: Basis, isCorrection: Bool = false) -> Finding {
@@ -953,7 +972,7 @@ enum OpeningSoundStore {
     static let maxKnown = 4
     /// Without an opening they only wait for the next episode to be compared with.
     static let maxUnknown = 2
-    static let maxSeasons = 100
+    static let maxSeasons = 200
     /// The last two of a season, and three seasons of them, are enough to try: most shows change
     /// their opening once or twice, if at all.
     static let maxOfAnotherSeason = 2
@@ -967,6 +986,24 @@ enum OpeningSoundStore {
         guard let data = try? Data(contentsOf: file(show: show, season: season, in: folder)) else { return [] }
         return (try? PropertyListDecoder().decode([HeardEpisode].self, from: data)) ?? []
     }
+
+    /// The endings of a show without ready-made songs stand beside its openings.
+    static func endings(of show: String) -> String { show + "#ending" }
+
+    /// What the endings of this season and of the one before sounded like, for another episode to be compared with.
+    static func loadEndings(show: String, season: Int, without episode: Int, in folder: URL = folder) -> [HeardEpisode] {
+        [season, season - 1].filter { $0 > 0 }.flatMap { one in
+            load(show: endings(of: show), season: one, in: folder).filter { $0.isCertain && (one != season || $0.episode != episode) }
+        }.map {
+            var one = $0.trimmed
+            one.isToldByBeginning = true
+            return one
+        }
+    }
+
+    /// Whether a show's endings may be known by their music: many play another song after every episode, and two of
+    /// them tell that already.
+    static func areEndingsAlike(_ songs: [HeardEpisode]) -> Bool { songs.count < 2 || songs.contains { $0.isAlike == true } }
 
     /// The other seasons' certain openings, the nearest season first.
     static func load(show: String, otherSeasons seasons: [Int], in folder: URL = folder) -> [HeardEpisode] {

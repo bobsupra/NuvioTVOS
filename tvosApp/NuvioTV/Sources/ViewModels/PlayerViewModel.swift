@@ -3627,6 +3627,8 @@ class PlayerViewModel: ObservableObject {
         }
         // Found by the picture they may be a little off: only the button, never by itself.
         guard interval.provider != FilmCredits.provider else { return false }
+        // Nor what the music told where only the picture had taught it.
+        if interval.isEnding, interval.provider == OpeningSound.provider, openingSoundRuns[.ending]?.isOfShow == true { return false }
         if interval.isEnding && autoSkipOutroEnabled {
             return true
         }
