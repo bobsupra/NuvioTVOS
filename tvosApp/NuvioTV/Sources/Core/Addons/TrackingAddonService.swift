@@ -37,6 +37,10 @@ enum TrackingAddonService {
     /// Interval between periodic playback state heartbeats while enabled.
     static let playbackHeartbeatInterval: TimeInterval = 30
 
+    /// HTTP header advertising the playback heartbeat interval (in seconds) on
+    /// `player` requests when heartbeat is enabled for an add-on.
+    static let playbackHeartbeatHeaderField = "X-Nuvio-Playback-Heartbeat"
+
     /// Posted whenever tracking add-on consent, heartbeat settings, or installed
     /// add-on enabled states change so active playback reporters can react immediately.
     static let configurationDidChangeNotification = Notification.Name("nuvio.tv.trackingAddons.configurationDidChange")
@@ -312,6 +316,13 @@ enum TrackingAddonService {
             guard isEligible() else { return }
             var request = URLRequest(url: url)
             request.timeoutInterval = 10
+            if resource.caseInsensitiveCompare("player") == .orderedSame,
+               isPlaybackHeartbeatEnabled(manifestURL, in: defaults) {
+                request.setValue(
+                    String(Int(playbackHeartbeatInterval)),
+                    forHTTPHeaderField: playbackHeartbeatHeaderField
+                )
+            }
             await send(request)
         }
     }

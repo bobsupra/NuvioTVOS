@@ -628,6 +628,114 @@ final class TrackingAddonServiceTests: XCTestCase {
         XCTAssertEqual(sent, [])
     }
 
+    private actor RequestRecorder {
+        private(set) var requests: [URLRequest] = []
+        func add(_ request: URLRequest) { requests.append(request) }
+    }
+
+    func testDeliverPlayerSetsHeartbeatHeaderWhenEnabledForStandardEvent() async {
+        let suiteName = "TrackingHeartbeatHeaderStandard.\(UUID().uuidString)"
+        let defaults = profileDefaults(suiteName, approved: true)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        TrackingAddonService.setPlaybackHeartbeatEnabled(true, manifestURL: manifestURL, in: defaults)
+        let recorder = RequestRecorder()
+        await TrackingAddonService.deliver(
+            to: manifestURL, resource: "player", type: "movie", id: "tt1",
+            defaults: defaults,
+            requiresPlaybackHeartbeat: false,
+            urls: { [$0] },
+            send: { request in await recorder.add(request) },
+            manifest: { _ in TrackingAddonManifest(resources: [.init(name: "player")]) }
+        )
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(
+            requests.first?.value(forHTTPHeaderField: TrackingAddonService.playbackHeartbeatHeaderField),
+            String(Int(TrackingAddonService.playbackHeartbeatInterval))
+        )
+    }
+
+    func testDeliverPlayerSetsHeartbeatHeaderWhenEnabledForHeartbeatEvent() async {
+        let suiteName = "TrackingHeartbeatHeaderPeriodic.\(UUID().uuidString)"
+        let defaults = profileDefaults(suiteName, approved: true)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        TrackingAddonService.setPlaybackHeartbeatEnabled(true, manifestURL: manifestURL, in: defaults)
+        let recorder = RequestRecorder()
+        await TrackingAddonService.deliver(
+            to: manifestURL, resource: "player", type: "movie", id: "tt1",
+            defaults: defaults,
+            requiresPlaybackHeartbeat: true,
+            urls: { [$0] },
+            send: { request in await recorder.add(request) },
+            manifest: { _ in TrackingAddonManifest(resources: [.init(name: "player")]) }
+        )
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(
+            requests.first?.value(forHTTPHeaderField: TrackingAddonService.playbackHeartbeatHeaderField),
+            String(Int(TrackingAddonService.playbackHeartbeatInterval))
+        )
+    }
+
+    func testDeliverPlayerOmitsHeartbeatHeaderWhenDisabled() async {
+        let suiteName = "TrackingHeartbeatHeaderDisabled.\(UUID().uuidString)"
+        let defaults = profileDefaults(suiteName, approved: true)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let recorder = RequestRecorder()
+        await TrackingAddonService.deliver(
+            to: manifestURL, resource: "player", type: "movie", id: "tt1",
+            defaults: defaults,
+            requiresPlaybackHeartbeat: false,
+            urls: { [$0] },
+            send: { request in await recorder.add(request) },
+            manifest: { _ in TrackingAddonManifest(resources: [.init(name: "player")]) }
+        )
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertNil(requests.first?.value(forHTTPHeaderField: TrackingAddonService.playbackHeartbeatHeaderField))
+    }
+
+    func testDeliverLibraryOmitsHeartbeatHeaderWhenEnabled() async {
+        let suiteName = "TrackingHeartbeatHeaderLibrary.\(UUID().uuidString)"
+        let defaults = profileDefaults(suiteName, approved: true)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        TrackingAddonService.setPlaybackHeartbeatEnabled(true, manifestURL: manifestURL, in: defaults)
+        let recorder = RequestRecorder()
+        await TrackingAddonService.deliver(
+            to: manifestURL, resource: "library", type: "movie", id: "tt1",
+            defaults: defaults,
+            urls: { [$0] },
+            send: { request in await recorder.add(request) },
+            manifest: { _ in TrackingAddonManifest(resources: [.init(name: "library")]) }
+        )
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertNil(requests.first?.value(forHTTPHeaderField: TrackingAddonService.playbackHeartbeatHeaderField))
+    }
+
+    func testDeliverStandardPlayerOmitsHeartbeatHeaderWhenDisabledWhileManifestLoads() async {
+        let suiteName = "TrackingHeartbeatHeaderDisabledMidLoad.\(UUID().uuidString)"
+        let defaults = profileDefaults(suiteName, approved: true)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        TrackingAddonService.setPlaybackHeartbeatEnabled(true, manifestURL: manifestURL, in: defaults)
+        let recorder = RequestRecorder()
+        let url = manifestURL
+        await TrackingAddonService.deliver(
+            to: manifestURL, resource: "player", type: "movie", id: "tt1",
+            defaults: defaults,
+            requiresPlaybackHeartbeat: false,
+            urls: { [$0] },
+            send: { request in await recorder.add(request) },
+            manifest: { _ in
+                TrackingAddonService.setPlaybackHeartbeatEnabled(false, manifestURL: url, in: defaults)
+                return TrackingAddonManifest(resources: [.init(name: "player")])
+            }
+        )
+        let requests = await recorder.requests
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertNil(requests.first?.value(forHTTPHeaderField: TrackingAddonService.playbackHeartbeatHeaderField))
+    }
+
     func testEnqueueIfIdleSkipsOverlappingHeartbeatsWithoutBlockingOtherKeys() async {
         let queue = TrackingEventQueue()
         let recorder = Recorder()
@@ -866,6 +974,190 @@ final class TrackingAddonServiceTests: XCTestCase {
         scheduler.fireLastActive()
         XCTAssertEqual(heartbeats, [])
         XCTAssertEqual(scheduler.activeTimersCount, 0)
+    }
+
+    @MainActor
+    func testResolveTrackingAddonItemConstructsEpisodeIDFromEpisodeNumbersWhenVideoNil() {
+        let meta = NuvioMeta(id: "tt33043892", name: "Dexter: Resurrection", type: "series")
+        let item = PlayerViewModel.resolveTrackingAddonItem(
+            meta: meta,
+            currentEpisodeVideo: nil,
+            episodeNumbers: (2, 10),
+            filename: nil,
+            isTrackablePlayback: true,
+            isLiveStream: false
+        )
+        XCTAssertEqual(item, .init(type: "series", videoId: "tt33043892:2:10"))
+    }
+
+    @MainActor
+    func testResolveTrackingAddonItemParsesEpisodeIDFromFilenameWhenNumbersMissing() {
+        let meta = NuvioMeta(id: "tt33043892", name: "Dexter: Resurrection", type: "series")
+        let item = PlayerViewModel.resolveTrackingAddonItem(
+            meta: meta,
+            currentEpisodeVideo: nil,
+            episodeNumbers: nil,
+            filename: "Dexter.Resurrection.S02E10.2160p.WEB-DL.mkv",
+            isTrackablePlayback: true,
+            isLiveStream: false
+        )
+        XCTAssertEqual(item, .init(type: "series", videoId: "tt33043892:2:10"))
+    }
+
+    @MainActor
+    func testResolveTrackingAddonItemDefersWhenSeriesEpisodeCannotBeResolved() {
+        let meta = NuvioMeta(id: "tt33043892", name: "Dexter: Resurrection", type: "series")
+        let item = PlayerViewModel.resolveTrackingAddonItem(
+            meta: meta,
+            currentEpisodeVideo: nil,
+            episodeNumbers: nil,
+            filename: "unknown-release.mkv",
+            isTrackablePlayback: true,
+            isLiveStream: false
+        )
+        XCTAssertNil(item)
+    }
+
+    @MainActor
+    func testResolveTrackingAddonItemUsesCanonicalIDForEpisodeVideo() {
+        let meta = NuvioMeta(id: "tt33043892", name: "Dexter: Resurrection", imdbId: "tt33043892", type: "series")
+        let tmdbVideo = NuvioVideo(id: "tmdb:999:2:10", title: "Finale", season: 2, episode: 10)
+        XCTAssertEqual(
+            PlayerViewModel.resolveTrackingAddonItem(
+                meta: meta,
+                currentEpisodeVideo: tmdbVideo,
+                episodeNumbers: nil,
+                filename: nil,
+                isTrackablePlayback: true,
+                isLiveStream: false
+            ),
+            .init(type: "series", videoId: "tt33043892:2:10")
+        )
+
+        let bareVideo = NuvioVideo(id: "tt33043892", title: "Finale", season: 2, episode: 10)
+        XCTAssertEqual(
+            PlayerViewModel.resolveTrackingAddonItem(
+                meta: meta,
+                currentEpisodeVideo: bareVideo,
+                episodeNumbers: nil,
+                filename: nil,
+                isTrackablePlayback: true,
+                isLiveStream: false
+            ),
+            .init(type: "series", videoId: "tt33043892:2:10")
+        )
+
+        let unknownVideo = NuvioVideo(id: "tt33043892", title: "Unknown", season: 0, episode: 0)
+        XCTAssertNil(
+            PlayerViewModel.resolveTrackingAddonItem(
+                meta: meta,
+                currentEpisodeVideo: unknownVideo,
+                episodeNumbers: nil,
+                filename: nil,
+                isTrackablePlayback: true,
+                isLiveStream: false
+            )
+        )
+    }
+
+    @MainActor
+    func testResolveTrackingAddonItemUsesIMDbStreamIDForTMDBSeriesAndSpecials() {
+        let meta = NuvioMeta(id: "tmdb:12345", name: "Show", imdbId: "tt33043892", type: "series")
+        XCTAssertEqual(
+            PlayerViewModel.resolveTrackingAddonItem(
+                meta: meta,
+                currentEpisodeVideo: nil,
+                episodeNumbers: (2, 10),
+                filename: nil,
+                isTrackablePlayback: true,
+                isLiveStream: false
+            ),
+            .init(type: "series", videoId: "tt33043892:2:10")
+        )
+        XCTAssertEqual(
+            PlayerViewModel.resolveTrackingAddonItem(
+                meta: meta,
+                currentEpisodeVideo: nil,
+                episodeNumbers: (0, 1),
+                filename: nil,
+                isTrackablePlayback: true,
+                isLiveStream: false
+            ),
+            .init(type: "series", videoId: "tt33043892:0:1")
+        )
+    }
+
+    @MainActor
+    func testResolveTrackingAddonItemHandlesMoviesLiveAndNonTrackable() {
+        let movie = NuvioMeta(id: "tt1254207", name: "Big Buck Bunny", type: "movie")
+        XCTAssertEqual(
+            PlayerViewModel.resolveTrackingAddonItem(
+                meta: movie,
+                currentEpisodeVideo: nil,
+                episodeNumbers: nil,
+                filename: nil,
+                isTrackablePlayback: true,
+                isLiveStream: false
+            ),
+            .init(type: "movie", videoId: "tt1254207")
+        )
+        XCTAssertNil(
+            PlayerViewModel.resolveTrackingAddonItem(
+                meta: movie,
+                currentEpisodeVideo: nil,
+                episodeNumbers: nil,
+                filename: nil,
+                isTrackablePlayback: true,
+                isLiveStream: true
+            )
+        )
+        XCTAssertNil(
+            PlayerViewModel.resolveTrackingAddonItem(
+                meta: movie,
+                currentEpisodeVideo: nil,
+                episodeNumbers: nil,
+                filename: nil,
+                isTrackablePlayback: false,
+                isLiveStream: false
+            )
+        )
+    }
+
+    @MainActor
+    func testDeferredReportingEmitsOnceEpisodeResolvesAndDeduplicates() {
+        var events: [String] = []
+        let reporter = TrackingAddonPlaybackReporter { action, item, time, duration in
+            events.append("\(action.rawValue) \(item.videoId) \(Int(time))/\(Int(duration))")
+        }
+        let meta = NuvioMeta(id: "tt33043892", name: "Dexter: Resurrection", type: "series")
+
+        // Before episode metadata or numbers exist, no event is emitted.
+        if let item = PlayerViewModel.resolveTrackingAddonItem(
+            meta: meta, currentEpisodeVideo: nil, episodeNumbers: nil, filename: nil,
+            isTrackablePlayback: true, isLiveStream: false
+        ) {
+            reporter.report(.start, item: item, currentTime: 100, duration: 3000)
+        }
+        XCTAssertEqual(events, [])
+
+        // Once episode numbers resolve, start goes out with the full episode ID.
+        if let item = PlayerViewModel.resolveTrackingAddonItem(
+            meta: meta, currentEpisodeVideo: nil, episodeNumbers: (2, 10), filename: nil,
+            isTrackablePlayback: true, isLiveStream: false
+        ) {
+            reporter.report(.start, item: item, currentTime: 100, duration: 3000)
+        }
+        XCTAssertEqual(events, ["start tt33043892:2:10 100/3000"])
+
+        // When currentEpisodeVideo later arrives with the same canonical ID, it does not duplicate.
+        let episode = NuvioVideo(id: "tt33043892:2:10", title: "Finale", season: 2, episode: 10)
+        if let item = PlayerViewModel.resolveTrackingAddonItem(
+            meta: meta, currentEpisodeVideo: episode, episodeNumbers: (2, 10), filename: nil,
+            isTrackablePlayback: true, isLiveStream: false
+        ) {
+            reporter.report(.start, item: item, currentTime: 105, duration: 3000)
+        }
+        XCTAssertEqual(events, ["start tt33043892:2:10 100/3000"])
     }
 }
 
