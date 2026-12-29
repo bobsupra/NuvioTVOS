@@ -179,4 +179,61 @@ struct MPEGTSAudioProbeTests {
             streamType: 0x03)
         #expect(codec == AV_CODEC_ID_MP2 || codec == AV_CODEC_ID_MP3)
     }
+
+    /// Adds elementary streams to the PMT, the way a channel with interactive TV lists its
+    /// carousels. No packet ever arrives on their PIDs.
+    private static func addStreams(_ ts: inout [UInt8], types: [UInt8]) -> Int {
+        var rewritten = 0
+        for start in stride(from: 0, to: ts.count - 187, by: 188) {
+            let pid = (Int(ts[start + 1] & 0x1f) << 8) | Int(ts[start + 2])
+            guard pid == pmtPID, ts[start + 1] & 0x40 != 0 else { continue }
+            let section = start + 5 + Int(ts[start + 4])
+            let sectionLength = (Int(ts[section + 1] & 0x0f) << 8) | Int(ts[section + 2])
+            var body = Array(ts[section..<(section + 3 + sectionLength - 4)])
+            for (index, type) in types.enumerated() {
+                body += [type, 0xe7, UInt8(index), 0xf0, 0x00]
+            }
+            let length = body.count + 4 - 3
+            body[1] = (body[1] & 0xf0) | UInt8(length >> 8)
+            body[2] = UInt8(length & 0xff)
+            let crc = crc32MPEG(body[...])
+            body += [UInt8(crc >> 24), UInt8((crc >> 16) & 0xff), UInt8((crc >> 8) & 0xff), UInt8(crc & 0xff)]
+            guard section + body.count <= start + 188 else { return 0 }
+            ts.replaceSubrange(section..<(section + body.count), with: body)
+            rewritten += 1
+        }
+        return rewritten
+    }
+
+    /// build.sh `patch_ffmpeg_mpegts_section_streams`, AetherEngine #1432.
+    @Test("streams that only carry sections do not hold up the probe")
+    func sectionStreamsDoNotHoldUpTheProbe() throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mpegts-sections-\(UUID().uuidString).ts").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        // 48 s of audio, more than the 15 s an unpatched probe reads through.
+        #expect(Self.mux(codec: AV_CODEC_ID_MP2, sampleRate: 48_000, frameSamples: 1152,
+                         frames: Self.frames(header: Self.mp2Header, size: Self.mp2FrameSize, count: 2000),
+                         to: path))
+        let plain = [UInt8](try Data(contentsOf: URL(fileURLWithPath: path)))
+
+        func bytesProbed(types: [UInt8]) throws -> Int64 {
+            var ts = plain
+            #expect(Self.addStreams(&ts, types: types) > 0)
+            try Data(ts).write(to: URL(fileURLWithPath: path))
+            var ctxIn: UnsafeMutablePointer<AVFormatContext>?
+            #expect(avformat_open_input(&ctxIn, path, nil, nil) == 0)
+            defer { avformat_close_input(&ctxIn) }
+            let ctx = try #require(ctxIn)
+            ctx.pointee.max_analyze_duration = 15_000_000
+            ctx.pointee.probesize = 50_000_000
+            #expect(avformat_find_stream_info(ctx, nil) >= 0)
+            #expect(ctx.pointee.nb_streams == UInt32(1 + types.count))
+            return ctx.pointee.pb.pointee.bytes_read
+        }
+
+        let alone = try bytesProbed(types: [])
+        // DSM-CC type B (an object carousel) and a private section (an AIT).
+        #expect(try bytesProbed(types: [0x0b, 0x05]) <= alone + 65_536)
+    }
 }

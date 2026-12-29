@@ -1,6 +1,8 @@
 // Compares the kernel of metal/vf_decimate_videotoolbox.metal against FFmpeg's CPU
 // decimate metric (calc_diffs in vf_decimate.c, compiled in unchanged below):
 // maxbdiff and totdiff for every frame pair, block size and chroma setting.
+// The kernel is that of ivtc-videotoolbox-speed.patch (AetherEngine #1243): one group of BDN
+// threads per half-block, dispatched here as the wrapper does.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <stdlib.h>
@@ -9,6 +11,8 @@
 #include "libavfilter/vf_decimate.c"
 
 struct dmvt_block_diff_params { uint32_t width, height, channels, hblockx, hblocky, ncx, ncy, stride; };
+// Must match BDN in vf_decimate_videotoolbox.m and the .metal file.
+#define BDN 32
 
 static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
@@ -71,9 +75,12 @@ static void gpu_diffs(DecimateContext *dm, const AVFrame *f1, const AVFrame *f2,
         [e setComputePipelineState:pso];
         [e setTexture:plane_tex(f1, p) atIndex:0]; [e setTexture:plane_tex(f2, p) atIndex:1];
         [e setBuffer:out offset:0 atIndex:0]; [e setBytes:&bp length:sizeof(bp) atIndex:1];
-        NSUInteger tw = pso.threadExecutionWidth, th = pso.maxTotalThreadsPerThreadgroup / tw;
-        [e dispatchThreads:MTLSizeMake(bp.ncx, bp.ncy, 1) threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+        [e dispatchThreadgroups:MTLSizeMake(bp.ncx, bp.ncy, 1) threadsPerThreadgroup:MTLSizeMake(BDN, 1, 1)];
         [e endEncoding]; [cb commit]; [cb waitUntilCompleted];
+        if (cb.status == MTLCommandBufferStatusError) {
+            fprintf(stderr, "command buffer failed: %s\n", cb.error.description.UTF8String);
+            exit(2);
+        }
         const uint32_t *v = out.contents;
         for (uint32_t cy = 0; cy < bp.ncy; cy++)
             for (uint32_t cx = 0; cx < bp.ncx; cx++)
@@ -100,16 +107,37 @@ int main(int argc, char **argv)
         NSString *src = [NSString stringWithContentsOfFile:@(argv[1]) encoding:NSUTF8StringEncoding error:&err];
         id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
         if (!lib) { fprintf(stderr, "metal: %s\n", err.description.UTF8String); return 1; }
-        pso = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"block_diff"] error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"block_diff"];
+        if (fn)
+            pso = [dev newComputePipelineStateWithFunction:fn error:&err];
+        if (!pso) { fprintf(stderr, "no pipeline block_diff\n"); return 1; }
+        // The wrapper's init checks: BDN threads per group, and a threadgroup array of BDN
+        // uint (a little padding allowed), so a .metal file with another BDN is refused.
+        if (pso.maxTotalThreadsPerThreadgroup < BDN) {
+            fprintf(stderr, "pipeline block_diff allows fewer than %d threads per group\n", BDN);
+            return 1;
+        }
+        {
+            const NSUInteger want = BDN * sizeof(uint32_t), have = pso.staticThreadgroupMemoryLength;
+            if (have < want || have > want + 32) {
+                fprintf(stderr, "pipeline block_diff holds %lu bytes of threadgroup memory, not %lu\n",
+                        (unsigned long)have, (unsigned long)want);
+                return 1;
+            }
+        }
 
-        static const int sizes[][2] = { {16,16}, {17,9}, {37,23}, {64,48}, {333,101}, {720,480}, {720,576}, {1920,1080} };
-        static const int blocks[][2] = { {32,32}, {4,4}, {8,16}, {16,8}, {64,64}, {512,512} };
+        // 714x484 and 1442x1084 as in matrix.sh's edge clips; 4x512 and 512x4 give half-blocks
+        // of one or two columns or rows, fewer texels than a group has threads.
+        static const int sizes[][2] = { {16,16}, {17,9}, {37,23}, {64,48}, {333,101}, {714,484}, {720,480}, {720,576},
+                                        {1442,1084}, {1920,1080} };
+        static const int blocks[][2] = { {32,32}, {4,4}, {8,16}, {16,8}, {64,64}, {512,512}, {4,512}, {512,4} };
+        const int nsizes = (int)(sizeof(sizes) / sizeof(sizes[0])), nblocks = (int)(sizeof(blocks) / sizeof(blocks[0]));
         long cases = 0, diffs = 0;
-        for (int si = 0; si < 8; si++)
+        for (int si = 0; si < nsizes; si++)
         for (int style = 0; style < 3; style++) {
             const int w = sizes[si][0], h = sizes[si][1];
             AVFrame *a = new_frame(w, h, style, 0), *b = new_frame(w, h, style, 1);
-            for (int bi = 0; bi < 6; bi++)
+            for (int bi = 0; bi < nblocks; bi++)
             for (int chroma = 0; chroma < 2; chroma++) {
                 DecimateContext dmc = { 0 }, *dm = &dmc;
                 struct qitem q;

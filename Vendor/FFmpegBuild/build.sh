@@ -157,24 +157,23 @@ s#               ctx->presentation\.palette_id\);\n        avsubtitle_free\(sub\
     fi
 }
 
-patch_ffmpeg_visionos() {
-    # visionOS has no OpenGL and no OpenGL ES, so kCVPixelBufferOpenGLESCompatibilityKey
+patch_ffmpeg_no_gles() {
+    # visionOS and Mac Catalyst have no OpenGL ES, so kCVPixelBufferOpenGLESCompatibilityKey
     # is marked unavailable there. Upstream picks that key on TARGET_OS_IPHONE, which is 1
-    # on visionOS (TARGET_OS_IOS is the one that is 0), so the hardware-decode path fails
-    # to compile for xros with "'kCVPixelBufferOpenGLESCompatibilityKey' is unavailable".
+    # on both, so the hardware-decode path fails to compile for xros and macabi with
+    # "'kCVPixelBufferOpenGLESCompatibilityKey' is unavailable".
     # Nothing is lost by omitting it: the attribute only asks CoreVideo to make the buffer
-    # bindable as a GL texture, and on visionOS every consumer is Metal, which the
-    # IOSurface backing set just above already covers. TARGET_OS_VISION is defined as 0 on
-    # SDKs that predate it, and an undefined macro evaluates to 0 in #if, so this is safe
-    # on every other slice.
+    # bindable as a GL texture, and every consumer there is Metal, which the
+    # IOSurface backing set just above already covers. Both macros are 0 (or undefined,
+    # which #if reads as 0) on every other slice.
     local F="${FFMPEG_SRC}/libavcodec/videotoolbox.c"
     grep -q "TARGET_OS_VISION" "${F}" && return
-    echo "→ Patching FFmpeg: skip the OpenGL ES buffer attribute on visionOS"
+    echo "→ Patching FFmpeg: skip the OpenGL ES buffer attribute on visionOS and Mac Catalyst"
     perl -0777 -pi -e '
-s@\#if TARGET_OS_IPHONE\n    CFDictionarySetValue\(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey, kCFBooleanTrue\);\n\#else@\#if TARGET_OS_VISION\n    /* visionOS has neither OpenGL ES nor OpenGL, and the key is unavailable there.\n     * Consumers are Metal, which the IOSurface properties above already cover.\n     * See FFmpegBuild build.sh patch_ffmpeg_visionos. */\n\#elif TARGET_OS_IPHONE\n    CFDictionarySetValue(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey, kCFBooleanTrue);\n\#else@;
+s@\#if TARGET_OS_IPHONE\n    CFDictionarySetValue\(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey, kCFBooleanTrue\);\n\#else@\#if TARGET_OS_VISION || TARGET_OS_MACCATALYST\n    /* No OpenGL ES on visionOS and Mac Catalyst, the key is unavailable there.\n     * Consumers are Metal, which the IOSurface properties above already cover.\n     * See FFmpegBuild build.sh patch_ffmpeg_no_gles. */\n\#elif TARGET_OS_IPHONE\n    CFDictionarySetValue(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey, kCFBooleanTrue);\n\#else@;
 ' "${F}"
     if ! grep -q "TARGET_OS_VISION" "${F}"; then
-        echo "ERROR: visionOS videotoolbox patch did not apply (upstream source changed?)"
+        echo "ERROR: OpenGL ES videotoolbox patch did not apply (upstream source changed?)"
         exit 1
     fi
 }
@@ -859,6 +858,11 @@ build_one() {
     echo "✓ FFmpeg ${KEY} → ${INSTALL_DIR}"
 }
 
+# Platforms whose app bundle is a macOS bundle, so frameworks need Versions/A.
+is_deep_bundle() {
+    [[ "$1" == "macos" || "$1" == "maccatalyst" ]]
+}
+
 # The compilers record absolute build-directory install names (FFmpeg,
 # libtool) or bare @rpath dylib names (meson). Rewrite the binary's own id
 # and every reference to a sibling library to @rpath framework paths so the
@@ -867,7 +871,7 @@ fix_install_names() {
     local BIN="$1" FW="$2" PLATFORM="$3"
 
     local SUBPATH="${FW}.framework/${FW}"
-    [[ "${PLATFORM}" == "macos" ]] && SUBPATH="${FW}.framework/Versions/A/${FW}"
+    is_deep_bundle "${PLATFORM}" && SUBPATH="${FW}.framework/Versions/A/${FW}"
     install_name_tool -id "@rpath/${SUBPATH}" "${BIN}"
 
     local PAIRS=(
@@ -885,7 +889,7 @@ fix_install_names() {
             TARGET_FW="${PAIR##*:}"
             if [[ "${BASE}" == ${NAME}.dylib || "${BASE}" == ${NAME}.*.dylib ]]; then
                 NEW="${TARGET_FW}.framework/${TARGET_FW}"
-                [[ "${PLATFORM}" == "macos" ]] && NEW="${TARGET_FW}.framework/Versions/A/${TARGET_FW}"
+                is_deep_bundle "${PLATFORM}" && NEW="${TARGET_FW}.framework/Versions/A/${TARGET_FW}"
                 install_name_tool -change "${DEP}" "@rpath/${NEW}" "${BIN}"
             fi
         done
@@ -1100,6 +1104,7 @@ EOF
         xros)        MIN_OS="1.0";  SUPPORTED_PLATFORM="XROS" ;;
         xrsimulator) MIN_OS="1.0";  SUPPORTED_PLATFORM="XRSimulator" ;;
         macos)       MIN_OS="14.0"; SUPPORTED_PLATFORM="MacOSX" ;;
+        maccatalyst) MIN_OS="16.0"; SUPPORTED_PLATFORM="MacOSX" ;;
         *)           MIN_OS="26.0"; SUPPORTED_PLATFORM="iPhoneOS" ;;
     esac
 
@@ -1125,11 +1130,11 @@ EOF
     # binary/Headers/Modules under Versions/A and Info.plist in
     # Versions/A/Resources. iOS/tvOS use shallow bundles (everything at the
     # root), which is what we built above. Restructure only the macOS
-    # framework, otherwise Xcode 15+/26 rejects it during embedded-framework
+    # and Mac Catalyst frameworks, otherwise Xcode 15+/26 rejects it during embedded-framework
     # validation: "contains Info.plist, expected
     # Versions/Current/Resources/Info.plist since the platform does not use
     # shallow bundles".
-    if [[ "${PLATFORM}" == "macos" ]]; then
+    if is_deep_bundle "${PLATFORM}"; then
         local V="${FW_DIR}/Versions/A"
         mkdir -p "${V}/Resources"
         mv "${FW_DIR}/${FW}"      "${V}/${FW}"
@@ -1168,6 +1173,7 @@ make_xcframeworks() {
         make_framework "$LIB" "$FW" "xros"         xros-arm64
         make_framework "$LIB" "$FW" "xrsimulator"  xrsimulator-arm64
         make_framework "$LIB" "$FW" "macos"        macos-arm64 macos-x86_64
+        make_framework "$LIB" "$FW" "maccatalyst"  maccatalyst-arm64 maccatalyst-x86_64
 
         local XCF="${OUTPUT_DIR}/${FW}.xcframework"
         rm -rf "${XCF}"
@@ -1181,7 +1187,7 @@ make_xcframeworks() {
         echo "  → ${FW}.xcframework"
         local ARGS=()
         local P=""
-        for P in ios isimulator tvos tvsimulator xros xrsimulator macos; do
+        for P in ios isimulator tvos tvsimulator xros xrsimulator macos maccatalyst; do
             ARGS+=(-framework "${BUILD_DIR}/frameworks/${P}/${FW}.framework")
             if [[ "${LINKAGE}" == "dynamic" && "${P}" != *simulator ]]; then
                 ARGS+=(-debug-symbols "${BUILD_DIR}/dsyms/${P}/${FW}.framework.dSYM")
@@ -1698,6 +1704,97 @@ patch_ffmpeg_ivtc_videotoolbox_speed() {
     }
 }
 
+patch_ffmpeg_ivtc_videotoolbox_speed2() {
+    # AetherEngine #1243 round two, on top of patch_ffmpeg_ivtc_videotoolbox_speed. decimate's
+    # block_diff steps a patch of 32 threads over the half-block instead of dividing per texel.
+    # Same output.
+    local P="${SCRIPT_DIR}/patches/ivtc-videotoolbox-speed2.patch"
+    if grep -q "lane >> ctz(lx)" "${FFMPEG_SRC}/libavfilter/metal/vf_decimate_videotoolbox.metal"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: decimate_videotoolbox without a divide per texel (AetherEngine #1243)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: ivtc-videotoolbox-speed2 patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_mlp_parser_resync() {
+    # AetherEngine #1406. After a seek the TrueHD parser drops access units until the next major
+    # sync, but the sync unit kept the timestamp fetched for the first dropped unit. Sound then
+    # played up to 0.1 s early until the next seek. The patch counts the dropped units and moves
+    # the timestamp by them.
+    local P="${SCRIPT_DIR}/patches/mlp-parser-resync-timestamps.patch"
+    if grep -q "skipped_units" "${FFMPEG_SRC}/libavcodec/mlp_parser.c"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: TrueHD parser timestamps after a seek (AetherEngine #1406)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: mlp-parser-resync-timestamps patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_mpegts_section_streams() {
+    # AetherEngine #1432. A live channel with interactive TV lists DSM-CC and AIT streams in its PMT.
+    # They carry sections, never packets, and avformat_find_stream_info() waited for them until its
+    # time limit. The patch knows the DSM-CC types and tells the probe about section streams.
+    local P="${SCRIPT_DIR}/patches/mpegts-section-streams.patch"
+    if grep -q "STREAM_TYPE_DSMCC_B" "${FFMPEG_SRC}/libavformat/mpegts.h"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: mpegts probing ignores section streams (AetherEngine #1432)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: mpegts-section-streams patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_bwdif_videotoolbox_strict_still() {
+    # AetherEngine #1413, on top of patch_ffmpeg_bwdecomb_videotoolbox. Adds the strict_still option
+    # to both filters: a sample counts as still only if its neighbours in the row are still too.
+    # bwdif's own test calls the inside of a letter stem still when a ticker moves by one stem per
+    # field, and tears it. Off by default, where the output stays equal to CPU bwdif.
+    local P="${SCRIPT_DIR}/patches/bwdif-videotoolbox-strict-still.patch"
+    if grep -q "still_step" "${FFMPEG_SRC}/libavfilter/metal/vf_bwdif_videotoolbox.metal"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: strict_still for the Metal deinterlacers (AetherEngine #1413)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: bwdif-videotoolbox-strict-still patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_vc1_aarch64_overflow() {
+    # AetherEngine #1407. The aarch64 part of FFmpeg PR 25869 (c81e35cf2b, merged 2026-11-25), not in
+    # n9.1: the 8x4 and 4x4 inverse transforms overflowed 16 bits and bright pixels came out black.
+    # Drop it once the pinned tag has the commit.
+    local P="${SCRIPT_DIR}/patches/vc1-aarch64-inverse-transform-overflow.patch"
+    if grep -q "add             v6.8h, v7.8h, v1.8h     //" "${FFMPEG_SRC}/libavcodec/aarch64/vc1dsp_neon.S"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: VC-1 aarch64 inverse transform overflow (FFmpeg PR 25869)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: vc1-aarch64-inverse-transform-overflow patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_vc1_loop_filter() {
+    # AetherEngine #1407, on top of patch_ffmpeg_vc1_aarch64_overflow. The aarch64 VC-1 loop filter
+    # without its branches, same output in fewer cycles.
+    local P="${SCRIPT_DIR}/patches/vc1-loop-filter-no-branches.patch"
+    if grep -q "decides for all 4" "${FFMPEG_SRC}/libavcodec/aarch64/vc1dsp_neon.S"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: VC-1 aarch64 loop filter without branches (AetherEngine #1407)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: vc1-loop-filter-no-branches patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
 patch_ffmpeg_ac3dsp_aarch64_lgpl() {
     # FFmpegBuild #16. libavcodec/aarch64/ac3dsp_init_aarch64.c and ac3dsp_neon.S came with a
     # GPL header by mistake, and upstream builds them into every aarch64 libavcodec with AC-3 in
@@ -1739,7 +1836,7 @@ echo "╚═══════════════════════�
 fetch_ffmpeg
 patch_ffmpeg_yadif_videotoolbox
 patch_ffmpeg_pgssub
-patch_ffmpeg_visionos
+patch_ffmpeg_no_gles
 patch_ffmpeg_matroska_tts
 patch_ffmpeg_mpegts_mpeg1_probe
 patch_ffmpeg_eac3_dec3
@@ -1757,6 +1854,12 @@ patch_ffmpeg_bwdecomb_videotoolbox
 patch_ffmpeg_vc1_frame_threads
 patch_ffmpeg_ivtc_videotoolbox
 patch_ffmpeg_ivtc_videotoolbox_speed
+patch_ffmpeg_ivtc_videotoolbox_speed2
+patch_ffmpeg_mlp_parser_resync
+patch_ffmpeg_mpegts_section_streams
+patch_ffmpeg_bwdif_videotoolbox_strict_still
+patch_ffmpeg_vc1_aarch64_overflow
+patch_ffmpeg_vc1_loop_filter
 patch_ffmpeg_ac3dsp_aarch64_lgpl
 patch_ffmpeg_crc_aarch64_lgpl
 ffmpeg_patch_stamp > "${FFMPEG_PATCH_STAMP}"
@@ -1777,6 +1880,8 @@ build_dav1d_one xros-arm64         xros             arm64  arm64-apple-xros1.0  
 build_dav1d_one xrsimulator-arm64  xrsimulator      arm64  arm64-apple-xros1.0-simulator          1.0
 build_dav1d_one macos-arm64        macosx           arm64  arm64-apple-macos14.0                  14.0
 build_dav1d_one macos-x86_64       macosx           x86_64 x86_64-apple-macos14.0                 14.0
+build_dav1d_one maccatalyst-arm64  macosx           arm64  arm64-apple-ios16.0-macabi             16.0
+build_dav1d_one maccatalyst-x86_64 macosx           x86_64 x86_64-apple-ios16.0-macabi            16.0
 
 # Build zimg for all platforms (FFmpeg's configure must find it)
 build_zimg_one ios-arm64          iphoneos         arm64  arm64-apple-ios16.0                    16.0
@@ -1789,6 +1894,8 @@ build_zimg_one xros-arm64         xros             arm64  arm64-apple-xros1.0   
 build_zimg_one xrsimulator-arm64  xrsimulator      arm64  arm64-apple-xros1.0-simulator          1.0
 build_zimg_one macos-arm64        macosx           arm64  arm64-apple-macos14.0                  14.0
 build_zimg_one macos-x86_64       macosx           x86_64 x86_64-apple-macos14.0                 14.0
+build_zimg_one maccatalyst-arm64  macosx           arm64  arm64-apple-ios16.0-macabi             16.0
+build_zimg_one maccatalyst-x86_64 macosx           x86_64 x86_64-apple-ios16.0-macabi            16.0
 
 # Build libzvbi for all platforms (FFmpeg's configure must find it for the teletext decoder)
 build_zvbi_one ios-arm64          iphoneos         arm64  arm64-apple-ios16.0                    16.0
@@ -1801,6 +1908,8 @@ build_zvbi_one xros-arm64         xros             arm64  arm64-apple-xros1.0   
 build_zvbi_one xrsimulator-arm64  xrsimulator      arm64  arm64-apple-xros1.0-simulator          1.0
 build_zvbi_one macos-arm64        macosx           arm64  arm64-apple-macos14.0                  14.0
 build_zvbi_one macos-x86_64       macosx           x86_64 x86_64-apple-macos14.0                 14.0
+build_zvbi_one maccatalyst-arm64  macosx           arm64  arm64-apple-ios16.0-macabi             16.0
+build_zvbi_one maccatalyst-x86_64 macosx           x86_64 x86_64-apple-ios16.0-macabi            16.0
 
 # Build FFmpeg (links against dav1d)
 build_one ios-arm64          iphoneos         arm64  arm64-apple-ios16.0                    16.0
@@ -1813,6 +1922,8 @@ build_one xros-arm64         xros             arm64  arm64-apple-xros1.0        
 build_one xrsimulator-arm64  xrsimulator      arm64  arm64-apple-xros1.0-simulator          1.0
 build_one macos-arm64        macosx           arm64  arm64-apple-macos14.0                  14.0
 build_one macos-x86_64       macosx           x86_64 x86_64-apple-macos14.0                 14.0
+build_one maccatalyst-arm64  macosx           arm64  arm64-apple-ios16.0-macabi             16.0
+build_one maccatalyst-x86_64 macosx           x86_64 x86_64-apple-ios16.0-macabi            16.0
 
 make_xcframeworks
 write_build_info

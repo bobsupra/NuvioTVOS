@@ -1,0 +1,61 @@
+avfilter/decimate_videotoolbox: block_diff without a divide
+
+block_diff found each texel with i % bw and i / bw. The 32 threads now form a patch of lx by 32 / lx
+texels that steps over the half-block, so positions need no divide and a half-block narrower
+than 32 still uses every thread (given 32 texels). Kernel name, parameters, dispatch and threadgroup memory are unchanged.
+Sums are integers, so output is unchanged. GPU time of the kernel at 32x32 blocks, M1 Max: -20 to
+-25% at 1080, -5 to -9% at 480; no measurable wall time change. Goes on top of
+ivtc-videotoolbox-speed.patch (FFmpegBuild 1d079dea).
+
+diff --git a/libavfilter/metal/vf_decimate_videotoolbox.metal b/libavfilter/metal/vf_decimate_videotoolbox.metal
+index 9872d66..ece3da3 100644
+--- a/libavfilter/metal/vf_decimate_videotoolbox.metal
++++ b/libavfilter/metal/vf_decimate_videotoolbox.metal
+@@ -45,12 +45,16 @@ struct block_diff_params {
+ /* Threads per group. Must match BDN in vf_decimate_videotoolbox.m. */
+ #define BDN 32
+ 
+-/* One half-block of one plane, in one 32-thread group: each thread adds a
+- * strided share of the half-block's texels, then the group adds the 32 shares
+- * in threadgroup memory. With one thread per half-block, a 1080 frame has only
+- * about 8,000 threads, too few to keep the GPU busy. A sum is at most
+- * 256 * 256 * 255 * 2, which fits in 32 bits, and integer sums do not depend
+- * on order; the filter adds the planes in 64 bits, as calc_diffs does. */
++/* One half-block of one plane, in one 32-thread group: each thread adds its
++ * share of the half-block's texels, then the group adds the 32 shares in
++ * threadgroup memory. The threads form a patch of lx by BDN / lx texels that
++ * steps over the half-block, so a half-block narrower than BDN still uses them
++ * all (given 32 texels) and no position needs a divide. lx comes from the nominal hblockx, a
++ * power of two (init's check), and the picture's edge only ends the loops
++ * early. With one thread per half-block, a 1080 frame has only about 8,000
++ * threads, too few to keep the GPU busy. A sum is at most 256 * 256 * 255 * 2,
++ * which fits in 32 bits, and integer sums do not depend on order; the filter
++ * adds the planes in 64 bits, as calc_diffs does. */
+ kernel void block_diff(utex a [[texture(0)]],
+                        utex b [[texture(1)]],
+                        device uint *out [[buffer(0)]],
+@@ -61,15 +65,17 @@ kernel void block_diff(utex a [[texture(0)]],
+     threadgroup uint part[BDN];
+     const uint x0 = g.x * p.hblockx, x1 = min(x0 + p.hblockx, p.width);
+     const uint y0 = g.y * p.hblocky, y1 = min(y0 + p.hblocky, p.height);
+-    const uint bw = x1 - x0, n = bw * (y1 - y0);
++    const uint lx = min(p.hblockx, uint(BDN)), ly = BDN / lx;
+     uint sum = 0;
+ 
+-    for (uint i = lane; i < n; i += BDN) {
+-        const uint2 xy = uint2(x0 + i % bw, y0 + i / bw);
+-        const uint4 va = a.read(xy), vb = b.read(xy);
+-        sum += uint(abs(int(va.x) - int(vb.x)));
+-        if (p.channels > 1)
+-            sum += uint(abs(int(va.y) - int(vb.y)));
++    for (uint y = y0 + (lane >> ctz(lx)); y < y1; y += ly) {
++        for (uint x = x0 + (lane & (lx - 1)); x < x1; x += lx) {
++            const uint2 xy = uint2(x, y);
++            const uint4 va = a.read(xy), vb = b.read(xy);
++            sum += uint(abs(int(va.x) - int(vb.x)));
++            if (p.channels > 1)
++                sum += uint(abs(int(va.y) - int(vb.y)));
++        }
+     }
+     part[lane] = sum;
+     threadgroup_barrier(mem_flags::mem_threadgroup);

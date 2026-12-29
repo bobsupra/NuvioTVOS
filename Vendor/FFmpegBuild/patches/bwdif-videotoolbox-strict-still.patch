@@ -1,0 +1,173 @@
+bwdif_videotoolbox, bwdecomb_videotoolbox: add strict_still
+
+A sample counts as still only if its neighbours in the row are still too, so
+text that moves by one letter stem per field no longer tears. Off by default,
+where the output stays equal to CPU bwdif. AetherEngine issue 1413.
+
+diff --git a/libavfilter/metal/vf_bwdif_videotoolbox.metal b/libavfilter/metal/vf_bwdif_videotoolbox.metal
+index cb9d268..8230561 100644
+--- a/libavfilter/metal/vf_bwdif_videotoolbox.metal
++++ b/libavfilter/metal/vf_bwdif_videotoolbox.metal
+@@ -80,6 +80,8 @@ using namespace metal;
+  * scale:     the largest container value (255 or 65535), to write to the
+  *            unorm destination.
+  * clip_max:  the largest sample value, (1 << depth) - 1.
++ * still_step: 0, or the texel distance of the strict_still test's nearest
++ *            neighbours (the others are at twice and four times that).
+  */
+ struct deintParams {
+     uint parity;
+@@ -88,6 +90,7 @@ struct deintParams {
+     uint shift;
+     uint scale;
+     int clip_max;
++    int still_step;
+ };
+ 
+ /* BBC PH-2071 (Weston 3 field deinterlacer) coefficients, as in bwdifdsp.c. */
+@@ -138,6 +141,23 @@ template <typename V> static inline V shr(V x, int n)
+     return floor(x * (1.0f / float(1 << n)));
+ }
+ 
++/* bwdif's temporal difference at (x, y), a row of the missing field. Zero
++ * means nothing changed there between the neighbouring frames. */
++template <typename V, int SH>
++static inline V temporal_diff(src_tex prev, src_tex cur, src_tex next, src_tex prev2, src_tex next2,
++                              constant deintParams& p, int x, int y, int ym1, int yp1)
++{
++    const uint s = lay_shift<SH>(p);
++    const V c = load<V>(cur, x, ym1, s);
++    const V e = load<V>(cur, x, yp1, s);
++    const V diff1 = shr(abs(load<V>(prev, x, ym1, s) - c) + abs(load<V>(prev, x, yp1, s) - e), 1);
++    const V diff2 = shr(abs(load<V>(next, x, ym1, s) - c) + abs(load<V>(next, x, yp1, s) - e), 1);
++    return max(shr(abs(load<V>(prev2, x, y, s) - load<V>(next2, x, y, s)), 1), max(diff1, diff2));
++}
++
++static inline bool any_lane(bool v)  { return v; }
++static inline bool any_lane(bool2 v) { return any(v); }
++
+ /* The interpolated texel at (x, y), a row of the missing field, in a plane
+  * h rows high. Also used by bwdecomb_videotoolbox, which includes this file. */
+ template <typename V, int SH = -1>
+@@ -178,7 +198,18 @@ static inline V deint_missing(src_tex prev, src_tex cur, src_tex next, constant
+     V diff = max(shr(temporal_diff0, 1), max(temporal_diff1, temporal_diff2));
+     // bwdifdsp.c returns the temporal average before the spatial check when
+     // nothing moved, so this test uses diff as it stands here.
+-    const auto still = diff == zero;
++    auto still = diff == zero;
++    // Text that moves by one letter stem per field looks unchanged in all three
++    // differences inside a stem, and the temporal average then tears it. With
++    // strict_still a sample is still only if its neighbours in the row are too.
++    if (p.still_step && any_lane(still)) {
++        const int last = int(cur.get_width()) - 1;
++        for (int i = 0; i < 6 && any_lane(still); i++) {
++            const int dx = (i & 1 ? 1 : -1) * (p.still_step << (i >> 1));
++            still = still && temporal_diff<V, SH>(prev, cur, next, prev2, next2, p,
++                                                  clamp(x + dx, 0, last), y, ym1, yp1) == zero;
++        }
++    }
+ 
+     const bool edge = (y < 4) || ((y + 5) > h);
+     // filter_edge runs the spatial check only away from the outermost rows.
+diff --git a/libavfilter/vf_bwdecomb_videotoolbox.m b/libavfilter/vf_bwdecomb_videotoolbox.m
+index 8699f03..bc958e4 100644
+--- a/libavfilter/vf_bwdecomb_videotoolbox.m
++++ b/libavfilter/vf_bwdecomb_videotoolbox.m
+@@ -95,6 +95,7 @@
+ typedef struct BWDecombVTBwdifParams {
+     uint32_t parity, tff, field_end, shift, scale;
+     int clip_max;
++    int still_step;
+ } BWDecombVTBwdifParams;
+ 
+ typedef struct BWDecombVTOptions {
+@@ -103,6 +104,7 @@
+     int match, psf_cmoving, psf_arepeat, match_share, match_smooth;
+     int psf_chroma, psf_ccombpel;
+     int pw_thresh, pw_dilate, pw_cont;
++    int strict_still;
+     int timing;
+ } BWDecombVTOptions;
+ 
+@@ -286,6 +288,7 @@ static int filter(AVFilterContext *ctx, AVFrame *dst, int parity, int tff) API_A
+             BWDecombVTBwdifParams bp = {
+                 .parity = parity, .tff = tff, .field_end = field_end,
+                 .shift = comp->shift, .scale = s->scale, .clip_max = (1 << comp->depth) - 1,
++                .still_step = !o->strict_still ? 0 : !pl && !s->comb_pairs ? 2 : 1,
+             };
+             BWDecombVTParams pp = p;
+             pp.pw     = pl ? (s->w + 1) / 2 : s->w;
+@@ -675,6 +678,7 @@ static int config_output(AVFilterLink *link)
+     { "pw_thresh",    "keep bwdif's sample where the weave would comb, in 8-bit units (0 disables)", OFFSET(pw_thresh), AV_OPT_TYPE_INT, {.i64=4}, 0, 255, FLAGS },
+     { "pw_cont",      "also require the sample two rows away to comb", OFFSET(pw_cont), AV_OPT_TYPE_BOOL, {.i64=1}, 0, 1, FLAGS },
+     { "pw_dilate",    "also keep bwdif's sample next to a combed one",   OFFSET(pw_dilate), AV_OPT_TYPE_BOOL, {.i64=1}, 0, 1, FLAGS },
++    { "strict_still", "set whether a sample counts as still only if its neighbours in the row do too", OFFSET(strict_still), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, FLAGS },
+     { "timing",       "log the mean GPU and wall time per field at the end", OFFSET(timing), AV_OPT_TYPE_INT, {.i64=0}, 0, 1, FLAGS },
+     { NULL }
+ };
+diff --git a/libavfilter/vf_bwdif_videotoolbox.m b/libavfilter/vf_bwdif_videotoolbox.m
+index e1bd1c4..465dcf8 100644
+--- a/libavfilter/vf_bwdif_videotoolbox.m
++++ b/libavfilter/vf_bwdif_videotoolbox.m
+@@ -40,6 +40,7 @@
+ 
+ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
+     YADIFContext yadif;
++    int strict_still;
+ 
+     AVBufferRef       *device_ref;
+     AVBufferRef       *input_frames_ref;
+@@ -66,7 +67,7 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
+ // Using sizeof(BWDIFVTContext) outside of an availability check will error
+ // if we're targeting an older OS version, so we need to calculate the size ourselves
+ // (we'll statically verify it's correct in bwdif_videotoolbox_init behind a check)
+-#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 11 + sizeof(NSUInteger) * 8 + sizeof(int) * 8)
++#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 11 + sizeof(NSUInteger) * 8 + sizeof(int) * 10)
+ 
+ enum { KERNEL_DEINT, KERNEL_DEINT_UV, KERNEL_DEINT_UV_8, KERNEL_DEINT_UV_10, NB_KERNELS };
+ 
+@@ -78,6 +79,7 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
+     uint shift;
+     uint scale;
+     int clip_max;
++    int still_step;
+ };
+ 
+ // A Metal view of one plane; with half_width, a one-channel plane seen as
+@@ -113,6 +115,7 @@ static void encode_plane(AVFilterContext *ctx,
+                          id<MTLTexture> next,
+                          const AVComponentDescriptor *comp,
+                          id<MTLComputePipelineState> pipeline,
++                         int still_step,
+                          int parity,
+                          int tff) API_AVAILABLE(macos(10.11), ios(8.3))
+ {
+@@ -124,6 +127,7 @@ static void encode_plane(AVFilterContext *ctx,
+         .shift = comp->shift,
+         .scale = comp->depth + comp->shift > 8 ? 0xFFFF : 0xFF,
+         .clip_max = (1 << comp->depth) - 1,
++        .still_step = still_step,
+     };
+ 
+     [encoder setTexture:dst  atIndex:0];
+@@ -184,7 +188,11 @@ static int filter(AVFilterContext *ctx, AVFrame *dst,
+                          CVMetalTextureGetTexture(tex[0]),
+                          CVMetalTextureGetTexture(tex[1]),
+                          CVMetalTextureGetTexture(tex[2]),
+-                         comp, s->mtlPipeline[s->kernel[comp->plane]], parity, tff);
++                         comp, s->mtlPipeline[s->kernel[comp->plane]],
++                         // 2, 4 and 8 samples away in luma, 1, 2 and 4 in a
++                         // two-channel chroma plane.
++                         !s->strict_still ? 0 : s->kernel[comp->plane] == KERNEL_DEINT ? 2 : 1,
++                         parity, tff);
+         }
+ 
+         [encoder endEncoding];
+@@ -516,6 +524,7 @@ static int config_output(AVFilterLink *link)
+     CONST("all",        "deinterlace all frames",                       YADIF_DEINT_ALL,        "deint"),
+     CONST("interlaced", "only deinterlace frames marked as interlaced", YADIF_DEINT_INTERLACED, "deint"),
+     #undef OFFSET
++    { "strict_still", "set whether a sample counts as still only if its neighbours in the row do too", offsetof(BWDIFVTContext, strict_still), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, FLAGS },
+ 
+     { NULL }
+ };

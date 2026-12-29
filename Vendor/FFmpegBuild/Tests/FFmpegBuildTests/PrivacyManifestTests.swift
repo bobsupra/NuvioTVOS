@@ -65,6 +65,7 @@ struct PrivacyManifestTests {
             for slice in slices {
                 let framework = slice.appendingPathComponent("\(name).framework")
                 let isDeep = slice.lastPathComponent.hasPrefix("macos")
+                    || slice.lastPathComponent.hasSuffix("maccatalyst")
                 let binary = isDeep
                     ? framework.appendingPathComponent("Versions/A/\(name)")
                     : framework.appendingPathComponent(name)

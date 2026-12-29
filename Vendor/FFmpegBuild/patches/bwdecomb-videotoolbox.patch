@@ -2160,7 +2160,7 @@ index 00000000..39f0376e
 +    if (@available(macOS 10.15, iOS 13.0, tvOS 13.0, *)) {
 +        if ([dev supportsFamily:MTLGPUFamilyApple7])
 +            return 1;
-+#if TARGET_OS_OSX
++#if TARGET_OS_OSX || TARGET_OS_MACCATALYST
 +        // Intel and AMD Macs. Mac2 is deprecated from the macOS 27 SDK on,
 +        // in favor of Apple7, which those GPUs do not report.
 +FF_DISABLE_DEPRECATION_WARNINGS

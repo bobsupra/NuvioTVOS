@@ -1,5 +1,6 @@
 import Testing
 import AetherLibavfilter
+import AetherLibavutil
 
 /// Proves the zscale + tonemap filters (and the graph endpoints) are
 /// actually compiled into the shipped libavfilter. `avfilter_get_by_name`
@@ -51,6 +52,20 @@ struct FilterAvailabilityTests {
         // takes bwdif_videotoolbox's place in the GPU graph. Without it the engine falls back to
         // bwdif_videotoolbox, so a missing filter would only show as "no change" on a device.
         #expect(avfilter_get_by_name("bwdecomb_videotoolbox") != nil)
+    }
+
+    @Test("the GPU deinterlacers have strict_still")
+    func strictStillAvailable() throws {
+        // patches/bwdif-videotoolbox-strict-still.patch, AetherEngine#1413. An unknown option in
+        // the graph description fails the graph, and the engine would fall back to another filter.
+        for name in ["bwdif_videotoolbox", "bwdecomb_videotoolbox"] {
+            let filter = try #require(avfilter_get_by_name(name))
+            var filterClass = filter.pointee.priv_class
+            let option = withUnsafeMutablePointer(to: &filterClass) {
+                av_opt_find($0, "strict_still", nil, 0, AV_OPT_SEARCH_FAKE_OBJ)
+            }
+            #expect(option != nil, "\(name) has no strict_still")
+        }
     }
 
     @Test("inverse telecine filters are available")

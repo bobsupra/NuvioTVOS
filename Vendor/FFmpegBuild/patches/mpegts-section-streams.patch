@@ -1,0 +1,48 @@
+mpegts: do not wait for packets of section-only streams
+
+DSM-CC streams (types 0x0a to 0x0d) carry sections, never PES packets, and a
+section stream's type never reached the codec context, so
+avformat_find_stream_info() read on until its limit. AetherEngine issue 1432.
+
+diff --git a/libavformat/mpegts.c b/libavformat/mpegts.c
+index 8c8d3c7..606859a 100644
+--- a/libavformat/mpegts.c
++++ b/libavformat/mpegts.c
+@@ -2647,6 +2647,12 @@ static int is_pes_stream(int stream_type, uint32_t prog_reg_desc)
+     switch (stream_type) {
+     case STREAM_TYPE_PRIVATE_SECTION:
+     case STREAM_TYPE_ISO_IEC_14496_SECTION:
++    /* DSM-CC (ISO/IEC 13818-6) types A to D: object carousels and the like,
++     * all carried in sections. */
++    case STREAM_TYPE_DSMCC_A:
++    case STREAM_TYPE_DSMCC_B:
++    case STREAM_TYPE_DSMCC_C:
++    case STREAM_TYPE_DSMCC_D:
+         return 0;
+     case STREAM_TYPE_SCTE_DATA_SCTE_35:
+         /* This User Private stream_type value is used by multiple organizations
+@@ -2941,6 +2947,9 @@ static void pmt_cb(MpegTSFilter *filter, const uint8_t *section, int section_len
+                     goto out;
+                 st->id = pid;
+                 st->codecpar->codec_type = AVMEDIA_TYPE_DATA;
++                /* No packet follows that would carry the type over to the
++                 * codec context avformat_find_stream_info() checks. */
++                ffstream(st)->need_context_update = 1;
+                 if (stream_type == STREAM_TYPE_SCTE_DATA_SCTE_35 && prog_reg_desc == AV_RL32("CUEI")) {
+                     mpegts_find_stream_type(st, stream_type, SCTE_types);
+                     mpegts_open_section_filter(ts, pid, scte_data_cb, ts, 1);
+diff --git a/libavformat/mpegts.h b/libavformat/mpegts.h
+index 58ef248..a888b18 100644
+--- a/libavformat/mpegts.h
++++ b/libavformat/mpegts.h
+@@ -128,6 +128,10 @@
+ #define STREAM_TYPE_AUDIO_MPEG2     0x04
+ #define STREAM_TYPE_PRIVATE_SECTION 0x05
+ #define STREAM_TYPE_PRIVATE_DATA    0x06
++#define STREAM_TYPE_DSMCC_A         0x0a
++#define STREAM_TYPE_DSMCC_B         0x0b
++#define STREAM_TYPE_DSMCC_C         0x0c
++#define STREAM_TYPE_DSMCC_D         0x0d
+ #define STREAM_TYPE_AUDIO_AAC       0x0f
+ #define STREAM_TYPE_AUDIO_AAC_LATM  0x11
+ #define STREAM_TYPE_VIDEO_MPEG4     0x10
