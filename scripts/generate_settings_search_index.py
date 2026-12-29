@@ -61,6 +61,7 @@ CATEGORIES = {
 # draws as pages of their own, such as Add-ons, are found on those pages instead.
 PAGES = {
     ("AppearanceSettingsView", "showingCustomPosterSettings"): "customPosters",
+    ("AppearanceSettingsView", "showingCardDepthSettings"): "cardDepth",
     ("LayoutDiscoverySettingsView", "showingStreamListEditor"): "streamList",
     ("StreamListStyleEditor", "showingBadgeManager"): "streamBadges",
     ("IntegrationSettingsView", "showingTraktSettings"): "trakt",
@@ -129,6 +130,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "settings_nuvio_rail": ["rail", "dock", "navigation"],
     "settings_desktop_layout": ["desktop", "grouped", "groups", "pages", "flat", "classic", "categories", "settings layout"],
     "tvos_settings_custom_poster_url": ["rpdb", "top posters", "pictorium", "artwork"],
+    "tvos_settings_card_depth_title": ["liquid glass", "glass", "card depth", "edge glow", "sheen", "subtle", "balanced", "bold"],
     "tvos_settings_nuvio_branding": ["launch screen", "splash", "logo"],
     "tvos_settings_seasonal_effects": ["christmas", "santa", "hat", "snow", "holiday", "winter", "festive"],
     "tvos_settings_app_icon": ["liquid glass", "arctic blue", "emerald", "rose gold", "copper", "graphite", "nuviotvos", "home screen icon"],

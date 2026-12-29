@@ -620,7 +620,6 @@ struct DiscoverCard: View {
     private var smoothFocus: Bool { cardAppearance.smoothFocus }
     private var focusHighlighter: Bool { cardAppearance.focusHighlighter }
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
-    private var liquidGlassCards: Bool { cardAppearance.liquidGlassCards }
     private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
     private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
 
@@ -670,12 +669,19 @@ struct DiscoverCard: View {
                     LiquidGlassCardModifier(
                         cornerRadius: cardCornerRadius,
                         isFocused: showsFocusedAppearance,
-                        isEnabled: liquidGlassCards,
+                        isEnabled: false,
                         coveredByArtwork: true
                     )
                 )
-                // Settings → Poster Card Style → Card depth effect.
-                .modifier(CardDepthEffect(style: cardAppearance.cardDepth, surface: .posters, shape: shape))
+                // Settings → Appearance → Card Depth Effect.
+                .modifier(
+                    CardDepthEffect(
+                        style: cardAppearance.cardDepth,
+                        surface: .posters,
+                        shape: shape,
+                        isFocused: showsFocusedAppearance
+                    )
+                )
                 .overlay(alignment: .topTrailing) {
                     WatchedCheckmarkBadge(meta: meta)
                 }

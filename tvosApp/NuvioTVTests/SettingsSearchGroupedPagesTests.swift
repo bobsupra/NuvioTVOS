@@ -86,10 +86,11 @@ final class SettingsSearchGroupedPagesTests: XCTestCase {
         XCTAssertEqual(catalogOrder.pages, [])
         // A view drawn on one page only, with SettingsPageOnly.
         XCTAssertEqual(try entry("Sync Now", in: "Watch Stats").settingsLeaf, .traktManage)
-        // A section the view names with its own constant.
+        // A sheet opened from Poster Card Style in Appearance.
         let depth = try entry("Enable depth effect")
         XCTAssertEqual(depth.settingsLeaf, .poster)
-        XCTAssertEqual(depth.section, "CARD DEPTH EFFECT")
+        XCTAssertEqual(depth.section, "POSTER CARD STYLE")
+        XCTAssertEqual(depth.pages, [.cardDepth])
         // A page row that opens a sheet is a result, and the sheet's settings open from its place.
         XCTAssertEqual(try entry("TMDB Enrichment").settingsLeaf, .int)
         let tmdbSetting = try XCTUnwrap(entries.first { $0.pages == [.tmdb] }, "no TMDB setting")

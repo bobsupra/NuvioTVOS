@@ -293,17 +293,24 @@
    "category": "Appearance",
    "group": "settings_poster_card_style",
    "groupText": "Card & Poster Style",
-   "kind": "toggle",
+   "keywords": [
+    "liquid glass",
+    "glass",
+    "card depth",
+    "edge glow",
+    "sheen",
+    "subtle",
+    "balanced",
+    "bold"
+   ],
+   "kind": "action",
    "leaf": "poster",
    "pages": [],
-   "quickToggle": false,
    "section": "POSTER CARD STYLE",
-   "subtitle": "tvos_liquid_glass_cards_subtitle",
-   "subtitleText": "Apply Apple TV frosted liquid glass effect, specular reflections, and translucent materials to portrait, landscape, and episode cards",
-   "title": "tvos_liquid_glass_cards",
-   "titleText": "Liquid Glass Cards",
-   "valueDefault": true,
-   "valueKey": "nuvio.tv.settings.layout.liquidGlassCards"
+   "subtitle": "tvos_settings_card_depth_open_subtitle",
+   "subtitleText": "Choose Liquid Glass (Subtle), edge glow, sheen, coverage, and which cards use it",
+   "title": "tvos_settings_card_depth_title",
+   "titleText": "Card Depth Effect"
   },
   {
    "category": "Appearance",
@@ -1229,15 +1236,14 @@
    "groupText": "Card Depth Effect",
    "kind": "toggle",
    "leaf": "poster",
-   "pages": [],
-   "quickToggle": true,
-   "section": "CARD DEPTH EFFECT",
+   "pages": [
+    "cardDepth"
+   ],
+   "section": "POSTER CARD STYLE",
    "subtitle": "settings_card_depth_description",
    "subtitleText": "Adds a lit top edge and a soft sheen to image cards for a subtle sense of depth.",
    "title": "settings_card_depth_enabled",
-   "titleText": "Enable depth effect",
-   "valueDefault": false,
-   "valueKey": "nuvio.tv.settings.layout.cardDepthEnabled"
+   "titleText": "Enable depth effect"
   },
   {
    "category": "Appearance",
@@ -1245,10 +1251,12 @@
    "groupText": "Card Depth Effect",
    "kind": "action",
    "leaf": "poster",
-   "pages": [],
-   "section": "CARD DEPTH EFFECT",
-   "subtitle": "tvos_settings_card_depth_reset_subtitle",
-   "subtitleText": "Turn the depth effect off and restore its glow, sheen, coverage and Apply to options",
+   "pages": [
+    "cardDepth"
+   ],
+   "section": "POSTER CARD STYLE",
+   "subtitle": "tvos_settings_card_depth_reset_subtitle_2",
+   "subtitleText": "Restore Subtle (Liquid Glass) and reset edge glow, sheen, coverage and Apply to options",
    "title": "action_reset",
    "titleText": "Reset to Default"
   },
@@ -1256,10 +1264,12 @@
    "category": "Appearance",
    "kind": "option",
    "leaf": "poster",
-   "pages": [],
-   "section": "CARD DEPTH EFFECT",
-   "subtitle": "tvos_settings_card_depth_edge_subtitle",
-   "subtitleText": "How bright the lit edge of the card is",
+   "pages": [
+    "cardDepth"
+   ],
+   "section": "POSTER CARD STYLE",
+   "subtitle": "tvos_settings_card_depth_edge_subtitle_2",
+   "subtitleText": "Subtle uses the Liquid Glass border; Balanced and Bold draw a brighter lit edge",
    "title": "settings_card_depth_edge",
    "titleText": "Edge glow"
   },
@@ -1267,8 +1277,10 @@
    "category": "Appearance",
    "kind": "option",
    "leaf": "poster",
-   "pages": [],
-   "section": "CARD DEPTH EFFECT",
+   "pages": [
+    "cardDepth"
+   ],
+   "section": "POSTER CARD STYLE",
    "subtitle": "tvos_settings_card_depth_sheen_subtitle",
    "subtitleText": "How strong the sheen over the top of the card is",
    "title": "settings_card_depth_sheen",
@@ -1278,8 +1290,10 @@
    "category": "Appearance",
    "kind": "option",
    "leaf": "poster",
-   "pages": [],
-   "section": "CARD DEPTH EFFECT",
+   "pages": [
+    "cardDepth"
+   ],
+   "section": "POSTER CARD STYLE",
    "subtitle": "tvos_settings_card_depth_coverage_subtitle",
    "subtitleText": "How far the lit edge runs around the card",
    "title": "settings_card_depth_edge_coverage",
@@ -10056,12 +10070,24 @@
   },
   {
    "category": "Appearance",
+   "keywords": [
+    "liquid glass",
+    "glass",
+    "card depth",
+    "edge glow",
+    "sheen",
+    "subtle",
+    "balanced",
+    "bold"
+   ],
    "kind": "group",
    "leaf": "poster",
-   "pages": [],
-   "section": "CARD DEPTH EFFECT",
-   "subtitle": "settings_card_depth_description",
-   "subtitleText": "Adds a lit top edge and a soft sheen to image cards for a subtle sense of depth.",
+   "pages": [
+    "cardDepth"
+   ],
+   "section": "POSTER CARD STYLE",
+   "subtitle": "tvos_settings_card_depth_sheet_subtitle",
+   "subtitleText": "Subtle matches the Liquid Glass card effect. Customize edge glow, top sheen, coverage, and where it applies.",
    "title": "tvos_settings_card_depth_title",
    "titleText": "Card Depth Effect"
   },
@@ -11714,6 +11740,11 @@
    "kind": "action",
    "title": "settings_anime_integrations",
    "titleText": "Anime Integrations"
+  },
+  "cardDepth": {
+   "kind": "action",
+   "title": "tvos_settings_card_depth_title",
+   "titleText": "Card Depth Effect"
   },
   "customFonts": {
    "kind": "action",

@@ -353,9 +353,142 @@ struct PosterCard: View {
     }
 
     #if os(tvOS)
+    private var usesNativeTVAppCardStyle: Bool {
+        TVAppHome.usesNativeCardButtonStyle(tvAppPage: tvAppPage)
+    }
+
+    private var canUseStatelessContinueOverlays: Bool {
+        effectiveLandscape
+            && (isTVAppBottomUpNextBadge || continueBadgeDisplayText == nil || !liquidGlassCards)
+    }
+
+    private var usesStatelessTVAppFocus: Bool {
+        usesNativeTVAppCardStyle
+            && !showsPosterTitle
+            && (!isContinueOrUpcomingCard || canUseStatelessContinueOverlays)
+            && !needsFocusedCardWork
+            && !(cardAppearance.amoled && cardAppearance.amoledSurfaces)
+    }
+
     /// The card's focus-only work (arming the landscape preload, the trailer's delay) is one
     /// task, which returns at once for a card that isn't focused.
+    @ViewBuilder
     private var focusableCard: some View {
+        if usesStatelessTVAppFocus {
+            Button(action: onClick) {
+                posterArtworkSurface(
+                    focusedForEffects: false,
+                    statelessContinueFocus: isContinueOrUpcomingCard
+                )
+                    .frame(width: cardWidth, height: cardHeight)
+                    .background {
+                        TVNativeFocusObserver(onFocusChange: reportNativeFocus)
+                    }
+            }
+            .buttonStyle(.card)
+            .buttonBorderShape(.roundedRectangle(radius: cardCornerRadius))
+            .accessibilityIdentifier("poster-card-\(externalFocusValue ?? meta.id)")
+            .disabled(!allowsFocus)
+            .modifier(TVAppInitialFocusModifier(
+                shouldRequestInitialFocus: shouldRequestInitialFocus,
+                onInitialFocusRequested: onInitialFocusRequested
+            ))
+            .modifier(ExternalFocusBinding(binding: externalFocus, id: externalFocusValue ?? meta.id))
+            .modifier(OptionalMoveCommandHandler(handler: onMove))
+            .titleActionsContextMenu(
+                meta: meta,
+                onOpenDetails: onOpenDetails ?? onClick,
+                continueProgress: continueProgress,
+                continueIsUpNext: continueIsUpNext,
+                onPlayManually: onPlayManually,
+                onStartFromBeginning: onStartFromBeginning,
+                onRemoveFromContinueWatching: onRemoveFromContinueWatching,
+                onRefreshCatalog: onRefreshCatalog,
+                isEnabled: true
+            )
+            .frame(width: cardWidth, height: totalCardHeight, alignment: .topLeading)
+        } else if usesNativeTVAppCardStyle {
+            VStack(alignment: .leading, spacing: 12) {
+                Button(action: onClick) {
+                    posterArtworkSurface
+                        .frame(width: cardWidth, height: cardHeight)
+                        .background {
+                            TVNativeFocusObserver(onFocusChange: reportNativeFocus)
+                        }
+                }
+                .buttonStyle(.card)
+                .buttonBorderShape(.roundedRectangle(radius: cardCornerRadius))
+                .accessibilityIdentifier("poster-card-\(externalFocusValue ?? meta.id)")
+                .disabled(!allowsFocus)
+                .focused($isFocused)
+                .modifier(ExternalFocusBinding(binding: externalFocus, id: externalFocusValue ?? meta.id))
+                .modifier(OptionalMoveCommandHandler(handler: onMove))
+                .titleActionsContextMenu(
+                    meta: meta,
+                    onOpenDetails: onOpenDetails ?? onClick,
+                    continueProgress: continueProgress,
+                    continueIsUpNext: continueIsUpNext,
+                    onPlayManually: onPlayManually,
+                    onStartFromBeginning: onStartFromBeginning,
+                    onRemoveFromContinueWatching: onRemoveFromContinueWatching,
+                    onRefreshCatalog: onRefreshCatalog,
+                    isEnabled: true
+                )
+                .onChange(of: isFocused) { _, focused in
+                    if focused {
+                        if didFinishTrailerPreview { didFinishTrailerPreview = false }
+                    } else {
+                        if landscapePreloadArmed { landscapePreloadArmed = false }
+                        if isTrailerPreviewActive || isTrailerPreviewReady {
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) { cancelTrailerPreview() }
+                        }
+                    }
+                }
+                .task(id: (isFocused && needsFocusedCardWork) ? trailerActivationIdentity : Self.unfocusedTaskKey) {
+                    guard isFocused, needsFocusedCardWork else { return }
+                    await runFocusedCardWork()
+                }
+                .onDisappear(perform: cancelTrailerPreview)
+                .onAppear {
+                    guard shouldRequestInitialFocus, !didRequestInitialFocus else {
+                        return
+                    }
+                    didRequestInitialFocus = true
+                    onInitialFocusRequested?()
+                    DispatchQueue.main.async {
+                        isFocused = true
+                    }
+                }
+                .onChange(of: shouldRequestInitialFocus) { _, shouldRequest in
+                    if shouldRequest {
+                        guard !didRequestInitialFocus else { return }
+                        didRequestInitialFocus = true
+                        onInitialFocusRequested?()
+                        DispatchQueue.main.async {
+                            isFocused = true
+                        }
+                    } else {
+                        didRequestInitialFocus = false
+                    }
+                }
+                .frame(width: cardWidth, height: cardHeight, alignment: .topLeading)
+
+                if showsPosterTitle {
+                    posterTitleView
+                        .offset(y: showsFocusedAppearance ? 8 : 0)
+                        .animation(effectiveSmoothFocus ? TVAppHome.focusAnimation : nil, value: showsFocusedAppearance)
+                }
+            }
+            .frame(width: cardWidth, height: totalCardHeight, alignment: .topLeading)
+            .zIndex(showsFocusedAppearance ? 1 : 0)
+        } else {
+            legacyFocusableCard
+        }
+    }
+
+    private var legacyFocusableCard: some View {
         // Keep directional input in tvOS's focus engine. Per-card move
         // handlers bypass the clickpad dead zone and can turn a light touch
         // into an immediate focus change.
@@ -383,21 +516,23 @@ struct PosterCard: View {
             )
             .onChange(of: isFocused) { _, focused in
                 if focused {
-                    didFinishTrailerPreview = false
+                    if didFinishTrailerPreview { didFinishTrailerPreview = false }
                 } else {
-                    landscapePreloadArmed = false
-                    // Focus moved on: the artwork is back in the same frame as the trailer
-                    // goes. With the trailer's 0.32 s fade, the card showed empty for a few
-                    // frames as the row moved, the trailer gone and the artwork barely in.
-                    var transaction = Transaction()
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) { cancelTrailerPreview() }
+                    if landscapePreloadArmed { landscapePreloadArmed = false }
+                    if isTrailerPreviewActive || isTrailerPreviewReady {
+                        // Focus moved on: the artwork is back in the same frame as the trailer
+                        // goes. With the trailer's 0.32 s fade, the card showed empty for a few
+                        // frames as the row moved, the trailer gone and the artwork barely in.
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { cancelTrailerPreview() }
+                    }
                 }
             }
             // An unfocused card's key is a constant: its task returns at once as it appears and
             // doesn't run again until the card is focused.
-            .task(id: isFocused ? trailerActivationIdentity : Self.unfocusedTaskKey) {
-                guard isFocused else { return }
+            .task(id: (isFocused && needsFocusedCardWork) ? trailerActivationIdentity : Self.unfocusedTaskKey) {
+                guard isFocused, needsFocusedCardWork else { return }
                 await runFocusedCardWork()
             }
             .onDisappear(perform: cancelTrailerPreview)
@@ -454,9 +589,9 @@ struct PosterCard: View {
     /// start the trailer after its delay.
     @MainActor
     private func runFocusedCardWork() async {
-        isTrailerPreviewActive = false
-        isTrailerPreviewReady = false
-        didFinishTrailerPreview = false
+        if isTrailerPreviewActive { isTrailerPreviewActive = false }
+        if isTrailerPreviewReady { isTrailerPreviewReady = false }
+        if didFinishTrailerPreview { didFinishTrailerPreview = false }
         var waited: Double = 0
         if !landscapePreloadArmed {
             do {
@@ -492,7 +627,46 @@ struct PosterCard: View {
     /// the focused card.
     private var posterContent: some View {
         VStack(alignment: .leading, spacing: 9) {
-            CachedPosterArtwork(
+            posterArtworkSurface
+                .overlay {
+                    if focusedBorderWidth > 0 {
+                        RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
+                            .stroke(AppFocusOutline.color, lineWidth: focusedBorderWidth)
+                    }
+                }
+                .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius)
+                .modifier(TVAppFocusLift(
+                    isFocused: showsFocusedAppearance,
+                    isActive: tvAppPage,
+                    animates: smoothFocusAnimations
+                ))
+
+            if showsPosterTitle {
+                posterTitleView
+            }
+        }
+        .frame(width: layoutWidth, height: totalCardHeight, alignment: .topLeading)
+    }
+
+    private var posterTitleView: some View {
+        MarqueeText(
+            meta.name,
+            size: effectiveHomeLayout == "Compact" ? 18 : 20, weight: showsFocusedAppearance ? .semibold : .medium,
+            color: titleColor,
+            isActive: showsFocusedAppearance && (!expandsToBackdrop || effectiveLandscape)
+        )
+        .frame(width: cardWidth, alignment: .leading)
+    }
+
+    private var posterArtworkSurface: some View {
+        posterArtworkSurface(focusedForEffects: showsFocusedAppearance)
+    }
+
+    private func posterArtworkSurface(
+        focusedForEffects: Bool,
+        statelessContinueFocus: Bool = false
+    ) -> some View {
+        CachedPosterArtwork(
                 urlString: imageUrl,
                 preloadURLString: landscapePreloadURL,
                 fallbackURLString: effectiveLandscape ? landscapeArtworkFallbackURL : portraitArtworkFallbackURL,
@@ -503,6 +677,7 @@ struct PosterCard: View {
                 preloadMaximumWidth: landscapeArtworkDecodeWidth,
                 minimumSwapDelay: 0,
                 singleTask: true,
+                showsTVAppBottomBlur: usesTVAppBakedBottomBlur,
                 onPreloadFinished: { succeeded in
                     #if os(tvOS)
                     landscapeArtworkPrepared = succeeded
@@ -531,7 +706,7 @@ struct PosterCard: View {
                 // focused card plays, once focus has rested on it, and only
                 // when the picture it shows is a GIF. Other cards add nothing.
                 // Not over a blurred Next Up picture, which it would reveal.
-                if cardAppearance.animatedArtworkOnFocus, isFocused, landscapePreloadArmed,
+                if focusedForEffects, cardAppearance.animatedArtworkOnFocus, landscapePreloadArmed,
                    !isTrailerPreviewVisible, !shouldBlurNextUpArtwork,
                    let animatedURL = imageUrl, AnimatedArtworkMode.isAnimatedImageURL(animatedURL) {
                     AnimatedRemoteGIFView(urlString: animatedURL, isActive: true, maxPixelSize: 640)
@@ -543,7 +718,7 @@ struct PosterCard: View {
             .overlay {
                 // Prepare during the delay, but keep playback and visibility
                 // gated by isTrailerPreviewActive until the timer completes.
-                if isFocused && effectiveLandscape && trailersEnabled && meta.supportsTrailerLookup
+                if focusedForEffects && effectiveLandscape && trailersEnabled && meta.supportsTrailerLookup
                     && !isContinueOrUpcomingCard && !didFinishTrailerPreview {
                     TrailerPreviewPlayer(
                         meta: meta,
@@ -564,23 +739,23 @@ struct PosterCard: View {
             .overlay {
                 ZStack {
                     if effectiveLandscape {
-                        landscapeOverlay
+                        landscapeOverlay(statelessFocus: statelessContinueFocus)
                             #if os(tvOS)
                             .opacity(isTrailerPreviewVisible ? 0 : 1)
                             #endif
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     }
                     if continueProgress != nil, !continueIsUpNext {
-                        continueProgressOverlay
+                        continueProgressOverlay(statelessFocus: statelessContinueFocus)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     }
                     continueShuffleBadge
                     if continueBadgeDisplayText != nil {
-                        continueBadge
+                        continueBadge(statelessFocus: statelessContinueFocus)
                             .frame(
                                 maxWidth: .infinity,
                                 maxHeight: .infinity,
-                                alignment: isTVAppBottomAirsBadge
+                                alignment: isTVAppBottomUpNextBadge
                                     ? .bottom
                                     : (effectiveLandscape ? .topTrailing : .top)
                             )
@@ -607,43 +782,22 @@ struct PosterCard: View {
             .modifier(
                 PosterCardSurface(
                     cornerRadius: cardCornerRadius,
-                    isFocused: showsFocusedAppearance,
-                    glass: liquidGlassCards,
+                    isFocused: focusedForEffects,
+                    glass: false,
                     amoledSurfaces: cardAppearance.amoled && cardAppearance.amoledSurfaces
                 )
             )
-            // Settings → Poster Card Style → Card depth effect. Drawn under the focus outline.
+            // Settings → Appearance → Card Depth Effect. Drawn under the focus outline;
+            // Subtle uses the Liquid Glass border (skipped on TV App's native card style).
             .modifier(
                 CardDepthEffect(
                     style: cardAppearance.cardDepth,
                     surface: isContinueOrUpcomingCard ? .continueWatching : .posters,
-                    shape: RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
+                    shape: RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous),
+                    isFocused: focusedForEffects,
+                    allowsLiquidGlassEdge: !tvAppPage
                 )
             )
-            .overlay {
-                if focusedBorderWidth > 0 {
-                    RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous)
-                        .stroke(AppFocusOutline.color, lineWidth: focusedBorderWidth)
-                }
-            }
-            .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius)
-            .modifier(TVAppFocusLift(
-                isFocused: showsFocusedAppearance,
-                isActive: tvAppPage,
-                animates: smoothFocusAnimations
-            ))
-
-            if showsPosterTitle {
-                MarqueeText(
-                    meta.name,
-                    size: effectiveHomeLayout == "Compact" ? 18 : 20, weight: showsFocusedAppearance ? .semibold : .medium,
-                    color: titleColor,
-                    isActive: showsFocusedAppearance && (!expandsToBackdrop || effectiveLandscape)
-                )
-                .frame(width: cardWidth, alignment: .leading)
-            }
-        }
-        .frame(width: layoutWidth, height: totalCardHeight, alignment: .topLeading)
     }
 
     // MARK: - Helper Views
@@ -656,12 +810,18 @@ struct PosterCard: View {
     }
 
     @ViewBuilder
-    private var landscapeOverlay: some View {
+    private func landscapeOverlay(statelessFocus: Bool = false) -> some View {
         if shouldShowLandscapeOverlay && !usesLoadedCustomLandscapeArtwork {
             ZStack(alignment: .bottomLeading) {
                 if shouldShowLandscapeGradient {
                     if isTVAppLayout && !reduceTransparency {
-                        tvAppLandscapeBottomBlur
+                        if shouldBlurNextUpArtwork {
+                            LinearGradient(
+                                colors: [.clear, .black.opacity(0.45)],
+                                startPoint: .init(x: 0.5, y: 0.45),
+                                endPoint: .bottom
+                            )
+                        }
                     } else if liquidGlassCards {
                         LinearGradient(
                             stops: [
@@ -683,13 +843,33 @@ struct PosterCard: View {
                 }
 
                 if continueEpisodeText != nil {
-                    continueLandscapeSummary
+                    continueLandscapeSummary(statelessFocus: statelessFocus)
                 } else if continueProgress != nil || continueRemainingText != nil {
                     let scale = landscapeOverlayScale
+                    #if os(tvOS)
+                    if statelessFocus {
+                        TVAppFocusAwareMarquee(
+                            text: meta.name,
+                            size: 28 * scale,
+                            weight: .semibold,
+                            color: .white,
+                            retainFocusAppearance: retainFocusAppearance,
+                            minimumScaleFactor: 0.82
+                        )
+                        .frame(maxWidth: cardWidth * 0.82, alignment: .leading)
+                        .padding(EdgeInsets(top: 22 * scale, leading: 22 * scale, bottom: 54 * scale, trailing: 22 * scale))
+                    } else {
+                        MarqueeText(meta.name, size: 28 * scale, weight: .semibold, color: .white,
+                                    isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
+                            .frame(maxWidth: cardWidth * 0.82, alignment: .leading)
+                            .padding(EdgeInsets(top: 22 * scale, leading: 22 * scale, bottom: 54 * scale, trailing: 22 * scale))
+                    }
+                    #else
                     MarqueeText(meta.name, size: 28 * scale, weight: .semibold, color: .white,
                                 isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
                         .frame(maxWidth: cardWidth * 0.82, alignment: .leading)
                         .padding(EdgeInsets(top: 22 * scale, leading: 22 * scale, bottom: 54 * scale, trailing: 22 * scale))
+                    #endif
                 } else if let logoURL = landscapeLogoURL {
                     CachedRemoteImage(
                         url: logoURL,
@@ -712,36 +892,87 @@ struct PosterCard: View {
         }
     }
 
-    /// Apple TV-style frosted bottom blur replacing the heavy black scrim on TV App landscape cards.
-    private var tvAppLandscapeBottomBlur: some View {
-        ZStack {
-            Rectangle()
-                .fill(.thinMaterial)
-                .environment(\.colorScheme, .dark)
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.18)],
-                startPoint: .init(x: 0.5, y: 0.55),
-                endPoint: .bottom
-            )
-        }
-        .mask(
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: .black.opacity(0.32), location: 0.32),
-                    .init(color: .black.opacity(0.84), location: 0.68),
-                    .init(color: .black, location: 1.0)
-                ],
-                startPoint: .init(x: 0.5, y: 0.34),
-                endPoint: .bottom
-            )
-        )
-        .allowsHitTesting(false)
+    private var usesTVAppBakedBottomBlur: Bool {
+        effectiveLandscape
+            && shouldShowLandscapeOverlay
+            && !usesLoadedCustomLandscapeArtwork
+            && shouldShowLandscapeGradient
+            && isTVAppLayout
+            && !reduceTransparency
+            && !shouldBlurNextUpArtwork
     }
 
-    private var continueLandscapeSummary: some View {
+    @ViewBuilder
+    private func continueLandscapeSummary(statelessFocus: Bool = false) -> some View {
         let scale = landscapeOverlayScale
-        return VStack(alignment: .leading, spacing: 3) {
+        let showsEpisodeTitle = !(hideUnwatchedEpisodeTitles
+            && continueIsUpNext
+            && !(revealNextEpisodeSpoilers && continueEpisodeSpoilerRevealable))
+        #if os(tvOS)
+        if statelessFocus {
+            VStack(alignment: .leading, spacing: 3) {
+                if let continueEpisodeText {
+                    TVAppContinueLabelVisibilityGate(
+                        visibilityRaw: cardAppearance.continueWatchingLabels,
+                        retainFocusAppearance: retainFocusAppearance
+                    ) {
+                        TVAppFocusAwareMarquee(
+                            text: continueEpisodeText,
+                            size: 25 * scale,
+                            weight: .medium,
+                            color: .white,
+                            retainFocusAppearance: retainFocusAppearance
+                        )
+                    }
+                }
+
+                TVAppFocusAwareMarquee(
+                    text: meta.name,
+                    size: 28 * scale,
+                    weight: .semibold,
+                    color: .white,
+                    retainFocusAppearance: retainFocusAppearance,
+                    minimumScaleFactor: 0.82
+                )
+
+                if let continueEpisodeTitleText, !continueEpisodeTitleText.isEmpty, showsEpisodeTitle {
+                    TVAppContinueLabelVisibilityGate(
+                        visibilityRaw: cardAppearance.continueWatchingLabels,
+                        retainFocusAppearance: retainFocusAppearance
+                    ) {
+                        TVAppFocusAwareMarquee(
+                            text: continueEpisodeTitleText,
+                            size: 23 * scale,
+                            weight: .medium,
+                            color: .white.opacity(0.66),
+                            retainFocusAppearance: retainFocusAppearance,
+                            minimumScaleFactor: 0.82
+                        )
+                    }
+                }
+            }
+            .frame(maxWidth: cardWidth * 0.70, alignment: .leading)
+            .padding(EdgeInsets(top: 22 * scale, leading: 22 * scale, bottom: 54 * scale, trailing: 22 * scale))
+        } else {
+            VStack(alignment: .leading, spacing: 3) {
+                if showsContinueWatchingLabels, let continueEpisodeText {
+                    MarqueeText(continueEpisodeText, size: 25 * scale, weight: .medium, color: .white,
+                                isActive: showsFocusedAppearance)
+                }
+
+                MarqueeText(meta.name, size: 28 * scale, weight: .semibold, color: .white,
+                            isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
+
+                if showsContinueWatchingLabels, let continueEpisodeTitleText, !continueEpisodeTitleText.isEmpty, showsEpisodeTitle {
+                    MarqueeText(continueEpisodeTitleText, size: 23 * scale, weight: .medium, color: .white.opacity(0.66),
+                                isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
+                }
+            }
+            .frame(maxWidth: cardWidth * 0.70, alignment: .leading)
+            .padding(EdgeInsets(top: 22 * scale, leading: 22 * scale, bottom: 54 * scale, trailing: 22 * scale))
+        }
+        #else
+        VStack(alignment: .leading, spacing: 3) {
             if showsContinueWatchingLabels, let continueEpisodeText {
                 MarqueeText(continueEpisodeText, size: 25 * scale, weight: .medium, color: .white,
                             isActive: showsFocusedAppearance)
@@ -750,17 +981,14 @@ struct PosterCard: View {
             MarqueeText(meta.name, size: 28 * scale, weight: .semibold, color: .white,
                         isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
 
-            if showsContinueWatchingLabels, let continueEpisodeTitleText, !continueEpisodeTitleText.isEmpty {
-                if !(hideUnwatchedEpisodeTitles
-                    && continueIsUpNext
-                    && !(revealNextEpisodeSpoilers && continueEpisodeSpoilerRevealable)) {
-                    MarqueeText(continueEpisodeTitleText, size: 23 * scale, weight: .medium, color: .white.opacity(0.66),
-                                isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
-                }
+            if showsContinueWatchingLabels, let continueEpisodeTitleText, !continueEpisodeTitleText.isEmpty, showsEpisodeTitle {
+                MarqueeText(continueEpisodeTitleText, size: 23 * scale, weight: .medium, color: .white.opacity(0.66),
+                            isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
             }
         }
         .frame(maxWidth: cardWidth * 0.70, alignment: .leading)
         .padding(EdgeInsets(top: 22 * scale, leading: 22 * scale, bottom: 54 * scale, trailing: 22 * scale))
+        #endif
     }
 
     private var fallbackTitle: some View {
@@ -794,70 +1022,82 @@ struct PosterCard: View {
     }
 
     @ViewBuilder
-    private var continueBadge: some View {
-        if showsContinueWatchingLabels, let continueBadgeDisplayText {
-            if isTVAppBottomAirsBadge {
-                let scale = landscapeOverlayScale
-                Text(continueBadgeDisplayText)
-                    .font(.system(size: 19 * scale, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.9))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 18 * scale)
-                    .padding(.bottom, 14 * scale)
-            } else {
-                let badgeRadius = AppCardStyle.badgeCornerRadius(for: cardCornerRadiusSetting, base: 10)
-                Text(continueBadgeDisplayText)
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background {
-                        if reduceTransparency {
-                            // Solid, so the poster doesn't show through: black under the fill.
-                            RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
-                                .fill(Color.black)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
-                                        .fill(continueBadgeFill)
-                                )
-                        } else if liquidGlassCards {
-                            RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
-                                .fill(continueBadgeFill.opacity(0.75))
-                                .modifier(
-                                    LiquidGlassBadgeModifier(
-                                        cornerRadius: badgeRadius,
-                                        isFocused: showsBadgeGlass
-                                    )
-                                )
-                        } else {
-                            RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
-                                .fill(continueBadgeFill)
-                        }
-                    }
-                    .padding(.top, continueBadgeTopInset)
-                    .padding(.bottom, 16)
-                    .padding(.horizontal, effectiveLandscape ? 16 : 8)
+    private func continueBadge(statelessFocus: Bool = false) -> some View {
+        #if os(tvOS)
+        if statelessFocus {
+            if let continueBadgeDisplayText {
+                TVAppContinueLabelVisibilityGate(
+                    visibilityRaw: cardAppearance.continueWatchingLabels,
+                    retainFocusAppearance: retainFocusAppearance
+                ) {
+                    continueBadgeBody(text: continueBadgeDisplayText, badgeGlassFocused: false)
+                }
             }
+        } else if showsContinueWatchingLabels, let continueBadgeDisplayText {
+            continueBadgeBody(text: continueBadgeDisplayText, badgeGlassFocused: showsBadgeGlass)
+        }
+        #else
+        if showsContinueWatchingLabels, let continueBadgeDisplayText {
+            continueBadgeBody(text: continueBadgeDisplayText, badgeGlassFocused: showsBadgeGlass)
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private func continueBadgeBody(text continueBadgeDisplayText: String, badgeGlassFocused: Bool) -> some View {
+        if isTVAppBottomUpNextBadge {
+            let scale = landscapeOverlayScale
+            Text(continueBadgeDisplayText)
+                .font(.system(size: 19 * scale, weight: .semibold))
+                .foregroundColor(.white.opacity(0.9))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 18 * scale)
+                .padding(.bottom, 14 * scale)
+        } else {
+            let badgeRadius = AppCardStyle.badgeCornerRadius(for: cardCornerRadiusSetting, base: 10)
+            Text(continueBadgeDisplayText)
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background {
+                    if reduceTransparency {
+                        // Solid, so the poster doesn't show through: black under the fill.
+                        RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                            .fill(Color.black)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                                    .fill(continueBadgeFill)
+                            )
+                    } else if liquidGlassCards {
+                        RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                            .fill(continueBadgeFill.opacity(0.75))
+                            .modifier(
+                                LiquidGlassBadgeModifier(
+                                    cornerRadius: badgeRadius,
+                                    isFocused: badgeGlassFocused
+                                )
+                            )
+                    } else {
+                        RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                            .fill(continueBadgeFill)
+                    }
+                }
+                .padding(.top, continueBadgeTopInset)
+                .padding(.bottom, 16)
+                .padding(.horizontal, effectiveLandscape ? 16 : 8)
         }
     }
 
-    /// TV App places Upcoming `AIRS …` / `COMING SOON` labels centered at the bottom
-    /// over the frosted blur with no pill behind them.
-    private var isTVAppBottomAirsBadge: Bool {
-        guard isTVAppLayout, continueIsUpNext, effectiveLandscape else { return false }
-        let badge = (continueUpNextBadgeText ?? "").uppercased()
-        let airsPrefix = L10n.format("cw_badge_airs_date", fallback: "AIRS %@")
-            .replacingOccurrences(of: "%@", with: "")
-            .trimmingCharacters(in: .whitespaces)
-            .uppercased()
-        return badge.hasPrefix("AIRS ")
-            || badge == "COMING SOON"
-            || (!airsPrefix.isEmpty && badge.hasPrefix(airsPrefix))
+    /// TV App places Continue Watching / Upcoming status labels (`NEXT UP`, `NEW EPISODE`,
+    /// `AIRS …`, etc.) centered at the bottom over the frosted blur with no pill behind them.
+    private var isTVAppBottomUpNextBadge: Bool {
+        isTVAppLayout && continueIsUpNext && effectiveLandscape
     }
 
     /// Art from Settings → Custom Poster URL often has its own tags printed
@@ -923,45 +1163,78 @@ struct PosterCard: View {
     }
 
     @ViewBuilder
-    private var continueProgressOverlay: some View {
+    private func continueProgressOverlay(statelessFocus: Bool = false) -> some View {
         if let continueProgress, !continueIsUpNext {
             let progress = CGFloat(min(max(continueProgress, 0), 1))
             let scale = landscapeOverlayScale
             let inset = 22 * scale
             let barHeight = 8 * scale
-            let showsRemainingBesideBar = isTVAppLayout
-                && showsContinueWatchingLabels
-                && continueRemainingText != nil
-
-            VStack {
-                Spacer(minLength: 0)
-                if showsRemainingBesideBar, let continueRemainingText {
-                    HStack(alignment: .center, spacing: 10 * scale) {
-                        GeometryReader { barProxy in
-                            let barWidth = max(barHeight, barProxy.size.width)
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(Color.white.opacity(0.38))
-                                    .frame(width: barWidth, height: barHeight)
-
-                                Capsule()
-                                    .fill(Color.white)
-                                    .frame(width: max(barHeight, barWidth * progress), height: barHeight)
-                            }
-                            .frame(maxHeight: .infinity, alignment: .center)
-                        }
-                        .frame(height: 20 * scale)
-
-                        Text(continueRemainingText)
-                            .font(.system(size: 20 * scale, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundColor(.white.opacity(0.88))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .padding(.horizontal, inset)
-                    .padding(.bottom, 14 * scale)
+            #if os(tvOS)
+            if statelessFocus, isTVAppLayout, let continueRemainingText {
+                let visibility = CardLabelVisibility(rawValue: cardAppearance.continueWatchingLabels) ?? .always
+                if visibility == .always {
+                    continueProgressBarWithRemaining(
+                        progress: progress,
+                        scale: scale,
+                        inset: inset,
+                        barHeight: barHeight,
+                        remainingText: continueRemainingText
+                    )
+                    .frame(width: cardWidth, height: cardHeight, alignment: .bottomLeading)
                 } else {
+                    TVAppContinueProgressBarWithRemaining(
+                        progress: progress,
+                        scale: scale,
+                        inset: inset,
+                        barHeight: barHeight,
+                        cardWidth: cardWidth,
+                        remainingText: continueRemainingText,
+                        visibilityRaw: cardAppearance.continueWatchingLabels,
+                        retainFocusAppearance: retainFocusAppearance
+                    )
+                    .frame(width: cardWidth, height: cardHeight, alignment: .bottomLeading)
+                }
+            } else {
+                standardContinueProgressOverlay(
+                    progress: progress,
+                    scale: scale,
+                    inset: inset,
+                    barHeight: barHeight
+                )
+            }
+            #else
+            standardContinueProgressOverlay(
+                progress: progress,
+                scale: scale,
+                inset: inset,
+                barHeight: barHeight
+            )
+            #endif
+        }
+    }
+
+    private func standardContinueProgressOverlay(
+        progress: CGFloat,
+        scale: CGFloat,
+        inset: CGFloat,
+        barHeight: CGFloat
+    ) -> some View {
+        let showsRemainingBesideBar = isTVAppLayout
+            && showsContinueWatchingLabels
+            && continueRemainingText != nil
+
+        return Group {
+            if showsRemainingBesideBar, let continueRemainingText {
+                continueProgressBarWithRemaining(
+                    progress: progress,
+                    scale: scale,
+                    inset: inset,
+                    barHeight: barHeight,
+                    remainingText: continueRemainingText
+                )
+            } else {
+                VStack {
+                    Spacer(minLength: 0)
                     let width = max(0, cardWidth - inset * 2)
                     ZStack(alignment: .leading) {
                         Capsule()
@@ -976,7 +1249,44 @@ struct PosterCard: View {
                     .padding(.bottom, 16 * scale)
                 }
             }
-            .frame(width: cardWidth, height: cardHeight, alignment: .bottomLeading)
+        }
+        .frame(width: cardWidth, height: cardHeight, alignment: .bottomLeading)
+    }
+
+    private func continueProgressBarWithRemaining(
+        progress: CGFloat,
+        scale: CGFloat,
+        inset: CGFloat,
+        barHeight: CGFloat,
+        remainingText: String
+    ) -> some View {
+        VStack {
+            Spacer(minLength: 0)
+            HStack(alignment: .center, spacing: 10 * scale) {
+                GeometryReader { barProxy in
+                    let barWidth = max(barHeight, barProxy.size.width)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.38))
+                            .frame(width: barWidth, height: barHeight)
+
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: max(barHeight, barWidth * progress), height: barHeight)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .center)
+                }
+                .frame(height: 20 * scale)
+
+                Text(remainingText)
+                    .font(.system(size: 20 * scale, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundColor(.white.opacity(0.88))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.horizontal, inset)
+            .padding(.bottom, 14 * scale)
         }
     }
 
@@ -1374,6 +1684,19 @@ struct PosterCard: View {
         continueProgress != nil || continueIsUpNext || continueRemainingText != nil || continueEpisodeText != nil || continueUpNextBadgeText != nil
     }
 
+    private var needsFocusedCardWork: Bool {
+        if expandsToBackdrop { return true }
+        if effectiveLandscape && trailersEnabled && !isContinueOrUpcomingCard && meta.supportsTrailerLookup {
+            return true
+        }
+        if cardAppearance.animatedArtworkOnFocus,
+           let url = imageUrl,
+           AnimatedArtworkMode.isAnimatedImageURL(url) {
+            return true
+        }
+        return false
+    }
+
     private var trailerActivationIdentity: String {
         "\(isFocused)\u{1f}\(effectiveLandscape)\u{1f}\(trailersEnabled)\u{1f}\(trailerDelay)\u{1f}\(isContinueOrUpcomingCard)"
     }
@@ -1523,6 +1846,8 @@ extension PosterCard: Equatable {
 
 #if os(tvOS)
 final class TrailerPlayerLayerView: UIView {
+    weak var trackedPlayer: AVPlayer?
+
     var playerLayer: AVPlayerLayer {
         layer as! AVPlayerLayer
     }
@@ -1558,6 +1883,7 @@ struct TrailerPlayerSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> TrailerPlayerLayerView {
         let view = TrailerPlayerLayerView()
         view.playerLayer.videoGravity = videoGravity
+        view.trackedPlayer = player
         view.playerLayer.player = player
         context.coordinator.observe(layer: view.playerLayer, player: player, currentItem: currentItem)
         if let onLayerAvailable {
@@ -1573,7 +1899,8 @@ struct TrailerPlayerSurface: UIViewRepresentable {
         if uiView.playerLayer.videoGravity != videoGravity {
             uiView.playerLayer.videoGravity = videoGravity
         }
-        if uiView.playerLayer.player !== player {
+        if uiView.trackedPlayer !== player {
+            uiView.trackedPlayer = player
             uiView.playerLayer.player = player
             context.coordinator.observe(layer: uiView.playerLayer, player: player, currentItem: currentItem)
             if let onLayerAvailable {
@@ -1590,8 +1917,13 @@ struct TrailerPlayerSurface: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: TrailerPlayerLayerView, coordinator: Coordinator) {
-        coordinator.cleanup()
-        uiView.playerLayer.player = nil
+        uiView.isHidden = true
+        coordinator.cleanup(deferKVODisposal: true)
+        let player = uiView.trackedPlayer
+        uiView.trackedPlayer = nil
+        if let player {
+            TrailerPlayerHolder.detachLayerAfterTeardown(uiView: uiView, player: player)
+        }
     }
 
     final class Coordinator {
@@ -1726,20 +2058,30 @@ struct TrailerPlayerSurface: UIViewRepresentable {
             }
         }
 
-        func cleanup() {
+        func cleanup(deferKVODisposal: Bool = false) {
             observerGeneration &+= 1
             let clearedGeneration = observerGeneration
-            readyObserver?.invalidate()
+            let readyObs = readyObserver
             readyObserver = nil
-            itemStatusObserver?.invalidate()
+            let itemObs = itemStatusObserver
             itemStatusObserver = nil
-            currentItemObserver?.invalidate()
+            let currentItemObs = currentItemObserver
             currentItemObserver = nil
             observedPlayer = nil
             observedLayer = nil
             observedItem = nil
+            if !deferKVODisposal {
+                readyObs?.invalidate()
+                itemObs?.invalidate()
+                currentItemObs?.invalidate()
+            }
             let box = timeObserverBox
             Self.observerQueue.async {
+                if deferKVODisposal {
+                    readyObs?.invalidate()
+                    itemObs?.invalidate()
+                    currentItemObs?.invalidate()
+                }
                 if clearedGeneration > box.activeGeneration {
                     box.activeGeneration = clearedGeneration
                 }
@@ -1937,9 +2279,23 @@ class TrailerPlayerHolder: ObservableObject, @unchecked Sendable {
     }
 
     @MainActor
-    func detachAndReleasePlayer() {
+    static func detachLayerAfterTeardown(uiView: TrailerPlayerLayerView, player: AVPlayer) {
+        uiView.isHidden = true
+        uiView.trackedPlayer = nil
+        teardownQueue.async {
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            DispatchQueue.main.async {
+                uiView.playerLayer.player = nil
+            }
+        }
+    }
+
+    @MainActor
+    func detachAndReleasePlayer(deferLayerDetach: Bool = false) {
         loadGeneration &+= 1
-        attachedLayer?.player = nil
+        let hadItem = currentItem != nil
+        let detachedLayer = attachedLayer
         attachedLayer = nil
         currentItem = nil
         latestPlaybackSeconds = 0
@@ -1947,6 +2303,28 @@ class TrailerPlayerHolder: ObservableObject, @unchecked Sendable {
         let oldPlayer = player
         player = nil
         let observerState = self.observerState
+        if deferLayerDetach && hadItem && oldPlayer != nil {
+            detachedLayer?.isHidden = true
+            let teardownTarget = oldPlayer!
+            controlQueue.async {
+                if let token = observerState.token, let observerPlayer = observerState.player {
+                    observerPlayer.removeTimeObserver(token)
+                }
+                observerState.token = nil
+                observerState.player = nil
+                Self.teardownQueue.async {
+                    teardownTarget.pause()
+                    teardownTarget.replaceCurrentItem(with: nil)
+                    if let detachedLayer {
+                        DispatchQueue.main.async {
+                            detachedLayer.player = nil
+                        }
+                    }
+                }
+            }
+            return
+        }
+        detachedLayer?.player = nil
         controlQueue.async {
             if let token = observerState.token, let observerPlayer = observerState.player {
                 observerPlayer.removeTimeObserver(token)
@@ -2074,10 +2452,21 @@ struct TrailerPreviewPlayer: View {
         .onDisappear {
             playbackActiveOverride = false
             isRenderReady = false
-            diagnosticObserver?.invalidate()
+            let diag = diagnosticObserver
             diagnosticObserver = nil
+            let statusObs = itemStatusObserver
+            itemStatusObserver = nil
+            if let failedToEndObserver {
+                NotificationCenter.default.removeObserver(failedToEndObserver)
+                self.failedToEndObserver = nil
+            }
+            if diag != nil || statusObs != nil {
+                DispatchQueue.global(qos: .utility).async {
+                    diag?.invalidate()
+                    statusObs?.invalidate()
+                }
+            }
             playerHolder.cleanupTimeObserver()
-            cleanupFailureObservers()
             let seconds = playerHolder.latestPlaybackSeconds
             if seconds > 0.1 && !seconds.isNaN && !seconds.isInfinite {
                 TrailerPlaybackHandoff.shared.recordHandoff(
@@ -2086,7 +2475,7 @@ struct TrailerPreviewPlayer: View {
                     playbackSource: playerHolder.latestPlaybackSource ?? currentPlaybackSource
                 )
             }
-            playerHolder.detachAndReleasePlayer()
+            playerHolder.detachAndReleasePlayer(deferLayerDetach: true)
         }
     }
 
@@ -2284,7 +2673,6 @@ struct PosterGridCard: View {
     private var smoothFocus: Bool { cardAppearance.smoothFocus }
     private var focusHighlighter: Bool { cardAppearance.focusHighlighter }
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
-    private var liquidGlassCards: Bool { cardAppearance.liquidGlassCards }
     private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
     private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
 
@@ -2341,12 +2729,19 @@ struct PosterGridCard: View {
                 LiquidGlassCardModifier(
                     cornerRadius: cardCornerRadius,
                     isFocused: showsFocusedAppearance,
-                    isEnabled: liquidGlassCards,
+                    isEnabled: false,
                     coveredByArtwork: true
                 )
             )
-            // Settings → Poster Card Style → Card depth effect.
-            .modifier(CardDepthEffect(style: cardAppearance.cardDepth, surface: .posters, shape: shape))
+            // Settings → Appearance → Card Depth Effect.
+            .modifier(
+                CardDepthEffect(
+                    style: cardAppearance.cardDepth,
+                    surface: .posters,
+                    shape: shape,
+                    isFocused: showsFocusedAppearance
+                )
+            )
             .overlay(alignment: .topTrailing) {
                 WatchedCheckmarkBadge(meta: meta)
             }
@@ -2476,6 +2871,7 @@ struct OptionalMoveCommandHandler: ViewModifier {
 struct LiquidGlassSurface: ViewModifier {
     let cornerRadius: CGFloat
     var prominent: Bool = false
+    var isEnabled: Bool = true
 
     @Environment(\.cardAppearance) private var cardAppearance
     private var amoled: Bool { cardAppearance.amoled }
@@ -2495,6 +2891,12 @@ struct LiquidGlassSurface: ViewModifier {
                         Color.white.opacity(prominent ? 0.30 : 0.10),
                         lineWidth: prominent ? 1.5 : 1
                     )
+                )
+        } else if !isEnabled {
+            content
+                .background(
+                    Color.white.opacity(prominent ? 0.14 : 0.07),
+                    in: shape
                 )
         } else {
             #if os(tvOS)
@@ -2624,24 +3026,7 @@ struct LiquidGlassCardModifier: ViewModifier {
                     }
                 }
                 .overlay {
-                    if isFocused {
-                        // Apple TV liquid glass specular reflection border
-                        shape
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(0.55),
-                                        Color.white.opacity(0.20),
-                                        Color.white.opacity(0.35)
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 1.5
-                            )
-                    } else {
-                        shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 1.0)
-                    }
+                    LiquidGlassCardBorder(shape: shape, isFocused: isFocused)
                 }
         } else {
             content
@@ -2677,22 +3062,7 @@ struct PosterCardSurface: ViewModifier {
         } else if glass {
             content
                 .overlay {
-                    if isFocused {
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(0.55),
-                                    Color.white.opacity(0.20),
-                                    Color.white.opacity(0.35)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1.5
-                        )
-                    } else {
-                        shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 1.0)
-                    }
+                    LiquidGlassCardBorder(shape: shape, isFocused: isFocused)
                 }
         } else {
             content
@@ -2856,6 +3226,8 @@ struct CachedPosterArtwork<Placeholder: View>: View {
     var minimumSwapDelay: TimeInterval = 0
     /// The load and the preload in one task instead of two (poster cards).
     var singleTask = false
+    /// TV App landscape cards bake the bottom frosted blur into one static opaque texture.
+    var showsTVAppBottomBlur = false
     var onPreloadFinished: (Bool) -> Void = { _ in }
     var onArtworkLoaded: (String?) -> Void = { _ in }
     @ViewBuilder let placeholder: Placeholder
@@ -2871,6 +3243,7 @@ struct CachedPosterArtwork<Placeholder: View>: View {
         preloadMaximumWidth: CGFloat? = nil,
         minimumSwapDelay: TimeInterval = 0,
         singleTask: Bool = false,
+        showsTVAppBottomBlur: Bool = false,
         onPreloadFinished: @escaping (Bool) -> Void = { _ in },
         onArtworkLoaded: @escaping (String?) -> Void = { _ in },
         @ViewBuilder placeholder: () -> Placeholder
@@ -2885,6 +3258,7 @@ struct CachedPosterArtwork<Placeholder: View>: View {
         self.preloadMaximumWidth = preloadMaximumWidth
         self.minimumSwapDelay = minimumSwapDelay
         self.singleTask = singleTask
+        self.showsTVAppBottomBlur = showsTVAppBottomBlur
         self.onPreloadFinished = onPreloadFinished
         self.onArtworkLoaded = onArtworkLoaded
         self.placeholder = placeholder()
@@ -2955,11 +3329,13 @@ struct CachedPosterArtwork<Placeholder: View>: View {
     private var artwork: some View {
         ZStack(alignment: .center) {
             if let image = displayedImage {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: width, height: height, alignment: .center)
-                    .clipped()
+                StaticPosterArtworkImage(
+                    image: image,
+                    width: width,
+                    height: height,
+                    showsTVAppBottomBlur: showsTVAppBottomBlur
+                )
+                .equatable()
             } else {
                 placeholder
             }
@@ -3192,6 +3568,68 @@ struct CachedPosterArtwork<Placeholder: View>: View {
             return (image, rawURL)
         }
         return nil
+    }
+}
+
+private struct StaticPosterArtworkImage: View, Equatable {
+    let image: UIImage
+    let width: CGFloat
+    let height: CGFloat
+    let showsTVAppBottomBlur: Bool
+
+    static func == (lhs: StaticPosterArtworkImage, rhs: StaticPosterArtworkImage) -> Bool {
+        lhs.image === rhs.image
+            && lhs.width == rhs.width
+            && lhs.height == rhs.height
+            && lhs.showsTVAppBottomBlur == rhs.showsTVAppBottomBlur
+    }
+
+    var body: some View {
+        if showsTVAppBottomBlur {
+            ZStack(alignment: .center) {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: width, height: height, alignment: .center)
+                    .clipped()
+
+                ZStack {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: width, height: height, alignment: .center)
+                        .blur(radius: 18)
+                        .clipped()
+
+                    LinearGradient(
+                        colors: [.clear, .black.opacity(0.32)],
+                        startPoint: .init(x: 0.5, y: 0.45),
+                        endPoint: .bottom
+                    )
+                }
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black.opacity(0.32), location: 0.32),
+                            .init(color: .black.opacity(0.84), location: 0.68),
+                            .init(color: .black, location: 1.0)
+                        ],
+                        startPoint: .init(x: 0.5, y: 0.34),
+                        endPoint: .bottom
+                    )
+                )
+            }
+            .frame(width: width, height: height, alignment: .center)
+            .clipped()
+            .drawingGroup(opaque: true)
+        } else {
+            Image(uiImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: width, height: height, alignment: .center)
+                .clipped()
+        }
     }
 }
 
@@ -4907,6 +5345,137 @@ struct PosterCardButtonStyle: ButtonStyle {
 }
 
 #if os(tvOS)
+private struct TVAppFocusAwareMarquee: View {
+    let text: String
+    let size: CGFloat
+    let weight: Font.Weight
+    let color: Color
+    let retainFocusAppearance: Bool
+    var minimumScaleFactor: CGFloat = 1.0
+
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        MarqueeText(
+            text,
+            size: size,
+            weight: weight,
+            color: color,
+            isActive: isFocused || retainFocusAppearance,
+            minimumScaleFactor: minimumScaleFactor
+        )
+    }
+}
+
+private struct TVAppContinueLabelVisibilityGate<Content: View>: View {
+    let visibilityRaw: String
+    let retainFocusAppearance: Bool
+    @ViewBuilder let content: () -> Content
+
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        if (CardLabelVisibility(rawValue: visibilityRaw) ?? .always)
+            .isVisible(isFocused: isFocused || retainFocusAppearance) {
+            content()
+        }
+    }
+}
+
+private struct TVAppContinueProgressBarWithRemaining: View {
+    let progress: CGFloat
+    let scale: CGFloat
+    let inset: CGFloat
+    let barHeight: CGFloat
+    let cardWidth: CGFloat
+    let remainingText: String
+    let visibilityRaw: String
+    let retainFocusAppearance: Bool
+
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        let showsRemaining = (CardLabelVisibility(rawValue: visibilityRaw) ?? .always)
+            .isVisible(isFocused: isFocused || retainFocusAppearance)
+        VStack {
+            Spacer(minLength: 0)
+            if showsRemaining {
+                HStack(alignment: .center, spacing: 10 * scale) {
+                    GeometryReader { barProxy in
+                        let barWidth = max(barHeight, barProxy.size.width)
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color.white.opacity(0.38))
+                                .frame(width: barWidth, height: barHeight)
+
+                            Capsule()
+                                .fill(Color.white)
+                                .frame(width: max(barHeight, barWidth * progress), height: barHeight)
+                        }
+                        .frame(maxHeight: .infinity, alignment: .center)
+                    }
+                    .frame(height: 20 * scale)
+
+                    Text(remainingText)
+                        .font(.system(size: 20 * scale, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundColor(.white.opacity(0.88))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .padding(.horizontal, inset)
+                .padding(.bottom, 14 * scale)
+            } else {
+                let width = max(0, cardWidth - inset * 2)
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.38))
+                        .frame(width: width, height: barHeight)
+
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: max(barHeight, width * progress), height: barHeight)
+                }
+                .padding(.leading, inset)
+                .padding(.bottom, 16 * scale)
+            }
+        }
+    }
+}
+
+struct TVAppInitialFocusModifier: ViewModifier {
+    let shouldRequestInitialFocus: Bool
+    let onInitialFocusRequested: (() -> Void)?
+
+    @FocusState private var isFocused: Bool
+    @State private var didRequestInitialFocus = false
+
+    func body(content: Content) -> some View {
+        content
+            .focused($isFocused)
+            .onAppear {
+                guard shouldRequestInitialFocus, !didRequestInitialFocus else { return }
+                didRequestInitialFocus = true
+                onInitialFocusRequested?()
+                DispatchQueue.main.async {
+                    isFocused = true
+                }
+            }
+            .onChange(of: shouldRequestInitialFocus) { _, shouldRequest in
+                if shouldRequest {
+                    guard !didRequestInitialFocus else { return }
+                    didRequestInitialFocus = true
+                    onInitialFocusRequested?()
+                    DispatchQueue.main.async {
+                        isFocused = true
+                    }
+                } else {
+                    didRequestInitialFocus = false
+                }
+            }
+    }
+}
+
 /// Observe the focus environment inside a focused surface's descendants.
 /// Unlike a FocusState write, this reports focus granted by the native engine.
 struct TVNativeFocusObserver: View {

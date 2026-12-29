@@ -8,7 +8,7 @@ Where: Settings › Appearance. How Nuvio looks: cards, sidebar, colors, font, l
 
 - [Card Size](setting:settings_poster_card_size) (default Standard; choices Compact, Dense, Standard, Balanced, Comfort, Large): scales posters and cards on Home, Search, Library and Discover. Smaller fits more titles per row.
 - [Corner Radius](setting:settings_poster_card_radius) (default Classic 16 pt; choices Sharp 0 pt, Subtle 8 pt, Classic 16 pt, Rounded 22 pt, Pill 28 pt): the corners of the cards.
-- [Liquid Glass Cards](setting:tvos_liquid_glass_cards) (on by default): the Apple TV frosted glass effect, reflections and translucent materials on portrait, landscape and episode cards. Turn it off for flat cards (slightly lighter on older Apple TVs).
+- [Card Depth Effect](setting:tvos_settings_card_depth_title) (default Subtle, which matches the Apple TV Liquid Glass card effect): opens all card effect options. Turn it off for flat cards (slightly lighter on older Apple TVs), keep **Subtle** for the Liquid Glass border and materials, or choose **Balanced**, **Bold**, top sheen, edge coverage, fine-tune sliders, and which cards use it.
 
 ## Sidebar
 
@@ -29,7 +29,7 @@ Where: Settings › Appearance. How Nuvio looks: cards, sidebar, colors, font, l
 - [Nuvio Icon Sidebar](setting:settings_nuvio_rail) (off): a slim icon rail like Nuvio on Android TV, desktop and mobile, instead of the Apple TV sidebar. Collection pages aren't listed in it.
 - [Desktop Settings Layout](setting:settings_desktop_layout) (off): group Settings into You, Look, Media, Services and System pages with desktop section headings instead of the flat category list. Kept on this Apple TV only.
 - [Nuvio Branding](setting:tvos_settings_nuvio_branding) (off): the Nuvio launch banner, sign-in and profile loading screens as on Android TV. Kept on this Apple TV only.
-- [Seasonal Effects](setting:tvos_settings_seasonal_effects) (on by default): adds a Christmas hat to the Nuvio logo and Home Screen app icon and light snow on Home from 1 December to 6 January. Respects Reduce Motion and reverts when turned off. Kept on this Apple TV only.
+- [Seasonal Effects](setting:tvos_settings_seasonal_effects) (on by default): adds a Christmas hat to the Nuvio logo and Home Screen app icon and light snow on Home from 1 December to 6 January, and switches the Nuvio logo, opening animation, and Home Screen app icon to a New Year edition with a party hat and fireworks from 30 December to 2 January. Respects Reduce Motion and reverts when turned off. Kept on this Apple TV only.
 - [App Icon](setting:tvos_settings_app_icon): the icon of Nuvio on the Apple TV Home Screen, with Nuvio Branding on or off; select one of the eight icons in the row (Original, Arctic Blue, Emerald, Rose Gold, Copper, Graphite, Liquid Glass, or NuvioTVOS, the app's own icon).
 
 ## Focus Outline

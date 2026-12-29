@@ -6,6 +6,7 @@ import SwiftUI
 /// open. The presenting view carries `.settingsSearchPage(_:isPresented:)` for it.
 enum SettingsSearchPage: String, CaseIterable, Codable, Sendable {
     case customPosters
+    case cardDepth
     case streamList
     case streamBadges
     case trakt

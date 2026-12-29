@@ -11,6 +11,11 @@ final class CardAppearanceTests: XCTestCase {
 
         XCTAssertEqual(CardAppearance.stored(in: defaults), CardAppearance())
         XCTAssertTrue(CardAppearance().liquidGlassCards)
+        XCTAssertTrue(CardAppearance().cardDepth.isEnabled)
+        XCTAssertEqual(CardAppearance().cardDepth.edge, CardDepthStyle.subtleEdge)
+        XCTAssertEqual(CardAppearance().cardDepth.sheen, 0)
+        XCTAssertEqual(CardAppearance().cardDepth.coverage, 0)
+        XCTAssertTrue(CardAppearance().cardDepth.usesLiquidGlassEdge)
         XCTAssertTrue(CardAppearance().smoothFocus)
         XCTAssertEqual(CardAppearance().trailerDelay, 7)
     }
@@ -27,11 +32,42 @@ final class CardAppearanceTests: XCTestCase {
 
         let appearance = CardAppearance.stored(in: defaults)
         XCTAssertFalse(appearance.liquidGlassCards)
+        XCTAssertFalse(appearance.cardDepth.isEnabled)
         XCTAssertTrue(appearance.posterLabels)
         XCTAssertEqual(appearance.trailerDelay, 12)
         XCTAssertEqual(appearance.cardCornerRadius, CardCornerRadiusOption.pill.rawValue)
         XCTAssertTrue(appearance.amoled)
         XCTAssertFalse(appearance.amoledSurfaces)
+    }
+
+    func testCardDepthSubtleMatchesLiquidGlassEdgeAndRespectsOverrides() {
+        let suite = "nuvio.tests.cardAppearance.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(true, forKey: SettingsKey.cardDepthEnabled)
+        defaults.set(false, forKey: SettingsKey.liquidGlassCards)
+        var style = CardDepthStyle.stored(in: defaults)
+        XCTAssertTrue(style.isEnabled)
+        XCTAssertTrue(style.usesLiquidGlassEdge)
+        XCTAssertTrue(style.applies(to: .posters))
+
+        defaults.set(42, forKey: SettingsKey.cardDepthEdge)
+        style = CardDepthStyle.stored(in: defaults)
+        XCTAssertFalse(style.usesLiquidGlassEdge)
+        XCTAssertTrue(style.applies(to: .posters))
+
+        defaults.set(CardDepthStyle.subtleEdge, forKey: SettingsKey.cardDepthEdge)
+        defaults.set(50, forKey: SettingsKey.cardDepthCoverage)
+        style = CardDepthStyle.stored(in: defaults)
+        XCTAssertFalse(style.usesLiquidGlassEdge)
+
+        defaults.set(0, forKey: SettingsKey.cardDepthCoverage)
+        defaults.set(false, forKey: SettingsKey.cardDepthPosters)
+        style = CardDepthStyle.stored(in: defaults)
+        XCTAssertTrue(style.usesLiquidGlassEdge)
+        XCTAssertFalse(style.applies(to: .posters))
+        XCTAssertTrue(style.applies(to: .continueWatching))
     }
 
     func testLabelAndSpoilerSettingsAreRead() {

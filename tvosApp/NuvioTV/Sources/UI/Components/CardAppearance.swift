@@ -15,6 +15,7 @@ struct CardAppearance: Equatable {
     var cardSize = AppCardStyle.defaultCardSizeRaw
     var liquidGlassCards = true
     var posterLabels = false
+    var catalogQualityBadges = false
     var smoothFocus = true
     var focusHighlighter = false
     var amoled = false
@@ -44,6 +45,7 @@ struct CardAppearance: Equatable {
         if let value = defaults.string(forKey: SettingsKey.cardSize) { appearance.cardSize = value }
         if let value = defaults.object(forKey: SettingsKey.liquidGlassCards) as? Bool { appearance.liquidGlassCards = value }
         if let value = defaults.object(forKey: SettingsKey.posterLabels) as? Bool { appearance.posterLabels = value }
+        if let value = defaults.object(forKey: SettingsKey.catalogQualityBadges) as? Bool { appearance.catalogQualityBadges = value }
         if let value = defaults.object(forKey: SettingsKey.smoothFocus) as? Bool { appearance.smoothFocus = value }
         if let value = defaults.object(forKey: SettingsKey.focusHighlighter) as? Bool { appearance.focusHighlighter = value }
         if let value = defaults.object(forKey: SettingsKey.amoled) as? Bool { appearance.amoled = value }
@@ -126,7 +128,8 @@ struct CardDepthStyle: Equatable {
     }
 
     static let defaultEdge = 28
-    static let defaultSheen = 10
+    static let subtleEdge = 28
+    static let defaultSheen = 0
     static let defaultCoverage = 0
 
     static let keys = [
@@ -135,7 +138,7 @@ struct CardDepthStyle: Equatable {
         SettingsKey.cardDepthEpisodes, SettingsKey.cardDepthCast
     ]
 
-    var isEnabled = false
+    var isEnabled = true
     var edge = CardDepthStyle.defaultEdge
     var sheen = CardDepthStyle.defaultSheen
     var coverage = CardDepthStyle.defaultCoverage
@@ -144,8 +147,13 @@ struct CardDepthStyle: Equatable {
     var episodes = true
     var cast = true
 
+    /// Subtle with top-only coverage matches the classic Liquid Glass Cards border.
+    var usesLiquidGlassEdge: Bool {
+        edge == Self.subtleEdge && coverage == 0
+    }
+
     func applies(to surface: Surface) -> Bool {
-        guard isEnabled, edge > 0 || sheen > 0 else { return false }
+        guard isEnabled, usesLiquidGlassEdge || edge > 0 || sheen > 0 else { return false }
         switch surface {
         case .posters: return posters
         case .continueWatching: return continueWatching
@@ -156,7 +164,11 @@ struct CardDepthStyle: Equatable {
 
     static func stored(in defaults: UserDefaults) -> CardDepthStyle {
         var style = CardDepthStyle()
-        if let value = defaults.object(forKey: SettingsKey.cardDepthEnabled) as? Bool { style.isEnabled = value }
+        if let value = defaults.object(forKey: SettingsKey.cardDepthEnabled) as? Bool {
+            style.isEnabled = value
+        } else if let legacyGlass = defaults.object(forKey: SettingsKey.liquidGlassCards) as? Bool {
+            style.isEnabled = legacyGlass
+        }
         if let value = defaults.object(forKey: SettingsKey.cardDepthEdge) as? Int { style.edge = value }
         if let value = defaults.object(forKey: SettingsKey.cardDepthSheen) as? Int { style.sheen = value }
         if let value = defaults.object(forKey: SettingsKey.cardDepthCoverage) as? Int { style.coverage = value }
@@ -168,17 +180,53 @@ struct CardDepthStyle: Equatable {
     }
 }
 
+/// The specular border drawn by Liquid Glass Cards and Card Depth Effect's Subtle preset.
+struct LiquidGlassCardBorder<S: InsettableShape>: View {
+    let shape: S
+    var isFocused: Bool = false
+
+    var body: some View {
+        if isFocused {
+            shape
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.55),
+                            Color.white.opacity(0.20),
+                            Color.white.opacity(0.35)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.5
+                )
+        } else {
+            shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 1.0)
+        }
+    }
+}
+
 /// Draws the card depth effect over a card. With the effect off, or off for
 /// this kind of card, the overlay is empty and nothing is drawn.
 struct CardDepthEffect<S: InsettableShape>: ViewModifier {
     let style: CardDepthStyle
     let surface: CardDepthStyle.Surface
     let shape: S
+    var isFocused: Bool = false
+    var allowsLiquidGlassEdge: Bool = true
+
+    @Environment(\.cardAppearance) private var cardAppearance
 
     func body(content: Content) -> some View {
+        let amoledSurfaces = cardAppearance.amoled && cardAppearance.amoledSurfaces
         content.overlay {
             if style.applies(to: surface) {
-                CardDepthOverlay(style: style, shape: shape)
+                CardDepthOverlay(
+                    style: style,
+                    shape: shape,
+                    isFocused: isFocused,
+                    allowsLiquidGlassEdge: allowsLiquidGlassEdge && !amoledSurfaces
+                )
             }
         }
     }
@@ -187,6 +235,8 @@ struct CardDepthEffect<S: InsettableShape>: ViewModifier {
 private struct CardDepthOverlay<S: InsettableShape>: View {
     let style: CardDepthStyle
     let shape: S
+    let isFocused: Bool
+    let allowsLiquidGlassEdge: Bool
 
     var body: some View {
         let edge = Double(min(max(style.edge, 0), 100)) / 100
@@ -202,7 +252,11 @@ private struct CardDepthOverlay<S: InsettableShape>: View {
                 )
                 .clipShape(shape)
             }
-            if edge > 0 {
+            if style.usesLiquidGlassEdge {
+                if allowsLiquidGlassEdge {
+                    LiquidGlassCardBorder(shape: shape, isFocused: isFocused)
+                }
+            } else if edge > 0 {
                 shape.strokeBorder(
                     LinearGradient(
                         stops: [
@@ -237,8 +291,41 @@ extension EnvironmentValues {
 }
 
 /// Reads the card settings once and hands them to every card below. Applied inside
-/// `.defaultAppStorage`, so the values are the active profile's.
+/// `.defaultAppStorage`, so the values are the active profile's. Re-identifying the reader
+/// when `profileID` changes ensures `@AppStorage` rebinds to the new profile's store.
 struct CardAppearanceProvider: ViewModifier {
+    var profileID: String? = nil
+    @State private var observed: CardAppearance?
+    @State private var observedProfileID: String?
+
+    private var resolvedAppearance: CardAppearance {
+        if let observed, observedProfileID == profileID {
+            return observed
+        }
+        if let profileID {
+            return CardAppearance.stored(in: ProfileSettings.store(for: profileID))
+        }
+        return observed ?? CardAppearance()
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.cardAppearance, resolvedAppearance)
+            .background(
+                CardAppearanceReader { value in
+                    if observed != value || observedProfileID != profileID {
+                        observed = value
+                        observedProfileID = profileID
+                    }
+                }
+                .id(profileID ?? "default")
+            )
+    }
+}
+
+private struct CardAppearanceReader: View {
+    let onChange: (CardAppearance) -> Void
+
     @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
     @AppStorage(SettingsKey.customPosterEnabledScreens) private var customPosterEnabledScreens = "all"
     @AppStorage(SettingsKey.trailersEnabled) private var trailersEnabled = true
@@ -247,6 +334,7 @@ struct CardAppearanceProvider: ViewModifier {
     @AppStorage(SettingsKey.cardSize) private var cardSize = AppCardStyle.defaultCardSizeRaw
     @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
     @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
+    @AppStorage(SettingsKey.catalogQualityBadges) private var catalogQualityBadges = false
     @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
     @AppStorage(SettingsKey.focusHighlighter) private var focusHighlighter = false
     @AppStorage(SettingsKey.amoled) private var amoled = false
@@ -260,7 +348,7 @@ struct CardAppearanceProvider: ViewModifier {
     @AppStorage(SettingsKey.landscapeAlwaysBackdropLogo) private var landscapeAlwaysBackdropLogo = false
     @AppStorage(SettingsKey.trailerStartSeconds) private var trailerStartSeconds = 0
     @AppStorage(SettingsKey.animatedArtwork) private var animatedArtwork = AnimatedArtworkMode.off
-    @AppStorage(SettingsKey.cardDepthEnabled) private var cardDepthEnabled = false
+    @AppStorage(SettingsKey.cardDepthEnabled) private var cardDepthEnabled: Bool?
     @AppStorage(SettingsKey.cardDepthEdge) private var cardDepthEdge = CardDepthStyle.defaultEdge
     @AppStorage(SettingsKey.cardDepthSheen) private var cardDepthSheen = CardDepthStyle.defaultSheen
     @AppStorage(SettingsKey.cardDepthCoverage) private var cardDepthCoverage = CardDepthStyle.defaultCoverage
@@ -269,43 +357,51 @@ struct CardAppearanceProvider: ViewModifier {
     @AppStorage(SettingsKey.cardDepthEpisodes) private var cardDepthEpisodes = true
     @AppStorage(SettingsKey.cardDepthCast) private var cardDepthCast = true
 
-    func body(content: Content) -> some View {
-        content.environment(
-            \.cardAppearance,
-            CardAppearance(
-                customPosterURLPattern: customPosterURLPattern,
-                customPosterEnabledScreens: customPosterEnabledScreens,
-                trailersEnabled: trailersEnabled,
-                trailerDelay: trailerDelay,
-                cardCornerRadius: cardCornerRadius,
-                cardSize: cardSize,
-                liquidGlassCards: liquidGlassCards,
-                posterLabels: posterLabels,
-                smoothFocus: smoothFocus,
-                focusHighlighter: focusHighlighter,
-                amoled: amoled,
-                amoledSurfaces: amoledSurfaces,
-                focusedPosterBackdropEnabled: focusedPosterBackdropEnabled,
-                continueWatchingLabels: continueWatchingLabels,
-                continueWatchingBlurNextUp: continueWatchingBlurNextUp,
-                blurUnwatchedEpisodes: blurUnwatchedEpisodes,
-                hideUnwatchedEpisodeTitles: hideUnwatchedEpisodeTitles,
-                hideUnwatchedEpisodeDescriptions: hideUnwatchedEpisodeDescriptions,
-                landscapeAlwaysBackdropLogo: landscapeAlwaysBackdropLogo,
-                trailerStartSeconds: trailerStartSeconds,
-                animatedArtworkOnFocus: AnimatedArtworkMode.playsOnFocus(animatedArtwork),
-                cardDepth: CardDepthStyle(
-                    isEnabled: cardDepthEnabled,
-                    edge: cardDepthEdge,
-                    sheen: cardDepthSheen,
-                    coverage: cardDepthCoverage,
-                    posters: cardDepthPosters,
-                    continueWatching: cardDepthContinueWatching,
-                    episodes: cardDepthEpisodes,
-                    cast: cardDepthCast
-                )
+    private var appearance: CardAppearance {
+        CardAppearance(
+            customPosterURLPattern: customPosterURLPattern,
+            customPosterEnabledScreens: customPosterEnabledScreens,
+            trailersEnabled: trailersEnabled,
+            trailerDelay: trailerDelay,
+            cardCornerRadius: cardCornerRadius,
+            cardSize: cardSize,
+            liquidGlassCards: liquidGlassCards,
+            posterLabels: posterLabels,
+            catalogQualityBadges: catalogQualityBadges,
+            smoothFocus: smoothFocus,
+            focusHighlighter: focusHighlighter,
+            amoled: amoled,
+            amoledSurfaces: amoledSurfaces,
+            focusedPosterBackdropEnabled: focusedPosterBackdropEnabled,
+            continueWatchingLabels: continueWatchingLabels,
+            continueWatchingBlurNextUp: continueWatchingBlurNextUp,
+            blurUnwatchedEpisodes: blurUnwatchedEpisodes,
+            hideUnwatchedEpisodeTitles: hideUnwatchedEpisodeTitles,
+            hideUnwatchedEpisodeDescriptions: hideUnwatchedEpisodeDescriptions,
+            landscapeAlwaysBackdropLogo: landscapeAlwaysBackdropLogo,
+            trailerStartSeconds: trailerStartSeconds,
+            animatedArtworkOnFocus: AnimatedArtworkMode.playsOnFocus(animatedArtwork),
+            cardDepth: CardDepthStyle(
+                isEnabled: cardDepthEnabled ?? liquidGlassCards,
+                edge: cardDepthEdge,
+                sheen: cardDepthSheen,
+                coverage: cardDepthCoverage,
+                posters: cardDepthPosters,
+                continueWatching: cardDepthContinueWatching,
+                episodes: cardDepthEpisodes,
+                cast: cardDepthCast
             )
         )
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: appearance, initial: true) { _, value in
+                onChange(value)
+            }
     }
 }
 

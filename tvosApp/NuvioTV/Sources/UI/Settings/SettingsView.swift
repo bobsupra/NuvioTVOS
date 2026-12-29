@@ -6578,6 +6578,15 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadius = AppCardStyle.defaultCornerRadiusRaw
     @AppStorage(SettingsKey.cardSize) private var cardSize = AppCardStyle.defaultCardSizeRaw
     @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
+    @AppStorage(SettingsKey.cardDepthEnabled) private var cardDepthEnabled: Bool?
+    @AppStorage(SettingsKey.cardDepthEdge) private var cardDepthEdge = CardDepthStyle.defaultEdge
+    @AppStorage(SettingsKey.cardDepthSheen) private var cardDepthSheen = CardDepthStyle.defaultSheen
+    @AppStorage(SettingsKey.cardDepthCoverage) private var cardDepthCoverage = CardDepthStyle.defaultCoverage
+    @AppStorage(SettingsKey.cardDepthPosters) private var cardDepthPosters = true
+    @AppStorage(SettingsKey.cardDepthContinueWatching) private var cardDepthContinueWatching = true
+    @AppStorage(SettingsKey.cardDepthEpisodes) private var cardDepthEpisodes = true
+    @AppStorage(SettingsKey.cardDepthCast) private var cardDepthCast = true
+    @State private var showingCardDepthSettings = false
     @AppStorage(SettingsKey.showCalendarTab) private var showCalendarTab = true
     @AppStorage(SettingsKey.showDownloadsTab) private var showDownloadsTab = true
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
@@ -6600,6 +6609,19 @@ private struct AppearanceSettingsView: View {
 
     private let cardRadiusOptions = CardCornerRadiusOption.allCases.map(\.rawValue)
     private let cardSizeOptions = CardSizeOption.allCases.map(\.rawValue)
+
+    private var resolvedCardDepth: CardDepthStyle {
+        CardDepthStyle(
+            isEnabled: cardDepthEnabled ?? liquidGlassCards,
+            edge: cardDepthEdge,
+            sheen: cardDepthSheen,
+            coverage: cardDepthCoverage,
+            posters: cardDepthPosters,
+            continueWatching: cardDepthContinueWatching,
+            episodes: cardDepthEpisodes,
+            cast: cardDepthCast
+        )
+    }
 
     private var customPosterStatusSummary: String {
         let trimmedPattern = customPosterURLPattern.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -6668,7 +6690,7 @@ private struct AppearanceSettingsView: View {
                 CardStyleLivePreview(
                     customPosterURLPattern: customPosterURLPattern,
                     cornerRadiusOption: CardCornerRadiusOption.from(rawValue: cardCornerRadius),
-                    isLiquidGlass: liquidGlassCards,
+                    cardDepth: resolvedCardDepth,
                     sizeScale: AppCardStyle.cardSizeScale(for: cardSize)
                 )
                 .id(customPosterURLPattern)
@@ -6709,15 +6731,17 @@ private struct AppearanceSettingsView: View {
                 }
                 .settingsLeaf(.poster, section: "POSTER CARD STYLE")
 
-                SettingsToggleRow(
-                    title: L10n.string("tvos_liquid_glass_cards", fallback: "Liquid Glass Cards"),
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_card_depth_title", fallback: "Card Depth Effect"),
                     subtitle: L10n.string(
-                        "tvos_liquid_glass_cards_subtitle",
-                        fallback: "Apply Apple TV frosted liquid glass effect, specular reflections, and translucent materials to portrait, landscape, and episode cards"
+                        "tvos_settings_card_depth_open_subtitle",
+                        fallback: "Choose Liquid Glass (Subtle), edge glow, sheen, coverage, and which cards use it"
                     ),
-                    isOn: $liquidGlassCards,
+                    value: CardDepthSettingsGroup.statusSummary(for: resolvedCardDepth),
                     accentColor: accentColor
-                )
+                ) {
+                    showingCardDepthSettings = true
+                }
                 .settingsLeaf(.poster, section: "POSTER CARD STYLE")
 
                 AnimatedArtworkSettingsRow(accentColor: accentColor)
@@ -6733,11 +6757,12 @@ private struct AppearanceSettingsView: View {
                     accentColor: accentColor
                 ) {
                     let defaults = ProfileSettings.current
-                    [
+                    ([
                         SettingsKey.cardCornerRadius, SettingsKey.liquidGlassCards, SettingsKey.posterLabels,
+                        SettingsKey.catalogQualityBadges,
                         SettingsKey.landscapePosters, SettingsKey.landscapeAlwaysBackdropLogo,
                         SettingsKey.animatedArtwork
-                    ].forEach { defaults.removeObject(forKey: $0) }
+                    ] + CardDepthStyle.keys).forEach { defaults.removeObject(forKey: $0) }
                     ProfileSettings.notifySettingsChanged()
                 }
                 .settingsLeaf(.poster, section: "POSTER CARD STYLE")
@@ -6756,8 +6781,6 @@ private struct AppearanceSettingsView: View {
                 showingCustomPosterSettings = true
             }
             .settingsLeaf(.poster, section: "CUSTOM POSTER SOURCE")
-
-            CardDepthSettingsGroup(accentColor: accentColor)
 
             SettingsGroup(
                 title: L10n.string("settings_sidebar_tabs", fallback: "Sidebar"),
@@ -7143,6 +7166,20 @@ private struct AppearanceSettingsView: View {
             }
             ProfileSettings.notifySettingsChanged()
         }
+        .settingsSearchPage(.cardDepth, isPresented: $showingCardDepthSettings)
+        .fullScreenCover(isPresented: $showingCardDepthSettings) {
+            SettingsFeatureSettingsSheet(
+                title: L10n.string("tvos_settings_card_depth_title", fallback: "Card Depth Effect"),
+                subtitle: L10n.string(
+                    "tvos_settings_card_depth_sheet_subtitle",
+                    fallback: "Subtle matches the Liquid Glass card effect. Customize edge glow, top sheen, coverage, and where it applies."
+                )
+            ) {
+                CardDepthSettingsGroup(accentColor: accentColor)
+            }
+            .defaultAppStorage(ProfileSettings.current)
+            .modifier(ClearPresentationBackgroundIfAvailable())
+        }
         .settingsSearchPage(.customPosters, isPresented: $showingCustomPosterSettings)
         .fullScreenCover(isPresented: $showingCustomPosterSettings) {
             SettingsFeatureSettingsSheet(
@@ -7155,7 +7192,7 @@ private struct AppearanceSettingsView: View {
                 CustomPosterSettingsSection(
                     accentColor: accentColor,
                     cornerRadiusOption: CardCornerRadiusOption.from(rawValue: cardCornerRadius),
-                    isLiquidGlass: liquidGlassCards
+                    cardDepth: resolvedCardDepth
                 )
             }
             .defaultAppStorage(ProfileSettings.current)
@@ -7167,7 +7204,7 @@ private struct AppearanceSettingsView: View {
 private struct CustomPosterSettingsSection: View {
     let accentColor: Color
     let cornerRadiusOption: CardCornerRadiusOption
-    let isLiquidGlass: Bool
+    let cardDepth: CardDepthStyle
 
     @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
     @AppStorage(SettingsKey.customPosterEnabledScreens) private var customPosterEnabledScreens = "all"
@@ -7190,7 +7227,7 @@ private struct CustomPosterSettingsSection: View {
                 CardStyleLivePreview(
                     customPosterURLPattern: customPosterURLPattern,
                     cornerRadiusOption: cornerRadiusOption,
-                    isLiquidGlass: isLiquidGlass,
+                    cardDepth: cardDepth,
                     sizeScale: AppCardStyle.cardSizeScale(for: cardSize)
                 )
                 .id(customPosterURLPattern)
@@ -7280,7 +7317,7 @@ private struct CustomPosterSettingsSection: View {
 private struct CardStyleLivePreview: View {
     let customPosterURLPattern: String
     let cornerRadiusOption: CardCornerRadiusOption
-    let isLiquidGlass: Bool
+    let cardDepth: CardDepthStyle
     var sizeScale: CGFloat = 1.0
 
     private var portraitW: CGFloat { AppCardStyle.scaled(140, by: sizeScale) }
@@ -7369,18 +7406,13 @@ private struct CardStyleLivePreview: View {
                     }
                     .frame(width: portraitW, height: portraitH)
                     .clipShape(RoundedRectangle(cornerRadius: portraitRadius, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: portraitRadius, style: .continuous)
-                            .strokeBorder(
-                                isLiquidGlass
-                                    ? LinearGradient(
-                                        colors: [Color.white.opacity(0.55), Color.white.opacity(0.20), Color.white.opacity(0.35)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                    : LinearGradient(colors: [Color.clear], startPoint: .top, endPoint: .bottom),
-                                lineWidth: 1.5
-                            )
+                    .modifier(
+                        CardDepthEffect(
+                            style: cardDepth,
+                            surface: .posters,
+                            shape: RoundedRectangle(cornerRadius: portraitRadius, style: .continuous),
+                            isFocused: true
+                        )
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: portraitRadius, style: .continuous)
@@ -7411,18 +7443,13 @@ private struct CardStyleLivePreview: View {
                     }
                     .frame(width: landscapeW, height: portraitH)
                     .clipShape(RoundedRectangle(cornerRadius: portraitRadius, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: portraitRadius, style: .continuous)
-                            .strokeBorder(
-                                isLiquidGlass
-                                    ? LinearGradient(
-                                        colors: [Color.white.opacity(0.55), Color.white.opacity(0.20), Color.white.opacity(0.35)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                    : LinearGradient(colors: [Color.clear], startPoint: .top, endPoint: .bottom),
-                                lineWidth: 1.5
-                            )
+                    .modifier(
+                        CardDepthEffect(
+                            style: cardDepth,
+                            surface: .posters,
+                            shape: RoundedRectangle(cornerRadius: portraitRadius, style: .continuous),
+                            isFocused: false
+                        )
                     )
 
                     Text(previewTitle)
@@ -7446,7 +7473,7 @@ private struct CardStyleLivePreview: View {
             )
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.78), value: cornerRadiusOption)
-        .animation(.spring(response: 0.32, dampingFraction: 0.78), value: isLiquidGlass)
+        .animation(.spring(response: 0.32, dampingFraction: 0.78), value: cardDepth)
         .animation(.spring(response: 0.32, dampingFraction: 0.78), value: sizeScale)
         .task(id: selectedTitle.id) {
             loadedMetadata = nil
@@ -7509,6 +7536,15 @@ private struct HomeLayoutLivePreview: View {
 
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadius = AppCardStyle.defaultCornerRadiusRaw
     @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
+    @AppStorage(SettingsKey.cardDepthEnabled) private var cardDepthEnabled: Bool?
+    @AppStorage(SettingsKey.cardDepthEdge) private var cardDepthEdge = CardDepthStyle.defaultEdge
+    @AppStorage(SettingsKey.cardDepthSheen) private var cardDepthSheen = CardDepthStyle.defaultSheen
+    @AppStorage(SettingsKey.cardDepthCoverage) private var cardDepthCoverage = CardDepthStyle.defaultCoverage
+    @AppStorage(SettingsKey.cardDepthPosters) private var cardDepthPosters = true
+    @AppStorage(SettingsKey.cardDepthContinueWatching) private var cardDepthContinueWatching = true
+    @AppStorage(SettingsKey.cardDepthEpisodes) private var cardDepthEpisodes = true
+    @AppStorage(SettingsKey.cardDepthCast) private var cardDepthCast = true
+    @State private var showingCardDepthSettings = false
     /// Default only: the focused poster widens to its backdrop when this is on.
     @AppStorage(SettingsKey.focusedPosterBackdropEnabled) private var focusedPosterBackdropEnabled = true
 
@@ -9820,10 +9856,11 @@ private struct AnimatedArtworkSettingsRow: View {
     }
 }
 
-/// Settings → Poster Card Style → Card depth effect.
+/// Settings → Appearance → Card Depth Effect.
 private struct CardDepthSettingsGroup: View {
     let accentColor: Color
-    @AppStorage(SettingsKey.cardDepthEnabled) private var isEnabled = false
+    @AppStorage(SettingsKey.cardDepthEnabled) private var explicitEnabled: Bool?
+    @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
     @AppStorage(SettingsKey.cardDepthEdge) private var edge = CardDepthStyle.defaultEdge
     @AppStorage(SettingsKey.cardDepthSheen) private var sheen = CardDepthStyle.defaultSheen
     @AppStorage(SettingsKey.cardDepthCoverage) private var coverage = CardDepthStyle.defaultCoverage
@@ -9831,19 +9868,68 @@ private struct CardDepthSettingsGroup: View {
     @AppStorage(SettingsKey.cardDepthContinueWatching) private var continueWatching = true
     @AppStorage(SettingsKey.cardDepthEpisodes) private var episodes = true
     @AppStorage(SettingsKey.cardDepthCast) private var cast = true
+    @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
+    @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadius = AppCardStyle.defaultCornerRadiusRaw
+    @AppStorage(SettingsKey.cardSize) private var cardSize = AppCardStyle.defaultCardSizeRaw
 
     private struct Preset {
         let label: String
         let value: Int
     }
 
-    // The desktop app's presets.
-    private static let edgePresets = [Preset(label: "Subtle", value: 28), Preset(label: "Balanced", value: 42), Preset(label: "Bold", value: 56)]
+    // The desktop app's presets; Subtle matches Liquid Glass Cards.
+    private static let edgePresets = [
+        Preset(label: "Subtle", value: CardDepthStyle.subtleEdge),
+        Preset(label: "Balanced", value: 42),
+        Preset(label: "Bold", value: 56)
+    ]
     private static let sheenPresets = [Preset(label: "Off", value: 0), Preset(label: "Soft", value: 10), Preset(label: "Bright", value: 16)]
     private static let coveragePresets = [Preset(label: "Top only", value: 0), Preset(label: "Half", value: 50), Preset(label: "Full outline", value: 100)]
     /// Shown while a fine-tuned value sits between two presets.
     private static let customLabel = "Custom"
-    private static let section = "CARD DEPTH EFFECT"
+
+    private var isEnabled: Bool {
+        explicitEnabled ?? liquidGlassCards
+    }
+
+    private var currentStyle: CardDepthStyle {
+        CardDepthStyle(
+            isEnabled: isEnabled,
+            edge: edge,
+            sheen: sheen,
+            coverage: coverage,
+            posters: posters,
+            continueWatching: continueWatching,
+            episodes: episodes,
+            cast: cast
+        )
+    }
+
+    private var isEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { isEnabled },
+            set: { newValue in
+                explicitEnabled = newValue
+                liquidGlassCards = newValue
+                ProfileSettings.notifySettingsChanged()
+            }
+        )
+    }
+
+    static func statusSummary(for style: CardDepthStyle) -> String {
+        guard style.isEnabled else {
+            return L10n.string("tvos_common_off", fallback: "Off")
+        }
+        if style.usesLiquidGlassEdge && style.sheen == 0 {
+            return "Subtle"
+        }
+        if style.coverage == 0,
+           style.sheen == CardDepthStyle.defaultSheen,
+           let preset = edgePresets.first(where: { $0.value == style.edge }) {
+            return preset.label
+        }
+        return Self.customLabel
+    }
 
     private func options(for value: Int, _ presets: [Preset]) -> [String] {
         let labels = presets.map(\.label)
@@ -9865,20 +9951,27 @@ private struct CardDepthSettingsGroup: View {
         SettingsGroup(
             title: L10n.string("tvos_settings_card_depth_title", fallback: "Card Depth Effect"),
             subtitle: L10n.string(
-                "settings_card_depth_description",
-                fallback: "Adds a lit top edge and a soft sheen to image cards for a subtle sense of depth."
+                "tvos_settings_card_depth_sheet_subtitle",
+                fallback: "Subtle matches the Liquid Glass card effect. Customize edge glow, top sheen, coverage, and where it applies."
             )
         ) {
+            CardStyleLivePreview(
+                customPosterURLPattern: customPosterURLPattern,
+                cornerRadiusOption: CardCornerRadiusOption.from(rawValue: cardCornerRadius),
+                cardDepth: currentStyle,
+                sizeScale: AppCardStyle.cardSizeScale(for: cardSize)
+            )
+            .id(customPosterURLPattern)
+
             SettingsToggleRow(
                 title: L10n.string("settings_card_depth_enabled", fallback: "Enable depth effect"),
                 subtitle: L10n.string(
                     "settings_card_depth_description",
                     fallback: "Adds a lit top edge and a soft sheen to image cards for a subtle sense of depth."
                 ),
-                isOn: $isEnabled,
+                isOn: isEnabledBinding,
                 accentColor: accentColor
             )
-            .settingsLeaf(.poster, section: Self.section)
 
             Group {
                 presetRows
@@ -9890,31 +9983,31 @@ private struct CardDepthSettingsGroup: View {
             SettingsActionRow(
                 title: L10n.string("action_reset", fallback: "Reset to Default"),
                 subtitle: L10n.string(
-                    "tvos_settings_card_depth_reset_subtitle",
-                    fallback: "Turn the depth effect off and restore its glow, sheen, coverage and Apply to options"
+                    "tvos_settings_card_depth_reset_subtitle_2",
+                    fallback: "Restore Subtle (Liquid Glass) and reset edge glow, sheen, coverage and Apply to options"
                 ),
                 value: L10n.string("subtitle_style_reset", fallback: "Reset"),
                 accentColor: accentColor
             ) {
                 let defaults = ProfileSettings.current
-                CardDepthStyle.keys.forEach { defaults.removeObject(forKey: $0) }
+                (CardDepthStyle.keys + [SettingsKey.liquidGlassCards]).forEach { defaults.removeObject(forKey: $0) }
                 ProfileSettings.notifySettingsChanged()
             }
-            .settingsLeaf(.poster, section: Self.section)
         }
-        .settingsPlaces([SettingsPlace(.poster, Self.section)])
     }
 
     @ViewBuilder
     private var presetRows: some View {
         SettingsOptionRow(
             title: L10n.string("settings_card_depth_edge", fallback: "Edge glow"),
-            subtitle: L10n.string("tvos_settings_card_depth_edge_subtitle", fallback: "How bright the lit edge of the card is"),
+            subtitle: L10n.string(
+                "tvos_settings_card_depth_edge_subtitle_2",
+                fallback: "Subtle uses the Liquid Glass border; Balanced and Bold draw a brighter lit edge"
+            ),
             selection: selection($edge, Self.edgePresets),
             options: options(for: edge, Self.edgePresets),
             accentColor: accentColor
         )
-        .settingsLeaf(.poster, section: Self.section)
 
         SettingsOptionRow(
             title: L10n.string("settings_card_depth_sheen", fallback: "Top sheen"),
@@ -9923,7 +10016,6 @@ private struct CardDepthSettingsGroup: View {
             options: options(for: sheen, Self.sheenPresets),
             accentColor: accentColor
         )
-        .settingsLeaf(.poster, section: Self.section)
 
         SettingsOptionRow(
             title: L10n.string("settings_card_depth_edge_coverage", fallback: "Edge coverage"),
@@ -9932,7 +10024,6 @@ private struct CardDepthSettingsGroup: View {
             options: options(for: coverage, Self.coveragePresets),
             accentColor: accentColor
         )
-        .settingsLeaf(.poster, section: Self.section)
     }
 
     // The desktop app fine-tunes with a pad and a slider. Steppers do the
@@ -9950,7 +10041,6 @@ private struct CardDepthSettingsGroup: View {
             suffix: "",
             accentColor: accentColor
         )
-        .settingsLeaf(.poster, section: Self.section)
 
         SettingsStepperRow(
             title: fineTune + ": " + L10n.string("settings_card_depth_sheen_value", fallback: "Sheen"),
@@ -9961,7 +10051,6 @@ private struct CardDepthSettingsGroup: View {
             suffix: "",
             accentColor: accentColor
         )
-        .settingsLeaf(.poster, section: Self.section)
 
         SettingsStepperRow(
             title: fineTune + ": " + L10n.string("settings_card_depth_coverage_value", fallback: "Edge coverage"),
@@ -9972,7 +10061,6 @@ private struct CardDepthSettingsGroup: View {
             suffix: "",
             accentColor: accentColor
         )
-        .settingsLeaf(.poster, section: Self.section)
     }
 
     @ViewBuilder
@@ -9984,7 +10072,6 @@ private struct CardDepthSettingsGroup: View {
             isOn: $posters,
             accentColor: accentColor
         )
-        .settingsLeaf(.poster, section: Self.section)
 
         SettingsToggleRow(
             title: applyTo + ": " + L10n.string("settings_card_depth_surface_continue_watching", fallback: "Continue Watching"),
@@ -9992,7 +10079,6 @@ private struct CardDepthSettingsGroup: View {
             isOn: $continueWatching,
             accentColor: accentColor
         )
-        .settingsLeaf(.poster, section: Self.section)
 
         SettingsToggleRow(
             title: applyTo + ": " + L10n.string("settings_card_depth_surface_episodes", fallback: "Episode cards"),
@@ -10000,7 +10086,6 @@ private struct CardDepthSettingsGroup: View {
             isOn: $episodes,
             accentColor: accentColor
         )
-        .settingsLeaf(.poster, section: Self.section)
 
         SettingsToggleRow(
             title: applyTo + ": " + L10n.string("settings_card_depth_surface_cast", fallback: "Cast"),
@@ -10008,7 +10093,6 @@ private struct CardDepthSettingsGroup: View {
             isOn: $cast,
             accentColor: accentColor
         )
-        .settingsLeaf(.poster, section: Self.section)
     }
 }
 
