@@ -23,7 +23,9 @@ PLACEHOLDER_PATTERN = re.compile(r'%(?:\d+\$)?[0-9.]*[@a-zA-Z]')
 def source_keys(sources: Path) -> set[str]:
     keys: set[str] = set()
     for path in sources.rglob("*.swift"):
-        keys.update(KEY_PATTERN.findall(path.read_text(encoding="utf-8", errors="replace")))
+        for key in KEY_PATTERN.findall(path.read_text(encoding="utf-8", errors="replace")):
+            if r"\(" not in key:
+                keys.add(key)
     return keys
 
 

@@ -6614,9 +6614,9 @@ enum CollectionTileShape: String, CaseIterable, Identifiable, Hashable, Codable 
 
     var label: String {
         switch self {
-        case .poster: return "Poster"
-        case .landscape: return "Landscape"
-        case .square: return "Square"
+        case .poster: return L10n.string("tvos_settings_tile_shape_poster", fallback: "Poster")
+        case .landscape: return L10n.string("tvos_settings_tile_shape_landscape", fallback: "Landscape")
+        case .square: return L10n.string("tvos_settings_tile_shape_square", fallback: "Square")
         }
     }
 
