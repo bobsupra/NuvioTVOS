@@ -900,3 +900,169 @@ final class SceneNavigationTests: XCTestCase {
     }
 }
 
+final class PersonDirectorCreditsTests: XCTestCase {
+    func testDecodePersonDetailSeparatesDirectedCreditsFromActingAndProducing() throws {
+        let json = """
+        {
+          "id": 525,
+          "name": "Christopher Nolan",
+          "combined_credits": {
+            "cast": [
+              {
+                "id": 1001,
+                "title": "Cameo Appearance",
+                "media_type": "movie",
+                "character": "Self",
+                "popularity": 80.0
+              },
+              {
+                "id": 2001,
+                "name": "Interview Series",
+                "media_type": "tv",
+                "character": "Self",
+                "popularity": 60.0
+              },
+              {
+                "id": 3001,
+                "title": "Actor And Director Film",
+                "media_type": "movie",
+                "character": "Lead",
+                "popularity": 70.0
+              }
+            ],
+            "crew": [
+              {
+                "id": 4001,
+                "title": "Produced Only Film",
+                "media_type": "movie",
+                "job": "Producer",
+                "department": "Production",
+                "popularity": 99.0
+              },
+              {
+                "id": 4002,
+                "title": "Written Only Film",
+                "media_type": "movie",
+                "job": "Writer",
+                "department": "Writing",
+                "popularity": 95.0
+              },
+              {
+                "id": 4003,
+                "title": "Second Unit Film",
+                "media_type": "movie",
+                "job": "Second Unit Director",
+                "department": "Directing",
+                "popularity": 90.0
+              },
+              {
+                "id": 5001,
+                "title": "Inception",
+                "media_type": "movie",
+                "job": "Director",
+                "department": "Directing",
+                "popularity": 120.0
+              },
+              {
+                "id": 5001,
+                "title": "Inception",
+                "media_type": "movie",
+                "job": "Producer",
+                "department": "Production",
+                "popularity": 120.0
+              },
+              {
+                "id": 3001,
+                "title": "Actor And Director Film",
+                "media_type": "movie",
+                "job": "director",
+                "department": "Directing",
+                "popularity": 70.0
+              },
+              {
+                "id": 6001,
+                "name": "Directed Show",
+                "media_type": "tv",
+                "job": "Executive Producer",
+                "department": "Production",
+                "popularity": 85.0
+              },
+              {
+                "id": 6001,
+                "name": "Directed Show",
+                "media_type": "tv",
+                "job": "Director",
+                "department": "Directing",
+                "popularity": 85.0
+              }
+            ]
+          }
+        }
+        """.data(using: .utf8)!
+
+        let detail = try XCTUnwrap(TmdbSceneCastProvider.decodePersonDetail(from: json))
+
+        // Acting credits stay strictly cast entries.
+        XCTAssertEqual(detail.movies.map(\.tmdbId), [1001, 3001])
+        XCTAssertEqual(detail.series.map(\.tmdbId), [2001])
+
+        // Directed credits strictly include job == "Director" (case-insensitive), deduplicated.
+        XCTAssertEqual(detail.directedMovies.map(\.tmdbId), [5001, 3001])
+        XCTAssertEqual(detail.directedSeries.map(\.tmdbId), [6001])
+
+        // PersonBrowseView rails match the clicked credit role.
+        let director = TmdbPersonMetadata(name: "Christopher Nolan", role: "Director", profileURL: nil, tmdbId: 525, credit: .director)
+        let directorRails = PersonBrowseView.makeRails(from: detail, for: director)
+        XCTAssertEqual(directorRails.map(\.id), ["movies", "series"])
+        XCTAssertEqual(directorRails[0].items.map(\.id), ["tmdb:5001", "tmdb:3001"])
+        XCTAssertEqual(directorRails[1].items.map(\.id), ["tmdb:6001"])
+
+        let actor = TmdbPersonMetadata(name: "Christopher Nolan", role: "Self", profileURL: nil, tmdbId: 525, credit: .cast)
+        let actorRails = PersonBrowseView.makeRails(from: detail, for: actor)
+        XCTAssertEqual(actorRails.map(\.id), ["movies", "series"])
+        XCTAssertEqual(actorRails[0].items.map(\.id), ["tmdb:1001", "tmdb:3001"])
+        XCTAssertEqual(actorRails[1].items.map(\.id), ["tmdb:2001"])
+    }
+
+    func testDirectorWithOnlyActingAndProducingCreditsShowsNoDirectedTitles() throws {
+        let json = """
+        {
+          "id": 999,
+          "name": "Example Person",
+          "combined_credits": {
+            "cast": [
+              { "id": 10, "title": "Acted Film", "media_type": "movie", "character": "Extra", "popularity": 50.0 }
+            ],
+            "crew": [
+              { "id": 20, "title": "Produced Film", "media_type": "movie", "job": "Producer", "popularity": 60.0 }
+            ]
+          }
+        }
+        """.data(using: .utf8)!
+
+        let detail = try XCTUnwrap(TmdbSceneCastProvider.decodePersonDetail(from: json))
+        let director = TmdbPersonMetadata(name: "Example Person", role: "Director", profileURL: nil, tmdbId: 999, credit: .director)
+
+        XCTAssertTrue(detail.directedMovies.isEmpty)
+        XCTAssertTrue(detail.directedSeries.isEmpty)
+        XCTAssertTrue(PersonBrowseView.makeRails(from: detail, for: director).isEmpty)
+    }
+
+    func testScenePersonDetailDecodesLegacyPayloadWithoutDirectedFields() throws {
+        let legacyJSON = """
+        {
+          "id": 1,
+          "name": "Keanu Reeves",
+          "movies": [],
+          "series": []
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(ScenePersonDetail.self, from: legacyJSON)
+        XCTAssertEqual(decoded.id, 1)
+        XCTAssertTrue(decoded.directedMovies.isEmpty)
+        XCTAssertTrue(decoded.directedSeries.isEmpty)
+    }
+}
+
+

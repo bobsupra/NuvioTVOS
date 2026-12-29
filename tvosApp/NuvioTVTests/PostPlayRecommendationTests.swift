@@ -409,6 +409,97 @@ final class PostPlayRecommendationTests: XCTestCase {
         XCTAssertEqual(postCredits?.endTime, 5700)
     }
 
+    func testIntroDBSeasonConsensusBoundsNonEndingIntervalsToTargetDuration() {
+        let longIntroSamples = [
+            seasonSample(
+                episode: 1,
+                duration: 600,
+                intervals: [SkipInterval(startTime: 60, endTime: 150, type: "intro", provider: "introdb")]
+            ),
+            seasonSample(
+                episode: 2,
+                duration: 600,
+                intervals: [SkipInterval(startTime: 60, endTime: 150, type: "intro", provider: "introdb")]
+            )
+        ]
+        XCTAssertTrue(IntroDBSkipService.consensusIntervals(samples: longIntroSamples, targetDuration: 120).isEmpty)
+
+        let backfilledSamples = [
+            seasonSample(
+                episode: 1,
+                duration: 0,
+                intervals: [
+                    SkipInterval(startTime: 10, endTime: 30, type: "intro", provider: "introdb"),
+                    SkipInterval(startTime: 500, endTime: 550, type: "outro", provider: "introdb")
+                ]
+            ),
+            seasonSample(
+                episode: 2,
+                duration: 0,
+                intervals: [
+                    SkipInterval(startTime: 12, endTime: 32, type: "intro", provider: "introdb"),
+                    SkipInterval(startTime: 500, endTime: 550, type: "outro", provider: "introdb")
+                ]
+            )
+        ]
+        let inferred = IntroDBSkipService.consensusIntervals(samples: backfilledSamples, targetDuration: 720)
+        XCTAssertEqual(inferred.first(where: { $0.type == "intro" })?.startTime, 11)
+        XCTAssertEqual(inferred.first(where: { $0.type == "intro" })?.endTime, 31)
+        XCTAssertNil(inferred.first(where: { $0.type == "outro" }))
+    }
+
+    func testIntroDBSeasonSamplesPersistAcrossServiceInstances() async {
+        let storageURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("IntroDBSeasonSamplesTests-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: storageURL) }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [IntroDBMockURLProtocol.self]
+
+        let firstService = IntroDBSkipService(session: URLSession(configuration: configuration), storageURL: storageURL)
+        firstService.seedSeasonTemplate(
+            imdbId: "tt1234567",
+            season: 1,
+            episode: 1,
+            intervals: [
+                SkipInterval(startTime: 10, endTime: 30, type: "intro", provider: "introdb"),
+                SkipInterval(startTime: 553, endTime: 600, type: "outro", provider: "introdb")
+            ],
+            duration: 600
+        )
+        firstService.seedSeasonTemplate(
+            imdbId: "tt1234567",
+            season: 1,
+            episode: 2,
+            intervals: [
+                SkipInterval(startTime: 12, endTime: 32, type: "intro", provider: "introdb"),
+                SkipInterval(startTime: 614, endTime: 660, type: "outro", provider: "introdb")
+            ],
+            duration: 660
+        )
+        firstService.waitForPersistence()
+
+        let reloadedService = IntroDBSkipService(session: URLSession(configuration: configuration), storageURL: storageURL)
+        let ep3 = await reloadedService.intervals(imdbId: "tt1234567", season: 1, episode: 3, duration: 720)
+        XCTAssertEqual(ep3.first(where: { $0.type == "intro" })?.startTime, 11)
+        XCTAssertEqual(ep3.first(where: { $0.type == "intro" })?.endTime, 31)
+        XCTAssertEqual(ep3.first(where: { $0.type == "intro" })?.provider, "introdb-season")
+        XCTAssertEqual(ep3.first(where: { $0.type == "outro" })?.startTime, 673.5)
+        XCTAssertEqual(ep3.first(where: { $0.type == "outro" })?.provider, "introdb-season")
+    }
+
+    func testIntroDBBackfillsPreviousTwoEpisodesWhenCurrentEpisodeHasNoIntro() async {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [IntroDBMockURLProtocol.self]
+        let service = IntroDBSkipService(session: URLSession(configuration: configuration))
+
+        let ep3 = await service.intervals(imdbId: "tt1234567", season: 1, episode: 3, duration: 720)
+        XCTAssertEqual(ep3.first(where: { $0.type == "intro" })?.startTime, 11)
+        XCTAssertEqual(ep3.first(where: { $0.type == "intro" })?.endTime, 31)
+        XCTAssertEqual(ep3.first(where: { $0.type == "intro" })?.provider, "introdb-season")
+        XCTAssertNil(ep3.first(where: { $0.type == "outro" }))
+    }
+
     private func seasonSample(
         episode: Int,
         duration: Double,

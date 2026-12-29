@@ -1156,8 +1156,21 @@ enum TmdbDetailsService {
             return []
         }
 
+        let sourceItems: [TmdbListItem]
+        switch person.credit {
+        case .director:
+            sourceItems = decoded.crew.filter {
+                $0.job?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .caseInsensitiveCompare("Director") == .orderedSame
+            }
+        case .cast:
+            sourceItems = decoded.cast
+        case .creator, nil:
+            sourceItems = decoded.cast + decoded.crew
+        }
+
         var seen = Set<String>()
-        return (decoded.cast + decoded.crew)
+        return sourceItems
             .filter {
                 let mediaType = $0.mediaType?.lowercased()
                 return mediaType == "movie" || mediaType == "tv"
@@ -1170,6 +1183,152 @@ enum TmdbDetailsService {
                     defaultType: item.mediaType?.lowercased() == "tv" ? "series" : "movie"
                 )
             }
+    }
+
+    static var isPeopleSearchAvailable: Bool {
+        if let requestContext {
+            return requestContext.isEnabled && !(requestContext.apiKey?.isEmpty ?? true)
+        }
+        return isEnabled && !(apiKey?.isEmpty ?? true)
+    }
+
+    /// Searches TMDB for actors, directors, and other people matching `query`.
+    /// Returns an empty array when TMDB is disabled or no API key is configured.
+    static func searchPeople(query: String, limit: Int = 20) async -> [TmdbPersonMetadata] {
+        if requestContext == nil {
+            return await withRequestContext { await searchPeople(query: query, limit: limit) }
+        }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2,
+              isEnabled,
+              let apiKey,
+              !apiKey.isEmpty else {
+            return []
+        }
+
+        var components = URLComponents(
+            url: apiBase.appendingPathComponent("search/person"),
+            resolvingAgainstBaseURL: false
+        )!
+        components.queryItems = [
+            URLQueryItem(name: "api_key", value: apiKey),
+            URLQueryItem(name: "language", value: preferredLanguage),
+            URLQueryItem(name: "query", value: trimmed),
+            URLQueryItem(name: "include_adult", value: "false"),
+            URLQueryItem(name: "page", value: "1")
+        ]
+        guard let url = components.url,
+              let (data, response) = try? await data(for: url),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(TmdbPersonSearchResponse.self, from: data) else {
+            return []
+        }
+
+        var seen = Set<Int>()
+        return decoded.results
+            .filter { ($0.adult ?? false) == false }
+            .sorted { ($0.popularity ?? 0) > ($1.popularity ?? 0) }
+            .compactMap { item -> TmdbPersonMetadata? in
+                guard item.id > 0, seen.insert(item.id).inserted else { return nil }
+                let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !name.isEmpty else { return nil }
+                let mappedRole = personSearchRole(for: item.knownForDepartment)
+                return TmdbPersonMetadata(
+                    name: name,
+                    role: mappedRole.role,
+                    profileURL: imageURL(item.profilePath, size: "w185"),
+                    tmdbId: item.id,
+                    credit: mappedRole.credit
+                )
+            }
+            .prefix(max(0, limit))
+            .map { $0 }
+    }
+
+    /// Selects high-confidence person matches for the slim People row inside Search → All,
+    /// avoiding noisy crew matches on movie/series title searches.
+    static func strongPersonMatches(
+        from people: [TmdbPersonMetadata],
+        for query: String,
+        maxCount: Int = 8
+    ) -> [TmdbPersonMetadata] {
+        let normalizedQuery = normalizePersonSearchText(query)
+        let queryTokens = normalizedQuery.split(separator: " ").map(String.init)
+        guard !queryTokens.isEmpty, normalizedQuery.count >= 2 else { return [] }
+
+        var scored: [(person: TmdbPersonMetadata, score: Int, hasPhoto: Bool, index: Int)] = []
+        for (index, person) in people.enumerated() {
+            let normalizedName = normalizePersonSearchText(person.name)
+            guard !normalizedName.isEmpty else { continue }
+            let nameTokens = normalizedName.split(separator: " ").map(String.init)
+            let hasPhoto = !(person.profileURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+
+            let score: Int
+            if normalizedName == normalizedQuery {
+                score = 3
+            } else if queryTokens.count >= 2,
+                      normalizedName.hasPrefix(normalizedQuery) {
+                score = 2
+            } else if queryTokens.count >= 2,
+                      queryTokens.allSatisfy({ qt in nameTokens.contains(where: { $0.hasPrefix(qt) }) }) {
+                score = 1
+            } else if queryTokens.count == 1,
+                      let qt = queryTokens.first,
+                      qt.count >= 3,
+                      hasPhoto,
+                      nameTokens.contains(qt) {
+                score = 1
+            } else if queryTokens.count == 1,
+                      let qt = queryTokens.first,
+                      qt.count >= 4,
+                      hasPhoto,
+                      normalizedName.hasPrefix(qt) {
+                score = 2
+            } else {
+                continue
+            }
+
+            scored.append((person: person, score: score, hasPhoto: hasPhoto, index: index))
+        }
+
+        return scored
+            .sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                if lhs.hasPhoto != rhs.hasPhoto { return lhs.hasPhoto && !rhs.hasPhoto }
+                return lhs.index < rhs.index
+            }
+            .prefix(max(0, maxCount))
+            .map(\.person)
+    }
+
+    private static func normalizePersonSearchText(_ raw: String) -> String {
+        raw.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .unicodeScalars
+            .map { CharacterSet.alphanumerics.contains($0) ? String($0) : " " }
+            .joined()
+            .split(separator: " ")
+            .joined(separator: " ")
+    }
+
+    private static func personSearchRole(
+        for department: String?
+    ) -> (credit: TmdbPersonMetadata.Credit?, role: String?) {
+        let trimmed = department?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch trimmed.lowercased() {
+        case "acting":
+            return (.cast, L10n.string("search_person_role_actor", fallback: "Actor"))
+        case "directing":
+            return (.director, nil)
+        case "writing":
+            return (nil, L10n.string("details_writer", fallback: "Writer"))
+        case "creator":
+            return (.creator, nil)
+        case "":
+            return (nil, nil)
+        default:
+            return (nil, trimmed)
+        }
     }
 
     // MARK: - Private
@@ -1470,6 +1629,14 @@ enum TmdbDetailsService {
             return nil
         }
         await localizedDetailsCache.insert(decoded, for: cacheKey, ifGeneration: cacheGeneration)
+        if mediaType == "movie" {
+            let availability = selectMovieReleaseAvailability(from: decoded.releaseDates?.results)
+            if availability.hasAny {
+                Task { @MainActor in
+                    CatalogQualityBadgeStore.shared.recordReleaseAvailability(availability, forTmdbId: tmdbId)
+                }
+            }
+        }
         return decoded
     }
 
@@ -1544,6 +1711,32 @@ enum TmdbDetailsService {
             .flatMap { $0.releaseDates ?? [] }
             .compactMap { $0.certification?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty }
+    }
+
+    private static func selectMovieReleaseAvailability(
+        from releaseDates: [TmdbMovieReleaseDateCountryDTO]?,
+        now: Date = Date()
+    ) -> CatalogReleaseAvailability {
+        guard let releaseDates, !releaseDates.isEmpty else {
+            return CatalogReleaseAvailability()
+        }
+        var availability = CatalogReleaseAvailability()
+        for country in releaseDates {
+            for item in country.releaseDates ?? [] {
+                guard let type = item.type, type == 4 || type == 5 else { continue }
+                guard let date = CatalogQualityParser.parseReleaseDatePrefix(item.releaseDate),
+                      date <= now else { continue }
+                if type == 5 {
+                    availability.hasReleasedPhysical = true
+                } else if type == 4 {
+                    availability.hasReleasedDigital = true
+                }
+                if availability.hasReleasedPhysical && availability.hasReleasedDigital {
+                    return availability
+                }
+            }
+        }
+        return availability
     }
 
     static func fetchCertification(for meta: NuvioMeta) async -> String? {
@@ -2050,6 +2243,13 @@ private struct TmdbMovieReleaseDateCountryDTO: Decodable {
 
 private struct TmdbMovieReleaseDateItemDTO: Decodable {
     let certification: String?
+    let type: Int?
+    let releaseDate: String?
+
+    enum CodingKeys: String, CodingKey {
+        case certification, type
+        case releaseDate = "release_date"
+    }
 }
 
 private struct TmdbTranslationsContainer: Decodable {
@@ -2267,9 +2467,10 @@ private struct TmdbListItem: Decodable {
     let voteAverage: Double?
     let mediaType: String?
     var genreIds: [Int]? = nil
+    var job: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, title, name, overview
+        case id, title, name, overview, job
         case posterPath = "poster_path"
         case backdropPath = "backdrop_path"
         case releaseDate = "release_date"
@@ -3029,6 +3230,25 @@ private struct TmdbVideoResult: Decodable {
         if official == true { value += 50 }
         if type?.caseInsensitiveCompare("Teaser") == .orderedSame { value += 25 }
         return value
+    }
+}
+
+private struct TmdbPersonSearchResponse: Decodable {
+    let results: [TmdbPersonSearchItem]
+}
+
+private struct TmdbPersonSearchItem: Decodable {
+    let id: Int
+    let name: String?
+    let profilePath: String?
+    let knownForDepartment: String?
+    let popularity: Double?
+    let adult: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, popularity, adult
+        case profilePath = "profile_path"
+        case knownForDepartment = "known_for_department"
     }
 }
 

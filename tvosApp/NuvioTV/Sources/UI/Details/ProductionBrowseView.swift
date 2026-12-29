@@ -477,34 +477,51 @@ struct PersonBrowseView: View {
 
     private var displayName: String { detail?.name ?? AniListPeople.name(for: person) ?? person.name }
 
-    private static func makeRails(from detail: ScenePersonDetail?) -> [TmdbNetworkBrowseRail] {
+    static func makeRails(
+        from detail: ScenePersonDetail?,
+        for person: TmdbPersonMetadata
+    ) -> [TmdbNetworkBrowseRail] {
         guard let detail else { return [] }
+        let selected = detail.credits(for: person.credit)
         var list: [TmdbNetworkBrowseRail] = []
-        if !detail.movies.isEmpty {
+        if !selected.movies.isEmpty {
             list.append(
                 TmdbNetworkBrowseRail(
                     id: "movies",
-                    title: L10n.format("details_movies_count", fallback: "Movies • %d", detail.movies.count),
-                    items: detail.movies.map(\.asRelatedTitle)
+                    title: L10n.format("details_movies_count", fallback: "Movies • %d", selected.movies.count),
+                    items: selected.movies.map(\.asRelatedTitle)
                 )
             )
         }
-        if !detail.series.isEmpty {
+        if !selected.series.isEmpty {
             list.append(
                 TmdbNetworkBrowseRail(
                     id: "series",
-                    title: L10n.format("details_series_count", fallback: "Series • %d", detail.series.count),
-                    items: detail.series.map(\.asRelatedTitle)
+                    title: L10n.format("details_series_count", fallback: "Series • %d", selected.series.count),
+                    items: selected.series.map(\.asRelatedTitle)
                 )
             )
         }
         return list
     }
 
+    private var emptyStateMessage: String {
+        if person.credit == .director {
+            return L10n.format(
+                "details_no_directed_titles_found_for_person",
+                fallback: "No directed movies or series found for %@",
+                displayName
+            )
+        }
+        return L10n.format("details_no_titles_found_for_person", fallback: "No movies or series found for %@", displayName)
+    }
+
     private var backdropURL: URL? {
         if let aniListBackdrop = aniListPage?.backdropURL { return aniListBackdrop }
-        let movieBackdrop = detail?.movies.compactMap(\.backdropURL).first
-        let seriesBackdrop = detail?.series.compactMap(\.backdropURL).first
+        guard let detail else { return nil }
+        let selected = detail.credits(for: person.credit)
+        let movieBackdrop = selected.movies.compactMap(\.backdropURL).first
+        let seriesBackdrop = selected.series.compactMap(\.backdropURL).first
         return movieBackdrop ?? seriesBackdrop
     }
 
@@ -539,7 +556,7 @@ struct PersonBrowseView: View {
                             .scaleEffect(1.6)
                             .frame(maxWidth: .infinity, minHeight: 260)
                     } else if rails.isEmpty {
-                        Text(L10n.format("details_no_titles_found_for_person", fallback: "No movies or series found for %@", displayName))
+                        Text(emptyStateMessage)
                             .font(.system(size: 30, weight: .medium))
                             .foregroundColor(.white.opacity(0.7))
                             .frame(maxWidth: .infinity, minHeight: 260)
@@ -601,7 +618,7 @@ struct PersonBrowseView: View {
                 let provider = TmdbSceneCastProvider()
                 let loaded = await provider.fetchPersonDetail(for: person)
                 detail = loaded
-                rails = Self.makeRails(from: loaded)
+                rails = Self.makeRails(from: loaded, for: person)
             }
             isLoading = false
             if focusedCardID == nil, let firstID = rails.first?.items.first?.id {
@@ -799,7 +816,6 @@ struct ProductionBrowseCard: View {
     private var smoothFocus: Bool { cardAppearance.smoothFocus }
     private var focusHighlighter: Bool { cardAppearance.focusHighlighter }
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
-    private var liquidGlassCards: Bool { cardAppearance.liquidGlassCards }
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
     private var cardCornerRadius: CGFloat {
@@ -861,12 +877,19 @@ struct ProductionBrowseCard: View {
                     LiquidGlassCardModifier(
                         cornerRadius: cardCornerRadius,
                         isFocused: isFocused,
-                        isEnabled: liquidGlassCards,
+                        isEnabled: false,
                         coveredByArtwork: true
                     )
                 )
-                // Settings → Poster Card Style → Card depth effect.
-                .modifier(CardDepthEffect(style: cardAppearance.cardDepth, surface: .posters, shape: shape))
+                // Settings → Appearance → Card Depth Effect.
+                .modifier(
+                    CardDepthEffect(
+                        style: cardAppearance.cardDepth,
+                        surface: .posters,
+                        shape: shape,
+                        isFocused: isFocused
+                    )
+                )
                 .overlay(
                     shape.stroke(
                         isFocused ? AppFocusOutline.color : .clear,

@@ -106,3 +106,59 @@ final class DetailsCreditLineTests: XCTestCase {
         XCTAssertNil(TmdbPersonMetadata(name: "G", role: "  ", profileURL: nil, tmdbId: nil, credit: .cast).displayRole)
     }
 }
+
+final class DetailsSynopsisTests: XCTestCase {
+    func testNormalizedTextTrimsWhitespaceAndDropsEmptyValues() {
+        XCTAssertNil(DetailsSynopsis.normalizedText(nil))
+        XCTAssertNil(DetailsSynopsis.normalizedText("  \n\t  "))
+        XCTAssertEqual(DetailsSynopsis.normalizedText("  A story.\n "), "A story.")
+    }
+
+    func testShortSynopsisIsNotTruncated() {
+        let short = "A brief overview of the film."
+        for font in AppFont.allCases {
+            XCTAssertFalse(
+                DetailsSynopsis.isTruncated(short, maxWidth: 960, fontSize: 30, font: font),
+                "Expected short synopsis not to truncate for \(font)"
+            )
+            XCTAssertFalse(
+                DetailsSynopsis.isTruncated(short, maxWidth: 720, fontSize: 24, font: font),
+                "Expected short synopsis not to truncate in TV App layout for \(font)"
+            )
+        }
+    }
+
+    func testLongSynopsisExceedingFiveLinesIsTruncated() {
+        let long = Array(
+            repeating: "An investigative journalist follows a buried trail across five coastal cities before dawn.",
+            count: 8
+        ).joined(separator: " ")
+
+        for font in AppFont.allCases {
+            XCTAssertTrue(
+                DetailsSynopsis.isTruncated(long, maxWidth: 960, fontSize: 30, font: font),
+                "Expected long synopsis to truncate for \(font)"
+            )
+            XCTAssertTrue(
+                DetailsSynopsis.isTruncated(long, maxWidth: 720, fontSize: 24, font: font),
+                "Expected long synopsis to truncate in TV App layout for \(font)"
+            )
+        }
+    }
+
+    func testExplicitNewlinesRespectFiveLineLimit() {
+        let fiveLines = ["Line 1", "Line 2", "Line 3", "Line 4", "Line 5"].joined(separator: "\n")
+        let sixLines = ["Line 1", "Line 2", "Line 3", "Line 4", "Line 5", "Line 6"].joined(separator: "\n")
+        let fiveLinesWithTrailingNewline = fiveLines + "\n\n"
+
+        XCTAssertFalse(DetailsSynopsis.isTruncated(fiveLines, maxWidth: 960, fontSize: 30, font: .system))
+        XCTAssertFalse(DetailsSynopsis.isTruncated(fiveLinesWithTrailingNewline, maxWidth: 960, fontSize: 30, font: .system))
+        XCTAssertTrue(DetailsSynopsis.isTruncated(sixLines, maxWidth: 960, fontSize: 30, font: .system))
+    }
+
+    func testInvalidInputsNeverReportTruncated() {
+        XCTAssertFalse(DetailsSynopsis.isTruncated(" ", maxWidth: 960, fontSize: 30, font: .system))
+        XCTAssertFalse(DetailsSynopsis.isTruncated("Hello", maxWidth: 0, fontSize: 30, font: .system))
+        XCTAssertFalse(DetailsSynopsis.isTruncated("Hello", maxWidth: 960, fontSize: 30, font: .system, maxLines: 0))
+    }
+}

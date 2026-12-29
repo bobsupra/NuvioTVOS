@@ -263,46 +263,80 @@ final class TmdbSceneCastProvider: SceneCastProviding {
         guard let url = URL(string: urlString),
               let (data, response) = try? await urlSession.data(from: url),
               let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let payload = try? JSONDecoder().decode(TmdbPersonFullPayload.self, from: data) else {
+              let result = Self.decodePersonDetail(from: data) else {
             return nil
         }
-        
+
+        Self.idCache.setObject(ScenePersonDetailCacheBox(detail: result), forKey: NSNumber(value: result.id))
+        return result
+    }
+
+    static func decodePersonDetail(from data: Data) -> ScenePersonDetail? {
+        guard let payload = try? JSONDecoder().decode(TmdbPersonFullPayload.self, from: data) else {
+            return nil
+        }
+
         let profileURL = payload.profilePath.flatMap { path -> URL? in
             let clean = path.hasPrefix("/") ? String(path.dropFirst()) : path
             return URL(string: "https://image.tmdb.org/t/p/h632/\(clean)")
         }
-        
+
+        let acting = splitMediaCredits(from: payload.combinedCredits?.cast ?? [])
+        let directedItems = (payload.combinedCredits?.crew ?? []).filter {
+            $0.job?.trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare("Director") == .orderedSame
+        }
+        let directed = splitMediaCredits(from: directedItems)
+
+        return ScenePersonDetail(
+            id: payload.id,
+            name: payload.name ?? "",
+            biography: payload.biography?.trimmingCharacters(in: .whitespacesAndNewlines),
+            birthday: payload.birthday,
+            deathday: payload.deathday,
+            placeOfBirth: payload.placeOfBirth?.trimmingCharacters(in: .whitespacesAndNewlines),
+            profileURL: profileURL,
+            movies: acting.movies,
+            series: acting.series,
+            directedMovies: directed.movies,
+            directedSeries: directed.series
+        )
+    }
+
+    private static func splitMediaCredits(
+        from items: [TmdbCombinedCreditItemPayload]
+    ) -> (movies: [ScenePersonMediaCredit], series: [ScenePersonMediaCredit]) {
         var seenMovieIds = Set<Int>()
         var seenSeriesIds = Set<Int>()
         var movies: [ScenePersonMediaCredit] = []
         var series: [ScenePersonMediaCredit] = []
-        
+
         // Sort all credits by popularity descending
-        let allCredits = (payload.combinedCredits?.cast ?? []).sorted { ($0.popularity ?? 0) > ($1.popularity ?? 0) }
-        
-        for item in allCredits {
+        let sortedItems = items.sorted { ($0.popularity ?? 0) > ($1.popularity ?? 0) }
+
+        for item in sortedItems {
             let isTv = item.mediaType == "tv"
             let isMovie = item.mediaType == "movie" || (!isTv && item.title != nil)
             let title = (isTv ? item.name : item.title) ?? item.title ?? item.name ?? ""
             guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            
+
             let posterURL = item.posterPath.flatMap { path -> URL? in
                 let clean = path.hasPrefix("/") ? String(path.dropFirst()) : path
                 return URL(string: "https://image.tmdb.org/t/p/w500/\(clean)")
             }
-            
+
             let backdropURL = item.backdropPath.flatMap { path -> URL? in
                 let clean = path.hasPrefix("/") ? String(path.dropFirst()) : path
                 return URL(string: "https://image.tmdb.org/t/p/w1280/\(clean)")
             }
-            
+
             let year: String?
             if isTv {
                 year = item.firstAirDate.flatMap { $0.count >= 4 ? String($0.prefix(4)) : nil }
             } else {
                 year = item.releaseDate.flatMap { $0.count >= 4 ? String($0.prefix(4)) : nil }
             }
-            
+
             let credit = ScenePersonMediaCredit(
                 id: "\(isTv ? "tv" : "movie")-\(item.id)",
                 tmdbId: item.id,
@@ -314,7 +348,7 @@ final class TmdbSceneCastProvider: SceneCastProviding {
                 releaseYear: year,
                 voteAverage: item.voteAverage
             )
-            
+
             if isTv {
                 if seenSeriesIds.insert(item.id).inserted {
                     series.append(credit)
@@ -325,20 +359,8 @@ final class TmdbSceneCastProvider: SceneCastProviding {
                 }
             }
         }
-        
-        let result = ScenePersonDetail(
-            id: payload.id,
-            name: payload.name ?? "",
-            biography: payload.biography?.trimmingCharacters(in: .whitespacesAndNewlines),
-            birthday: payload.birthday,
-            deathday: payload.deathday,
-            placeOfBirth: payload.placeOfBirth?.trimmingCharacters(in: .whitespacesAndNewlines),
-            profileURL: profileURL,
-            movies: movies,
-            series: series
-        )
-        Self.idCache.setObject(ScenePersonDetailCacheBox(detail: result), forKey: NSNumber(value: payload.id))
-        return result
+
+        return (movies, series)
     }
     
     func fetchPersonDetail(for person: TmdbPersonMetadata) async -> ScenePersonDetail? {
@@ -400,15 +422,18 @@ private struct TmdbPersonFullPayload: Decodable {
 }
 
 private struct TmdbCombinedCreditsPayload: Decodable {
-    let cast: [TmdbCombinedCreditCastItemPayload]?
+    let cast: [TmdbCombinedCreditItemPayload]?
+    let crew: [TmdbCombinedCreditItemPayload]?
 }
 
-private struct TmdbCombinedCreditCastItemPayload: Decodable {
+private struct TmdbCombinedCreditItemPayload: Decodable {
     let id: Int
     let title: String?
     let name: String?
     let mediaType: String?
     let character: String?
+    let job: String?
+    let department: String?
     let posterPath: String?
     let backdropPath: String?
     let releaseDate: String?
@@ -418,7 +443,7 @@ private struct TmdbCombinedCreditCastItemPayload: Decodable {
     let voteCount: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, title, name, character, popularity
+        case id, title, name, character, job, department, popularity
         case mediaType = "media_type"
         case posterPath = "poster_path"
         case backdropPath = "backdrop_path"

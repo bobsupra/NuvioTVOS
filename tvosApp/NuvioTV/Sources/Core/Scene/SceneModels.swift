@@ -435,6 +435,8 @@ struct ScenePersonDetail: Identifiable, Codable, Equatable, Hashable, Sendable {
     let profileURL: URL?
     let movies: [ScenePersonMediaCredit]
     let series: [ScenePersonMediaCredit]
+    let directedMovies: [ScenePersonMediaCredit]
+    let directedSeries: [ScenePersonMediaCredit]
 
     init(
         id: Int,
@@ -445,7 +447,9 @@ struct ScenePersonDetail: Identifiable, Codable, Equatable, Hashable, Sendable {
         placeOfBirth: String? = nil,
         profileURL: URL? = nil,
         movies: [ScenePersonMediaCredit] = [],
-        series: [ScenePersonMediaCredit] = []
+        series: [ScenePersonMediaCredit] = [],
+        directedMovies: [ScenePersonMediaCredit] = [],
+        directedSeries: [ScenePersonMediaCredit] = []
     ) {
         self.id = id
         self.name = name
@@ -456,6 +460,33 @@ struct ScenePersonDetail: Identifiable, Codable, Equatable, Hashable, Sendable {
         self.profileURL = profileURL
         self.movies = movies
         self.series = series
+        self.directedMovies = directedMovies
+        self.directedSeries = directedSeries
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        biography = try container.decodeIfPresent(String.self, forKey: .biography)
+        birthday = try container.decodeIfPresent(String.self, forKey: .birthday)
+        deathday = try container.decodeIfPresent(String.self, forKey: .deathday)
+        placeOfBirth = try container.decodeIfPresent(String.self, forKey: .placeOfBirth)
+        profileURL = try container.decodeIfPresent(URL.self, forKey: .profileURL)
+        movies = try container.decodeIfPresent([ScenePersonMediaCredit].self, forKey: .movies) ?? []
+        series = try container.decodeIfPresent([ScenePersonMediaCredit].self, forKey: .series) ?? []
+        directedMovies = try container.decodeIfPresent([ScenePersonMediaCredit].self, forKey: .directedMovies) ?? []
+        directedSeries = try container.decodeIfPresent([ScenePersonMediaCredit].self, forKey: .directedSeries) ?? []
+    }
+
+    /// Returns the filmography strictly matching the selected credit role.
+    /// Directors only see titles where TMDB credits them with job "Director",
+    /// excluding acting, producing, and other crew credits.
+    func credits(for credit: TmdbPersonMetadata.Credit?) -> (movies: [ScenePersonMediaCredit], series: [ScenePersonMediaCredit]) {
+        if credit == .director {
+            return (directedMovies, directedSeries)
+        }
+        return (movies, series)
     }
     
     /// Formatted birth string matching screenshot:
