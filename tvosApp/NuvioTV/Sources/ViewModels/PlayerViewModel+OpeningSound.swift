@@ -417,7 +417,10 @@ extension PlayerViewModel {
             songs, in: episode, at: places, refused: refusedPlaces(.ending, shift: shift),
             wants: { [weak self] _ in self.map { $0.known(.ending).allSatisfy(OpeningSound.isDoubtful) } ?? false },
             sample: { await sampler.sample(at: $0 - shift) },
-            isRight: { OpeningSound.ending(start: $0.start + shift, end: $0.end + shift, duration: duration) != nil }
+            isRight: {
+                OpeningSound.ending(start: $0.start + shift, end: $0.end + shift, duration: duration) != nil
+                    && OpeningSamples.isEndingPlace($0.start + shift, like: songs, duration: duration)
+            }
         )
         guard let found, let ending = found.heard.opening, !Task.isCancelled, known(.ending).allSatisfy(OpeningSound.isDoubtful) else { return }
         openingSoundRuns[.ending]?.isDone = true

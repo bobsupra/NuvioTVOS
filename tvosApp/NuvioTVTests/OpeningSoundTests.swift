@@ -508,6 +508,10 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(OpeningSamples.endingPlaces(like: songs, duration: 2000), [1970, 1978])
         XCTAssertEqual(OpeningSamples.endingPlaces(like: songs + [episode(3, opening: .init(start: 1200, end: 1300))], duration: 2000), [1970, 1978, 1910, 1918])
         XCTAssertEqual(OpeningSamples.endingPlaces(like: [], duration: 2000), [])
+        // The closing music repeats every 16 seconds, and it began under the last scene.
+        XCTAssertFalse(OpeningSamples.isEndingPlace(1944, like: songs, duration: 2000))
+        XCTAssertTrue(OpeningSamples.isEndingPlace(1955, like: songs, duration: 2000))
+        XCTAssertFalse(OpeningSamples.isEndingPlace(1960, like: [], duration: 2000))
     }
 
     func testTheEndingsOfAShowStandBesideItsOpenings() {

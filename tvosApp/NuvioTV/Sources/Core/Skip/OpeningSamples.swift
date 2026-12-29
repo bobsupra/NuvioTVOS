@@ -15,6 +15,8 @@ enum OpeningSamples {
     static let seconds: Double = 8
     /// A sample begins at the keyframe before its place, so it can be this much earlier.
     static let keyframeDistance: Double = 10
+    /// The credits of a season's episodes may differ by so many seconds.
+    static let endingMoves: Double = 12
     /// Between two tries while the connection belongs to playback, or nothing more is loaded.
     static let wait: Duration = .seconds(2)
 
@@ -52,6 +54,11 @@ enum OpeningSamples {
             where place < duration - seconds && !places.contains(where: { abs($0 - place) < seconds / 2 }) { places.append(place) }
         }
         return places
+    }
+
+    /// Music that goes round and round may be taken for another of its rounds, but a season's credits are nearly equally long.
+    static func isEndingPlace(_ start: Double, like songs: [HeardEpisode], duration: Double) -> Bool {
+        songs.compactMap(\.opening).contains { abs(start - (duration - ($0.end - $0.start))) <= endingMoves }
     }
 
     /// Midpoints of container chapters in `stretch` whose length fits an opening or an ending,
