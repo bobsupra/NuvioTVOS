@@ -374,4 +374,35 @@ final class PlaybackPerformanceDefaultsTests: XCTestCase {
 
         LastPlaybackStreamStore.remove(metaId: metaId, season: 1, episode: 2)
     }
+
+    func testSharesSourceBytesOnlyForUncachedNonLiveNonHLSPlayback() {
+        XCTAssertTrue(
+            AetherPlaybackController.shouldShareSourceBytes(
+                isLive: false,
+                isRemoteHLS: false,
+                isLocalPlaybackCache: false
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.shouldShareSourceBytes(
+                isLive: true,
+                isRemoteHLS: false,
+                isLocalPlaybackCache: false
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.shouldShareSourceBytes(
+                isLive: false,
+                isRemoteHLS: true,
+                isLocalPlaybackCache: false
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.shouldShareSourceBytes(
+                isLive: false,
+                isRemoteHLS: false,
+                isLocalPlaybackCache: true
+            )
+        )
+    }
 }

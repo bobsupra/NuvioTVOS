@@ -6619,6 +6619,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             nativeVideoFrameRecovery: isLive
         )
         builtOptions.lineArt = lineArtSettings
+        builtOptions.sharesSourceBytes = Self.shouldShareSourceBytes(
+            isLive: isLive,
+            isRemoteHLS: isRemoteHLS,
+            isLocalPlaybackCache: isLocalPlaybackCache
+        )
         // Preserve native DD+ Atmos instead of silently dropping it for SDR upscaling when
         // Spatial Audio isn't decoding E-AC-3 JOC to a bed (UpscaleRouteDecision.costsAtmos).
         builtOptions.upscaleYieldsToAtmos = true
@@ -7807,6 +7812,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         isTorrentStream: Bool = false
     ) -> Bool {
         (!isLocalPlaybackCache && isRemote) || isUsenetStream || isTorrentStream
+    }
+
+    nonisolated static func shouldShareSourceBytes(
+        isLive: Bool,
+        isRemoteHLS: Bool,
+        isLocalPlaybackCache: Bool
+    ) -> Bool {
+        !isLive && !isRemoteHLS && !isLocalPlaybackCache
     }
 
     /// Upscaling stays enabled by default; users can opt out in Settings.
