@@ -966,7 +966,9 @@ enum FilmCredits {
             let isList = seen[part].count { $0.pieces >= 12 && $0.saysJobs && $0.dark >= 0.7 } >= surelyLists
             // The first cards, then a scene of a few minutes, then the list.
             let isBeginning = seen[part].contains(where: \.isDirector) && seen[part].count { $0.card != nil && $0.saysJobs } >= 3
-            guard end > start, next - end <= max(isList ? storyAfterAList : isBeginning ? storyAfterCards : storyAfter, (end - start) * 1.5) else { continue }
+            // An episode's short ones, then a few minutes on how it was made.
+            let isOnBlack = seen[part].count { $0.saysJobs && $0.dark >= 0.9 } >= surelyLists
+            guard end > start, next - end <= max(isList ? storyAfterAList : isBeginning || isOnBlack ? storyAfterCards : storyAfter, (end - start) * 1.5) else { continue }
             parts.append((first, part.upperBound))
             next = start
         }

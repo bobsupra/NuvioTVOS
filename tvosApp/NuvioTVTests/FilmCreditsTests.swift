@@ -918,6 +918,19 @@ final class FilmCreditsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(parts.first).end, 5660, accuracy: 4)
     }
 
+    /// Two and a half minutes on how the episode was made, after a minute of credits.
+    func testAnEpisodeThatGoesOnAfterItsShortCredits() async throws {
+        let result = await FilmCredits.search(duration: 3810, earliest: 2910) { second in
+            let time = (second / 4).rounded(.down) * 4
+            return time >= 3592 && time < 3660 ? .init(time: time, rows: 2, count: 2, top: 0.55, dark: 0.98, flat: 0.97, text: "Casting by / \(["Ada", "Ben", "Cleo", "Dan"][Int(time / 4) % 4]) Example")
+                : .init(time: time, rows: 0, count: 0, top: 0, dark: 0.3, flat: 0.35, text: "")
+        }
+        let parts = try XCTUnwrap(result).parts
+        XCTAssertEqual(parts.count, 1, "\(parts)")
+        XCTAssertEqual(try XCTUnwrap(parts.first).start, 3592, accuracy: 4)
+        XCTAssertEqual(try XCTUnwrap(parts.first).end, 3660, accuracy: 4)
+    }
+
     func testTheDirectorReadWronglyBeginsTheCredits() async throws {
         let parts = try await parts { time in
             guard time >= 5740, time < 5746 else { return nil }
