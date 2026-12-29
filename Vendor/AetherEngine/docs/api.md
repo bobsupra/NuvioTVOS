@@ -3042,6 +3042,8 @@ await frames.shutdown()                            // prompt teardown of the dec
 | `preview(at:maxWidth:)` (`FrameMode.preview`) | Decodes forward to the requested time at `maxWidth`. |
 | `snapshot(at:maxSize:)` (`FrameMode.snapshot`) | Decodes forward to the exact time, at native or `maxSize`-bounded dimensions. For user-triggered stills. |
 
+**`keyframe(at:maxWidth:)`** (Nuvio host patch) returns a `KeyframeOutcome`: `.image(_, seconds:)` with the time the picture really stands at, `.yielded` when playback or a newer request came first, or `.unavailable`. It is for a host that looks through a stretch of a title and has to know which picture it got. It is not cached. In a Matroska file without Cues it takes the first keyframe after a cluster shortly before the asked time, and `isNearby` is true afterwards: other keyframes may lie between the two.
+
 - `maxSize` bounds apply after sample-aspect correction, so anamorphic stills fit both dimensions. HDR tone mapping uses the same square-pixel dimensions and native-width cap as SDR.
 - Preview and snapshot decoding keep full reconstruction and bicubic scaling (HDR tone mapping included; the `DolbyVisionStillReshaping` converter still samples nearest-neighbour).
 - Cache entries include the requested dimensions, so one extractor may serve several sizes. Thumbnails reuse their position bucket. Previews (with their own cache, bounded by count) and snapshots reuse only an identical requested time, so requests for neighbouring frames stay distinct.

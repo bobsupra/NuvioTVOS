@@ -471,6 +471,70 @@ final class OpeningDatabaseTests: XCTestCase {
         XCTAssertEqual(own.files, [file(right, wrong: [])])
     }
 
+    // MARK: A film's credits
+
+    private func film(_ credits: SharedCredits?, wrong: SharedCredits? = nil) -> OpeningContribution {
+        OpeningContribution(
+            app: "1.0", show: "tt0371746", season: 1, episode: 1, ids: ["imdb": "tt0371746"], title: "A film", size: 9000, duration: 7561.2,
+            credits: credits, wrong: wrong == nil ? nil : ["credits"], refusedCredits: wrong
+        )
+    }
+
+    private func credits(_ parts: ClosedRange<Double>..., rule: Int = 6) -> SharedCredits {
+        SharedCredits(rule: rule, parts: parts.map { .init(start: $0.lowerBound, end: $0.upperBound) }, duration: 7561.2)
+    }
+
+    func testAFilmsCreditsAreReadFromTheDatabase() throws {
+        let json = """
+        {"format":1,"files":[{"season":1,"episode":1,"size":9000,"duration":7561.2,"credits":{"rule":6,"parts":[{"start":7042,"end":7513.5},{"start":7550,"end":7561.2}]}},
+        {"season":1,"episode":1,"size":5000,"duration":7561.2,"wrongCredits":{"rule":6,"parts":[]}}],"openings":[]}
+        """
+        let shared = try JSONDecoder().decode(SharedOpenings.self, from: Data(json.utf8))
+        let file = shared.file(season: 1, episode: 1, size: 9000, duration: 7561.2, tracks: nil)
+        XCTAssertEqual(file?.credits, credits(7042...7513.5, 7550...7561.2))
+        XCTAssertNil(file?.wrongCredits)
+        XCTAssertEqual(shared.file(season: 1, episode: 1, size: 5000, duration: 7561.2, tracks: nil)?.wrongCredits?.parts, [])
+    }
+
+    func testOnlyNewCreditsAreShared() {
+        let found = credits(7042...7513)
+        func known(_ credits: SharedCredits?, wrong: SharedCredits? = nil) -> SharedOpenings {
+            SharedOpenings(files: [.init(season: 1, episode: 1, size: 9000, duration: 7561.2, credits: credits, wrongCredits: wrong)])
+        }
+        XCTAssertEqual(film(found).adding(to: nil), film(found))
+        XCTAssertNil(film(found).adding(to: known(credits(7044...7511))), "found on other pictures of the same file")
+        XCTAssertNotNil(film(found).adding(to: known(credits(7000...7513))))
+        XCTAssertNotNil(film(credits(7042...7513, rule: 7)).adding(to: known(found)), "a newer rule says it, too")
+        XCTAssertNotNil(film(credits()).adding(to: nil), "a film without any is worth knowing")
+        XCTAssertEqual(film(nil, wrong: found).adding(to: known(found)), film(nil, wrong: found))
+        XCTAssertEqual(film(nil, wrong: found).adding(to: nil), film(nil, wrong: found), "found here and refused at once")
+        XCTAssertNil(film(nil, wrong: found).adding(to: known(nil, wrong: found)))
+    }
+
+    func testMoviesAndShowsAreTurnedOffOnTheirOwn() throws {
+        let settings = try XCTUnwrap(UserDefaults(suiteName: "credits-\(UUID().uuidString)"))
+        settings.set(true, forKey: SettingsKey.shareOpenings)
+        XCTAssertTrue(FilmCredits.isEnabled(in: settings) && OpeningSound.isEnabled(in: settings) && OpeningShare.isEnabled(in: settings))
+        settings.set(false, forKey: SettingsKey.creditsByPicture)
+        XCTAssertFalse(FilmCredits.isEnabled(in: settings))
+        XCTAssertTrue(OpeningSound.isEnabled(in: settings) && OpeningShare.isEnabled(in: settings))
+        settings.set(false, forKey: SettingsKey.openingBySound)
+        XCTAssertFalse(OpeningShare.isEnabled(in: settings), "nothing is looked for")
+        settings.set(true, forKey: SettingsKey.creditsByPicture)
+        XCTAssertTrue(FilmCredits.isEnabled(in: settings) && OpeningShare.isEnabled(in: settings))
+        settings.set(false, forKey: SettingsKey.skipIntroEnabled)
+        XCTAssertFalse(FilmCredits.isEnabled(in: settings) || OpeningShare.isEnabled(in: settings))
+    }
+
+    func testCreditsCanBeRefusedAndTakenBackMoreThanOnce() async {
+        let inbox = Inbox(.accepted), found = credits(7042...7513)
+        let share = OpeningShare(folder: folder, send: { await inbox.take($0) })
+        for finding in [film(found), film(found), film(nil, wrong: found), film(nil, wrong: found), film(found), film(nil, wrong: found)] { await share.add(finding) }
+        let got = await inbox.got
+        XCTAssertEqual(got.map { $0.credits != nil }, [true, false, true, false])
+        XCTAssertEqual(got.map(\.wrong), [nil, ["credits"], nil, ["credits"]])
+    }
+
     /// Whatever is added here one day: the names are the whole list of what leaves the Apple TV.
     func testNothingPrivateIsShared() throws {
         var full = finding(learned: learned(2))
@@ -479,11 +543,13 @@ final class OpeningDatabaseTests: XCTestCase {
         full.tracks = FileTracks(audio: ["ja"], subtitles: ["en"])
         full.ending = full.opening
         full.wrong = ["opening"]
+        full.credits = credits(7042...7513)
+        full.refusedCredits = full.credits
         full.themes = [.init(kind: .opening, link: URL(string: link("OP1"))!, episodes: ["1-"], seconds: 90, signature: Data([1]))]
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(full)) as? [String: Any])
         XCTAssertEqual(Set(object.keys), [
             "format", "app", "show", "season", "episode", "ids", "title", "size", "duration", "tracks", "nameHash", "audioLanguage",
-            "opening", "ending", "wrong", "learned", "themes"
+            "opening", "ending", "wrong", "learned", "themes", "credits", "refusedCredits"
         ])
     }
 
@@ -606,6 +672,7 @@ final class OpeningDatabaseTests: XCTestCase {
         XCTAssertTrue(OpeningShare.isEnabled(in: settings))
         // The switch isn't shown then, so it can't stay on behind the viewer's back.
         settings.set(false, forKey: SettingsKey.openingBySound)
+        settings.set(false, forKey: SettingsKey.creditsByPicture)
         XCTAssertFalse(OpeningShare.isEnabled(in: settings))
     }
 }

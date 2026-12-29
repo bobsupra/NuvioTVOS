@@ -98,6 +98,8 @@ extension PlayerViewModel {
         case .unknown: showPlayerToast("Nuvio can't do that")
         case .skipIntro: skipSegmentByGesture()
         case .watch(let kind): watchByVoice(kind)
+        case .scene: sceneByVoice()
+        case .refuse(let kind): refuseByVoice(kind)
         case .restart: seek(to: 0)
         case .nextChapter: jumpChapter(forward: true)
         case .previousChapter: jumpChapter(forward: false)
@@ -116,6 +118,27 @@ extension PlayerViewModel {
         }
         watchInterval(segment)
         showPlayerToast(kind == .opening ? "Opening" : "Ending")
+    }
+
+    /// The next scene between or after the credits, or the last one again.
+    private func sceneByVoice() {
+        let duration = time.duration
+        let scenes = skipSegments.compactMap { $0.followingPostCreditsScene(intervals: skipSegments, duration: duration) }.filter { !$0.isPreview }.map(\.startTime)
+        guard let scene = scenes.filter({ $0 > time.current }).min() ?? scenes.max() else {
+            showPlayerToast("No scene after the credits is known here")
+            return
+        }
+        seek(to: scene)
+        showPlayerToast("Scene after the credits")
+    }
+
+    private func refuseByVoice(_ kind: PlaybackChapters.Kind) {
+        if kind == .ending, areCreditsRefused == false { refuseCredits(); return }
+        guard isRefused(kind) == false else {
+            showPlayerToast(kind == .opening ? "No opening is known here" : "No ending is known here")
+            return
+        }
+        refuse(kind)
     }
 
     /// Not past the end, which would start the next episode: a misheard number.

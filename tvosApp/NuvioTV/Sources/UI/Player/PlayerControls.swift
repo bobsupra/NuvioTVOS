@@ -4306,6 +4306,7 @@ struct PlayerSettingsPanel: View {
         case loadingStatus
         case debugOverlay
         case refused(PlaybackChapters.Kind)
+        case refusedCredits
         case aspect(String)
         case style(StyleControl)
         /// A font in the Font list: a built-in option's name, or "custom:" and an added family.
@@ -5954,6 +5955,11 @@ struct PlayerSettingsPanel: View {
                     VStack(spacing: 12) {
                         refuseRow(.opening, title: L10n.string("player_opening_does_not_fit", fallback: "Opening Doesn't Fit"))
                         refuseRow(.ending, title: L10n.string("player_ending_does_not_fit", fallback: "Ending Doesn't Fit"))
+                        if let areRefused = viewModel.areCreditsRefused {
+                            simpleRow(title: L10n.string("player_credits_do_not_fit", fallback: "Credits Don't Fit"), isSelected: areRefused, focusKey: .refusedCredits) {
+                                viewModel.refuseCredits()
+                            }
+                        }
 
                         toggleRow(
                             title: L10n.string("playback_show_loading_status", fallback: "Show loading status"),

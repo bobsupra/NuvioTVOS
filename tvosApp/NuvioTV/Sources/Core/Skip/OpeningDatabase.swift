@@ -60,6 +60,9 @@ struct SharedOpenings: Codable, Equatable, Sendable {
         /// Times the viewer said don't fit, whoever told them. Only in what is kept here; nil is not known.
         var wrongOpenings: [HeardOpening]?
         var wrongEndings: [HeardOpening]?
+        /// A film's closing credits, or those somebody said don't fit: the same rule would find them again.
+        var credits: SharedCredits?
+        var wrongCredits: SharedCredits?
     }
 
     /// A file's whole name as a hash: enough to tell the same name again, but it can't be read from it.

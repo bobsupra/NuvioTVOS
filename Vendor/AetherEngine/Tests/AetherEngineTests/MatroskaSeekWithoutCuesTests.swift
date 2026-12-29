@@ -298,6 +298,31 @@ struct MatroskaSeekWithoutCuesTests {
         #expect(try Self.nextVideo(demuxer)?.seconds == 420)
         #expect(!demuxer.matroskaIndexHasHoles)
     }
+
+    @Test("a picture near a time comes from a keyframe around it, without reading up to it")
+    func nearbyKeyframes() throws {
+        let file = UncuedMatroska.file()
+        let (demuxer, reader) = try Self.open(file)
+        defer { demuxer.close() }
+        // Like a look through a film's end: far apart first, then in between, then the same place again.
+        for target in [427.0, 580, 503, 465, 503] {
+            let before = reader.bytesRead
+            #expect(demuxer.seekNearby(to: target))
+            #expect(demuxer.landedNearby)
+            let first = try #require(try Self.nextVideo(demuxer))
+            #expect(first.key && abs(first.seconds - target) <= 10, "\(target): \(first)")
+            #expect(reader.bytesRead - before < file.count / 10, "\(target) read \(reader.bytesRead - before) of \(file.count)")
+        }
+    }
+
+    @Test("with Cues a picture near a time is the ordinary seek's")
+    func nearbyWithCues() throws {
+        let (demuxer, _) = try Self.open(UncuedMatroska.file(cues: true))
+        defer { demuxer.close() }
+        #expect(demuxer.seekNearby(to: 427))
+        #expect(!demuxer.landedNearby)
+        #expect(try Self.nextVideo(demuxer)?.seconds == 420)
+    }
 }
 
 /// A 600 s Matroska file in memory: one VP8 track at 5 fps in 5 s clusters, frames of filler bytes.

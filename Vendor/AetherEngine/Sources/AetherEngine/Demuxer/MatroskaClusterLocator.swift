@@ -35,6 +35,7 @@ enum MatroskaClusterLocator {
     /// at an offset, fewer at the end of the file, or nil to stop.
     static func locate(
         target: Int64, window: Int64, start: Cluster, size: Int64, endTicks: Int64, maxProbes: Int = maxProbes,
+        note: (Cluster) -> Void = { _ in },
         read: (_ offset: Int64, _ count: Int) -> [UInt8]?
     ) -> Result {
         var low = start
@@ -50,6 +51,7 @@ enum MatroskaClusterLocator {
                 : Double(target - window / 2 - low.ticks) / Double(highTicks - low.ticks)
             let guess = min(highPosition - 1, low.position + max(1, Int64(Double(span) * min(max(fraction, 0), 1))))
             let found = firstCluster(from: guess, to: highPosition, notBefore: low.ticks, bytesRead: &bytesRead, read: read)
+            if case .cluster(let cluster) = found { note(cluster) }
             switch found {
             case .cluster(let cluster) where cluster.ticks <= target:
                 low = cluster

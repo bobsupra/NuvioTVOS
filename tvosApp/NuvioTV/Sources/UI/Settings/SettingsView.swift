@@ -1149,6 +1149,8 @@ enum SettingsKey {
     static let autoSkipIntro = "nuvio.tv.settings.playback.autoSkipIntro"
     static let openingBySound = "nuvio.tv.settings.playback.openingBySound"
     static let openingAhead = "nuvio.tv.settings.playback.openingAhead"
+    static let creditsByPicture = "nuvio.tv.settings.playback.creditsByPicture"
+    static let creditsAhead = "nuvio.tv.settings.playback.creditsAhead"
     static let shareOpenings = "nuvio.tv.settings.playback.shareOpenings"
     /// Whether this Apple TV has asked about it. Not one of `all`: each one is asked on its own.
     static let askedToShareOpenings = "nuvio.tv.settings.playback.askedToShareOpenings"
@@ -1440,7 +1442,7 @@ enum SettingsKey {
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
         streamListHideAddonName, streamListHideTitle, streamListHideDescription, streamListSymbolIcons, streamListFilterCounts,
         streamListTitleSize, streamListTitleWeight, streamListDetailSize, streamListBadgeSize, streamListBadgeSpacing, streamListLogoSize, streamListSpacing, streamListHeight,
-        autoPlayNext, autoPlayNextCountdown, stillWatchingPromptEnabled, autoSkipIntro, openingBySound, openingAhead, shareOpenings, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
+        autoPlayNext, autoPlayNextCountdown, stillWatchingPromptEnabled, autoSkipIntro, openingBySound, openingAhead, creditsByPicture, creditsAhead, shareOpenings, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
         focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage, secondaryAudioLanguage, prioritizeSecondaryAudioLanguage,
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
         forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, fastVODStart, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
@@ -19186,6 +19188,292 @@ struct ProviderLoginGlassButton: View {
     }
 }
 
+/// Everything about finding where to skip in one window: how it works, its switches, and sharing what was found.
+/// Home and the player's end open it as well, with a question. Nothing is sent before the viewer has chosen.
+struct ThemeprintSheet: View {
+    enum Question { case afterUpdate, afterMatch }
+
+    /// Asked about sharing: the window closes with the answer.
+    var question: Question?
+
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SettingsKey.amoled) private var amoled = false
+    @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+    @AppStorage(SettingsKey.theme) private var theme = SettingsAccent.white.rawValue
+    @AppStorage(SettingsKey.openingBySound) private var openingBySound = true
+    @AppStorage(SettingsKey.openingAhead) private var openingAhead = false
+    @AppStorage(SettingsKey.creditsByPicture) private var creditsByPicture = true
+    @AppStorage(SettingsKey.creditsAhead) private var creditsAhead = false
+    @State private var sharingWay: OpeningShare.Way?
+    @State private var isUndecided = false
+    @State private var isTurnedOn = false
+    @State private var signsIn = false
+    @FocusState private var focusedChoice: Choice?
+
+    private enum Choice { case anonymous, gitHub, off }
+
+    private let profile = ProfileSettings.activeProfileScope
+    private var accentColor: Color { SettingsAccent.color(for: theme) }
+
+    var body: some View {
+        ZStack {
+            Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea()
+            ViewThatFits(in: .vertical) {
+                page(isLong: false)
+                ScrollView { page(isLong: true) }
+            }
+        }
+        .onAppear {
+            updateSharing()
+            if question != nil { focusedChoice = OpeningInbox.site == nil ? .gitHub : .anonymous }
+        }
+        .sheet(isPresented: $signsIn, onDismiss: updateSharing) {
+            OpeningSignInSheet { _ in
+                ProfileSettings.store(for: profile).set(true, forKey: SettingsKey.askedToShareOpenings)
+                OpeningShare.start(for: profile)
+                if question != nil { dismiss() }
+            }
+        }
+    }
+
+    /// In a language whose texts don't fit the screen it scrolls with the focus, so the last things are the buttons.
+    private func page(isLong: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            heading
+            HStack(alignment: .top, spacing: 24) {
+                shows
+                movies
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            sharing(buttonsLast: isLong)
+        }
+        .frame(width: 1_480)
+        .padding(.horizontal, 56)
+        .padding(.vertical, 36)
+    }
+
+    private var heading: some View {
+        HStack(spacing: 20) {
+            ThemeprintMark().frame(width: 72, height: 72)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: "themeprint")
+                    .font(.system(size: 40, weight: .heavy))
+                    .tracking(-1.2)
+                    .foregroundColor(.white)
+                Text(question == .afterMatch
+                    ? L10n.string(
+                        "tvos_share_found_now",
+                        fallback: "Nuvio found where to skip in what you just watched. Share the times, so the next viewer gets the Skip button right away."
+                    )
+                    : L10n.string(
+                        "tvos_share_found_update",
+                        fallback: "Nuvio finds by itself where to skip, so the Skip buttons fit the very file you play."
+                    ))
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundColor(.white.opacity(0.62))
+            }
+        }
+    }
+
+    private var shows: some View {
+        card(
+            "waveform",
+            L10n.string("tvos_share_found_shows", fallback: "TV Shows and Anime"),
+            L10n.string(
+                "tvos_share_found_shows_how",
+                fallback: "Nuvio knows an opening and an ending by the sound of the song, in anime movies too. An anime's songs are ready, another show's are learned from the episodes you watch."
+            )
+        ) {
+            SettingsToggleRow(
+                title: L10n.string("tvos_settings_opening_by_sound", fallback: "Openings and Endings by Sound"),
+                subtitle: L10n.string("tvos_settings_opening_by_sound_short", fallback: "While the episode plays"),
+                isOn: $openingBySound,
+                accentColor: accentColor
+            )
+            SettingsToggleRow(
+                title: L10n.string("tvos_settings_opening_ahead", fallback: "Look Through the Whole File"),
+                subtitle: L10n.string(
+                    "tvos_settings_opening_ahead_short", fallback: "Finds them right after the start, over a second connection"
+                ),
+                isOn: $openingAhead,
+                accentColor: accentColor
+            )
+            .disabled(!openingBySound)
+        }
+    }
+
+    private var movies: some View {
+        card(
+            "film",
+            L10n.string("tvos_share_found_movies", fallback: "Movies"),
+            L10n.string(
+                "tvos_share_found_movies_how",
+                fallback: "Nuvio looks at pictures of the movie's end, anime movies too, and finds the closing credits and the scenes between and after them. This works the Apple TV harder for a few minutes, but never when memory is short."
+            )
+        ) {
+            SettingsToggleRow(
+                title: L10n.string("tvos_settings_credits_by_picture", fallback: "Credits and Scenes Between Them by Picture"),
+                subtitle: L10n.string("tvos_settings_credits_by_picture_short", fallback: "While the movie plays"),
+                isOn: $creditsByPicture,
+                accentColor: accentColor
+            )
+            SettingsToggleRow(
+                title: L10n.string("tvos_settings_credits_ahead", fallback: "Look Right After the Start"),
+                subtitle: L10n.string("tvos_settings_credits_ahead_subtitle", fallback: "Off: looks only 25 minutes before the movie ends"),
+                isOn: $creditsAhead,
+                accentColor: accentColor
+            )
+            .disabled(!creditsByPicture)
+        }
+    }
+
+    private func sharing(buttonsLast: Bool) -> some View {
+        card(
+            "person.2.fill",
+            L10n.string("tvos_share_found_title", fallback: "Help Everyone Skip"),
+            L10n.string(
+                "tvos_share_found_database",
+                fallback: "Everything Nuvio finds goes into one database for all its users, so the next viewer gets the Skip button right away. Please leave sharing on: every episode and movie you watch helps to build it."
+            )
+        ) {
+            if buttonsLast { notes }
+            HStack(spacing: 14) {
+                // Until there is an inbox, a GitHub account is the only way.
+                if OpeningInbox.site != nil {
+                    choice(.anonymous, L10n.string("tvos_share_openings_on", fallback: "Share Anonymously"))
+                }
+                choice(.gitHub, L10n.string("tvos_share_openings_account", fallback: "Share with GitHub"))
+                choice(.off, L10n.string("tvos_share_openings_off", fallback: "Don't Share"))
+            }
+            .padding(.vertical, 4)
+            .focusSection()
+            if !buttonsLast { notes }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var notes: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            note("person.crop.circle", sharingState)
+            note("checkmark.seal", L10n.string(
+                "tvos_share_found_github_why",
+                fallback: "With GitHub: more trusted, because everybody sees who sent it. Nuvio uses these times first. Your username will be public."
+            ))
+            note("person.fill.questionmark", L10n.string(
+                "tvos_share_found_anonymous_why",
+                fallback: "Anonymously: no account needed. Only a random ID and a hashed IP address are kept, privately, to block spam."
+            ))
+            note("checkmark.circle", L10n.string(
+                "tvos_share_found_shared",
+                fallback: "Shared: show and episode or movie, times, audio fingerprint, and basic file info (size, length, languages, hashed name)"
+            ))
+            note("lock", L10n.string("tvos_share_found_never", fallback: "Never shared: stream links or personal data"))
+        }
+    }
+
+    // MARK: Sharing
+
+    private var chosen: Choice? {
+        switch sharingWay {
+        case .anonymous: .anonymous
+        case .gitHub: .gitHub
+        case nil: isUndecided && OpeningInbox.site != nil ? .anonymous : isTurnedOn ? nil : .off
+        }
+    }
+
+    /// Always one line, or the window would change its size with a choice and lose the focus.
+    private var sharingState: String {
+        switch (sharingWay, chosen) {
+        case (.gitHub(let userName), _):
+            L10n.format("tvos_settings_share_openings_account", fallback: "Signed in to GitHub as %@", userName)
+        case (.anonymous, _):
+            L10n.string("tvos_share_found_on", fallback: "Sharing is on, without an account")
+        case (nil, .anonymous):
+            L10n.string(
+                "tvos_share_found_undecided",
+                fallback: "Nothing has been sent yet. Sharing is on once you close this window, unless you choose Don't Share."
+            )
+        case (nil, .off):
+            L10n.string("tvos_share_found_off", fallback: "Nothing is sent. The Skip buttons work for you all the same.")
+        case (nil, _):
+            L10n.string("tvos_share_found_ended", fallback: "Nothing is sent from this Apple TV. Choose how to share.")
+        }
+    }
+
+    private func updateSharing() {
+        let settings = ProfileSettings.store(for: profile)
+        isTurnedOn = settings.bool(forKey: SettingsKey.shareOpenings)
+        isUndecided = OpeningShare.isUndecided(settings)
+        sharingWay = isTurnedOn ? OpeningShare.way(of: profile) : nil
+    }
+
+    private func choose(_ choice: Choice) {
+        guard choice != chosen || isUndecided || question != nil else { return }
+        guard choice != .gitHub else {
+            signsIn = true
+            return
+        }
+        ProfileSettings.store(for: profile).set(true, forKey: SettingsKey.askedToShareOpenings)
+        if choice == .anonymous { OpeningShare.start(for: profile, anonymously: true) } else { OpeningShare.stop(for: profile) }
+        updateSharing()
+        if question != nil { dismiss() }
+    }
+
+    // MARK: Parts
+
+    private func choice(_ choice: Choice, _ title: String) -> some View {
+        let isFocused = focusedChoice == choice, isChosen = chosen == choice
+        return Button { choose(choice) } label: {
+            HStack(spacing: 12) {
+                if isChosen { Image(systemName: "checkmark").font(.system(size: 20, weight: .bold)) }
+                Text(title).font(.appFont(size: 22, weight: .semibold)).lineLimit(1)
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 30)
+            .frame(height: 58)
+            .background(Capsule().fill(.white.opacity(isChosen ? 0.2 : 0.08)))
+            .overlay(Capsule().strokeBorder(
+                isFocused ? AppFocusOutline.color : .white.opacity(0.12), lineWidth: isFocused ? AppFocusOutline.width : 1
+            ))
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($focusedChoice, equals: choice)
+        .focusEffectDisabledIfAvailable()
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+    }
+
+    private func card(_ icon: String, _ title: String, _ text: String, @ViewBuilder _ content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                Image(systemName: icon).font(.system(size: 26, weight: .semibold)).frame(width: 40)
+                Text(title).font(.appFont(size: 28, weight: .bold))
+            }
+            .foregroundColor(.white)
+            Text(text)
+                .font(.appFont(size: 19, weight: .medium))
+                .foregroundColor(.white.opacity(0.62))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxHeight: .infinity, alignment: .top)
+            content()
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(AppPanelStyle.shape().fill(.white.opacity(0.07)))
+        .overlay(AppPanelStyle.shape().strokeBorder(.white.opacity(0.12), lineWidth: 1))
+        .focusSection()
+    }
+
+    private func note(_ icon: String, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: icon).font(.system(size: 18, weight: .semibold)).frame(width: 26)
+            Text(text).font(.appFont(size: 18, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundColor(.white.opacity(0.62))
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct PlaybackSettingsView: View {
     let accentColor: Color
     @Environment(\.settingsPlace) private var settingsPlace
@@ -19215,26 +19503,8 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.stillWatchingPromptEnabled) private var stillWatchingPromptEnabled = false
     @AppStorage(SettingsKey.autoSkipIntro) private var autoSkipIntro = false
     @AppStorage(SettingsKey.openingBySound) private var openingBySound = true
-    @AppStorage(SettingsKey.openingAhead) private var openingAhead = false
-    @AppStorage(SettingsKey.shareOpenings) private var shareOpenings = false
-    @State private var sharingWay: OpeningShare.Way?
-    @State private var showingOpeningSharing = false
-    private var sharingState: String {
-        switch sharingWay {
-        case .gitHub(let userName):
-            L10n.format("tvos_settings_share_openings_account", fallback: "Signed in to GitHub as %@", userName)
-        case .anonymous:
-            L10n.string(
-                "tvos_settings_share_openings_anonymous",
-                fallback: "Shared without an account. To use your GitHub account, turn sharing off and on again."
-            )
-        case nil:
-            L10n.string(
-                "tvos_settings_share_openings_no_account",
-                fallback: "Nothing is sent from this Apple TV yet. Turn sharing off and on again to choose how."
-            )
-        }
-    }
+    @AppStorage(SettingsKey.creditsByPicture) private var creditsByPicture = true
+    @State private var showingThemeprint = false
     @AppStorage(SettingsKey.autoSkipRecap) private var autoSkipRecap = false
     @AppStorage(SettingsKey.autoSkipOutro) private var autoSkipOutro = false
     @AppStorage(SettingsKey.autoSkipMovieCredits) private var autoSkipMovieCredits = false
@@ -19965,75 +20235,24 @@ private struct PlaybackSettingsView: View {
                 .disabled(!skipIntroEnabled)
                 .settingsLeaf(.pbSkip, section: "SKIP SEGMENTS")
 
-                SettingsToggleRow(
-                    title: L10n.string("tvos_settings_opening_by_sound", fallback: "Recognize Openings and Endings by Sound"),
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_themeprint", fallback: "Themeprint"),
                     subtitle: L10n.string(
-                        "tvos_settings_opening_by_sound_subtitle",
-                        fallback: "When nobody has marked them: an anime's from AnimeThemes, other openings from the episodes you watch"
+                        "tvos_settings_themeprint_subtitle",
+                        fallback: "Finds openings, endings and movie credits by itself, so you can skip them"
                     ),
-                    isOn: $openingBySound,
-                    accentColor: accentColor
-                )
+                    value: openingBySound || creditsByPicture
+                        ? L10n.string("tvos_common_on", fallback: "On") : L10n.string("tvos_common_off", fallback: "Off"),
+                    accentColor: accentColor,
+                    mark: AnyView(ThemeprintMark().frame(width: 46, height: 46))
+                ) {
+                    showingThemeprint = true
+                }
                 .disabled(!skipIntroEnabled)
                 .settingsLeaf(.pbSkip, section: "SKIP SEGMENTS")
-                .onAppear { sharingWay = OpeningShare.way(of: ProfileSettings.activeProfileScope) }
-                .onChange(of: openingBySound) { _, isOn in
-                    // What was found is worth the most to everybody else.
-                    if isOn, OpeningInbox.site != nil, !OpeningShare.isSharing(ProfileSettings.activeProfileScope, settings: ProfileSettings.current) {
-                        showingOpeningSharing = true
-                    }
-                }
-                .sheet(isPresented: $showingOpeningSharing, onDismiss: {
-                    sharingWay = OpeningShare.way(of: ProfileSettings.activeProfileScope)
-                    // Closed without choosing, it stays off.
-                    shareOpenings = OpeningShare.isSharing(ProfileSettings.activeProfileScope, settings: ProfileSettings.current)
-                    if openingBySound { ProfileSettings.current.set(true, forKey: SettingsKey.askedToShareOpenings) }
-                }) {
-                    OpeningSharingSheet()
-                }
-
-                if openingBySound {
-                    SettingsToggleRow(
-                        title: L10n.string("tvos_settings_opening_ahead", fallback: "Look Through the Whole File"),
-                        subtitle: L10n.string(
-                            "tvos_settings_opening_ahead_subtitle",
-                            fallback: "Finds known openings and endings right after the start: reads a few seconds of sound here and there, over a second connection while the buffer is healthy. Off: only while paused, otherwise in what is already loaded."
-                        ),
-                        isOn: $openingAhead,
-                        accentColor: accentColor
-                    )
-                    .disabled(!skipIntroEnabled)
-                    .settingsLeaf(.pbSkip, section: "SKIP SEGMENTS")
-                }
-
-                if openingBySound {
-                    SettingsToggleRow(
-                        title: L10n.string("tvos_settings_share_openings", fallback: "Share Found Openings and Endings"),
-                        subtitle: L10n.string(
-                            "tvos_settings_share_openings_subtitle",
-                            fallback: "So others can skip them right away: the more of us share, the better. Public on GitHub: the show and episode, the file's size, length and languages, the times and the fingerprint. Never links, and the file's name only as a hash."
-                        ),
-                        isOn: $shareOpenings,
-                        accentColor: accentColor
-                    )
-                    .disabled(!skipIntroEnabled)
-                    .settingsLeaf(.pbSkip, section: "SKIP SEGMENTS")
-                    .onChange(of: shareOpenings) { _, isOn in
-                        if !isOn {
-                            OpeningShare.stop(for: ProfileSettings.activeProfileScope)
-                            sharingWay = nil
-                        } else if OpeningShare.way(of: ProfileSettings.activeProfileScope) == nil {
-                            showingOpeningSharing = true
-                        }
-                    }
-
-                    if shareOpenings, !showingOpeningSharing {
-                        Text(sharingState)
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundColor(.white.opacity(0.62))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 20)
-                    }
+                .settingsSearchPage(.themeprint, isPresented: $showingThemeprint)
+                .sheet(isPresented: $showingThemeprint, onDismiss: { OpeningShare.windowClosed(for: ProfileSettings.activeProfileScope) }) {
+                    ThemeprintSheet()
                 }
 
                 SettingsToggleRow(
@@ -35286,6 +35505,8 @@ struct SettingsActionRow: View {
     let subtitle: String
     let value: String
     let accentColor: Color
+    /// A picture before the title.
+    var mark: AnyView?
     let action: () -> Void
 
     @FocusState private var isFocused: Bool
@@ -35293,6 +35514,7 @@ struct SettingsActionRow: View {
     var body: some View {
         Button(action: action) {
             SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
+                mark
                 SettingsRowText(title: title, subtitle: subtitle)
 
                 Spacer(minLength: 24)

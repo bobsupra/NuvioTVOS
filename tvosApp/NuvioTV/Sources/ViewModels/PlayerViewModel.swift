@@ -838,7 +838,7 @@ class PlayerViewModel: ObservableObject {
     private var needsChapterSkipIntervals = false
     /// Skip Intro / Skip Ending from chapter names ("Opening", "ED"…): exact for
     /// the file, so they take the place of IntroDB's opening or ending.
-    private var chapterSkipIntervals: [SkipInterval] = [] {
+    private(set) var chapterSkipIntervals: [SkipInterval] = [] {
         didSet { publishSkipSegments() }
     }
     /// IntroDB's segments on the file's chapters (named ones first, the others
@@ -846,6 +846,16 @@ class PlayerViewModel: ObservableObject {
     /// keeps learning from `skipIntervals` alone.
     private var effectiveSkipIntervals: [SkipInterval] {
         guard skipSegmentsEnabled else { return [] }
+        // What the picture showed comes before what others know: it is from this very file.
+        let told = toldSkipIntervals
+        return pictureSkipIntervals.isEmpty ? told : told.filter { !$0.isEnding && !$0.isMovieCredits } + pictureSkipIntervals
+    }
+    /// A film's credits found by the picture.
+    var pictureSkipIntervals: [SkipInterval] = [] {
+        didSet { publishSkipSegments() }
+    }
+    var filmCredits = FilmCreditsState()
+    var toldSkipIntervals: [SkipInterval] {
         return OpeningSound.segments(without: wrongSkipIntervals) { isRefused in
             func good(_ segments: [SkipInterval]) -> [SkipInterval] { segments.filter { !isRefused($0) } }
             return OpeningSound.merged(
@@ -2112,6 +2122,7 @@ class PlayerViewModel: ObservableObject {
     ) {
         // First: what was found in the last file is sent with that file's own length and tracks.
         resetOpeningSound()
+        resetFilmCredits()
         let isTrailerPlayback = subtitle == PlaybackMarkers.trailerSubtitle
         let isStandalonePlaybackSession = isTrailerPlayback || isActionPlaybackSession
         isTrailerPlaybackSession = isTrailerPlayback
@@ -3569,13 +3580,14 @@ class PlayerViewModel: ObservableObject {
         if interval.isEnding && autoSkipOutroEnabled {
             return true
         }
-        if interval.isMovieCredits && autoSkipMovieCreditsEnabled {
+        // Found by the picture they may be a little off: only the button, never by itself.
+        if interval.isMovieCredits && autoSkipMovieCreditsEnabled && interval.provider != FilmCredits.provider {
             return true
         }
         return false
     }
 
-    private func updateSkipIntervalState() {
+    func updateSkipIntervalState() {
         if !didRefreshIntroDBForKnownDuration,
            skipSegmentsEnabled,
            time.duration > 0,
@@ -5505,6 +5517,7 @@ class PlayerViewModel: ObservableObject {
         if !isLiveStream {
             applyPendingResumeIfNeeded()
             openingSoundTick()
+            filmCreditsTick()
             updateSkipIntervalState()
             let isCoherentCompletionSample = isTrackablePlayback
                 && c.hasCoherentTimeSample
@@ -6276,6 +6289,7 @@ class PlayerViewModel: ObservableObject {
         cancelPendingAdvanceResolution()
         didShutdown = true
         resetOpeningSound()
+        resetFilmCredits()
         resetAudioSync()
         resetGeneratedSubtitles()
         resetContentWarningsState()

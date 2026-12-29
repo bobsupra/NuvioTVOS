@@ -3157,6 +3157,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private weak var openingSampler: SoundSampler?
     /// The fastest the playing file has come so far.
     private var openingLinkMbps = 0.0
+    private var creditsLinkMbps = 0.0
+    private var creditsLinkContext: PlaybackThumbnailSourceContext?
     /// When the current pause began; Aether releases its held source connection 5 s into one.
     private var previewPausedSince: Date?
     private var thumbnailSourceContext: PlaybackThumbnailSourceContext?
@@ -3963,6 +3965,35 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         openingSampler = sampler
         openingLinkMbps = 0
         return sampler
+    }
+
+    /// With its buffer full playback reads no faster than it plays, which says nothing about the link.
+    func noteLinkForCredits() {
+        if creditsLinkContext != thumbnailSourceContext { (creditsLinkContext, creditsLinkMbps) = (thumbnailSourceContext, 0) }
+        creditsLinkMbps = max(creditsLinkMbps, engine.liveTelemetry?.networkThroughputMbps ?? 0)
+    }
+
+    /// The playing film's pictures for the search of its credits, over a connection like the seek previews' and by
+    /// their rule for reading beside playback. A file on this device has no such limits.
+    func makeCreditsStills() async -> CreditsStills? {
+        guard let context = thumbnailSourceContext else { return nil }
+        guard let origin = await SeekPreviewLaneHost.origin(of: context), thumbnailSourceContext == context else {
+            return engine.makeFrameExtractor().map { CreditsStills(extractor: $0) }
+        }
+        let stills = CreditsStills(from: origin.url, headers: origin.headers)
+        stills.mayRead = { [weak self] in
+            guard let self, self.thumbnailSourceContext == context else { return false }
+            return self.secondConnectionDecision(duringPlayback: true, linkMbps: self.creditsLinkMbps, forwardBufferSeconds: self.secondsLoadedAhead) == .allowed
+        }
+        return stills
+    }
+
+    private var secondsLoadedAhead: Double {
+        if let ahead = engine.liveTelemetry?.forwardBufferSeconds { return ahead }
+        let ahead = engine.bufferedPosition - engine.currentTime
+        guard ahead < 1, let bytes = engine.softwareBytesAhead else { return ahead }
+        // VC-1 doesn't tell how far it is loaded in seconds.
+        return Double(bytes) * 8 / (engine.sourceVideoBitrate > 0 ? Double(engine.sourceVideoBitrate) * 1.1 : 40_000_000)
     }
 
     /// The seek previews' rule for a second connection, with an option of its own.

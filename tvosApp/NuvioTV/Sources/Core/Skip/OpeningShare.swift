@@ -43,8 +43,12 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     var audioLanguage: String?
     var opening: Times?
     var ending: Times?
+    /// A film's closing credits, seen in its picture. They are sent on their own.
+    var credits: SharedCredits?
     /// "opening" or "ending": the database's time for the file doesn't fit, and no other was found.
+    /// "credits": the film's credits aren't where `refusedCredits` says.
     var wrong: [String]?
+    var refusedCredits: SharedCredits?
     /// How the opening sounds, when no AnimeThemes has it.
     var learned: HeardEpisode?
     var themes: [Theme] = []
@@ -85,7 +89,11 @@ struct OpeningContribution: Codable, Equatable, Sendable {
             $0?.file(season: season, episode: episode, size: size, duration: duration, tracks: tracks, name: nameHash)
         }
         // Somebody may have put it right by now.
-        new.wrong = wrong?.filter { ($0 == "opening" ? files[0]?.opening : files[0]?.ending) != nil }
+        new.wrong = wrong?.filter { kind in
+            // Its own Apple TV may have found them, and the next one shouldn't.
+            guard kind != "credits" else { return refusedCredits.map { refused in files[0]?.wrongCredits.map { $0.rule < refused.rule || !$0.isSame(as: refused) } ?? true } ?? false }
+            return (kind == "opening" ? files[0]?.opening : files[0]?.ending) != nil
+        }
         if new.wrong?.isEmpty == true { new.wrong = nil }
         for case let file? in files {
             // Other times are sent: with enough of them the database corrects itself.
@@ -94,6 +102,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
             }
             if isKnown(opening, file.opening) { new.opening = nil }
             if isKnown(ending, file.ending) { new.ending = nil }
+            if let credits, let known = file.credits, known.rule >= credits.rule, known.isSame(as: credits) { new.credits = nil }
         }
         // As many for each language.
         let known = [shared, others].flatMap { $0?.openings ?? [] }.filter { $0.season == season && $0.language == audioLanguage }
@@ -107,7 +116,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
         main.themes = []
         let each = themes.map { theme in
             var one = self
-            (one.opening, one.ending, one.wrong, one.learned, one.themes) = (nil, nil, nil, nil, [theme])
+            (one.opening, one.ending, one.wrong, one.learned, one.themes, one.credits, one.refusedCredits) = (nil, nil, nil, nil, [theme], nil, nil)
             return one
         }
         return (main.isEmpty ? [] : [main]) + each
@@ -116,14 +125,26 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     /// What waits for a third episode; the rest goes at once.
     var onlyOpening: OpeningContribution {
         var one = self
-        (one.ending, one.wrong, one.themes) = (nil, nil, [])
+        (one.ending, one.wrong, one.themes, one.credits, one.refusedCredits) = (nil, nil, [], nil, nil)
         return one
     }
 
     /// Times say nothing without a way to tell the file.
     var isEmpty: Bool {
         let isKnownFile = (size ?? 0) > 0 || nameHash != nil || tracks?.audio.isEmpty == false
-        return !(isKnownFile && (opening != nil || ending != nil || wrong != nil)) && learned == nil && themes.isEmpty
+        return !(isKnownFile && (opening != nil || ending != nil || wrong != nil || credits != nil)) && learned == nil && themes.isEmpty
+    }
+
+    private func creditsKey(_ credits: SharedCredits) -> String {
+        "\(credits.rule)-" + credits.parts.map { "\(Int($0.start.rounded()))-\(Int($0.end.rounded()))" }.joined(separator: "+")
+    }
+
+    /// What this one takes back: credits that don't fit after all, or do.
+    var takenBack: OpeningContribution? {
+        guard credits != nil || refusedCredits != nil else { return nil }
+        var other = self
+        (other.credits, other.refusedCredits, other.wrong) = (refusedCredits, credits, credits == nil ? nil : ["credits"])
+        return other
     }
 
     /// The same finding isn't sent twice, but another time for the same file is.
@@ -131,6 +152,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
         let about = { (times: Times) in Int((times.start / 5).rounded()) }
         let what = [opening.map { "opening\(about($0))" }, ending.map { "ending\(about($0))" }, learned.map { _ in "sound" }].compactMap { $0 }
             + (wrong ?? []).map { "wrong-" + $0 }
+            + [credits.map { "credits" + creditsKey($0) }, refusedCredits.map { "refused" + creditsKey($0) }].compactMap { $0 }
             + themes.map(\.link.lastPathComponent).sorted()
         let text = "\(show):\(season):\(episode):\(size ?? 0):\(Int(duration)):" + what.joined(separator: ",")
         return SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
@@ -188,6 +210,20 @@ actor OpeningShare {
         ProfileSettings.store(for: profileScope).set(true, forKey: SettingsKey.shareOpenings)
     }
 
+    /// Neither the window was closed on this Apple TV, nor sharing turned off on another one.
+    static func isUndecided(_ settings: UserDefaults) -> Bool {
+        !settings.bool(forKey: SettingsKey.askedToShareOpenings) && settings.object(forKey: SettingsKey.shareOpenings) as? Bool != false
+    }
+
+    /// Sharing is on unless it is turned off, but nothing goes out before the viewer saw the window that says so.
+    /// Closing that window without choosing leaves it on, without an account.
+    static func windowClosed(for profileScope: String, site: URL? = OpeningInbox.site) {
+        guard site != nil else { return }
+        let settings = ProfileSettings.store(for: profileScope), isUndecided = isUndecided(settings)
+        settings.set(true, forKey: SettingsKey.askedToShareOpenings)
+        if isUndecided { start(for: profileScope, anonymously: true) }
+    }
+
     /// Off, and what waits is thrown away.
     static func stop(for profileScope: String) {
         OpeningGitHub.signOut(profileScope)
@@ -201,7 +237,7 @@ actor OpeningShare {
 
     /// Once for each profile, and only where sharing without an account is possible.
     static func shouldAsk(profile: String, settings: UserDefaults, site: URL? = OpeningInbox.site) -> Bool {
-        site != nil && OpeningSound.isEnabled(in: settings) && !settings.bool(forKey: SettingsKey.askedToShareOpenings)
+        site != nil && isAnythingLookedFor(settings) && !settings.bool(forKey: SettingsKey.askedToShareOpenings)
             && !isSharing(profile, settings: settings, site: site)
     }
 
@@ -234,10 +270,14 @@ actor OpeningShare {
     static let maxWaiting = 50
     static let maxRemembered = 500
 
-    /// Off unless turned on, and with the recognizing, whose switch hides this one. Until the viewer
-    /// chose a way nothing is sent either.
+    /// Not before the viewer saw the window about it, see `windowClosed`, and not with nothing looked for.
     static func isEnabled(in settings: UserDefaults) -> Bool {
-        OpeningSound.isEnabled(in: settings) && settings.bool(forKey: SettingsKey.shareOpenings)
+        isAnythingLookedFor(settings) && settings.bool(forKey: SettingsKey.shareOpenings)
+    }
+
+    /// Openings and endings by the sound, or a film's credits by the picture.
+    private static func isAnythingLookedFor(_ settings: UserDefaults) -> Bool {
+        OpeningSound.isEnabled(in: settings) || FilmCredits.isEnabled(in: settings)
     }
 
     private let folder: URL
@@ -278,8 +318,8 @@ actor OpeningShare {
             let answer = await send(data)
             if case .notNow = answer { return }
             try? FileManager.default.removeItem(at: file)
-            let themes = (try? JSONDecoder().decode(OpeningContribution.self, from: data))?.themes ?? []
-            sent = (sent + [file.deletingPathExtension().lastPathComponent] + themes.map(\.link.lastPathComponent)).suffix(Self.maxRemembered)
+            let told = try? JSONDecoder().decode(OpeningContribution.self, from: data), themes = told?.themes ?? [], back = told?.takenBack?.key
+            sent = (sent.filter { $0 != back } + [file.deletingPathExtension().lastPathComponent] + themes.map(\.link.lastPathComponent)).suffix(Self.maxRemembered)
         }
     }
 

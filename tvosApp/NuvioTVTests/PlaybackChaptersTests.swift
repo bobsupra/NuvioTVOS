@@ -272,6 +272,17 @@ final class PlaybackChaptersTests: XCTestCase {
         ).isEmpty)
     }
 
+    func testAFilmsCreditsOnTheTimeline() {
+        let credits = [
+            SkipInterval(startTime: 6000, endTime: 6100, type: "movie-credits", provider: "picture"),
+            SkipInterval(startTime: 6160, endTime: 6500, type: "movie-credits", provider: "picture"),
+        ]
+        let segments = PlaybackChapters.timelineSegments(credits, duration: 6500)
+        XCTAssertEqual(segments.map(\.kind), [.ending, .ending])
+        XCTAssertEqual(segments[1].end, 1)
+        XCTAssertEqual(PlaybackChapters.snapEdges(chapters: [], segments: credits, duration: 6500), [6000, 6100, 6160])
+    }
+
     func testChapterBadgeFromNameOrFromTheMatchingSegment() {
         let introDB = [SkipInterval(startTime: 61, endTime: 151, type: "intro", provider: "introdb")]
         XCTAssertEqual(PlaybackChapters.kinds(of: [chapter(0, "Opening", 300, 390)], segments: []), [0: .opening])

@@ -120,7 +120,7 @@ extension PlayerViewModel {
     }
 
     /// The file's own size. An add-on may tell the size of the whole pack for each of its episodes.
-    private var playingFileSize: Int64? {
+    var playingFileSize: Int64? {
         let own = activeEngineKind == .mpv ? sessionCoordinator.mpvController.fileSize : aetherController?.engine.sourceByteSize
         return own ?? OpeningSound.fileSize(told: activeVideoSize, duration: time.duration)
     }
@@ -216,7 +216,7 @@ extension PlayerViewModel {
         return kind == .opening ? mayHear(.opening) && sound.time < OpeningSound.listenSeconds : mayHear(.ending)
     }
 
-    private var mayPlayAnime: Bool { activeMeta.map(OpeningSound.mayBeAnime) ?? false }
+    var mayPlayAnime: Bool { activeMeta.map(OpeningSound.mayBeAnime) ?? false }
 
     /// The ids AnimeThemes' number for the playing episode is looked up by.
     private func animeEpisodeIDs(season: Int, episode: Int) -> [String] {
@@ -257,7 +257,13 @@ extension PlayerViewModel {
         return imdbID.flatMap { OpeningEpisode(imdbID: $0, season: season, episode: episode) }
     }
 
-    private nonisolated static func imdbID(of meta: NuvioMeta) -> String? {
+    /// A film in the database is the only episode of its only season.
+    nonisolated static func databaseFilm(_ meta: NuvioMeta, mayBeAnime: Bool) async -> OpeningEpisode? {
+        if mayBeAnime, let malID = await malID(ofFilm: meta) { return OpeningEpisode(malID: malID, episode: OpeningFilm.numbers.episode) }
+        return imdbID(of: meta).flatMap { OpeningEpisode(imdbID: $0, season: OpeningFilm.numbers.season, episode: OpeningFilm.numbers.episode) }
+    }
+
+    nonisolated static func imdbID(of meta: NuvioMeta) -> String? {
         meta.imdbId ?? (meta.id.hasPrefix("tt") ? meta.id : nil)
     }
 
@@ -537,7 +543,7 @@ extension PlayerViewModel {
     }
 
     /// The file's own tracks, without subtitles from add-ons. Nil until they are known.
-    private var fileTracks: FileTracks? {
+    var fileTracks: FileTracks? {
         guard !audioTracks.isEmpty else { return nil }
         return FileTracks(
             audio: audioTracks.map(\.language),

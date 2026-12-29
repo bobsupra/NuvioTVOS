@@ -59,6 +59,21 @@ final class VoiceCommandTests: XCTestCase {
         if case .player = command("play the opening") { XCTFail("nothing plays") }
     }
 
+    func testTheSceneAfterTheCreditsAndTimesThatDoNotFit() {
+        for said in ["skip to the post-credits scene", "post credits scene", "go to the scene after the credits", "is there a post-credits scene"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.scene), said)
+        }
+        for said in ["the opening doesn't fit", "the intro is wrong", "wrong opening"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.refuse(.opening)), said)
+        }
+        for said in ["the credits don't fit", "credits are wrong", "the ending is in the wrong place"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.refuse(.ending)), said)
+        }
+        // Movies of these names are still found.
+        if case .player = command("the wrong man", inPlayer: true) { XCTFail("a title") }
+        if case .player = command("play the scene", inPlayer: true) { XCTFail("no such command") }
+    }
+
     /// `Double` reads "infinity", "nan" and "1e30" as numbers, which no season, episode or part is.
     func testInfinityIsAWordOfTheTitle() {
         func title(_ said: String) -> String? {
