@@ -1069,6 +1069,7 @@ enum SettingsKey {
     static let jellyfinLibraryIndex = "nuvio.tv.settings.integrations.jellyfinLibraryIndex"
     static let jellyfinLocalRowEnabled = "nuvio.tv.settings.integrations.jellyfinLocalRowEnabled"
     static let plexServers = "nuvio.tv.settings.integrations.plexServers"
+    static let plexRemovedServerIDs = "nuvio.tv.settings.integrations.plexRemovedServerIDs"
     static let plexAccountName = "nuvio.tv.settings.integrations.plexAccountName"
     static let plexLocalRowEnabled = "nuvio.tv.settings.integrations.plexLocalRowEnabled"
     static let plexHomeCollections = "nuvio.tv.settings.integrations.plexHomeCollections"
@@ -1430,7 +1431,7 @@ enum SettingsKey {
         cinemetaDisabled, deletedLocalAddons,
         smbServers, smbLibraryIndex, smbLocalRowEnabled,
         jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
-        plexServers, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
+        plexServers, plexRemovedServerIDs, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
         playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, upscaleLineArtMode, upscaleLineArtSize, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, hdmiBitstreamDTSHDHighBitRate, hdmiBitstreamDecodeDTSX, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
@@ -25689,8 +25690,8 @@ private struct PlexSettingsSection: View {
                         accentColor: accentColor,
                         connectionState: sessionManager.connectionState(for: server.id),
                         syncState: sessionManager.syncState(for: server.id),
-                        onConnect: { Task { await sessionManager.connect(server) } },
-                        onDisconnect: { sessionManager.disconnect(server) },
+                        onConnect: { Task { await sessionManager.enableAndConnect(server) } },
+                        onDisconnect: { sessionManager.disable(server) },
                         onSync: { syncingServer = server },
                         onCollections: {
                             collectionsSheetTarget = PlexCollectionsSheetTarget(initialServerID: server.id)
@@ -25830,6 +25831,7 @@ private struct PlexServerRow: View {
     }
 
     private var statusText: String {
+        if server.isDisabled { return L10n.string("plex_status_disabled", fallback: "Disabled") }
         switch connectionState {
         case .disconnected: return L10n.string("debrid_not_set", fallback: "Not set")
         case .connecting: return L10n.string("smb_connecting", fallback: "Connecting…")
@@ -26082,7 +26084,17 @@ private struct PlexLibrarySelectionSheet: View {
                         SettingsToggleRow(
                             title: L10n.string("jellyfin_sync_automatically", fallback: "Sync Automatically"),
                             subtitle: L10n.string("jellyfin_sync_automatically_subtitle", fallback: "Refresh library content on launch and when returning to the app"),
-                            isOn: $syncAutomatically,
+                            isOn: Binding(
+                                get: { syncAutomatically },
+                                set: { isOn in
+                                    syncAutomatically = isOn
+                                    sessionManager.applyLibrarySelection(
+                                        serverID: server.id,
+                                        selectedLibraryIDs: Array(selectedLibraryIDs),
+                                        syncAutomatically: isOn
+                                    )
+                                }
+                            ),
                             accentColor: accentColor
                         )
                     }
@@ -26100,6 +26112,11 @@ private struct PlexLibrarySelectionSheet: View {
                                         get: { selectedLibraryIDs.contains(library.id) },
                                         set: { isOn in
                                             if isOn { selectedLibraryIDs.insert(library.id) } else { selectedLibraryIDs.remove(library.id) }
+                                            sessionManager.applyLibrarySelection(
+                                                serverID: server.id,
+                                                selectedLibraryIDs: Array(selectedLibraryIDs),
+                                                syncAutomatically: syncAutomatically
+                                            )
                                         }
                                     ),
                                     accentColor: accentColor
@@ -26118,10 +26135,12 @@ private struct PlexLibrarySelectionSheet: View {
                             isPrimary: true,
                             enabled: !selectedLibraryIDs.isEmpty && !isSyncing
                         ) {
-                            var updated = PlexServerStore.shared.server(id: server.id) ?? server
-                            updated.selectedLibraryIDs = Array(selectedLibraryIDs)
-                            updated.syncAutomatically = syncAutomatically
-                            PlexServerStore.shared.upsert(updated)
+                            sessionManager.applyLibrarySelection(
+                                serverID: server.id,
+                                selectedLibraryIDs: Array(selectedLibraryIDs),
+                                syncAutomatically: syncAutomatically
+                            )
+                            let updated = PlexServerStore.shared.server(id: server.id) ?? server
                             sessionManager.sync(updated, force: true)
                         }
                     }
@@ -26129,6 +26148,12 @@ private struct PlexLibrarySelectionSheet: View {
                 }
                 .padding(40)
             }
+        }
+        .onDisappear {
+            sessionManager.pruneDeselectedLibrariesIfIdle(
+                serverID: server.id,
+                selectedLibraryIDs: selectedLibraryIDs
+            )
         }
     }
 

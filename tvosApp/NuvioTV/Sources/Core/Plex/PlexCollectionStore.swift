@@ -466,7 +466,8 @@ final class PlexCollectionStore: ObservableObject {
                     for: $0,
                     serverAccessByID: serverAccessByID,
                     episodeTitleTemplate: episodeTitleTemplate,
-                    locale: locale
+                    locale: locale,
+                    includeDetails: false
                 )
             }
             guard !metas.isEmpty else { return nil }

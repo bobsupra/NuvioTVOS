@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 enum PlexConnectionState: Equatable {
@@ -107,10 +108,53 @@ final class PlexSessionManager: ObservableObject {
     private var connectionGenerations: [String: Int] = [:]
     private var connectionProfileIDs: [String: String] = [:]
     private var lastReconnectAttempt: [String: Date] = [:]
+    private let player: FullScreenPlayback
+    private var playbackObserver: AnyCancellable?
+    private var playbackEvictionTask: Task<Void, Never>?
+    private var syncQueueTail: (token: UUID, serverID: String, task: Task<Void, Never>)?
+    var playbackEvictionDelay: Duration = .milliseconds(1500)
+
+    var isPlaybackActive: Bool { player.isOpen }
 
     nonisolated static let reconnectInterval: TimeInterval = 30
 
-    private init() {}
+    private init(player: FullScreenPlayback? = nil) {
+        let resolvedPlayer = player ?? FullScreenPlayback.shared
+        self.player = resolvedPlayer
+        playbackObserver = resolvedPlayer.$isOpen
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] isOpen in
+                self?.handlePlaybackStateChange(isOpen: isOpen)
+            }
+    }
+
+    func handlePlaybackStateChange(isOpen: Bool) {
+        if isOpen {
+            for task in syncTasks.values { task.cancel() }
+            syncTasks.removeAll()
+            for task in collectionSyncTasks.values { task.cancel() }
+            collectionSyncTasks.removeAll()
+            syncQueueTail = nil
+            for (serverID, state) in syncStates {
+                if case .syncing = state { syncStates[serverID] = .idle }
+            }
+            for serverID in Array(isSyncingCollections.keys) {
+                isSyncingCollections[serverID] = false
+            }
+            playbackEvictionTask?.cancel()
+            playbackEvictionTask = Task { @MainActor [weak self] in
+                let delay = self?.playbackEvictionDelay ?? .milliseconds(1500)
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, self?.isPlaybackActive == true else { return }
+                PlexLibraryIndex.shared.evictTitlesForPlayback()
+            }
+        } else {
+            playbackEvictionTask?.cancel()
+            playbackEvictionTask = nil
+            PlexLibraryIndex.shared.restoreTitlesAfterPlayback()
+        }
+    }
 
     private var activeProfileID: String { ProfileSettings.activeProfileID ?? "default" }
 
@@ -235,6 +279,11 @@ final class PlexSessionManager: ObservableObject {
         if let resources { PlexServerStore.shared.merge(resources) }
         await withTaskGroup(of: Void.self) { group in
             for server in PlexServerStore.shared.servers {
+                if server.isDisabled {
+                    clients[server.id] = nil
+                    connectionStates[server.id] = .disconnected
+                    continue
+                }
                 if connectionProfileIDs[server.id] != activeProfileID {
                     clients[server.id] = nil
                     connectionStates[server.id] = .disconnected
@@ -256,7 +305,10 @@ final class PlexSessionManager: ObservableObject {
     }
 
     func handleForegroundSession() async {
-        let alreadyConnected = PlexServerStore.shared.servers.map(\.id).filter { connectionState(for: $0).isConnected }
+        let alreadyConnected = PlexServerStore.shared.servers
+            .filter { !$0.isDisabled }
+            .map(\.id)
+            .filter { connectionState(for: $0).isConnected }
         await connectAll(autoSync: false)
         // Newly connected servers read their watch state while connecting.
         for serverID in alreadyConnected {
@@ -269,8 +321,10 @@ final class PlexSessionManager: ObservableObject {
     }
 
     func autoSyncConnectedServers(minimumInterval: TimeInterval) {
+        guard !isPlaybackActive else { return }
         for var server in PlexServerStore.shared.servers {
-            guard server.syncAutomatically,
+            guard !server.isDisabled,
+                  server.syncAutomatically,
                   case .connected(let libraries) = connectionState(for: server.id) else { continue }
             if case .syncing = syncState(for: server.id) { continue }
             // A server just added: its movie and TV libraries, so the Library's
@@ -284,7 +338,7 @@ final class PlexSessionManager: ObservableObject {
             guard !server.selectedLibraryIDs.isEmpty else { continue }
             if Self.needsFirstSyncHere(
                 server,
-                indexedTitles: PlexLibraryIndex.shared.titlesByServerID[server.id]?.count ?? 0
+                indexedTitles: PlexLibraryIndex.shared.titleCount(forServerID: server.id)
             ) {
                 sync(server, force: true)
                 continue
@@ -299,9 +353,23 @@ final class PlexSessionManager: ObservableObject {
     }
 
     /// A server added since its last sync anywhere, with no library picked yet.
-    /// One whose libraries were all unpicked later keeps its sync dates.
+    /// Disabled servers and ones whose library choices were customized keep
+    /// their selection.
     nonisolated static func picksVideoLibrariesOnFirstSync(_ server: PlexServerConfig) -> Bool {
-        server.selectedLibraryIDs.isEmpty && server.lastSyncDate == nil && server.lastSyncAttemptDate == nil
+        !server.isDisabled
+            && !server.hasCustomizedLibraries
+            && server.selectedLibraryIDs.isEmpty
+            && server.lastSyncDate == nil
+            && server.lastSyncAttemptDate == nil
+    }
+
+    /// Remaining global item budget available to `serverID` after subtracting
+    /// items synced by all other servers.
+    static func remainingSyncBudget(
+        forServerID serverID: String,
+        totalBudget: Int = PlexClient.syncItemLimit
+    ) -> Int {
+        max(0, totalBudget - PlexLibraryIndex.shared.itemCount(excludingServerID: serverID))
     }
 
     /// The movie and TV libraries; music and photos are never synced.
@@ -361,6 +429,7 @@ final class PlexSessionManager: ObservableObject {
     /// then lists its libraries. Without a fresh plex.tv listing it falls back
     /// to the last address that worked.
     func connect(_ server: PlexServerConfig, resource: PlexResource? = nil) async {
+        guard !server.isDisabled else { return }
         let profileID = activeProfileID
         let generation = (connectionGenerations[server.id] ?? 0) &+ 1
         connectionGenerations[server.id] = generation
@@ -408,7 +477,8 @@ final class PlexSessionManager: ObservableObject {
             clients[server.id] = client
             connectionStates[server.id] = .connected(libraries: libraries)
             await refreshWatchStates(forServerID: server.id)
-            if NSClassFromString("XCTestCase") == nil,
+            if !isPlaybackActive,
+               NSClassFromString("XCTestCase") == nil,
                PlexCollectionStore.shared.collections.contains(where: { $0.serverID == server.id }) {
                 Task { @MainActor [weak self] in
                     await self?.syncCollections(forServerID: server.id, force: false, libraries: libraries)
@@ -434,6 +504,69 @@ final class PlexSessionManager: ObservableObject {
         syncStates[server.id] = .idle
     }
 
+    /// Explicitly disables a server, removes its indexed titles from memory
+    /// and disk, and persists `isDisabled` so launches won't reconnect it.
+    func disable(_ server: PlexServerConfig) {
+        disconnect(server)
+        PlexLibraryIndex.shared.removeAll(forServerID: server.id)
+        var updated = PlexServerStore.shared.server(id: server.id) ?? server
+        updated.isDisabled = true
+        updated.libraryChangeMarkers = nil
+        updated.oversizedLibraries = nil
+        updated.lastSyncTitleCount = nil
+        PlexServerStore.shared.upsert(updated)
+    }
+
+    /// Re-enables a previously disabled server and connects to it.
+    func enableAndConnect(_ server: PlexServerConfig) async {
+        var updated = PlexServerStore.shared.server(id: server.id) ?? server
+        updated.isDisabled = false
+        PlexServerStore.shared.upsert(updated)
+        await connect(updated)
+    }
+
+    /// Persists library choices and `syncAutomatically` immediately. Clearing
+    /// all libraries cancels any active sync and removes the server's index.
+    func applyLibrarySelection(serverID: String, selectedLibraryIDs: [String], syncAutomatically: Bool) {
+        guard var updated = PlexServerStore.shared.server(id: serverID) else { return }
+        let selectedSet = Set(selectedLibraryIDs)
+        updated.selectedLibraryIDs = selectedLibraryIDs
+        updated.syncAutomatically = syncAutomatically
+        updated.hasCustomizedLibraries = true
+        if selectedLibraryIDs.isEmpty {
+            syncTasks[serverID]?.cancel()
+            syncTasks[serverID] = nil
+            if case .syncing = syncStates[serverID] {
+                syncStates[serverID] = .idle
+            }
+            PlexLibraryIndex.shared.removeAll(forServerID: serverID)
+            updated.oversizedLibraries = nil
+            updated.libraryChangeMarkers = nil
+            updated.lastSyncTitleCount = nil
+        } else {
+            updated.oversizedLibraries = updated.oversizedLibraries?.filter { selectedSet.contains($0.key) }
+            if updated.oversizedLibraries?.isEmpty == true { updated.oversizedLibraries = nil }
+            updated.libraryChangeMarkers = updated.libraryChangeMarkers?.filter { selectedSet.contains($0.key) }
+            if updated.libraryChangeMarkers?.isEmpty == true { updated.libraryChangeMarkers = nil }
+        }
+        PlexServerStore.shared.upsert(updated)
+    }
+
+    /// Prunes unchecked libraries from memory and disk when no sync is active.
+    func pruneDeselectedLibrariesIfIdle(serverID: String, selectedLibraryIDs: Set<String>) {
+        if case .syncing = syncState(for: serverID) { return }
+        PlexLibraryIndex.shared.retainLibraries(selectedLibraryIDs, forServerID: serverID)
+        guard var updated = PlexServerStore.shared.server(id: serverID) else { return }
+        let remainingCount = PlexLibraryIndex.shared.titleCount(forServerID: serverID)
+        if selectedLibraryIDs.isEmpty && remainingCount == 0 {
+            updated.lastSyncTitleCount = nil
+            PlexServerStore.shared.upsert(updated)
+        } else if updated.lastSyncTitleCount != nil && updated.lastSyncTitleCount != remainingCount {
+            updated.lastSyncTitleCount = remainingCount
+            PlexServerStore.shared.upsert(updated)
+        }
+    }
+
     func setClientForTesting(_ client: PlexClient, forServerID serverID: String) {
         clients[serverID] = client
         connectionProfileIDs[serverID] = activeProfileID
@@ -450,6 +583,7 @@ final class PlexSessionManager: ObservableObject {
     /// position saved by another Plex app is known before anything plays here.
     func refreshWatchStates(forServerID serverID: String) async {
         guard let server = PlexServerStore.shared.server(id: serverID),
+              !server.isDisabled,
               let since = server.watchStateReadAt,
               let client = client(forServerID: serverID),
               case .connected(let libraries) = connectionState(for: serverID) else { return }
@@ -486,41 +620,58 @@ final class PlexSessionManager: ObservableObject {
     /// (`lookUpInOversizedLibraries`). The sync fails only when no library
     /// synced.
     func sync(_ server: PlexServerConfig, force: Bool = false) {
-        guard !server.selectedLibraryIDs.isEmpty,
+        if !force, isPlaybackActive { return }
+        guard !server.isDisabled,
+              !server.selectedLibraryIDs.isEmpty,
               let client = client(forServerID: server.id),
               case .connected(let connectedLibraries) = connectionState(for: server.id) else { return }
         let profileID = activeProfileID
         syncTasks[server.id]?.cancel()
+        let priorSyncTask = (syncQueueTail?.serverID != server.id) ? syncQueueTail?.task : nil
+        let syncToken = UUID()
         syncStates[server.id] = .syncing(found: 0, library: "")
         if var attempted = PlexServerStore.shared.server(id: server.id) {
             attempted.lastSyncAttemptDate = Date()
             PlexServerStore.shared.upsert(attempted)
         }
 
-        syncTasks[server.id] = Task { [weak self] in
+        let task = Task { [weak self] in
             guard let self else { return }
             defer {
+                if self.syncQueueTail?.token == syncToken {
+                    self.syncQueueTail = nil
+                }
                 // Given up for a profile switch: left as syncing, the server
                 // would be skipped by every automatic sync from then on.
                 if !Task.isCancelled, case .syncing = self.syncStates[server.id] {
                     self.syncStates[server.id] = .idle
                 }
             }
+            if let priorSyncTask {
+                await priorSyncTask.value
+            }
             do {
+                try Task.checkCancellation()
+                guard self.activeProfileID == profileID else { return }
+                if !force, self.isPlaybackActive { return }
+                let currentServer = PlexServerStore.shared.server(id: server.id) ?? server
+                guard !currentServer.isDisabled, !currentServer.selectedLibraryIDs.isEmpty else { return }
                 // Fresh change markers; the connected list can be hours old.
                 let libraries = (try? await client.libraries()) ?? connectedLibraries
-                let selected = libraries.filter { server.selectedLibraryIDs.contains($0.id) }
-                let previousTitles = PlexLibraryIndex.shared.titlesByServerID[server.id] ?? []
+                let selected = libraries.filter { currentServer.selectedLibraryIDs.contains($0.id) }
+                let previousTitles = PlexLibraryIndex.shared.titles(forServerID: server.id)
                 let readAt = Int64(Date().timeIntervalSince1970)
                 let serverID = server.id
+                let budget = Self.remainingSyncBudget(forServerID: serverID)
                 let outcome = try await Self.syncLibraries(
                     selected,
                     client: client,
                     serverID: serverID,
                     previousTitles: previousTitles,
-                    previousMarkers: server.libraryChangeMarkers ?? [:],
-                    knownOversized: server.oversizedLibraries ?? [:],
+                    previousMarkers: currentServer.libraryChangeMarkers ?? [:],
+                    knownOversized: currentServer.oversizedLibraries ?? [:],
                     force: force,
+                    budget: budget,
                     onProgress: { [weak self] found, libraryName in
                         Task { @MainActor [weak self] in
                             guard let self, case .syncing = self.syncStates[serverID] else { return }
@@ -570,7 +721,8 @@ final class PlexSessionManager: ObservableObject {
                     oversizedLibraries: outcome.oversizedLibraries,
                     failedLibraries: outcome.failures
                 ))
-                if PlexCollectionStore.shared.collections.contains(where: { $0.serverID == server.id }) {
+                if !self.isPlaybackActive,
+                   PlexCollectionStore.shared.collections.contains(where: { $0.serverID == server.id }) {
                     await self.syncCollections(forServerID: server.id, force: force, libraries: libraries)
                 }
             } catch is CancellationError {
@@ -582,6 +734,8 @@ final class PlexSessionManager: ObservableObject {
                 }
             }
         }
+        syncTasks[server.id] = task
+        syncQueueTail = (token: syncToken, serverID: server.id, task: task)
     }
 
     /// Lists each library that changed since the last sync and keeps the rest
@@ -731,7 +885,8 @@ final class PlexSessionManager: ObservableObject {
     /// Whether a connected server has a selected library too large to sync.
     var hasOversizedLibraries: Bool {
         PlexServerStore.shared.servers.contains { server in
-            guard let oversized = server.oversizedLibraries,
+            guard !server.isDisabled,
+                  let oversized = server.oversizedLibraries,
                   server.selectedLibraryIDs.contains(where: { oversized[$0] != nil }) else { return false }
             return connectionState(for: server.id).isConnected
         }
@@ -751,7 +906,8 @@ final class PlexSessionManager: ObservableObject {
         let index = PlexLibraryIndex.shared
         var requests: [(serverID: String, library: PlexLibrary, client: PlexClient)] = []
         for server in PlexServerStore.shared.servers {
-            guard let oversized = server.oversizedLibraries,
+            guard !server.isDisabled,
+                  let oversized = server.oversizedLibraries,
                   let client = client(forServerID: server.id),
                   case .connected(let libraries) = connectionState(for: server.id) else { continue }
             for library in libraries where oversized[library.id] != nil
@@ -842,11 +998,13 @@ final class PlexSessionManager: ObservableObject {
         minimumInterval: TimeInterval = PlexSessionManager.collectionAutoSyncInterval,
         runsInTests: Bool = false
     ) {
+        guard !isPlaybackActive else { return }
         guard runsInTests || NSClassFromString("XCTestCase") == nil else { return }
         let configsByServer = Dictionary(grouping: PlexCollectionStore.shared.collections, by: \.serverID)
         let now = Date()
         for (serverID, configs) in configsByServer where !configs.isEmpty {
             guard let server = PlexServerStore.shared.server(id: serverID),
+                  !server.isDisabled,
                   server.syncAutomatically,
                   connectionState(for: serverID).isConnected,
                   isSyncingCollections[serverID] != true else { continue }
@@ -876,7 +1034,7 @@ final class PlexSessionManager: ObservableObject {
         let remote = (try? await client.collections(libraryID: library.id, libraryName: library.name))?
             .first(where: { $0.ratingKey == ratingKey })
         let existingByRatingKey = Dictionary(
-            uniqueKeysWithValues: (PlexLibraryIndex.shared.titlesByServerID[serverID] ?? []).map { ($0.ratingKey, $0) }
+            uniqueKeysWithValues: PlexLibraryIndex.shared.titles(forServerID: serverID).map { ($0.ratingKey, $0) }
         )
         do {
             let mediaItems = try await client.collectionItems(ratingKey: ratingKey, key: remote?.key ?? config.key)
@@ -941,7 +1099,7 @@ final class PlexSessionManager: ObservableObject {
 
         let libraryByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0) })
         let existingByRatingKey = Dictionary(
-            uniqueKeysWithValues: (PlexLibraryIndex.shared.titlesByServerID[serverID] ?? []).map { ($0.ratingKey, $0) }
+            uniqueKeysWithValues: PlexLibraryIndex.shared.titles(forServerID: serverID).map { ($0.ratingKey, $0) }
         )
         let configsByLibrary = Dictionary(grouping: configs, by: \.libraryID)
         var mergedWatchStates: [String: PlexWatchState] = [:]

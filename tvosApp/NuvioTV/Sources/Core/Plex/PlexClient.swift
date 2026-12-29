@@ -464,12 +464,17 @@ struct PlexClient {
         case episode = 4
     }
 
-    /// The most items one server's sync keeps, all its libraries together
-    /// (movies, shows and episodes). A library that would pass it is too
-    /// large to keep on the Apple TV, so its titles are looked up one at a
-    /// time (`search`) when a stream list opens. Saving 637,000 items took
-    /// about 3 GB of memory, more than tvOS lets an app use.
-    static let syncItemLimit = 150_000
+    /// The most items synced Plex libraries keep in memory across all servers
+    /// together (movies, shows and episodes), scaled by device RAM. A library
+    /// that would pass what is left is looked up one title at a time
+    /// (`search`) when a stream list opens.
+    static func syncItemLimit(physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
+        if physicalMemoryBytes < 2_500_000_000 { return 20_000 }
+        if physicalMemoryBytes < 3_500_000_000 { return 35_000 }
+        return 50_000
+    }
+
+    static var syncItemLimit: Int { syncItemLimit() }
 
     /// Every item of one type in a section. A single request per page covers a
     /// whole library (episodes included), so syncs need no per-show requests.
@@ -489,13 +494,14 @@ struct PlexClient {
         var all: [PlexMediaItem] = []
         var start = 0
         let pageSize = 500
+        let requestSize = maxItems == 0 ? 1 : pageSize
         for _ in 0...(maxItems / pageSize) {
             try Task.checkCancellation()
             var query = [
                 "type": String(type.rawValue),
                 "includeGuids": "1",
                 "X-Plex-Container-Start": String(start),
-                "X-Plex-Container-Size": String(pageSize)
+                "X-Plex-Container-Size": String(requestSize)
             ]
             if let viewedSince {
                 // Plex filter syntax: `lastViewedAt>=N` is the key `lastViewedAt>`
@@ -503,17 +509,20 @@ struct PlexClient {
                 query["lastViewedAt>"] = String(viewedSince)
             }
             let data = try await get("library/sections/\(libraryID)/all", query: query)
-            let page = try JSONDecoder().decode(ItemsPayload.self, from: data).MediaContainer
-            if let total = page.totalSize, total > maxItems {
-                throw Self.libraryTooLarge(itemCount: total)
+            let (totalSize, mapped, metadataCount) = try autoreleasepool { () -> (Int?, [PlexMediaItem], Int) in
+                let page = try JSONDecoder().decode(ItemsPayload.self, from: data).MediaContainer
+                if let total = page.totalSize, total > maxItems {
+                    throw Self.libraryTooLarge(itemCount: total)
+                }
+                let metadata = page.Metadata ?? []
+                return (page.totalSize, metadata.map(Self.mapItem), metadata.count)
             }
-            let metadata = page.Metadata ?? []
-            all.append(contentsOf: metadata.map(Self.mapItem))
-            start += metadata.count
-            onPageFetched?(all.count, page.totalSize)
-            if metadata.isEmpty { return all }
-            if let total = page.totalSize, start >= total { return all }
-            if page.totalSize == nil, metadata.count < pageSize { return all }
+            all.append(contentsOf: mapped)
+            start += metadataCount
+            onPageFetched?(all.count, totalSize)
+            if metadataCount == 0 { return all }
+            if let totalSize, start >= totalSize { return all }
+            if totalSize == nil, metadataCount < requestSize { return all }
             // Without a total, one more page tells a library of exactly
             // `maxItems` (an empty page) from a larger one.
             if start > maxItems { break }

@@ -611,4 +611,212 @@ final class PlexLargeLibraryTests: XCTestCase {
         XCTAssertEqual(index.titles(matching: "tt9999903").map(\.libraryID), ["2"])
         index.removeAll(forServerID: serverID)
     }
+
+    // MARK: - Memory cap, playback eviction, and lightweight previews
+
+    func testSyncItemLimitScalesWithPhysicalMemory() {
+        XCTAssertEqual(PlexClient.syncItemLimit(physicalMemoryBytes: 2_000_000_000), 20_000)
+        XCTAssertEqual(PlexClient.syncItemLimit(physicalMemoryBytes: 3_000_000_000), 35_000)
+        XCTAssertEqual(PlexClient.syncItemLimit(physicalMemoryBytes: 4_000_000_000), 50_000)
+    }
+
+    func testZeroRemainingBudgetRequestsOnlyOneItem() async {
+        var requestedSizes: [String] = []
+        PlexLargeLibraryMockURLProtocol.requestHandler = { request in
+            requestedSizes.append(self.query(request)["X-Plex-Container-Size"] ?? "")
+            return self.respond(request, json: self.container(
+                [self.item("1", type: "movie", title: "Movie")], totalSize: 5
+            ))
+        }
+        do {
+            _ = try await client.items(libraryID: "1", type: .movie, maxItems: 0)
+            XCTFail("Expected libraryTooLarge when budget is 0")
+        } catch let error as PlexClient.ClientError {
+            XCTAssertTrue(error.isLibraryTooLarge)
+            XCTAssertEqual(error.itemCount, 5)
+        } catch {
+            XCTFail("Unexpected error \(error)")
+        }
+        XCTAssertEqual(requestedSizes, ["1"])
+    }
+
+    @MainActor
+    func testLoadTitlesFromDiskEnforcesGlobalBudgetAndSkipsDisabledServers() async throws {
+        let serverA = "global-cap-a-\(UUID().uuidString)"
+        let serverB = "global-cap-b-\(UUID().uuidString)"
+        let serverDisabled = "global-cap-d-\(UUID().uuidString)"
+        let index = PlexLibraryIndex.shared
+        defer {
+            index.removeAll(forServerID: serverA)
+            index.removeAll(forServerID: serverB)
+            index.removeAll(forServerID: serverDisabled)
+        }
+        let lib = PlexLibrary(id: "1", name: "Movies", type: "movie")
+        let titlesA = PlexLibraryResolver.resolve(
+            movies: [media("A1", year: 2020), media("A2", year: 2021)],
+            shows: [], episodes: [], serverID: serverA, library: lib
+        )
+        let titlesB = PlexLibraryResolver.resolve(
+            movies: [media("B1", year: 2022), media("B2", year: 2023)],
+            shows: [], episodes: [], serverID: serverB, library: lib
+        )
+        let titlesD = PlexLibraryResolver.resolve(
+            movies: [media("D1", year: 2024)],
+            shows: [], episodes: [], serverID: serverDisabled, library: lib
+        )
+        try await index.replace(titles: titlesA, forServerID: serverA)
+        try await index.replace(titles: titlesB, forServerID: serverB)
+        try await index.replace(titles: titlesD, forServerID: serverDisabled)
+        PlexLibraryIndex.waitForPendingWrites()
+
+        let prefix = "plexLibraryIndex.v2|\(ProfileSettings.activeProfileID ?? "default")|"
+        let legacyKey = PlexLibraryIndex.legacyStorageKey
+        let loaded = PlexLibraryIndex.loadTitlesFromDisk(
+            prefix: prefix,
+            legacyKey: legacyKey,
+            budget: 2,
+            orderedServerIDs: [serverDisabled, serverA, serverB],
+            disabledServerIDs: [serverDisabled]
+        )
+        XCTAssertNil(loaded.titles[serverDisabled])
+        XCTAssertEqual(loaded.titles[serverA]?.count, 2)
+        XCTAssertNil(loaded.titles[serverB])
+        XCTAssertEqual(loaded.saved[serverA], ["1"])
+        XCTAssertNil(loaded.saved[serverB])
+    }
+
+    @MainActor
+    func testRemainingSyncBudgetSubtractsOtherServers() async throws {
+        let serverA = "budget-a-\(UUID().uuidString)"
+        let serverB = "budget-b-\(UUID().uuidString)"
+        let index = PlexLibraryIndex.shared
+        defer {
+            index.removeAll(forServerID: serverA)
+            index.removeAll(forServerID: serverB)
+        }
+        let lib = PlexLibrary(id: "1", name: "Movies", type: "movie")
+        let titlesA = PlexLibraryResolver.resolve(
+            movies: [media("A1", year: 2020), media("A2", year: 2021), media("A3", year: 2022)],
+            shows: [], episodes: [], serverID: serverA, library: lib
+        )
+        try await index.replace(titles: titlesA, forServerID: serverA)
+        XCTAssertEqual(PlexSessionManager.remainingSyncBudget(forServerID: serverB, totalBudget: 10), 7)
+        XCTAssertEqual(PlexSessionManager.remainingSyncBudget(forServerID: serverA, totalBudget: 10), 10)
+    }
+
+    @MainActor
+    func testMetaOmitsDetailsWhenRequestedAndKeepsThemByDefault() {
+        let title = PlexIndexedTitle(
+            contentId: "plex-srv-50",
+            serverID: "srv",
+            libraryID: "1",
+            libraryName: "TV",
+            ratingKey: "50",
+            type: "series",
+            name: "Show",
+            overview: "Overview",
+            year: 2024,
+            genres: ["Drama"],
+            rating: 8.5,
+            contentRating: "TV-MA",
+            premiereDate: "2024-01-01",
+            durationMs: 3_600_000,
+            imdbId: "tt1234567",
+            tmdbId: 42,
+            thumb: "/thumb",
+            art: "/art",
+            cast: ["Actor One"],
+            directors: ["Director One"],
+            items: [
+                PlexIndexedItem(ratingKey: "101", partKey: "/library/parts/101/1/file.mkv", container: "mkv", size: 1, durationMs: 3_600_000, season: 1, episode: 1, episodeName: "Pilot")
+            ]
+        )
+        let access = ["srv": PlexServerAccess(baseURL: baseURL, token: "token")]
+        let preview = PlexLibraryIndex.meta(for: title, serverAccessByID: access, includeDetails: false)
+        XCTAssertNil(preview?.videos)
+        XCTAssertNil(preview?.cast)
+        XCTAssertNil(preview?.director)
+
+        let full = PlexLibraryIndex.meta(for: title, serverAccessByID: access)
+        XCTAssertEqual(full?.videos?.count, 1)
+        XCTAssertEqual(full?.cast, ["Actor One"])
+        XCTAssertEqual(full?.director, ["Director One"])
+    }
+
+    @MainActor
+    func testEvictionClearsMemoryKeepsCountsAndWatchedAndRestores() async throws {
+        let serverID = "evict-test-\(UUID().uuidString)"
+        let index = PlexLibraryIndex.shared
+        defer { index.removeAll(forServerID: serverID) }
+
+        let title = PlexIndexedTitle(
+            contentId: "plex-\(serverID)-1",
+            serverID: serverID,
+            libraryID: "1",
+            libraryName: "Movies",
+            ratingKey: "1",
+            type: "movie",
+            name: "Evictable",
+            overview: nil,
+            year: 2024,
+            genres: nil,
+            rating: nil,
+            contentRating: nil,
+            premiereDate: nil,
+            durationMs: 5_400_000,
+            imdbId: "tt7654321",
+            tmdbId: nil,
+            thumb: nil,
+            art: nil,
+            cast: nil,
+            directors: nil,
+            items: [PlexIndexedItem(ratingKey: "1", partKey: "/library/parts/1/1/file.mkv", container: "mkv", size: 1, durationMs: 5_400_000)]
+        )
+        try await index.replace(titles: [title], forServerID: serverID)
+        index.setWatchStates(["1": PlexWatchState(viewOffsetMs: 0, viewCount: 1, lastViewedAt: 100)], forServerID: serverID, merging: false)
+        let generationBefore = index.cacheGeneration
+        let meta = PlexLibraryIndex.meta(for: title, serverAccessByID: [serverID: PlexServerAccess(baseURL: baseURL, token: "t")])!
+        XCTAssertTrue(PlexWatched.isWatched(meta: meta))
+
+        index.evictTitlesForPlayback()
+        XCTAssertTrue(index.isEvictedForPlayback)
+        XCTAssertNil(index.titlesByServerID[serverID])
+        XCTAssertEqual(index.titleCount(forServerID: serverID), 1)
+        XCTAssertEqual(index.cacheGeneration, generationBefore)
+        index.setWatchStates(["1": PlexWatchState(viewOffsetMs: 10_000, viewCount: 1, lastViewedAt: 200)], forServerID: serverID, merging: true)
+        XCTAssertTrue(PlexWatched.isWatched(meta: meta))
+
+        // On-demand access reloads transparently.
+        XCTAssertEqual(index.titles(forServerID: serverID).map(\.ratingKey), ["1"])
+        XCTAssertFalse(index.isEvictedForPlayback)
+
+        // Async restore reloads after playback ends.
+        index.evictTitlesForPlayback()
+        XCTAssertNil(index.titlesByServerID[serverID])
+        index.restoreTitlesAfterPlayback()
+        for _ in 0..<100 where index.titlesByServerID[serverID] == nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(index.titlesByServerID[serverID]?.map(\.ratingKey), ["1"])
+    }
+
+    @MainActor
+    func testRetainLibrariesPrunesUncheckedLibraryFromMemoryAndDisk() async throws {
+        let serverID = "prune-test-\(UUID().uuidString)"
+        let index = PlexLibraryIndex.shared
+        defer { index.removeAll(forServerID: serverID) }
+
+        let movies = PlexLibrary(id: "1", name: "Movies", type: "movie")
+        let kids = PlexLibrary(id: "2", name: "Kids", type: "movie")
+        let inMovies = PlexLibraryResolver.resolve(movies: [media("Up", year: 2009)], shows: [], episodes: [], serverID: serverID, library: movies)
+        let inKids = PlexLibraryResolver.resolve(movies: [media("Cars", year: 2006)], shows: [], episodes: [], serverID: serverID, library: kids)
+        try await index.replace(titles: inMovies + inKids, forServerID: serverID)
+        XCTAssertEqual(index.titleCount(forServerID: serverID), 2)
+
+        index.retainLibraries(["1"], forServerID: serverID)
+        XCTAssertEqual(index.titlesByServerID[serverID], inMovies)
+        XCTAssertEqual(index.titleCount(forServerID: serverID), 1)
+        index.reload()
+        XCTAssertEqual(index.titlesByServerID[serverID], inMovies)
+    }
 }

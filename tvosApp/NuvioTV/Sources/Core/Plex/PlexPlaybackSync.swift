@@ -31,6 +31,12 @@ final class PlexPlaybackSync {
     }
 
     private var sessions: [Item: Session] = [:]
+    /// O(1) lookup cache so 10-second timeline heartbeats never scan or reload
+    /// an evicted `PlexLibraryIndex` during playback.
+    private var cachedGeneration = -1
+    private var cachedItemsByPartKey: [String: Item] = [:]
+    private var cachedItemsByRatingKey: [String: Item] = [:]
+    private static let itemCacheLimit = 32
     /// Where reports go; replaced in tests.
     var sendTimeline: (Item, PlexClient.TimelineState, _ timeMs: Int64, _ durationMs: Int64) -> Void = { item, state, timeMs, durationMs in
         guard let client = PlexSessionManager.shared.client(forServerID: item.serverID) else { return }
@@ -60,23 +66,41 @@ final class PlexPlaybackSync {
     /// The Plex item a stream URL plays, or `nil` for any other stream.
     func item(for url: URL) -> Item? {
         let index = PlexLibraryIndex.shared
+        if cachedGeneration != index.cacheGeneration {
+            cachedGeneration = index.cacheGeneration
+            cachedItemsByPartKey.removeAll()
+            cachedItemsByRatingKey.removeAll()
+        }
+        let host = url.host ?? ""
         let found: (server: PlexServerConfig, title: PlexIndexedTitle, item: PlexIndexedItem)?
         let remembered: PlexRememberedItem?
         if url.path.hasPrefix("/library/parts/") {
+            let cacheKey = "\(host)|\(url.path)"
+            if let cached = cachedItemsByPartKey[cacheKey] { return cached }
             found = index.locate(partPath: url.path, preferredHost: url.host)
             remembered = found == nil ? index.rememberedItem(partPath: url.path) : nil
+            let resolved = found.map { Item(serverID: $0.server.id, ratingKey: $0.item.ratingKey, durationMs: $0.item.durationMs) }
+                ?? remembered.map { Item(serverID: $0.serverID, ratingKey: $0.ratingKey, durationMs: $0.durationMs) }
+            if let resolved {
+                if cachedItemsByPartKey.count >= Self.itemCacheLimit { cachedItemsByPartKey.removeAll() }
+                cachedItemsByPartKey[cacheKey] = resolved
+            }
+            return resolved
         } else if let converted = PlexClient.transcodedRatingKey(url) {
+            let cacheKey = "\(host)|\(converted.ratingKey)"
+            if let cached = cachedItemsByRatingKey[cacheKey] { return cached }
             found = index.locate(ratingKey: converted.ratingKey, preferredHost: url.host)
             remembered = found == nil ? index.rememberedItem(ratingKey: converted.ratingKey) : nil
+            let resolved = found.map { Item(serverID: $0.server.id, ratingKey: $0.item.ratingKey, durationMs: $0.item.durationMs) }
+                ?? remembered.map { Item(serverID: $0.serverID, ratingKey: $0.ratingKey, durationMs: $0.durationMs) }
+            if let resolved {
+                if cachedItemsByRatingKey.count >= Self.itemCacheLimit { cachedItemsByRatingKey.removeAll() }
+                cachedItemsByRatingKey[cacheKey] = resolved
+            }
+            return resolved
         } else {
-            found = nil
-            remembered = nil
+            return nil
         }
-        if let found {
-            return Item(serverID: found.server.id, ratingKey: found.item.ratingKey, durationMs: found.item.durationMs)
-        }
-        // A looked-up title's file replayed after a relaunch.
-        return remembered.map { Item(serverID: $0.serverID, ratingKey: $0.ratingKey, durationMs: $0.durationMs) }
     }
 
     private func item(forString url: String?) -> Item? {

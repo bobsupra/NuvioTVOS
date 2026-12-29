@@ -215,4 +215,19 @@ final class PlexPlaybackSyncTests: XCTestCase {
         XCTAssertFalse(ready)
         XCTAssertLessThan(Date().timeIntervalSince(start), 5)
     }
+
+    func testItemLookupUsesCacheWhileIndexIsEvictedForPlayback() {
+        defer { PlexLibraryIndex.shared.reload() }
+        let url = URL(string: storedLink)!
+        let first = sync.item(for: url)
+        XCTAssertEqual(first?.ratingKey, "101")
+
+        PlexLibraryIndex.shared.evictTitlesForPlayback()
+        XCTAssertTrue(PlexLibraryIndex.shared.isEvictedForPlayback)
+
+        // Cached hit must not trigger a synchronous reload from disk.
+        let cached = sync.item(for: url)
+        XCTAssertEqual(cached?.ratingKey, "101")
+        XCTAssertTrue(PlexLibraryIndex.shared.isEvictedForPlayback)
+    }
 }

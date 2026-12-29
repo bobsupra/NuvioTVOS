@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// One playable file for a Plex title: the movie itself, or one episode.
 struct PlexIndexedItem: Codable, Equatable, Sendable {
@@ -188,6 +189,16 @@ final class PlexLibraryIndex: ObservableObject {
     /// A server has an entry here once its state has been read at least once.
     @Published private(set) var watchStatesByServerID: [String: [String: PlexWatchState]] = [:]
 
+    /// Bumped whenever the persisted/logical index content changes (reload,
+    /// replace, removeAll, retainLibraries). Intentionally unchanged by playback
+    /// eviction/restoration so `PlexPlaybackSync`'s O(1) cache stays valid.
+    private(set) var cacheGeneration: Int = 0
+    private(set) var isEvictedForPlayback = false
+    private var itemCountsByServerID: [String: Int] = [:]
+    private var titleCountsByServerID: [String: Int] = [:]
+    private var playbackRestoreTask: Task<Void, Never>?
+    private var memoryWarningObserver: NSObjectProtocol?
+
     /// Titles found by asking a server about one title in a library too large
     /// to sync, by the content id they were found for, and when each library
     /// was asked ("server|library"). Kept in memory only, for stream lists and
@@ -217,21 +228,161 @@ final class PlexLibraryIndex: ObservableObject {
         var errorDescription: String? { "The Plex library index could not be saved." }
     }
 
+    nonisolated static func itemCount(in titles: [PlexIndexedTitle]) -> Int {
+        titles.reduce(0) { $0 + $1.items.count + ($1.type == "series" ? 1 : 0) }
+    }
+
     private init() {
         (titlesByServerID, savedLibraryIDs) = Self.loadTitles()
+        recomputeAllCounts()
         watchStatesByServerID = Self.loadWatchStates()
         rememberedItems = Self.loadRememberedItems()
         PlexWatched.rebuild(titles: titlesByServerID, states: watchStatesByServerID)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, FullScreenPlayback.shared.isOpen else { return }
+                self.evictTitlesForPlayback()
+            }
+        }
+    }
+
+    deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
     }
 
     func reload() {
+        playbackRestoreTask?.cancel()
+        playbackRestoreTask = nil
+        isEvictedForPlayback = false
         (titlesByServerID, savedLibraryIDs) = Self.loadTitles()
+        recomputeAllCounts()
         watchStatesByServerID = Self.loadWatchStates()
         rememberedItems = Self.loadRememberedItems()
         lookedUpTitles = [:]
         lookupTimes = [:]
         lookedUpOrder = []
+        cacheGeneration &+= 1
         PlexWatched.rebuild(titles: titlesByServerID, states: watchStatesByServerID)
+    }
+
+    private func recomputeAllCounts() {
+        itemCountsByServerID = titlesByServerID.mapValues(Self.itemCount(in:))
+        titleCountsByServerID = titlesByServerID.mapValues(\.count)
+    }
+
+    private func setCounts(forServerID serverID: String, titles: [PlexIndexedTitle]?) {
+        if let titles, !titles.isEmpty {
+            itemCountsByServerID[serverID] = Self.itemCount(in: titles)
+            titleCountsByServerID[serverID] = titles.count
+        } else {
+            itemCountsByServerID.removeValue(forKey: serverID)
+            titleCountsByServerID.removeValue(forKey: serverID)
+        }
+    }
+
+    /// Lightweight count of synced items across all other servers. Safe to
+    /// call during playback without reloading evicted titles from disk.
+    func itemCount(excludingServerID serverID: String) -> Int {
+        itemCountsByServerID.reduce(0) { sum, entry in
+            entry.key == serverID ? sum : sum + entry.value
+        }
+    }
+
+    /// Lightweight count of synced titles for a server. Safe to call during
+    /// playback without reloading evicted titles from disk.
+    func titleCount(forServerID serverID: String) -> Int {
+        titleCountsByServerID[serverID] ?? 0
+    }
+
+    func titles(forServerID serverID: String) -> [PlexIndexedTitle] {
+        ensureLoadedIfEvicted()
+        return titlesByServerID[serverID] ?? []
+    }
+
+    /// Drops disk-backed Plex title arrays from memory while full-screen
+    /// playback is active. Watched badges, counts, and cache generation stay
+    /// intact until playback exits and titles restore.
+    func evictTitlesForPlayback() {
+        playbackRestoreTask?.cancel()
+        playbackRestoreTask = nil
+        isEvictedForPlayback = true
+        var updated = titlesByServerID
+        var evictedAny = false
+        for serverID in Array(updated.keys) where savedLibraryIDs[serverID]?.isEmpty == false {
+            updated.removeValue(forKey: serverID)
+            evictedAny = true
+        }
+        if evictedAny {
+            titlesByServerID = updated
+        }
+    }
+
+    /// Reloads evicted Plex titles asynchronously off the main actor after
+    /// full-screen playback closes.
+    func restoreTitlesAfterPlayback() {
+        guard isEvictedForPlayback else { return }
+        isEvictedForPlayback = false
+        let prefix = Self.storagePrefix
+        let legacyKey = Self.legacyStorageKey
+        let budget = PlexClient.syncItemLimit
+        let configuredServers = PlexServerStore.loadServers()
+        let orderedServerIDs = configuredServers.map(\.id)
+        let disabledServerIDs = Set(configuredServers.filter(\.isDisabled).map(\.id))
+        let removalsSnapshot = removals
+        let generationSnapshot = cacheGeneration
+        playbackRestoreTask?.cancel()
+        playbackRestoreTask = Task { @MainActor [weak self] in
+            let loaded = await Task.detached(priority: .utility) {
+                Self.loadTitlesFromDisk(
+                    prefix: prefix,
+                    legacyKey: legacyKey,
+                    budget: budget,
+                    orderedServerIDs: orderedServerIDs,
+                    disabledServerIDs: disabledServerIDs
+                )
+            }.value
+            guard let self,
+                  !Task.isCancelled,
+                  !self.isEvictedForPlayback,
+                  Self.storagePrefix == prefix else { return }
+            self.playbackRestoreTask = nil
+            var updatedTitles = self.titlesByServerID
+            var updatedSaved = self.savedLibraryIDs
+            for (serverID, serverTitles) in loaded.titles {
+                guard self.removals[serverID, default: 0] == removalsSnapshot[serverID, default: 0] else { continue }
+                if self.cacheGeneration != generationSnapshot, updatedTitles[serverID] != nil { continue }
+                updatedTitles[serverID] = serverTitles
+                updatedSaved[serverID] = loaded.saved[serverID]
+            }
+            self.titlesByServerID = updatedTitles
+            self.savedLibraryIDs = updatedSaved
+            self.recomputeAllCounts()
+            PlexWatched.rebuild(titles: updatedTitles, states: self.watchStatesByServerID)
+        }
+    }
+
+    private func ensureLoadedIfEvicted() {
+        guard isEvictedForPlayback || playbackRestoreTask != nil else { return }
+        playbackRestoreTask?.cancel()
+        playbackRestoreTask = nil
+        isEvictedForPlayback = false
+        let (loadedTitles, loadedSaved) = Self.loadTitles()
+        var mergedTitles = loadedTitles
+        var mergedSaved = loadedSaved
+        for (serverID, existing) in titlesByServerID where mergedTitles[serverID] == nil && savedLibraryIDs[serverID]?.isEmpty != false {
+            mergedTitles[serverID] = existing
+            mergedSaved[serverID] = savedLibraryIDs[serverID]
+        }
+        titlesByServerID = mergedTitles
+        savedLibraryIDs = mergedSaved
+        recomputeAllCounts()
+        PlexWatched.rebuild(titles: mergedTitles, states: watchStatesByServerID)
     }
 
     // MARK: - Libraries too large to sync
@@ -281,6 +432,7 @@ final class PlexLibraryIndex: ObservableObject {
     /// link still plays and reports progress after a relaunch. Synced titles
     /// need nothing: the index finds them.
     func rememberLookedUpItem(serverID: String, ratingKey: String) {
+        ensureLoadedIfEvicted()
         let synced = titlesByServerID[serverID]?.contains { $0.items.contains { $0.ratingKey == ratingKey } } ?? false
         guard !synced,
               let item = lookedUp(forServerID: serverID).flatMap(\.items).first(where: { $0.ratingKey == ratingKey }) else { return }
@@ -332,7 +484,9 @@ final class PlexLibraryIndex: ObservableObject {
         }
         guard updated != watchStatesByServerID else { return }
         watchStatesByServerID = updated
-        PlexWatched.rebuild(titles: titlesByServerID, states: updated)
+        if !isEvictedForPlayback {
+            PlexWatched.rebuild(titles: titlesByServerID, states: updated)
+        }
         let watchStateKey = Self.watchStateKey
         Self.writeQueue.async {
             if let data = try? JSONEncoder().encode(updated) {
@@ -358,6 +512,7 @@ final class PlexLibraryIndex: ObservableObject {
 
     /// Titles with a saved position on Plex, newest first, one entry per title.
     func inProgress(now: Date = Date()) -> [InProgress] {
+        ensureLoadedIfEvicted()
         let cutoff = Int64(now.timeIntervalSince1970 - Self.inProgressWindow)
         var result: [InProgress] = []
         for title in titles() {
@@ -377,6 +532,7 @@ final class PlexLibraryIndex: ObservableObject {
 
     /// The server, title, and item with this rating key (a movie or an episode).
     func locate(ratingKey: String, preferredHost: String? = nil) -> (server: PlexServerConfig, title: PlexIndexedTitle, item: PlexIndexedItem)? {
+        ensureLoadedIfEvicted()
         let servers = PlexServerStore.shared.servers
         let preferred = servers.filter { preferredHost != nil && $0.baseURL?.host == preferredHost }
         let collectionTitles = PlexCollectionStore.shared.allIndexedTitles()
@@ -395,6 +551,7 @@ final class PlexLibraryIndex: ObservableObject {
 
     /// The server, title, and file a `/library/parts/...` path belongs to.
     func locate(partPath: String, preferredHost: String? = nil) -> (server: PlexServerConfig, title: PlexIndexedTitle, item: PlexIndexedItem)? {
+        ensureLoadedIfEvicted()
         let servers = PlexServerStore.shared.servers
         let preferred = servers.filter { preferredHost != nil && $0.baseURL?.host == preferredHost }
         let collectionTitles = PlexCollectionStore.shared.allIndexedTitles()
@@ -412,6 +569,7 @@ final class PlexLibraryIndex: ObservableObject {
     }
 
     func titles() -> [PlexIndexedTitle] {
+        ensureLoadedIfEvicted()
         let orderedIDs = PlexServerStore.shared.servers.map(\.id)
         let known = Set(orderedIDs)
         return orderedIDs.flatMap { titlesByServerID[$0] ?? [] }
@@ -422,6 +580,7 @@ final class PlexLibraryIndex: ObservableObject {
     /// then the ones looked up for it in libraries too large to sync, then
     /// items synced inside personal Plex collections.
     func titles(matching contentId: String) -> [PlexIndexedTitle] {
+        ensureLoadedIfEvicted()
         let trimmed = Self.normalizedContentId(contentId)
         guard !trimmed.isEmpty else { return [] }
         let targetImdb = trimmed.lowercased().hasPrefix("tt") ? NuvioMeta.canonicalImdbID(from: trimmed) : nil
@@ -446,6 +605,7 @@ final class PlexLibraryIndex: ObservableObject {
 
     func meta(forContentId contentId: String) -> NuvioMeta? {
         guard contentId.hasPrefix("plex-") else { return nil }
+        ensureLoadedIfEvicted()
         let title = titles().first(where: { $0.contentId == contentId })
             ?? PlexCollectionStore.shared.allIndexedTitles().first(where: { $0.contentId == contentId })
         guard let title else { return nil }
@@ -465,13 +625,14 @@ final class PlexLibraryIndex: ObservableObject {
         return result
     }
 
-    func meta(for title: PlexIndexedTitle) -> NuvioMeta? {
+    func meta(for title: PlexIndexedTitle, includeDetails: Bool = true) -> NuvioMeta? {
         let accessByID = serverAccessSnapshot(for: [title.serverID])
         return Self.meta(
             for: title,
             serverAccessByID: accessByID,
             episodeTitleTemplate: L10n.resolvedFormatTemplate("jellyfin_episode_fallback_title", fallback: "Episode %d"),
-            locale: AppLocaleManager.shared.locale
+            locale: AppLocaleManager.shared.locale,
+            includeDetails: includeDetails
         )
     }
 
@@ -479,7 +640,8 @@ final class PlexLibraryIndex: ObservableObject {
         for title: PlexIndexedTitle,
         serverAccessByID: [String: PlexServerAccess],
         episodeTitleTemplate: String = "Episode %d",
-        locale: Locale = .current
+        locale: Locale = .current,
+        includeDetails: Bool = true
     ) -> NuvioMeta? {
         guard let access = serverAccessByID[title.serverID] else { return nil }
         let baseURL = access.baseURL
@@ -489,7 +651,7 @@ final class PlexLibraryIndex: ObservableObject {
             PlexClient.imageURL(baseURL: baseURL, path: path, token: token, width: width, height: height)?.absoluteString
         }
 
-        let videos: [NuvioVideo]? = title.type == "series"
+        let videos: [NuvioVideo]? = includeDetails && title.type == "series"
             ? title.items.compactMap { file -> NuvioVideo? in
                 guard let season = file.season, let episode = file.episode else { return nil }
                 return NuvioVideo(
@@ -521,8 +683,8 @@ final class PlexLibraryIndex: ObservableObject {
             rating: title.rating,
             releaseInfo: title.year.map(String.init),
             runtime: title.durationMs.map(Self.formattedRuntime),
-            cast: title.cast,
-            director: title.directors,
+            cast: includeDetails ? title.cast : nil,
+            director: includeDetails ? title.directors : nil,
             writer: nil,
             certification: title.contentRating,
             country: nil,
@@ -545,6 +707,7 @@ final class PlexLibraryIndex: ObservableObject {
     /// the memory a save needs to that of the largest library, and the main
     /// actor stays free while a large library is written.
     func replace(titles: [PlexIndexedTitle], forServerID serverID: String) async throws {
+        ensureLoadedIfEvicted()
         let existingTitles = titlesByServerID[serverID] ?? []
         let onDisk = savedLibraryIDs[serverID] ?? []
         let prefix = Self.storagePrefix
@@ -569,6 +732,39 @@ final class PlexLibraryIndex: ObservableObject {
         var updated = titlesByServerID
         updated[serverID] = titles
         titlesByServerID = updated
+        setCounts(forServerID: serverID, titles: titles)
+        cacheGeneration &+= 1
+        PlexWatched.rebuild(titles: updated, states: watchStatesByServerID)
+        NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+    }
+
+    /// Drops deselected libraries for `serverID` from memory and disk while
+    /// keeping the remaining libraries intact.
+    func retainLibraries(_ keptLibraryIDs: Set<String>, forServerID serverID: String) {
+        if keptLibraryIDs.isEmpty {
+            removeAll(forServerID: serverID)
+            return
+        }
+        ensureLoadedIfEvicted()
+        let existing = titlesByServerID[serverID] ?? []
+        guard !existing.isEmpty else { return }
+        let filtered = existing.filter { keptLibraryIDs.contains($0.libraryID) }
+        guard filtered.count != existing.count else { return }
+        if filtered.isEmpty {
+            removeAll(forServerID: serverID)
+            return
+        }
+        var updated = titlesByServerID
+        updated[serverID] = filtered
+        titlesByServerID = updated
+        setCounts(forServerID: serverID, titles: filtered)
+        savedLibraryIDs[serverID] = savedLibraryIDs[serverID]?.intersection(keptLibraryIDs)
+        cacheGeneration &+= 1
+        let remainingOrder = Self.groupedByLibrary(filtered).map(\.libraryID)
+        let prefix = Self.storagePrefix
+        Self.writeQueue.async {
+            _ = Self.writeServer(serverID, changed: [], order: remainingOrder, prefix: prefix)
+        }
         PlexWatched.rebuild(titles: updated, states: watchStatesByServerID)
         NotificationCenter.default.post(name: Self.changedNotification, object: nil)
     }
@@ -596,12 +792,16 @@ final class PlexLibraryIndex: ObservableObject {
         // writing the server's first titles right now.
         removals[serverID, default: 0] += 1
         savedLibraryIDs[serverID] = nil
+        setCounts(forServerID: serverID, titles: nil)
+        cacheGeneration &+= 1
         let prefix = Self.storagePrefix
         Self.writeQueue.async { _ = Self.writeServer(serverID, changed: [], order: [], prefix: prefix) }
         var updated = titlesByServerID
         guard updated.removeValue(forKey: serverID) != nil else { return }
         titlesByServerID = updated
-        PlexWatched.rebuild(titles: updated, states: watchStatesByServerID)
+        if !isEvictedForPlayback {
+            PlexWatched.rebuild(titles: updated, states: watchStatesByServerID)
+        }
         NotificationCenter.default.post(name: Self.changedNotification, object: nil)
     }
 
@@ -617,9 +817,8 @@ final class PlexLibraryIndex: ObservableObject {
         "plexLibraryIndex.v2|\(ProfileSettings.activeProfileID ?? "default")|"
     }
     /// A saved index larger than this is from a library past today's limit:
-    /// reading it again could take more memory than tvOS allows. About
-    /// 190,000 items.
-    nonisolated static let legacyByteLimit = 150 * 1_048_576
+    /// reading it again could take more memory than tvOS allows.
+    nonisolated static let legacyByteLimit = 50 * 1_048_576
 
     /// Waits for the saves already asked for.
     nonisolated static func waitForPendingWrites() { writeQueue.sync {} }
@@ -684,24 +883,56 @@ final class PlexLibraryIndex: ObservableObject {
         return try? JSONDecoder().decode([String: [String]].self, from: data)
     }
 
-    /// The active profile's titles, library by library. Titles saved in the
-    /// single file of earlier versions are read once and saved again a
-    /// library at a time.
-    /// A library whose file is missing is left out, and a sync lists it
-    /// again: it is neither in memory nor among the saved libraries.
-    private static func loadTitles() -> (titles: [String: [PlexIndexedTitle]], saved: [String: Set<String>]) {
+    /// The active profile's titles, library by library, enforcing the global
+    /// item budget across all enabled servers. Titles saved in the single file
+    /// of earlier versions are read once and saved again a library at a time.
+    /// A library whose file is missing or exceeds what remains of `budget` is
+    /// left out, and a sync lists it again: it is neither in memory nor among
+    /// the saved libraries.
+    private static func loadTitles(budget: Int = PlexClient.syncItemLimit) -> (titles: [String: [PlexIndexedTitle]], saved: [String: Set<String>]) {
+        let configuredServers = PlexServerStore.loadServers()
+        return loadTitlesFromDisk(
+            prefix: storagePrefix,
+            legacyKey: legacyStorageKey,
+            budget: budget,
+            orderedServerIDs: configuredServers.map(\.id),
+            disabledServerIDs: Set(configuredServers.filter(\.isDisabled).map(\.id))
+        )
+    }
+
+    nonisolated static func loadTitlesFromDisk(
+        prefix: String,
+        legacyKey: String,
+        budget: Int,
+        orderedServerIDs: [String],
+        disabledServerIDs: Set<String>
+    ) -> (titles: [String: [PlexIndexedTitle]], saved: [String: Set<String>]) {
         // A save still queued for this profile would otherwise be missed.
         waitForPendingWrites()
-        let prefix = storagePrefix
+        let maxLibraryBytes = max(20 * 1_048_576, budget * 1_200)
+        var remaining = max(0, budget)
         if let manifest = readManifest(prefix: prefix) {
             var result: [String: [PlexIndexedTitle]] = [:]
             var saved: [String: Set<String>] = [:]
-            let decoder = JSONDecoder()
-            for (serverID, libraryIDs) in manifest {
+            let configuredOrder = orderedServerIDs.filter { !disabledServerIDs.contains($0) && manifest[$0] != nil }
+            let configuredSet = Set(orderedServerIDs)
+            let extraServers = manifest.keys.sorted().filter { !configuredSet.contains($0) && !disabledServerIDs.contains($0) }
+            let serverOrder = configuredOrder + extraServers
+            for serverID in serverOrder {
+                guard remaining > 0 else { break }
+                guard let libraryIDs = manifest[serverID] else { continue }
                 var titles: [PlexIndexedTitle] = []
                 for libraryID in libraryIDs {
-                    guard let data = LargePayloadStore.read(key: libraryKey(prefix: prefix, serverID: serverID, libraryID: libraryID), directory: storageDirectoryName),
-                          let decoded = try? decoder.decode([PlexIndexedTitle].self, from: data) else { continue }
+                    guard remaining > 0 else { break }
+                    let decoded: [PlexIndexedTitle]? = autoreleasepool {
+                        guard let data = LargePayloadStore.read(key: libraryKey(prefix: prefix, serverID: serverID, libraryID: libraryID), directory: storageDirectoryName),
+                              data.count <= maxLibraryBytes else { return nil }
+                        return try? JSONDecoder().decode([PlexIndexedTitle].self, from: data)
+                    }
+                    guard let decoded else { continue }
+                    let count = itemCount(in: decoded)
+                    guard count <= remaining else { continue }
+                    remaining -= count
                     titles += decoded
                     saved[serverID, default: []].insert(libraryID)
                 }
@@ -709,18 +940,33 @@ final class PlexLibraryIndex: ObservableObject {
             }
             return (result, saved)
         }
-        let legacyKey = legacyStorageKey
         guard let data = LargePayloadStore.read(key: legacyKey, directory: storageDirectoryName) else { return ([:], [:]) }
         guard data.count <= legacyByteLimit,
-              let decoded = try? JSONDecoder().decode([String: [PlexIndexedTitle]].self, from: data) else {
+              let decoded = autoreleasepool(invoking: { try? JSONDecoder().decode([String: [PlexIndexedTitle]].self, from: data) }) else {
             // Too large to read safely, or unreadable: the next sync lists
             // the libraries again under the shared limit.
             LargePayloadStore.remove(key: legacyKey, directory: storageDirectoryName)
             return ([:], [:])
         }
+        // Cap legacy v1 titles across servers to `budget`, respecting disabled servers.
+        let configuredOrder = orderedServerIDs.filter { !disabledServerIDs.contains($0) && decoded[$0] != nil }
+        let configuredSet = Set(orderedServerIDs)
+        let extraServers = decoded.keys.sorted().filter { !configuredSet.contains($0) && !disabledServerIDs.contains($0) }
+        var capped: [String: [PlexIndexedTitle]] = [:]
+        for serverID in configuredOrder + extraServers {
+            guard remaining > 0, let serverTitles = decoded[serverID] else { break }
+            var kept: [PlexIndexedTitle] = []
+            for library in groupedByLibrary(serverTitles) {
+                let count = itemCount(in: library.titles)
+                guard count <= remaining else { continue }
+                remaining -= count
+                kept += library.titles
+            }
+            if !kept.isEmpty { capped[serverID] = kept }
+        }
         // Every library first, then one manifest: until all of them are on
         // disk, the legacy file stays the one that is read.
-        let servers = decoded.mapValues(groupedByLibrary)
+        let servers = capped.mapValues(groupedByLibrary)
         writeQueue.async {
             let encoder = JSONEncoder()
             for (serverID, libraries) in servers {
@@ -735,7 +981,7 @@ final class PlexLibraryIndex: ObservableObject {
             LargePayloadStore.remove(key: legacyKey, directory: storageDirectoryName)
         }
         // Not marked saved: a sync before the migration finishes writes them too.
-        return (decoded, [:])
+        return (capped, [:])
     }
 
     private static var watchStateKey: String {

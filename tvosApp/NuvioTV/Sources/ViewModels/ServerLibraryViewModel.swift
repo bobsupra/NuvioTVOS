@@ -131,7 +131,7 @@ final class ServerLibraryViewModel: ObservableObject {
             }
             .compactMap { key -> Group? in
                 guard let titles = grouped[key], let first = titles.first else { return nil }
-                let metas = titles.compactMap { index.meta(for: $0) }
+                let metas = titles.compactMap { index.meta(for: $0, includeDetails: false) }
                 guard !metas.isEmpty else { return nil }
                 return Group(id: "plex:\(key)", source: .plex, title: first.libraryName, items: metas)
             }
