@@ -15,6 +15,7 @@ Where: Settings › Layout & Discovery. How Home, the details page, search and C
 - [Ambient Mode](setting:layout_ambient_mode) (off): after a minute without the remote on Home, a slideshow of backdrops from your catalogs. The Apple TV screensaver still starts at its usual time.
 - [Continue Watching Labels](setting:tvos_layout_continue_labels) (default always): when episode, time-left and next-up labels appear on cards.
 - [Poster Labels](setting:tvos_layout_poster_labels) (off): titles under poster cards.
+- [Catalog Quality Badges](setting:tvos_layout_catalog_quality_badges) (off): a compact quality strip (such as 4K · BLU-RAY · HDR) in the hero and details metadata rows. Uses loaded stream results and local library files (Plex, SMB, Downloads); falls back to explicit title metadata for 4K/HD and hides unverified Blu-ray/Digital labels when no stream source is loaded.
 - [Catalog Add-on Names](setting:tvos_layout_catalog_addon_names) (on): the add-on's name beside each catalog's title.
 - [Landscape Posters](setting:layout_landscape_posters) (off): landscape cards instead of portrait in the Default layout.
 

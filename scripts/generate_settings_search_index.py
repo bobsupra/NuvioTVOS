@@ -152,6 +152,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tmdb_collections_title": ["folders", "groups", "import", "export"],
     "tvos_settings_stream_list": ["sources", "links", "picker", "badges"],
     "tvos_settings_nuvio_badges": ["hdr", "4k", "quality"],
+    "tvos_layout_catalog_quality_badges": ["4k", "hd", "bd", "blu-ray", "bluray", "remux", "digital", "hdr", "resolution", "source", "format", "quality", "badge", "badges", "hero", "details", "catalog"],
     "tvos_settings_details_parental_guide": ["age rating", "content warning", "advisory", "kids"],
     "tvos_settings_episode_spoilers": ["blur", "unwatched"],
     "layout_show_premieres_in_cw": ["series premiere", "pilot", "first episode", "s1e1", "new series", "library", "next up", "cw"],

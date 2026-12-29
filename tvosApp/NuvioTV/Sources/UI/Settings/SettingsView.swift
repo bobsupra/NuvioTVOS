@@ -885,6 +885,7 @@ enum SettingsKey {
     static let homeHeroRatingsEnabled = "nuvio.tv.settings.layout.homeHeroRatingsEnabled"
     static let continueWatchingLabels = "nuvio.tv.settings.layout.continueWatchingLabels"
     static let posterLabels = "nuvio.tv.settings.layout.posterLabels"
+    static let catalogQualityBadges = "nuvio.tv.settings.layout.catalogQualityBadges"
     static let catalogAddonNames = "nuvio.tv.settings.layout.catalogAddonNames"
     /// Landscape cards show the backdrop with the logo, never a landscape poster.
     static let landscapeAlwaysBackdropLogo = "nuvio.tv.settings.layout.landscapeAlwaysBackdropLogo"
@@ -1385,7 +1386,7 @@ enum SettingsKey {
         profileName, profilePinEnabled, profileAutoSelectLast, profileRequireSelectionAfterBackground,
         accountSyncWatchState,
         theme, bodyColor, font, language, amoled, amoledSurfaces, reduceMotion,
-        homeLayout, sidebarClockFormat, gridRows, gridItemsPerRow, catalogAutoRefreshInterval, homeCatalogShowType, followAddonCatalogOrder, heroEnabled, heroCatalogs, fullscreenHeroBackdrop, homeHeroRatingSource, homeHeroRatingsEnabled, posterLabels, continueWatchingLabels, catalogAddonNames, landscapePosters, customPosterURLPattern, customPosterEnabledScreens, discoverLocation,
+        homeLayout, sidebarClockFormat, gridRows, gridItemsPerRow, catalogAutoRefreshInterval, homeCatalogShowType, followAddonCatalogOrder, heroEnabled, heroCatalogs, fullscreenHeroBackdrop, homeHeroRatingSource, homeHeroRatingsEnabled, posterLabels, catalogQualityBadges, continueWatchingLabels, catalogAddonNames, landscapePosters, customPosterURLPattern, customPosterEnabledScreens, discoverLocation,
         searchStyle, preferAddonArtworkInSearch, recentSearchesEnabled,
         homeAddonCatalogsVisible,
         continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, continueWatchingSelectAction, upNextFromFurthestEpisode, showLibraryPremieres, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
@@ -10247,6 +10248,7 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.ambientMode) private var ambientMode = false
     @AppStorage(SettingsKey.homeHeroRatingsEnabled) private var homeHeroRatingsEnabled = true
     @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
+    @AppStorage(SettingsKey.catalogQualityBadges) private var catalogQualityBadges = false
     @AppStorage(SettingsKey.continueWatchingLabels) private var continueWatchingLabels = CardLabelVisibility.always.rawValue
     @AppStorage(SettingsKey.catalogAddonNames) private var catalogAddonNames = true
     @AppStorage(SettingsKey.landscapePosters) private var landscapePosters = false
@@ -10519,6 +10521,17 @@ private struct LayoutDiscoverySettingsView: View {
                         fallback: "Show titles below poster cards"
                     ),
                     isOn: $posterLabels,
+                    accentColor: accentColor
+                )
+                .settingsLeaf(.poster, section: "POSTER CARD STYLE")
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_layout_catalog_quality_badges", fallback: "Catalog Quality Badges"),
+                    subtitle: L10n.string(
+                        "tvos_layout_catalog_quality_badges_subtitle",
+                        fallback: "Show 4K/HD, Blu-ray/Digital, and HDR badges in the hero and details metadata rows when available"
+                    ),
+                    isOn: $catalogQualityBadges,
                     accentColor: accentColor
                 )
                 .settingsLeaf(.poster, section: "POSTER CARD STYLE")
