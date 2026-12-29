@@ -36,9 +36,13 @@ final class StreamsRepository: ObservableObject {
     private var activeAddonManifestURLs: [URL]?
     private var activeProfileID: String?
     private var activeRequestTimedOut = false
+    private var activeRequestCompletedAt: Date?
+    private var pendingFreshReloadKey: String?
+    nonisolated static let cachedResultLifetime: TimeInterval = 900
     nonisolated(unsafe) private var profileChangeObserver: NSObjectProtocol?
     nonisolated(unsafe) private var downloadsObserver: NSObjectProtocol?
     private var activeVideoID: String?
+    private var activeTmdbIDHint: Int?
     /// Counts discovery runs, so work left over from an earlier run of the
     /// same request key can't change a newer one.
     private var discoveryRun = 0
@@ -86,6 +90,10 @@ final class StreamsRepository: ObservableObject {
         activeAddonManifestURLs = nil
         activeProfileID = nil
         activeRequestTimedOut = false
+        activeRequestCompletedAt = nil
+        pendingFreshReloadKey = nil
+        activeVideoID = nil
+        activeTmdbIDHint = nil
         runExternalSubtitles = nil
         discoveryRun &+= 1
         state = StreamsDiscoveryState()
@@ -413,6 +421,47 @@ final class StreamsRepository: ObservableObject {
     func forgetUnfinishedRequest() {
         activeRequestKey = nil
         activeRequestTimedOut = false
+        activeRequestCompletedAt = nil
+    }
+
+    /// Invalidates cached discovery for the given key and guarantees the next
+    /// `load` for that key bypasses both in-memory reuse and `URLCache`.
+    func invalidateForFreshReload(
+        type: String,
+        videoId: String,
+        season: Int? = nil,
+        episode: Int? = nil
+    ) {
+        let se = (season == nil && episode == nil)
+            ? Self.seasonEpisode(fromVideoId: videoId)
+            : (season, episode)
+        let key = Self.requestKey(type: type, videoId: videoId, season: se.0, episode: se.1)
+        pendingFreshReloadKey = key
+        if activeRequestKey == key {
+            activeJob?.cancel()
+            activeJob = nil
+            activeRequestKey = nil
+            activeRequestTimedOut = false
+            activeRequestCompletedAt = nil
+        }
+    }
+
+    nonisolated static func shouldReuseCachedDiscovery(
+        requestConfigurationMatches: Bool,
+        hasResolvedTargets: Bool,
+        isAnyLoading: Bool,
+        hasEmptyStateReason: Bool,
+        completedAt: Date?,
+        now: Date = Date(),
+        forceRefresh: Bool,
+        lifetime: TimeInterval = cachedResultLifetime
+    ) -> Bool {
+        guard !forceRefresh, requestConfigurationMatches else { return false }
+        if isAnyLoading { return true }
+        guard hasResolvedTargets || hasEmptyStateReason else { return false }
+        guard let completedAt else { return true }
+        let age = now.timeIntervalSince(completedAt)
+        return age >= 0 && age < lifetime
     }
 
     /// `ignoresStoredAnswers` (the source picker's Refresh) asks the add-ons again even
@@ -435,25 +484,45 @@ final class StreamsRepository: ObservableObject {
         let addonManifestURLs = CinemetaCatalogRepository.configuredStreamAddonManifestURLs
         let currentProfileID = ProfileSettings.activeProfileID ?? "default"
         let current = state
-
-        if !forceRefresh,
-           Self.requestConfigurationMatches(
+        let consumedPendingFreshReload = pendingFreshReloadKey == key
+        if consumedPendingFreshReload {
+            pendingFreshReloadKey = nil
+        }
+        let configMatches = Self.requestConfigurationMatches(
             activeRequestKey: activeRequestKey,
             requestKey: key,
             activeAddonManifestURLs: activeAddonManifestURLs,
             configuredAddonManifestURLs: addonManifestURLs,
             activeProfileID: activeProfileID,
-            currentProfileID: currentProfileID),
-           current.hasResolvedTargets || current.isAnyLoading || current.emptyStateReason != nil {
+            currentProfileID: currentProfileID
+        )
+        let effectiveForceRefresh = forceRefresh || consumedPendingFreshReload
+        let isExpiredCompletedCache = !effectiveForceRefresh
+            && configMatches
+            && !current.isAnyLoading
+            && (current.hasResolvedTargets || current.emptyStateReason != nil)
+            && activeRequestCompletedAt.map { Date().timeIntervalSince($0) >= Self.cachedResultLifetime } == true
+
+        if Self.shouldReuseCachedDiscovery(
+            requestConfigurationMatches: configMatches,
+            hasResolvedTargets: current.hasResolvedTargets,
+            isAnyLoading: current.isAnyLoading,
+            hasEmptyStateReason: current.emptyStateReason != nil,
+            completedAt: activeRequestCompletedAt,
+            forceRefresh: effectiveForceRefresh
+        ) {
             print("[StreamsRepo] skip reload key=\(key) groups=\(current.groups.count) loading=\(current.isAnyLoading)")
             return
         }
 
+        let effectiveIgnoresStoredAnswers = ignoresStoredAnswers || consumedPendingFreshReload || isExpiredCompletedCache
         activeRequestKey = key
         activeVideoID = videoId
+        activeTmdbIDHint = tmdbIDHint
         activeAddonManifestURLs = addonManifestURLs
         activeProfileID = currentProfileID
         activeRequestTimedOut = false
+        activeRequestCompletedAt = nil
         state = StreamsDiscoveryState(
             requestKey: key,
             revision: state.revision &+ 1,
@@ -468,7 +537,7 @@ final class StreamsRepository: ObservableObject {
                 type: type,
                 videoId: videoId,
                 addonManifestURLs: addonManifestURLs,
-                ignoresStoredAnswers: ignoresStoredAnswers,
+                ignoresStoredAnswers: effectiveIgnoresStoredAnswers,
                 titleHint: titleHint,
                 yearHint: yearHint,
                 tmdbIDHint: tmdbIDHint
@@ -535,6 +604,7 @@ final class StreamsRepository: ObservableObject {
         season: Int? = nil,
         episode: Int? = nil,
         forceRefresh: Bool = false,
+        ignoresStoredAnswers: Bool? = nil,
         waitRule: StreamSelectionTimeout.Rule = .automatic,
         sourceFilter: StreamAutoPlaySources.Filter? = nil,
         isPickable: ((NuvioStream) -> Bool)? = nil,
@@ -558,10 +628,18 @@ final class StreamsRepository: ObservableObject {
         }
 
         let effectiveForceRefresh = forceRefresh || staleAction == .forceRefresh
+        let effectiveIgnoresStoredAnswers = ignoresStoredAnswers ?? effectiveForceRefresh
         if staleAction == .forceRefresh {
             print("[StreamsRepo] Forcing refresh for previously timed-out empty key=\(key).")
         }
-        load(type: type, videoId: videoId, season: se.0, episode: se.1, forceRefresh: effectiveForceRefresh)
+        load(
+            type: type,
+            videoId: videoId,
+            season: se.0,
+            episode: se.1,
+            forceRefresh: effectiveForceRefresh,
+            ignoresStoredAnswers: effectiveIgnoresStoredAnswers
+        )
 
         var firstPlayableTime: Date?
         var matchedRevision: UInt64?
@@ -872,6 +950,8 @@ final class StreamsRepository: ObservableObject {
 
         guard !enabledURLs.isEmpty || !pluginTargets.isEmpty || startingAIO else {
             let finalGroups = currentOwnedGroups() + trailingGroups
+            activeRequestCompletedAt = Date()
+            recordQualityBadges(groups: finalGroups, videoId: videoId, tmdbIDHint: tmdbIDHint, profileID: activeProfileID)
             state = StreamsDiscoveryState(
                 requestKey: requestKey,
                 revision: state.revision &+ 1,
@@ -936,6 +1016,8 @@ final class StreamsRepository: ObservableObject {
             manifests: Array(manifestsByURL.values)
         )
         guard !targets.isEmpty || !pluginTargets.isEmpty || startingAIO || hasExternalSubtitleCandidates else {
+            activeRequestCompletedAt = Date()
+            recordQualityBadges(groups: resolvedLocalGroups, videoId: videoId, tmdbIDHint: tmdbIDHint, profileID: activeProfileID)
             state = StreamsDiscoveryState(
                 requestKey: requestKey,
                 revision: state.revision &+ 1,
@@ -1063,6 +1145,7 @@ final class StreamsRepository: ObservableObject {
             }
         }
         publish(groups: finalGroups, requestKey: requestKey, forceLoading: false)
+        recordQualityBadges(groups: finalGroups, videoId: videoId, tmdbIDHint: tmdbIDHint, profileID: activeProfileID)
         print(
             "[StreamsRepo] done key=\(requestKey) groups=\(finalGroups.count) streams=\(finalGroups.flatMap(\.streams).count) empty=\(String(describing: state.emptyStateReason)) subtitles=\(externalSubtitles.count)"
         )
@@ -1086,6 +1169,30 @@ final class StreamsRepository: ObservableObject {
         guard let index = groups.firstIndex(where: { $0.addonId == update.addonId }) else { return }
         groups[index] = update.group
         publish(groups: groups, requestKey: requestKey, forceLoading: forceLoading)
+        if !update.group.streams.isEmpty, let videoId = activeVideoID {
+            recordQualityBadges(groups: [update.group], videoId: videoId, tmdbIDHint: activeTmdbIDHint, profileID: activeProfileID)
+        }
+    }
+
+    private func recordQualityBadges(
+        groups: [AddonStreamGroup],
+        videoId: String,
+        tmdbIDHint: Int?,
+        profileID: String?
+    ) {
+        let streams = groups.flatMap(\.streams)
+        guard !streams.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            guard let summary = CatalogQualityParser.summary(from: streams) else { return }
+            await MainActor.run {
+                CatalogQualityBadgeStore.shared.recordSummary(
+                    summary,
+                    forVideoId: videoId,
+                    tmdbIDHint: tmdbIDHint,
+                    profileID: profileID
+                )
+            }
+        }
     }
 
     private func publish(groups: [AddonStreamGroup], requestKey: String, forceLoading: Bool) {
@@ -1093,6 +1200,7 @@ final class StreamsRepository: ObservableObject {
         let anyLoading = forceLoading || groupLoading
         if !anyLoading && activeRequestKey == requestKey {
             activeRequestTimedOut = false
+            activeRequestCompletedAt = Date()
         }
         let emptyReason: StreamsEmptyStateReason? = {
             if anyLoading { return nil }

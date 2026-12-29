@@ -135,6 +135,172 @@ final class LastStreamQualityStoreTests: XCTestCase {
         XCTAssertEqual(LastStreamQualityStore.load(metaId: seriesID, profileId: otherProfileID)?.resolution, 2160)
     }
 
+    // MARK: - Preferred binge-group lookup and Continue Watching policy
+
+    func testLoadPreferredIncludesSub720pBingeGroupWhileLoadStaysNil() {
+        BingeGroupStore.save(seriesId: seriesID, stream: source("480p"), profileId: profileID)
+
+        XCTAssertNil(LastStreamQualityStore.load(metaId: seriesID, profileId: profileID))
+        let preferred = LastStreamQualityStore.loadPreferred(metaId: seriesID, profileId: profileID)
+        XCTAssertEqual(preferred?.resolution, 480)
+        XCTAssertEqual(preferred?.bingeGroup, "Torrentio|480p|NTb")
+        XCTAssertEqual(preferred?.addonName, "Torrentio")
+    }
+
+    func testLoadPreferredUsesNewerBingeGroupSwitchOverStaleQualityRecord() {
+        let initial = NuvioStream(
+            url: "https://example.com/initial",
+            name: "1080p Initial",
+            description: "Torrentio",
+            addonName: "Torrentio",
+            filename: "Series.S01E01.1080p-INIT.mkv",
+            bingeGroup: "Torrentio|1080p|INIT"
+        )
+        LastStreamQualityStore.save(metaId: seriesID, stream: initial, profileId: profileID)
+        BingeGroupStore.save(seriesId: seriesID, stream: initial, profileId: profileID)
+
+        // Mid-playback source switch saves only BingeGroupStore, including when the new stream lacks bingeGroup.
+        let switched = NuvioStream(
+            url: "https://example.com/switched",
+            name: "1080p WEB-DL",
+            description: "Comet",
+            addonName: "Comet",
+            filename: "Series.S01E01.1080p.WEB-DL-NTb.mkv",
+            bingeGroup: nil
+        )
+        BingeGroupStore.save(seriesId: seriesID, stream: switched, profileId: profileID)
+
+        let preferred = LastStreamQualityStore.loadPreferred(metaId: seriesID, profileId: profileID)
+        XCTAssertNil(preferred?.bingeGroup)
+        XCTAssertEqual(preferred?.releaseFingerprint, StreamQualityTags.syntheticBingeGroup(for: switched))
+        XCTAssertEqual(preferred?.addonName, "Comet")
+    }
+
+    func testLoadPreferredMatchesImdbAndTmdbAliasesWithoutBareNumericCollision() {
+        let movieStream = NuvioStream(
+            url: "https://example.com/movie",
+            name: "1080p Movie",
+            description: "MovieAddon",
+            addonName: "MovieAddon",
+            filename: "Movie.2020.1080p-MOV.mkv",
+            bingeGroup: "MovieAddon|1080p|MOV"
+        )
+        BingeGroupStore.save(seriesId: "1396", stream: movieStream, profileId: profileID)
+        let meta = NuvioMeta(
+            id: "tmdb:1396",
+            name: "Example Series",
+            imdbId: "tt0903747",
+            tmdbId: 1396,
+            type: "series"
+        )
+        XCTAssertNil(
+            LastStreamQualityStore.loadPreferred(metaId: meta.id, meta: meta, profileId: profileID),
+            "bare numeric IDs must not collide with unrelated records"
+        )
+
+        BingeGroupStore.save(seriesId: "tt0903747", stream: source("1080p"), profileId: profileID)
+        let preferred = LastStreamQualityStore.loadPreferred(metaId: meta.id, meta: meta, profileId: profileID)
+        XCTAssertEqual(preferred?.bingeGroup, "Torrentio|1080p|NTb")
+    }
+
+    func testLoadPreferredUsesNewestBingeGroupAcrossAliases() {
+        let older = BingeGroupRecord(
+            bingeGroup: "Torrentio|1080p|OLD",
+            addonName: "Torrentio",
+            releaseFingerprint: "torrentio|old|1080|unknown",
+            resolution: 1080,
+            timestamp: Date(timeIntervalSince1970: 100)
+        )
+        let newer = BingeGroupRecord(
+            bingeGroup: "Comet|1080p|NEW",
+            addonName: "Comet",
+            releaseFingerprint: "comet|new|1080|unknown",
+            resolution: 1080,
+            timestamp: Date(timeIntervalSince1970: 200)
+        )
+        let payload = try? JSONEncoder().encode([
+            "tmdb:1396": older,
+            "tt0903747": newer
+        ])
+        XCTAssertNotNil(payload)
+        if let payload {
+            LargePayloadStore.write(payload, key: "bingeGroups.\(profileID)", directory: "bingeGroups")
+        }
+        let meta = NuvioMeta(
+            id: "tmdb:1396",
+            name: "Example Series",
+            imdbId: "tt0903747",
+            tmdbId: 1396,
+            type: "series"
+        )
+        let preferred = LastStreamQualityStore.loadPreferred(metaId: meta.id, meta: meta, profileId: profileID)
+        XCTAssertEqual(preferred?.bingeGroup, "Comet|1080p|NEW")
+        XCTAssertEqual(preferred?.addonName, "Comet")
+    }
+
+    func testContinueWatchingPlaybackPolicySourceMode() {
+        XCTAssertEqual(
+            ContinueWatchingPlaybackPolicy.sourceMode(
+                startFromBeginning: false,
+                isSeries: true,
+                smartStreamSelection: false,
+                reuseBingeGroup: true,
+                hasRememberedBingeGroup: true
+            ),
+            .reuseBingeGroupOnly
+        )
+        XCTAssertEqual(
+            ContinueWatchingPlaybackPolicy.sourceMode(
+                startFromBeginning: false,
+                isSeries: true,
+                smartStreamSelection: false,
+                reuseBingeGroup: true,
+                hasRememberedBingeGroup: false
+            ),
+            .manualPicker
+        )
+        XCTAssertEqual(
+            ContinueWatchingPlaybackPolicy.sourceMode(
+                startFromBeginning: false,
+                isSeries: true,
+                smartStreamSelection: false,
+                reuseBingeGroup: false,
+                hasRememberedBingeGroup: true
+            ),
+            .manualPicker
+        )
+        XCTAssertEqual(
+            ContinueWatchingPlaybackPolicy.sourceMode(
+                startFromBeginning: false,
+                isSeries: false,
+                smartStreamSelection: false,
+                reuseBingeGroup: true,
+                hasRememberedBingeGroup: true
+            ),
+            .manualPicker
+        )
+        XCTAssertEqual(
+            ContinueWatchingPlaybackPolicy.sourceMode(
+                startFromBeginning: false,
+                isSeries: true,
+                smartStreamSelection: true,
+                reuseBingeGroup: false,
+                hasRememberedBingeGroup: false
+            ),
+            .smartSelection
+        )
+        XCTAssertEqual(
+            ContinueWatchingPlaybackPolicy.sourceMode(
+                startFromBeginning: true,
+                isSeries: true,
+                smartStreamSelection: false,
+                reuseBingeGroup: false,
+                hasRememberedBingeGroup: false
+            ),
+            .smartSelection
+        )
+    }
+
     /// Counts the reads of this profile's records from storage.
     private func storageReads(during body: () throws -> Void) rethrows -> Int {
         var reads = 0

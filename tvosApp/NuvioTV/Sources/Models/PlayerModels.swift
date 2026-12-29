@@ -1697,6 +1697,10 @@ enum NextEpisodeResolution {
     /// episode list is not one.
     @TaskLocal static var isAutoAdvance = false
 
+    /// True when a stale pre-resolved next-episode stream was discarded and
+    /// discovery must bypass cached stream lists and URLCache.
+    @TaskLocal static var forcesFreshDiscovery = false
+
     /// On unless switched off: the next episode has always fallen back to
     /// the best other source.
     static func fallsBack(in settings: UserDefaults) -> Bool {

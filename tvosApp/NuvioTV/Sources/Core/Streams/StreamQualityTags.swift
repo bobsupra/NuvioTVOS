@@ -525,6 +525,87 @@ enum LastStreamQualityStore {
         return nil
     }
 
+    /// Safe IDs for matching remembered stream preferences across IMDb, TMDB,
+    /// and prefixed series aliases without bare numeric IDs that can collide
+    /// between movies and series.
+    static func preferredSeriesCandidateKeys(
+        metaId: String,
+        meta: NuvioMeta? = nil
+    ) -> [String] {
+        var keys: [String] = []
+        func appendUnique(_ raw: String?) {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty,
+                  !keys.contains(trimmed) else { return }
+            keys.append(trimmed)
+        }
+
+        let trimmed = metaId.trimmingCharacters(in: .whitespacesAndNewlines)
+        appendUnique(trimmed)
+        if !trimmed.isEmpty {
+            appendUnique(NuvioMeta.canonicalImdbID(from: trimmed))
+            if trimmed.hasPrefix("series:") {
+                appendUnique(String(trimmed.dropFirst(7)))
+            }
+        }
+        if let meta {
+            appendUnique(meta.id)
+            if let imdb = meta.imdbId {
+                appendUnique(NuvioMeta.canonicalImdbID(from: imdb))
+            }
+            appendUnique(NuvioMeta.canonicalImdbID(from: meta.id))
+            if let tmdb = meta.tmdbId, tmdb > 0 {
+                appendUnique("tmdb:\(tmdb)")
+            }
+        }
+        return keys
+    }
+
+    /// Loads remembered quality and binge-group identifiers across safe ID
+    /// aliases. `BingeGroupStore` also retains sub-720p selections and
+    /// mid-playback source switches, so when it holds a binge group or release
+    /// fingerprint its latest record wins over older `LastStreamQualityStore`
+    /// identity fields.
+    static func loadPreferred(
+        metaId: String,
+        fallbackContentId: String? = nil,
+        meta: NuvioMeta? = nil,
+        profileId: String? = nil
+    ) -> StreamQualityTags? {
+        var keys = preferredSeriesCandidateKeys(metaId: metaId, meta: meta)
+        if let fallbackContentId {
+            for key in preferredSeriesCandidateKeys(metaId: fallbackContentId) where !keys.contains(key) {
+                keys.append(key)
+            }
+        }
+        let quality = keys.lazy.compactMap { load(metaId: $0, profileId: profileId) }.first
+        let binge = keys
+            .compactMap { BingeGroupStore.load(seriesId: $0, profileId: profileId) }
+            .max { $0.timestamp < $1.timestamp }
+
+        if var tags = quality {
+            if let binge, binge.bingeGroup != nil || binge.releaseFingerprint != nil {
+                tags.bingeGroup = binge.bingeGroup
+                tags.releaseFingerprint = binge.releaseFingerprint
+                if let addon = binge.addonName {
+                    tags.addonName = addon
+                }
+            }
+            return tags
+        }
+        if let binge, binge.bingeGroup != nil || binge.releaseFingerprint != nil {
+            return StreamQualityTags(
+                resolution: binge.resolution,
+                isCached: binge.isCached,
+                quality: binge.quality,
+                bingeGroup: binge.bingeGroup,
+                addonName: binge.addonName,
+                releaseFingerprint: binge.releaseFingerprint
+            )
+        }
+        return nil
+    }
+
     private static func storageKey(for profileId: String?) -> String {
         let id = profileId ?? WatchedStore.activeProfileId ?? ProfileSettings.activeProfileID ?? "default"
         return "lastStreamQuality.\(id)"
