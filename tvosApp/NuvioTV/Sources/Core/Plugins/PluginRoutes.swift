@@ -69,6 +69,8 @@ final class PluginLoopbackServer: @unchecked Sendable {
         core.start(
             preferredPort: Self.preferredPort,
             host: Self.host,
+            // Streams found earlier, saved ones and AIOStreams have this port in their addresses.
+            portTries: 8,
             onState: { [weak self] state in
                 guard let self else { return }
                 self.lock.lock()
@@ -93,6 +95,66 @@ final class PluginLoopbackServer: @unchecked Sendable {
         readyURL = nil
         lock.unlock()
         running?.stop()
+    }
+
+    private var check: Task<Void, Never>?
+
+    /// Started again when it no longer answers: tvOS takes the ports of a suspended app away, and
+    /// a listener can go on calling itself ready. Until then every plugin stream was refused, and
+    /// the player went on to another source each time.
+    func ensureAnswering() async {
+        await currentCheck().value
+    }
+
+    /// One at a time: a second one would stop the server the first has just started.
+    private func currentCheck() -> Task<Void, Never> {
+        lock.lock()
+        defer { lock.unlock() }
+        if let check { return check }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.waitUntilReady()
+            if await !self.answers() {
+                self.stop()
+                await self.waitUntilReady()
+            }
+            self.endCheck()
+        }
+        check = task
+        return task
+    }
+
+    private func endCheck() {
+        lock.lock()
+        check = nil
+        lock.unlock()
+    }
+
+    private func answers() async -> Bool {
+        guard let url = URL(string: baseURL.absoluteString + "stremio/health") else { return false }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.timeoutInterval = 2
+        let seen = connectionsSeen
+        if let (_, response) = try? await URLSession.shared.data(for: request),
+           (response as? HTTPURLResponse)?.statusCode == 200 { return true }
+        // Too busy to answer, but it listens: a new start would break off what it does.
+        return connectionsSeen != seen
+    }
+
+    private var connectionsSeen: Int {
+        lock.lock()
+        let running = core
+        lock.unlock()
+        return running?.connectionsSeen ?? 0
+    }
+
+    /// `url` once the server answers, on the port it has now: a stream found or saved earlier
+    /// can have another one.
+    func playableURL(for url: URL) async -> URL {
+        await ensureAnswering()
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        parts?.port = baseURL.port
+        return parts?.url ?? url
     }
 
     /// Starts the server and waits (up to two seconds) until it listens.
@@ -296,7 +358,7 @@ enum PluginRoutes {
               let payload = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
             return text("Bad stream", status: 400)
         }
-        let cacheKey = key + "|" + encoded
+        let cacheKey = PluginResolveCache.key(scraper: key, payload: encoded)
         if let cached = await PluginResolveCache.shared.url(for: cacheKey) {
             return redirect(to: cached)
         }
@@ -316,6 +378,7 @@ enum PluginRoutes {
             )
             guard let url = resolvedURL(from: value, scraperID: scraper.id) else {
                 PluginLogStore.shared.append(scraper.id, level: .error, message: "resolveStream gave no http(s) URL.")
+                await PluginResolveCache.shared.fail("The provider found no link for this stream.", for: cacheKey)
                 return text("The provider found no link for this stream.", status: 502)
             }
             await PluginResolveCache.shared.store(url, for: cacheKey)
@@ -323,6 +386,7 @@ enum PluginRoutes {
             return redirect(to: url)
         } catch {
             PluginLogStore.shared.append(scraper.id, level: .error, message: "resolveStream failed: \(error.localizedDescription)")
+            await PluginResolveCache.shared.fail(error.localizedDescription, for: cacheKey)
             return text(error.localizedDescription, status: 502)
         }
     }
@@ -335,6 +399,25 @@ enum PluginRoutes {
                 .queryItems?.first(where: { $0.name == "p" })?.value else { return nil }
         let response = await resolve(key: url.pathComponents[3], payload: payload)
         return response.headers["Location"].flatMap { URL(string: $0) }
+    }
+
+    /// The next request for `url` asks the plugin for a new link: the one it gave didn't play.
+    static func forgetLink(behind url: URL) async {
+        guard let key = cacheKey(of: url) else { return }
+        await PluginResolveCache.shared.remove(key)
+    }
+
+    /// Why the plugin gave no link for `url` the last time it was asked, in its own words.
+    static func failure(behind url: URL) async -> String? {
+        guard let key = cacheKey(of: url) else { return nil }
+        return await PluginResolveCache.shared.failure(for: key)
+    }
+
+    private static func cacheKey(of url: URL) -> String? {
+        guard PluginLoopbackServer.isResolveURL(url),
+              let payload = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "p" })?.value else { return nil }
+        return PluginResolveCache.key(scraper: url.pathComponents[3], payload: payload)
     }
 
     /// A URL string, or `{ url }`.
@@ -430,6 +513,7 @@ actor PluginResolveCache {
     static let lifetime: TimeInterval = 10 * 60
 
     private var entries: [String: (url: String, date: Date)] = [:]
+    private var failures: [String: String] = [:]
 
     func url(for key: String) -> String? {
         guard let entry = entries[key] else { return nil }
@@ -446,9 +530,24 @@ actor PluginResolveCache {
             entries = entries.filter { $0.value.date > limit }
         }
         entries[key] = (url, Date())
+        failures[key] = nil
     }
+
+    static func key(scraper: String, payload: String) -> String { scraper + "|" + payload }
+
+    func remove(_ key: String) {
+        entries[key] = nil
+    }
+
+    func fail(_ reason: String, for key: String) {
+        if failures.count > 50 { failures.removeAll() }
+        failures[key] = reason
+    }
+
+    func failure(for key: String) -> String? { failures[key] }
 
     func removeAll() {
         entries.removeAll()
+        failures.removeAll()
     }
 }

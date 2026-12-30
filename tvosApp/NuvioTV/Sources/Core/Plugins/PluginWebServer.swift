@@ -176,6 +176,11 @@ final class PluginHTTPServerCore: @unchecked Sendable {
     private var onState: (@Sendable (State) -> Void)?
     private var onActivity: (@Sendable () -> Void)?
     private var stopped = false
+    private var portTries = 0
+    private var acceptedCount = 0
+
+    /// Connections the listener has handed over so far, the ones refused for being too many included.
+    var connectionsSeen: Int { queue.sync { acceptedCount } }
 
     init(token: String, idleTimeout: TimeInterval?, handler: @escaping @Sendable (Request) async -> Response) {
         self.token = token
@@ -183,11 +188,14 @@ final class PluginHTTPServerCore: @unchecked Sendable {
         self.handler = handler
     }
 
-    /// - Parameter host: the address to listen on; the local network
-    ///   address when nil.
+    /// - Parameters:
+    ///   - host: the address to listen on; the local network address when nil.
+    ///   - portTries: how many more times `preferredPort` is tried, 0.2 s apart, before any
+    ///     free port is taken instead, for a server whose addresses are kept.
     func start(
         preferredPort: UInt16?,
         host fixedHost: String? = nil,
+        portTries: Int = 0,
         onState: @escaping @Sendable (State) -> Void,
         onActivity: @escaping @Sendable () -> Void
     ) {
@@ -198,12 +206,25 @@ final class PluginHTTPServerCore: @unchecked Sendable {
                 self.finish(.failed("The Apple TV has no local network address. Is it connected to Wi-Fi or Ethernet?"))
                 return
             }
-            self.listen(host: host, port: preferredPort)
+            self.portTries = portTries
+            self.listen(host: host, port: preferredPort, triesLeft: portTries)
+        }
+    }
+
+    /// The port is taken, or was taken away from a listener that had it.
+    private func listenAgain(host: String, port: UInt16, triesLeft: Int) {
+        guard triesLeft > 0 else {
+            listen(host: host, port: nil)
+            return
+        }
+        queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, !self.stopped, self.listener == nil else { return }
+            self.listen(host: host, port: port, triesLeft: triesLeft - 1)
         }
     }
 
     /// Listens on `host`; when `port` is taken, tries again on any free port.
-    private func listen(host: String, port: UInt16?) {
+    private func listen(host: String, port: UInt16?, triesLeft: Int = 0) {
         do {
             let parameters = NWParameters.tcp
             parameters.allowLocalEndpointReuse = true
@@ -213,10 +234,12 @@ final class PluginHTTPServerCore: @unchecked Sendable {
             // stops accepting at zero. `accept` caps the connections open at once.
             let listener = try NWListener(using: parameters)
             self.listener = listener
+            var wasReady = false
             listener.stateUpdateHandler = { [weak self, weak listener] state in
                 guard let self, !self.stopped, let listener, self.listener === listener else { return }
                 switch state {
                 case .ready:
+                    wasReady = true
                     guard let boundPort = listener.port,
                           let url = URL(string: "http://\(host):\(boundPort.rawValue)/\(self.token)/") else {
                         self.finish(.failed("The server could not start."))
@@ -225,10 +248,10 @@ final class PluginHTTPServerCore: @unchecked Sendable {
                     self.resetIdleTimer()
                     self.onState?(.ready(url))
                 case .failed(let error), .waiting(let error):
-                    if port != nil {
+                    if let port {
                         listener.cancel()
                         self.listener = nil
-                        self.listen(host: host, port: nil)
+                        self.listenAgain(host: host, port: port, triesLeft: wasReady ? self.portTries : triesLeft)
                     } else if case .failed = state {
                         self.finish(.failed(error.localizedDescription))
                     }
@@ -241,8 +264,8 @@ final class PluginHTTPServerCore: @unchecked Sendable {
             }
             listener.start(queue: queue)
         } catch {
-            if port != nil {
-                listen(host: host, port: nil)
+            if let port {
+                listenAgain(host: host, port: port, triesLeft: triesLeft)
             } else {
                 finish(.failed(error.localizedDescription))
             }
@@ -253,6 +276,7 @@ final class PluginHTTPServerCore: @unchecked Sendable {
     static let maxOpenConnections = 16
 
     private func accept(_ connection: NWConnection) {
+        acceptedCount += 1
         guard !stopped, connections.count < Self.maxOpenConnections else {
             connection.cancel()
             return

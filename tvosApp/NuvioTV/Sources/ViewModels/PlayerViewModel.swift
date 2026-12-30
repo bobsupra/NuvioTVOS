@@ -1085,6 +1085,7 @@ class PlayerViewModel: ObservableObject {
         _ startupToken: UUID?
     ) async -> PreparedNextStream?)?
     private var reloadAttempts = 0
+    private var failedSourceNotice: String?
     @Published private(set) var isReloadingStream = false
     /// Other sources tried after a failure. Settings → Stream Selection →
     /// Sources to try on failure.
@@ -1398,6 +1399,10 @@ class PlayerViewModel: ObservableObject {
     private func updateCoordinatorLoadError(_ error: String?) {
         let previousError = playbackStartupError
         if let error {
+            // The link a plugin gave may be dead: the next try asks it for a new one.
+            if let url = activeStreamURL.flatMap(URL.init(string:)), PluginLoopbackServer.isResolveURL(url) {
+                Task { await PluginRoutes.forgetLink(behind: url) }
+            }
             loadWatchdogTask?.cancel()
             loadWatchdogTask = nil
             isAwaitingStreamStart = false
@@ -1419,6 +1424,7 @@ class PlayerViewModel: ObservableObject {
                 status = .buffering
                 attemptFailover(reason: error, toast: nil)
             } else {
+                clearFailedSourceNotice()
                 playbackStartupError = error
                 status = .error(error)
             }
@@ -4372,8 +4378,41 @@ class PlayerViewModel: ObservableObject {
         )
     }
 
+    /// Says which source failed and why, as another one is about to play: it looked like Nuvio
+    /// opened something else than what was chosen.
+    private func announceFailedSource(_ reason: String) {
+        let url = activeStreamURL.flatMap(URL.init(string:))
+        let name = [activeAddonName, activeProviderName].compactMap { $0 }.first { !$0.isEmpty }
+            ?? L10n.string("server_library_source", fallback: "Source")
+        let diagnosis = PlaybackErrorDiagnostic.analyze(
+            errorMessage: reason, streamURL: url, addonName: activeAddonName, provider: activeProviderName).title
+        Task { @MainActor [weak self] in
+            var why = diagnosis
+            if let url {
+                if let said = await PluginRoutes.failure(behind: url), !said.isEmpty { why = said }
+                await PluginRoutes.forgetLink(behind: url)
+            }
+            guard let self, !self.didShutdown, self.isReloadingStream || self.isSwitchingSource else { return }
+            let message = Self.failedSourceMessage(name: name, why: why)
+            self.failedSourceNotice = message
+            self.showPlayerToast(message, durationSeconds: 6)
+        }
+    }
+
+    /// Nothing else is tried any more: the error itself is shown.
+    private func clearFailedSourceNotice() {
+        if let failedSourceNotice, playerToast?.message == failedSourceNotice { playerToast = nil }
+        failedSourceNotice = nil
+    }
+
+    nonisolated static func failedSourceMessage(name: String, why: String) -> String {
+        L10n.format(
+            "player_source_failed_next", fallback: "%1$@: %2$@. Trying another source.",
+            name, why.trimmingCharacters(in: CharacterSet(charactersIn: ". \n")))
+    }
+
     /// A stream died or never started. Remember the position, pick the next
-    /// viable source (excluding failed URLs), and switch silently. The error
+    /// viable source (excluding failed URLs), and say so. The error
     /// overlay only appears when every candidate is exhausted.
     private func attemptFailover(reason: String, toast: String?, excludeCurrentURL: Bool = true) {
         guard !isFailingOver, !didShutdown else { return }
@@ -4448,7 +4487,7 @@ class PlayerViewModel: ObservableObject {
         nextEpisodeAutoPlayDeadline = nil
         status = .buffering
         engine.pausePlayback()
-        if let toast { showPlayerToast(toast) }
+        if let toast { showPlayerToast(toast) } else if !isLiveStream { announceFailedSource(reason) }
 
         // Prefer the last stable position from genuine playback; if the stream failed/expired
         // before stable playback, keep the initial resume target or fall back to store.
@@ -4492,6 +4531,7 @@ class PlayerViewModel: ObservableObject {
                 self.isSwitchingSource = false
                 self.isAwaitingStreamStart = false
                 self.reloadAttempts = maxReloadAttempts
+                self.clearFailedSourceNotice()
                 self.status = .error(reason)
                 return
             }
