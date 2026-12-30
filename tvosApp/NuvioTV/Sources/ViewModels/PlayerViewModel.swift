@@ -1581,13 +1581,13 @@ class PlayerViewModel: ObservableObject {
                 failedStreamURLs.removeAll()
                 reloadAttempts = 0
                 isFailingOver = false
-                attemptFailover(reason: startupError, toast: "Retrying stream...")
+                attemptFailover(reason: startupError, toast: "Retrying stream...", excludeCurrentURL: false)
             }
         } else if case .error(let message) = status {
             failedStreamURLs.removeAll()
             reloadAttempts = 0
             isFailingOver = false
-            attemptFailover(reason: message, toast: "Retrying stream...")
+            attemptFailover(reason: message, toast: "Retrying stream...", excludeCurrentURL: false)
         }
     }
 
@@ -4375,7 +4375,7 @@ class PlayerViewModel: ObservableObject {
     /// A stream died or never started. Remember the position, pick the next
     /// viable source (excluding failed URLs), and switch silently. The error
     /// overlay only appears when every candidate is exhausted.
-    private func attemptFailover(reason: String, toast: String?) {
+    private func attemptFailover(reason: String, toast: String?, excludeCurrentURL: Bool = true) {
         guard !isFailingOver, !didShutdown else { return }
         if Self.shouldSkipSourceFailoverForRenderedFrame(
             errorMessage: reason,
@@ -4413,13 +4413,20 @@ class PlayerViewModel: ObservableObject {
             LastPlaybackStreamStore.remove(metaId: meta.id, season: numbers?.season, episode: numbers?.episode)
         }
 
-        let decision = LiveStreamFailoverPolicy.decide(
-            isLive: isLiveStream,
-            currentURL: activeStreamURL,
-            retriedURLs: retriedLiveURLs,
-            failedURLs: failedStreamURLs,
-            errorMessage: reason
-        )
+        let decision = excludeCurrentURL
+            ? LiveStreamFailoverPolicy.decide(
+                isLive: isLiveStream,
+                currentURL: activeStreamURL,
+                retriedURLs: retriedLiveURLs,
+                failedURLs: failedStreamURLs,
+                errorMessage: reason
+            )
+            : LiveStreamFailoverPolicy.Decision(
+                retryCurrent: true,
+                exclusions: [],
+                retriedURLs: retriedLiveURLs,
+                failedURLs: failedStreamURLs
+            )
         retriedLiveURLs = decision.retriedURLs
         failedStreamURLs = decision.failedURLs
 

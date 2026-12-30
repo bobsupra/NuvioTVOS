@@ -95,6 +95,33 @@ final class PlexSyncProfileSwitchTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
 
+        XCTAssertEqual(requestedPaths, [], "A sync abandoned before starting should exit without contacting Plex")
+        XCTAssertEqual(manager.syncState(for: server.id), .idle)
+    }
+
+    func testAnInFlightSyncAbandonedByAProfileSwitchStopsShowingAsSyncing() async throws {
+        PlexSyncProfileSwitchMockURLProtocol.requestHandler = { [unowned self] request in
+            requestedPaths.append(request.url!.path)
+            ProfileSettings.setActiveProfile(otherProfileID, isPrimary: false)
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"MediaContainer":{}}"#.utf8))
+        }
+        let manager = PlexSessionManager.shared
+        manager.setClientForTesting(
+            PlexClient(baseURL: baseURL, token: "token", session: session), forServerID: server.id
+        )
+        manager.setConnectionStateForTesting(
+            .connected(libraries: [PlexLibrary(id: "1", name: "Movies", type: "movie")]), forServerID: server.id
+        )
+
+        manager.sync(server)
+        XCTAssertEqual(manager.syncState(for: server.id), .syncing(found: 0, library: ""))
+
+        for _ in 0..<100 {
+            guard case .syncing = manager.syncState(for: server.id) else { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
         XCTAssertEqual(requestedPaths, ["/library/sections"], "The sync should have run before giving up")
         XCTAssertEqual(manager.syncState(for: server.id), .idle)
     }

@@ -296,6 +296,92 @@ final class NASFolderTests: XCTestCase {
         XCTAssertEqual(item.state, .done)
         XCTAssertFalse(item.isOnNAS)
     }
+
+    func testSameSizeDifferentContentOn412NeverCountsAsUploadedOrDeletesLocalFile() async throws {
+        let folder = try XCTUnwrap(URL(string: "http://nas.local/dav/"))
+        let localPayload = Data("local-download-0123456789".utf8)
+        let remotePayload = Data("OTHER-EXISTING-9876543210".utf8)
+        XCTAssertEqual(localPayload.count, remotePayload.count)
+        XCTAssertNotEqual(localPayload, remotePayload)
+
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("nuvio-nas-412-\(UUID().uuidString).mkv")
+        try localPayload.write(to: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        var remoteFiles: [URL: Data] = [
+            folder.appendingPathComponent("Film.mkv"): remotePayload
+        ]
+        var refused: Set<URL> = []
+        var refusedCount = 0
+        var uploaded = false
+        var deletedLocal = false
+
+        // Simulate HEAD falsely reporting .nothing for Film.mkv while PUT rejects with 412
+        // because an unrelated same-size file already exists at that URL.
+        for _ in 0..<4 {
+            guard let target = await DownloadManager.nextAvailableNASURL(
+                address: folder,
+                name: "Film.mkv",
+                avoiding: refused,
+                find: { url in
+                    if url == folder.appendingPathComponent("Film.mkv"), refused.isEmpty { return .nothing }
+                    return remoteFiles[url].map { .file(size: Int64($0.count)) } ?? .nothing
+                }
+            ) else {
+                XCTFail("Expected an unused numbered filename")
+                break
+            }
+
+            if remoteFiles[target] != nil {
+                // Server rejected PUT due to If-None-Match: *
+                let resolution = DownloadManager.nasUploadResolution(
+                    status: 412,
+                    problem: NASFolder.refusal(status: 412),
+                    refusedCount: refusedCount
+                )
+                XCTAssertEqual(resolution, .retryWithNewName)
+                XCTAssertNotEqual(resolution, .verifyWithHEAD)
+                refused.insert(target)
+                refusedCount += 1
+                continue
+            }
+
+            // Second attempt lands on a distinct numbered name and never overwrites the existing file.
+            XCTAssertEqual(target.lastPathComponent, "Film (2).mkv")
+            remoteFiles[target] = localPayload
+            let resolution = DownloadManager.nasUploadResolution(status: 201, problem: nil, refusedCount: refusedCount)
+            XCTAssertEqual(resolution, .verifyWithHEAD)
+            uploaded = true
+            deletedLocal = true
+            break
+        }
+
+        XCTAssertTrue(uploaded)
+        XCTAssertTrue(deletedLocal)
+        XCTAssertEqual(remoteFiles[folder.appendingPathComponent("Film.mkv")], remotePayload, "Existing same-size file must stay untouched")
+        XCTAssertEqual(remoteFiles[folder.appendingPathComponent("Film (2).mkv")], localPayload)
+
+        // When every retry gets 412 (even if HEAD returns the same byte size), upload fails and local file stays intact.
+        let exhausted = DownloadManager.nasUploadResolution(
+            status: 412,
+            problem: NASFolder.refusal(status: 412),
+            refusedCount: 3
+        )
+        XCTAssertEqual(exhausted, .fail(NASFolder.refusal(status: 412)!))
+        XCTAssertNotEqual(exhausted, .verifyWithHEAD)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tempURL.path))
+        XCTAssertEqual(try Data(contentsOf: tempURL), localPayload)
+
+        // Exhausting all numbered slots returns nil instead of reusing a refused URL.
+        let allRefused = Set((1...50).map { folder.appendingPathComponent(NASFolder.numbered("Film.mkv", $0)) })
+        let noneAvailable = await DownloadManager.nextAvailableNASURL(
+            address: folder,
+            name: "Film.mkv",
+            avoiding: allRefused,
+            find: { _ in .nothing }
+        )
+        XCTAssertNil(noneAvailable)
+    }
 }
 
 final class RecordingTests: XCTestCase {

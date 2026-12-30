@@ -8,15 +8,18 @@ struct DebridResolver {
     private let store: UserDefaults
     private let session: URLSession
     private let refresher: RealDebridTokenRefresher
+    private let keychain: ProviderCredentialKeychain
 
     init(
         store: UserDefaults,
         session: URLSession = .shared,
-        refresher: RealDebridTokenRefresher = .shared
+        refresher: RealDebridTokenRefresher = .shared,
+        keychain: ProviderCredentialKeychain = SystemProviderCredentialKeychain.shared
     ) {
         self.store = store
         self.session = session
         self.refresher = refresher
+        self.keychain = keychain
     }
 
     /// The provider currently selected in Settings → Integrations → Debrid.
@@ -42,7 +45,7 @@ struct DebridResolver {
     }
 
     private var apiKey: String {
-        DebridCredentials.token(for: selectedKind, store: store)
+        DebridCredentials.token(for: selectedKind, store: store, keychain: keychain)
     }
 
     /// Resolves a torrent stream to a direct URL. Returns `nil` when the stream
@@ -63,7 +66,12 @@ struct DebridResolver {
 
         if selectedKind == .realDebrid {
             let activeToken: String
-            switch await refresher.validAccessToken(in: store, forceRefresh: false, session: session) {
+            switch await refresher.validAccessToken(
+                in: store,
+                forceRefresh: false,
+                session: session,
+                keychain: keychain
+            ) {
             case .token(let token):
                 activeToken = token
             case .missing:
@@ -86,7 +94,8 @@ struct DebridResolver {
                     in: store,
                     forceRefresh: true,
                     failedToken: activeToken,
-                    session: session
+                    session: session,
+                    keychain: keychain
                 ) {
                 case .token(let refreshedToken):
                     let retryResult = await provider.resolve(request, apiKey: refreshedToken)

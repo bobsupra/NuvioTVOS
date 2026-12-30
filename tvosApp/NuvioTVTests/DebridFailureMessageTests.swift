@@ -138,6 +138,7 @@ final class DebridFailureMessageTests: XCTestCase {
     }
 
     func testProactiveRealDebridRefreshAndResolveUsesNewToken() async throws {
+        let keychain = InMemoryDebridTestKeychain()
         let initial = RealDebridOAuthSession(
             accessToken: "expiring-token",
             refreshToken: "ref-token-1",
@@ -145,7 +146,7 @@ final class DebridFailureMessageTests: XCTestCase {
             clientSecret: "csec-1",
             expiresAt: Date().addingTimeInterval(120)
         )
-        XCTAssertTrue(DebridCredentials.saveRealDebridOAuth(initial, store: store))
+        XCTAssertTrue(DebridCredentials.saveRealDebridOAuth(initial, store: store, keychain: keychain))
 
         let lock = NSLock()
         var tokenRequestBody = ""
@@ -171,18 +172,19 @@ final class DebridFailureMessageTests: XCTestCase {
         }
 
         let stream = NuvioStream(url: nil, name: "Torrent", description: nil, addonName: "Torrentio", infoHash: String(repeating: "a", count: 40))
-        let resolver = DebridResolver(store: store, session: session, refresher: RealDebridTokenRefresher())
+        let resolver = DebridResolver(store: store, session: session, refresher: RealDebridTokenRefresher(), keychain: keychain)
         let result = await resolver.resolvedURL(for: stream, season: nil, episode: nil)
 
         XCTAssertEqual(result, .success(url: URL(string: "https://debrid.example/Fresh.mkv")!, filename: "Movie.mkv", videoSize: nil))
         XCTAssertTrue(tokenRequestBody.contains("code=ref-token-1"))
         XCTAssertTrue(tokenRequestBody.contains("grant_type=http%3A%2F%2Foauth.net%2Fgrant_type%2Fdevice%2F1.0") || tokenRequestBody.contains("grant_type=http://oauth.net/grant_type/device/1.0"))
         XCTAssertEqual(resolvedAuthHeader, "Bearer fresh-token")
-        XCTAssertEqual(DebridCredentials.token(for: DebridProviderKind.realDebrid, store: store), "fresh-token")
-        XCTAssertEqual(DebridCredentials.realDebridOAuthSession(in: store)?.refreshToken, "ref-token-1")
+        XCTAssertEqual(DebridCredentials.token(for: DebridProviderKind.realDebrid, store: store, keychain: keychain), "fresh-token")
+        XCTAssertEqual(DebridCredentials.realDebridOAuthSession(in: store, keychain: keychain)?.refreshToken, "ref-token-1")
     }
 
     func testReactiveRealDebridRefreshOn401RetriesOnceAndClearsReconnect() async throws {
+        let keychain = InMemoryDebridTestKeychain()
         let initial = RealDebridOAuthSession(
             accessToken: "stale-token",
             refreshToken: "ref-token-2",
@@ -190,7 +192,7 @@ final class DebridFailureMessageTests: XCTestCase {
             clientSecret: "csec-2",
             expiresAt: Date().addingTimeInterval(3600)
         )
-        XCTAssertTrue(DebridCredentials.saveRealDebridOAuth(initial, store: store))
+        XCTAssertTrue(DebridCredentials.saveRealDebridOAuth(initial, store: store, keychain: keychain))
         DebridCredentials.markNeedsReconnect(true, for: .realDebrid, store: store)
 
         let lock = NSLock()
@@ -216,7 +218,7 @@ final class DebridFailureMessageTests: XCTestCase {
         }
 
         let stream = NuvioStream(url: nil, name: "Torrent", description: nil, addonName: "Torrentio", infoHash: String(repeating: "b", count: 40))
-        let resolver = DebridResolver(store: store, session: session, refresher: RealDebridTokenRefresher())
+        let resolver = DebridResolver(store: store, session: session, refresher: RealDebridTokenRefresher(), keychain: keychain)
         let result = await resolver.resolvedURL(for: stream, season: nil, episode: nil)
 
         XCTAssertEqual(result, .success(url: URL(string: "https://debrid.example/Retried.mkv")!, filename: "Movie.mkv", videoSize: nil))
@@ -225,6 +227,7 @@ final class DebridFailureMessageTests: XCTestCase {
     }
 
     func testConcurrentRealDebridRefreshesCoalesceIntoSingleRequest() async throws {
+        let keychain = InMemoryDebridTestKeychain()
         let initial = RealDebridOAuthSession(
             accessToken: "expiring",
             refreshToken: "ref-shared",
@@ -232,7 +235,7 @@ final class DebridFailureMessageTests: XCTestCase {
             clientSecret: "csec",
             expiresAt: Date().addingTimeInterval(-10)
         )
-        XCTAssertTrue(DebridCredentials.saveRealDebridOAuth(initial, store: store))
+        XCTAssertTrue(DebridCredentials.saveRealDebridOAuth(initial, store: store, keychain: keychain))
 
         let lock = NSLock()
         var refreshCount = 0
@@ -244,9 +247,9 @@ final class DebridFailureMessageTests: XCTestCase {
             return (200, #"{"access_token":"coalesced-token","expires_in":3600}"#)
         }
         let refresher = RealDebridTokenRefresher()
-        async let first = refresher.validAccessToken(in: store, forceRefresh: false, session: session)
-        async let second = refresher.validAccessToken(in: store, forceRefresh: false, session: session)
-        async let third = refresher.validAccessToken(in: store, forceRefresh: false, session: session)
+        async let first = refresher.validAccessToken(in: store, forceRefresh: false, session: session, keychain: keychain)
+        async let second = refresher.validAccessToken(in: store, forceRefresh: false, session: session, keychain: keychain)
+        async let third = refresher.validAccessToken(in: store, forceRefresh: false, session: session, keychain: keychain)
         let results = await [first, second, third]
 
         XCTAssertEqual(results, [.token("coalesced-token"), .token("coalesced-token"), .token("coalesced-token")])
@@ -254,6 +257,7 @@ final class DebridFailureMessageTests: XCTestCase {
     }
 
     func testRejectedAndTransientRefreshErrorsSetReconnectCorrectly() async throws {
+        let keychain = InMemoryDebridTestKeychain()
         let initial = RealDebridOAuthSession(
             accessToken: "old-token",
             refreshToken: "ref-fail",
@@ -261,7 +265,7 @@ final class DebridFailureMessageTests: XCTestCase {
             clientSecret: "csec",
             expiresAt: Date().addingTimeInterval(3600)
         )
-        XCTAssertTrue(DebridCredentials.saveRealDebridOAuth(initial, store: store))
+        XCTAssertTrue(DebridCredentials.saveRealDebridOAuth(initial, store: store, keychain: keychain))
         let stream = NuvioStream(url: nil, name: "Torrent", description: nil, addonName: "Torrentio", infoHash: String(repeating: "c", count: 40))
 
         // Transient 500 on refresh -> .error, no reconnect flag.
@@ -269,7 +273,7 @@ final class DebridFailureMessageTests: XCTestCase {
             if request.url!.path.hasSuffix("/oauth/v2/token") { return (500, "{}") }
             return (401, "{}")
         }
-        let transientResolver = DebridResolver(store: store, session: transientSession, refresher: RealDebridTokenRefresher())
+        let transientResolver = DebridResolver(store: store, session: transientSession, refresher: RealDebridTokenRefresher(), keychain: keychain)
         let transientResult = await transientResolver.resolvedURL(for: stream, season: nil, episode: nil)
         XCTAssertEqual(transientResult, .error)
         XCTAssertFalse(DebridCredentials.needsReconnect(for: .realDebrid, store: store))
@@ -279,7 +283,7 @@ final class DebridFailureMessageTests: XCTestCase {
             if request.url!.path.hasSuffix("/oauth/v2/token") { return (400, #"{"error":"invalid_grant"}"#) }
             return (401, "{}")
         }
-        let rejectedResolver = DebridResolver(store: store, session: rejectedSession, refresher: RealDebridTokenRefresher())
+        let rejectedResolver = DebridResolver(store: store, session: rejectedSession, refresher: RealDebridTokenRefresher(), keychain: keychain)
         let rejectedResult = await rejectedResolver.resolvedURL(for: stream, season: nil, episode: nil)
         XCTAssertEqual(rejectedResult, .unauthorized)
         XCTAssertTrue(DebridCredentials.needsReconnect(for: .realDebrid, store: store))
