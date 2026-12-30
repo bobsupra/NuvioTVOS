@@ -24,6 +24,7 @@ Where: Settings › Playback › Chapters & Skip › [Themeprint](setting:tvos_s
 | [Look Through the Whole File](setting:tvos_settings_opening_ahead) | Off | Finds them right after the start, over a second connection |
 | [Credits and Scenes Between Them by Picture](setting:tvos_settings_credits_by_picture) | On | Looks at pictures of the movie's end and finds the credits |
 | [Look Right After the Start](setting:tvos_settings_credits_ahead) | Off | Looks half a minute after the start. Off, it looks only 25 minutes before the movie ends |
+| [Offer to Mark by Hand](setting:tvos_settings_offer_marking) | On | Shows a button in the place of Skip when nobody knows the opening, the ending or the credits, see "Mark it by hand" |
 | **Share Anonymously**, **Share with GitHub**, **Don't Share** | Anonymously, once you have seen the window | Whether others get what your Apple TV found, and how |
 
 Nuvio shows the window by itself once: on Home, or after the first episode or movie in which it found something.
@@ -78,7 +79,7 @@ Releases of the same episode often start differently: a studio logo, a recap, a 
 ![Scan the code with your phone, or open the address on a computer](images/openings-database-qr.png)
 
 ## Which time is used
-Several sources can know the opening. Nuvio takes the first of these that has it:
+What you marked by hand always goes first, then what another viewer marked by hand in the very same file. After those several sources can know the opening. Nuvio takes the first of these that has it:
 1. **Plex's markers**, when you play from Plex: measured on that very file.
 2. **The file's own chapters**, when one is named like an opening or an ending ("OP", "Opening", "Intro", "Ending").
 3. **The sound**, recognized in this very file: now, or when you played it before.
@@ -175,15 +176,15 @@ Leave it off if your service allows only one connection at a time, or if you pay
 ## When the button is in the wrong place
 Tell Nuvio, and it looks for the right one. While the Skip button is on the screen:
 1. Hold it. Under the button it says **Hold if it doesn't fit** when **Themeprint** is on; holding works without it too.
-2. Choose the red **Opening Doesn't Fit** next to it. For an ending it is **Ending Doesn't Fit**, for a movie's credits and the scenes between them **Credits Don't Fit**, for a recap or a preview **Doesn't Fit**.
+2. Choose the red **Opening Doesn't Fit** there. For an ending it is **Ending Doesn't Fit**, for a movie's credits and the scenes between them **Credits Don't Fit**, for a recap or a preview **Doesn't Fit**.
 
-![The Skip button held in the player, with the red Opening Doesn't Fit next to it](images/openings-hold-skip.jpg)
+![The Skip button held in the player, with the red Opening Doesn't Fit and Mark by Hand next to it](images/openings-hold-skip.jpg)
 
 The same is in the player under **•••** › **Speed** › **Options**, also when the button is gone. There you take it back too: press the row with the check mark once more. A recap or a preview has no row there and comes back the next time you play the file.
 
-![Options in the player, with the red rows Opening Doesn't Fit and Ending Doesn't Fit](images/openings-does-not-fit.jpg)
+![Options in the player, with the red rows Opening Doesn't Fit and Ending Doesn't Fit, and Mark by Hand](images/openings-does-not-fit.jpg)
 
-What happens then:
+What happens after **Doesn't Fit** (to put the time right yourself, choose **Mark by Hand**, see below):
 - The wrong time is gone, and Nuvio won't use it for this file again.
 - If another source has a time, that one is used, and you can refuse it in the same way. If there is none, the row has a check mark.
 - Nuvio goes through the sound it has heard so far and goes on listening. In a series without a fingerprint, two episodes of the season tell the opening together, once it's over.
@@ -195,7 +196,35 @@ By voice: "the opening doesn't fit", "the ending is wrong", "the credits don't f
 
 Pressed by mistake? While the row has a check mark, press it again and everything you refused in this episode is back.
 
-To see which source supplied the time (Sound, Picture, Shared, Chapters, Plex, IntroDB, AnimeSkip), turn on [Show Skip Source](setting:tvos_settings_show_skip_source) in Settings › Advanced › Diagnostics. It adds the source label to the Skip button and shows the time range and source under **Opening Doesn't Fit**, **Ending Doesn't Fit** and **Credits Don't Fit**.
+To see which source supplied the time (Sound, Picture, Shared, You, By Hand, Chapters, Plex, IntroDB, AnimeSkip), turn on [Show Skip Source](setting:tvos_settings_show_skip_source) in Settings › Advanced › Diagnostics. It adds the source label to the Skip button and shows the time range and source under **Opening Doesn't Fit**, **Ending Doesn't Fit** and **Credits Don't Fit**.
+
+## Mark it by hand
+When nobody knows the opening, the ending or the credits, or the time is off, set it yourself. You see the video's own pictures while you do it, so it takes a few presses.
+
+![Marking an ending: the picture, the time line, the pictures around it and the three steps](images/openings-mark-by-hand.jpg)
+
+There are three ways to it:
+- **Mark Opening**, **Mark Ending** or **Mark Credits** in the place of the Skip button. It comes by itself when Nuvio has stopped looking and found nothing, with the player's controls. To do without it, turn [Offer to Mark by Hand](setting:tvos_settings_offer_marking) off.
+- Hold the **Skip** button and choose **Mark by Hand**.
+- **•••** › **Speed** › **Options** › **Mark by Hand**, at any time.
+
+Then:
+1. Choose **Opening**, **Ending** or **Scene in the Ending**; in a movie **Credits** or **Scene in the Credits**.
+2. Press left and right until you are near the beginning. Hold them to go faster, press up for bigger jumps: 20 or 30 seconds, 1 or 5 minutes.
+3. Press down until the jump is **1 s** and find the exact second.
+4. Press OK. The same again for the end. An ending mostly goes to the end of the episode: press OK right away then.
+5. **Try It** plays the place and jumps like Skip would. **Save** keeps it, **Change** goes back.
+
+- **The video waits while you mark**, and goes on where it was. Back always returns one step.
+- **A scene between the credits**: mark the ending or the credits first, then **Scene in the Ending** or **Scene in the Credits**. Skip then stops before the scene and comes back after it.
+- **It belongs to this very file**, and it goes before everything else Nuvio knows. Automatic skipping goes by it as well.
+- **The next episodes find it by themselves.** Nuvio learns the opening's music from what you marked, and an ending's when no scene is in it. In a movie there is nothing to learn.
+- **With sharing on, it is sent at once**, and whoever plays the same file has it from the start. The Themeprint website lists it under **Marked by hand**. A time that was there before and was wrong is sent as one that doesn't fit.
+- **To take it back**, open **Mark by Hand** again and choose **Remove My Times**. What Nuvio found is used again, and the database forgets yours.
+- **Another viewer's mark is wrong?** **Doesn't Fit** works for it like for any other time.
+- It works in Nuvio's own player, AetherEngine, for videos longer than 5 minutes, not for live TV.
+
+By voice: "mark the opening", "mark the credits by hand", "mark by hand", "remove my times".
 
 ## Share what your Apple TV found
 
@@ -251,6 +280,7 @@ From then on just watch. Nuvio sends what the database doesn't have yet when an 
 | The file's name as a hash | To tell the same file when an add-on doesn't say its exact size |
 | Where the opening and the ending are, and what told it | So the button is right for the others |
 | Where the closing credits are that the picture showed, or that there are none; for a movie also its number at IMDb and TMDB | So nobody else has to look for them |
+| The times you marked by hand, or that you took them back | So the others have them from the start |
 | That a shared time doesn't fit, if you said so and no other was found | So the others stop getting it |
 | A time you said doesn't fit: the wrong start and end, what told it, where in the video you were and the player's engine. For credits found by the picture also the text Nuvio read in the pictures of the end | So the mistake can be made again and put right |
 | The fingerprint of an opening or ending the database doesn't have | So it's recognized in other releases and episodes |

@@ -1,5 +1,5 @@
 {
-  "version": 23,
+  "version": 24,
   "guides": [
     {
       "id": "aiostreams",
@@ -699,7 +699,15 @@
         "share anonymously",
         "anonymous",
         "anonymn",
-        "don't share"
+        "don't share",
+        "mark by hand",
+        "mark opening",
+        "mark ending",
+        "mark credits",
+        "manually",
+        "označit ručně",
+        "rucne",
+        "ručně"
       ]
     },
     {
