@@ -69,6 +69,8 @@ struct FilmCreditsState {
     var news: (found: SharedCredits?, refused: SharedCredits?, looks: String?)?
     /// No search before this.
     var notBefore = Date.distantPast
+    /// Too little memory, or no pictures came: it may never look. After a jump it only waits for a while.
+    var isHeldUp = false
     /// The last place of playback and when it was there, to notice a jump.
     var place = 0.0
     var seen = Date.distantPast
@@ -89,9 +91,10 @@ extension PlayerViewModel {
         return (meta, numbers)
     }
 
-    /// Nobody looks for this title's credits any more, or it never came to it because of too little memory.
+    /// Nobody looks for this title's credits any more, or nothing came of it until the last minute.
     var isCreditsSearchOver: Bool {
-        titleWithCredits != nil && filmCredits.task == nil && filmCredits.lookup == nil && (filmCredits.isDone || time.duration - time.current < 60)
+        titleWithCredits != nil && filmCredits.task == nil && filmCredits.lookup == nil
+            && (filmCredits.isDone || (filmCredits.isHeldUp && time.duration - time.current < 60))
     }
 
     private var isEndingTold: Bool { toldSkipIntervals.contains(where: \.isEnding) }
@@ -140,9 +143,10 @@ extension PlayerViewModel {
             return
         }
         guard FilmCreditsPictures.freeMemory >= FilmCredits.memoryToStart else {
-            filmCredits.notBefore = now + FilmCredits.calm
+            (filmCredits.notBefore, filmCredits.isHeldUp) = (now + FilmCredits.calm, true)
             return
         }
+        filmCredits.isHeldUp = false
         filmCredits.tries += 1
         filmCredits.task = Task(priority: .utility) { [weak self] in await self?.searchCredits(pictures, over: controller) }
     }
@@ -192,7 +196,7 @@ extension PlayerViewModel {
         ))
         guard let found else {
             filmCredits.isDone = filmCredits.tries >= FilmCredits.mostTries
-            filmCredits.notBefore = Date() + FilmCredits.rest
+            (filmCredits.notBefore, filmCredits.isHeldUp) = (Date() + FilmCredits.rest, true)
             return
         }
         filmCredits.isDone = true

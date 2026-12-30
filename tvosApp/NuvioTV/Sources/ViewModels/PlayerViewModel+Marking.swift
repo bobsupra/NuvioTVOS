@@ -13,6 +13,11 @@ struct SkipMarking: Equatable {
     static let sameTimes: Double = 3
     /// Shorter is no opening, no ending and no scene.
     static let shortest = 5
+    /// Whether an opening may still come, or be just over. Later the button would only stand there in every episode without one.
+    static func isOpeningNear(at time: Double, of duration: Double) -> Bool {
+        time < max(duration / 2, min(OpeningSound.listenSeconds + 5 * 60, duration * 0.8))
+    }
+
     /// Seconds of one jump, the widest first.
     static let jumps = [300, 60, 30, 20, 10, 1]
 
@@ -273,7 +278,7 @@ extension PlayerViewModel {
     func lookWhatIsUnfound() {
         var all: [SkipMarking.What] = []
         if ProfileSettings.current.object(forKey: SettingsKey.offerMarking) as? Bool ?? true, canMark, isSkipLookupOver, areMarksLookedUp {
-            if !isMarkingFilm, hasEpisodeWithOpening, times(of: .opening).isEmpty,
+            if !isMarkingFilm, hasEpisodeWithOpening, times(of: .opening).isEmpty, SkipMarking.isOpeningNear(at: time.current, of: time.duration),
                hasOpeningToCompare == false || time.current >= OpeningSound.listenSeconds { all.append(.opening) }
             if isCreditsSearchOver, times(of: .ending).isEmpty { all.append(.ending) }
         }

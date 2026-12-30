@@ -924,6 +924,9 @@ extension PlayerView {
         }
     }
 
+    /// Whether the Next Episode card leads to the Skip button, or to the one in its place, which only works with the controls.
+    private var canFocusSkipSegment: Bool { viewModel.showSkipSegmentCard || (viewModel.showMarkCard && viewModel.showControls) }
+
     /// Where the Skip button would be, to mark what nobody found. It never takes the focus by itself.
     @ViewBuilder
     var markLayer: some View {
@@ -944,7 +947,11 @@ extension PlayerView {
                 guard !isWakingFromBackground, direction == .down || direction == .right else { return }
                 if direction == .down { viewModel.suppressTimelineDownBriefly() }
                 skipSegmentFocused = false
-                requestedControlFocus = direction == .down ? .timeline : .firstTransportButton
+                if direction == .right, viewModel.showNextEpisodeCard {
+                    focusNextEpisode(allowWhenControlsVisible: true)
+                } else {
+                    requestedControlFocus = direction == .down ? .timeline : .firstTransportButton
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             .padding(.leading, 60)
@@ -1075,7 +1082,7 @@ extension PlayerView {
                             requestedControlFocus = .settings
                         }
                     case .left:
-                        if viewModel.showSkipSegmentCard {
+                        if canFocusSkipSegment {
                             nextEpisodeFocused = false
                             focusSkipSegment()
                         } else if viewModel.showControls {
@@ -1128,7 +1135,7 @@ extension PlayerView {
                                 requestedControlFocus = .settings
                             }
                         case .left:
-                            if viewModel.showSkipSegmentCard {
+                            if canFocusSkipSegment {
                                 cancelAutoPlayFocused = false
                                 focusSkipSegment()
                             } else if viewModel.showControls {

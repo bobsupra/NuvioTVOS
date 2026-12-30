@@ -514,6 +514,15 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertFalse(OpeningSamples.isEndingPlace(1960, like: [], duration: 2000))
     }
 
+    /// Beside the closing credits nobody wants to mark an opening. Where there is another episode to compare with, the
+    /// offer waits for the end of the listening, so a short episode needs time after that as well.
+    func testMarkingTheOpeningIsOfferedOnlyWhereOneCanBe() {
+        XCTAssertTrue(SkipMarking.isOpeningNear(at: 600, of: 2895))
+        XCTAssertFalse(SkipMarking.isOpeningNear(at: 2828, of: 2895))
+        XCTAssertTrue(SkipMarking.isOpeningNear(at: OpeningSound.listenSeconds, of: 1420))
+        XCTAssertFalse(SkipMarking.isOpeningNear(at: 1330, of: 1420))
+    }
+
     /// Set by hand once the listening is over, the opening is learned from what was heard of the file before.
     func testAnOpeningSetByHandIsLearnedFromWhatWasHeardBefore() {
         let mark = HeardOpening(start: 126, end: 216), before = episode(1, heard: 0...290)
