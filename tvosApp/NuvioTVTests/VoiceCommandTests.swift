@@ -74,6 +74,26 @@ final class VoiceCommandTests: XCTestCase {
         if case .player = command("play the scene", inPlayer: true) { XCTFail("no such command") }
     }
 
+    func testTimesSetByHand() {
+        for said in ["mark the opening", "mark the intro by hand", "set the opening manually", "adjust the opening by hand"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.mark(.opening)), said)
+        }
+        for said in ["mark the credits", "mark ending", "set the end credits by hand"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.mark(.ending)), said)
+        }
+        for said in ["mark the scene", "mark a scene in the credits", "mark the post-credits scene"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.mark(.scene)), said)
+        }
+        XCTAssertEqual(command("mark by hand", inPlayer: true), .player(.mark(nil)))
+        XCTAssertEqual(command("mark it manually", inPlayer: true), .player(.mark(nil)))
+        XCTAssertEqual(command("remove my times", inPlayer: true), .player(.removeMarks))
+        // Titles, and what isn't said about a time.
+        for said in ["mark of zorro", "the mark", "mark my words", "set the opening", "set it up"] {
+            if case .player(.mark) = command(said, inPlayer: true) { XCTFail(said) }
+        }
+        if case .player = command("mark the opening") { XCTFail("nothing plays") }
+    }
+
     /// `Double` reads "infinity", "nan" and "1e30" as numbers, which no season, episode or part is.
     func testInfinityIsAWordOfTheTitle() {
         func title(_ said: String) -> String? {

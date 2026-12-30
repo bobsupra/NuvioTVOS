@@ -100,6 +100,9 @@ extension PlayerViewModel {
         case .watch(let kind): watchByVoice(kind)
         case .scene: sceneByVoice()
         case .refuse(let kind): refuseByVoice(kind)
+        case .mark(let what): markByVoice(what)
+        case .removeMarks:
+            if markedSkipIntervals.isEmpty { showPlayerToast("You have set no times here") } else { removeAllMarks() }
         case .restart: seek(to: 0)
         case .nextChapter: jumpChapter(forward: true)
         case .previousChapter: jumpChapter(forward: false)
@@ -130,6 +133,19 @@ extension PlayerViewModel {
         }
         seek(to: scene)
         showPlayerToast("Scene after the credits")
+    }
+
+    /// Without a word of what to mark the screen asks first.
+    private func markByVoice(_ what: SkipMarking.What?) {
+        guard canMark else {
+            showPlayerToast("Nothing can be marked here")
+            return
+        }
+        guard marking == nil else { return }
+        if sidePanel != nil { closeSidePanel() }
+        startMarking(what ?? .ending)
+        // A movie has no opening to mark, and a scene lies in an ending that is known.
+        if let what, what == .opening ? !isMarkingFilm : what == .ending || canMarkScene { chooseMark(what) }
     }
 
     private func refuseByVoice(_ kind: PlaybackChapters.Kind) {
