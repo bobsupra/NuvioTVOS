@@ -40,8 +40,10 @@ struct CreditsPicture: Equatable, Sendable {
     }
 
     init(time: Double, pieces: [(place: CGRect, text: String, confidence: Float)], dark: Double, flat: Double) {
-        // Leaves and windows are read as a letter or two.
-        var pieces = pieces.filter { $0.confidence > 0.25 && $0.text.count > 2 && !Self.isChannelLogo($0.place) }
+        // Leaves and windows are read as a letter or two, but on black two may be a whole Chinese name.
+        var pieces = pieces.filter {
+            $0.confidence > 0.25 && ($0.text.count > 2 || (dark >= 0.9 && $0.text.count == 2 && $0.text.allSatisfy(FilmCredits.isEastAsian))) && !Self.isChannelLogo($0.place)
+        }
         if Self.isLowerChannelLogo(pieces.map(\.place)) { pieces = [] }
         self.init(
             time: time,
@@ -291,13 +293,21 @@ enum FilmCredits {
         guard picture.rows <= 6, picture.top >= subtitlesTop || picture.rows > 3 || isInCapitals(picture.text) || (picture.dark >= 0.97 && pieces.allSatisfy(isName)) else { return nil }
         // "rachael carpani", the way some films write all of them.
         if pieces.count <= 2, picture.text.allSatisfy({ $0.isLowercase || $0 == " " || $0 == "/" }), let name = pieces.last?.capitalized, isName(name) { return name }
-        let names = pieces.filter(isName)
+        let names = pieces.filter { isName($0) && (picture.dark >= 0.7 || !isMirrored($0)) }
         // Handwriting and names over a scene come with misread pieces.
         return names.count >= 2 || names.count * 2 >= pieces.count ? names.first : nil
     }
 
+    /// Latin and Cyrillic letters in one word: the writing on a glass door, seen from inside.
+    private static func isMirrored(_ piece: String) -> Bool {
+        piece.split(separator: " ").contains { word in
+            let letters = word.unicodeScalars.filter(\.properties.isAlphabetic)
+            return letters.contains { (0x0400...0x04FF).contains($0.value) } && letters.contains { $0.value < 0x0250 }
+        }
+    }
+
     /// Chinese, Japanese and Korean have no capital letters, but names are short.
-    private static func isEastAsian(_ character: Character) -> Bool {
+    fileprivate static func isEastAsian(_ character: Character) -> Bool {
         character.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x4E00...0x9FFF).contains($0.value) || (0xAC00...0xD7AF).contains($0.value) }
     }
 
@@ -387,6 +397,8 @@ enum FilmCredits {
         // A list of names is long too.
         let names = pieces.count(where: isName)
         if names >= 6, names * 2 >= pieces.count { return false }
+        // "Since 1975 / no other / Notre Dame / player has / been carried / off the field.": one sentence on short lines.
+        if text.hasSuffix("."), words.count >= 8, words.count(where: { $0.first?.isLowercase == true }) * 2 >= words.count, creditWords(in: text).words == 0 { return true }
         // "Let everything happen to you": a line of a poem.
         if pieces.count == 1, words.count >= 5, words.count(where: { $0.first?.isLowercase == true }) >= 4, creditWords(in: text).words == 0 { return true }
         // A whole one next to a letter from the photo.

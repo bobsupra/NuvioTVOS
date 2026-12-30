@@ -965,6 +965,36 @@ final class FilmCreditsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(parts.first).start, 5800, accuracy: 4, "\(parts)")
     }
 
+    /// The glass door of a restaurant from inside, in the last scene.
+    func testMirroredWritingIsNoName() async throws {
+        let parts = try await parts { time in
+            guard time >= 5770, time < 5796 else { return nil }
+            return .init(time: time, rows: 1, count: 1, top: 0.6, dark: 0.4, flat: 0.35, text: ["FЬ ПУС", "ЛOY WEИ", "ИЕМ JОВК"][Int(time / 4) % 3])
+        }
+        XCTAssertEqual(try XCTUnwrap(parts.first).start, 5800, accuracy: 4, "\(parts)")
+    }
+
+    /// What became of everybody, in a narrow column that stays when the picture is gone.
+    func testASentenceOnShortLinesBelongsToTheFilm() async throws {
+        let parts = try await parts { time in
+            guard time >= 5760, time < 5798 else { return nil }
+            return .init(time: time, rows: 6, count: 6, top: 0.5, dark: time < 5770 ? 0.2 : 0.95, flat: time < 5770 ? 0.3 : 0.93,
+                         text: "Since 1950 / no other / Sampletown / rider has / been carried / around the field.")
+        }
+        XCTAssertEqual(try XCTUnwrap(parts.first).start, 5800, accuracy: 4, "\(parts)")
+    }
+
+    func testTwoChineseCharactersOnBlackAreAName() {
+        func picture(_ text: String, dark: Double) -> CreditsPicture {
+            .init(time: 0, pieces: [(CGRect(x: 0.45, y: 0.45, width: 0.1, height: 0.05), text, 1)], dark: dark, flat: dark)
+        }
+        XCTAssertEqual(picture("王伟", dark: 1).count, 1)
+        XCTAssertGreaterThan(FilmCredits.weight(of: picture("王伟", dark: 1)), FilmCredits.black)
+        // On a wall, and leaves that look like a letter or two.
+        XCTAssertEqual(picture("王伟", dark: 0.4).count, 0)
+        XCTAssertEqual(picture("il", dark: 1).count, 0)
+    }
+
     func testAFileCutBeforeItsCreditsHasNone() async throws {
         let result = await FilmCredits.search(duration: 6000, earliest: 3600) { second in
             let time = (second / 2).rounded(.down) * 2
