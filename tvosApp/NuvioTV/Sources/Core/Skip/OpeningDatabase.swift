@@ -59,6 +59,7 @@ struct SharedOpenings: Codable, Equatable, Sendable {
         var names: [String]?
         var opening: HeardOpening?
         var ending: HeardOpening?
+        var recap: HeardOpening?
         /// Times the viewer said don't fit, whoever told them. Only in what is kept here; nil is not known.
         var wrongOpenings: [HeardOpening]?
         var wrongEndings: [HeardOpening]?
@@ -99,11 +100,19 @@ struct SharedOpenings: Codable, Equatable, Sendable {
         var language: String?
     }
 
+    /// An episode whose recap somebody sent the sound of: a file of its own (`OpeningDatabase.recaps`).
+    struct Recap: Codable, Equatable, Sendable {
+        var season: Int
+        var episode: Int
+        var language: String?
+    }
+
     static let format = 1
 
     var format = SharedOpenings.format
     var files: [File] = []
     var openings: [Learned] = []
+    var recaps: [Recap]?
 
     /// The same size and length is the same file, unless its sounds differ: some add-ons only say
     /// about how big a file is, so the same name and length will do as well. Without the size, the
@@ -293,6 +302,24 @@ actor OpeningDatabase {
             if !found.isEmpty { return found }
         }
         return []
+    }
+
+    private struct RecapSounds: Decodable {
+        struct Sound: Decodable { let sound: HeardEpisode }
+        let sounds: [Sound]
+    }
+
+    /// How the recap of this very episode sounds in the releases viewers played, in any language: another dub simply doesn't match.
+    func recaps(_ show: String, season: Int, episode: Int) async -> [HeardEpisode] {
+        guard let site else { return [] }
+        var found: [HeardEpisode] = []
+        for kind in SharedOpenings.Kind.allCases {
+            guard await shared(show, by: kind)?.recaps?.contains(where: { $0.season == season && $0.episode == episode }) == true,
+                  let data = try? await fetch(site.appendingPathComponent("data/recaps/\(kind.rawValue)/\(show)-\(season)-\(episode).json")),
+                  let recaps = try? JSONDecoder().decode(RecapSounds.self, from: data) else { continue }
+            found += recaps.sounds.map(\.sound)
+        }
+        return found
     }
 
     // MARK: Found here

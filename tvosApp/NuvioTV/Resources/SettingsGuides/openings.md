@@ -107,8 +107,9 @@ The order above is the same for everything. But an ordinary series has no finger
 - **The order can't be changed in Settings**, and there is no separate switch for anime. To use only chapters and IntroDB, turn [Openings and Endings by Sound](setting:tvos_settings_opening_by_sound) off; that goes for anime as well, and no openings are shared then.
 
 ### Recaps and previews
-These have no song of their own, so the sound can't tell them. A recap comes from IntroDB or from the file's chapters, the preview of the next episode only from the chapters:
+These have no song of their own, so the sound of other episodes can't tell them. A recap comes from the file's chapters, from Plex, from IntroDB or from another viewer, the preview of the next episode only from the chapters:
 - A chapter named "Recap", "Previously on", "Last Time" or the same in another language gives you **Skip Recap**. With [Recap](setting:auto_skip_recap) on, it's skipped by itself.
+- With sharing on, where a recap is and its fingerprint go to the database. Whoever plays another file of the same episode with the same audio gets **Skip Recap** too, even when that file has no chapters: Nuvio finds the recap there by its sound.
 - A chapter named "Preview", "Next Episode", "Next Time" or the same in another language gives you **Skip Preview**. There is only the button: nothing skips a preview by itself.
 - By voice: "skip recap" and "skip preview".
 
@@ -243,7 +244,7 @@ In short:
 
 What that brings:
 - **The same file**: whoever plays it after you has the button right from the start, without waiting for the sound.
-- **Another file of the same episode**: the opening's fingerprint you sent finds the song there too, wherever it is.
+- **Another file of the same episode**: the opening's fingerprint you sent finds the song there too, wherever it is. A recap's does the same, for that one episode.
 - **The next episodes**: one fingerprint is enough for the whole season, as long as the opening stays the same. It is tried in the other seasons too.
 - **Series that aren't anime**: nobody has their openings ready. The first viewer who shares one saves the others from learning it. It's sent once three episodes had the same music, so a scene that only two of them share doesn't get to the others. One known from another season is sent once a second episode has confirmed where it ends.
 
@@ -278,12 +279,13 @@ From then on just watch. Nuvio sends what the database doesn't have yet when an 
 | The show, season and episode, with their numbers at IMDb, TMDB, TheTVDB, MyAnimeList, AniList, AniDB and Kitsu | To find the episode again |
 | The file's size and length, and the languages of its audio and subtitles | To tell the same file from another release |
 | The file's name as a hash | To tell the same file when an add-on doesn't say its exact size |
-| Where the opening and the ending are, and what told it | So the button is right for the others |
+| Where the opening, the ending and the recap are, and what told it | So the button is right for the others |
 | Where the closing credits are that the picture showed, or that there are none; for a movie also its number at IMDb and TMDB | So nobody else has to look for them |
 | The times you marked by hand, or that you took them back | So the others have them from the start |
 | That a shared time doesn't fit, if you said so and no other was found | So the others stop getting it |
 | A time you said doesn't fit: the wrong start and end, what told it, where in the video you were and the player's engine. For credits found by the picture also the text Nuvio read in the pictures of the end | So the mistake can be made again and put right |
 | The fingerprint of an opening or ending the database doesn't have | So it's recognized in other releases and episodes |
+| The fingerprint of an episode's recap the database doesn't have | So it's recognized in other releases of that episode |
 | Nuvio's version and the language of the audio you played | A dub can have a different opening |
 
 **All of this is public**: with a GitHub account under the account's name, without one under no name at all. Nuvio may only write to that one database. It can do nothing else with your GitHub account.

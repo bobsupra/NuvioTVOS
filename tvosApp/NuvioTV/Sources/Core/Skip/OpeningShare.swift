@@ -68,9 +68,13 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     var audioLanguage: String?
     var opening: Times?
     var ending: Times?
+    /// "Previously on…", where the file's chapters or Plex tell it.
+    var recap: Times?
+    /// How that one sounds, to find it in another release of the same episode. No other episode has it.
+    var recapSound: HeardEpisode?
     /// The closing credits, seen in the picture. A film's are sent on their own.
     var credits: SharedCredits?
-    /// "opening" or "ending": the database's time for the file doesn't fit, and no other was found.
+    /// "opening", "ending" or "recap": the database's time for the file doesn't fit, and no other was found.
     /// "credits": the credits aren't where `refusedCredits` says.
     var wrong: [String]?
     var refusedCredits: SharedCredits?
@@ -124,7 +128,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
         new.wrong = wrong?.filter { kind in
             // Its own Apple TV may have found them, and the next one shouldn't.
             guard kind != "credits" else { return refusedCredits.map { refused in files[0]?.wrongCredits.map { $0.rule < refused.rule || !$0.isSame(as: refused) } ?? true } ?? false }
-            return (kind == "opening" ? files[0]?.opening : files[0]?.ending) != nil
+            return (kind == "opening" ? files[0]?.opening : kind == "recap" ? files[0]?.recap : files[0]?.ending) != nil
         }
         if new.wrong?.isEmpty == true { new.wrong = nil }
         for case let file? in files {
@@ -134,39 +138,49 @@ struct OpeningContribution: Codable, Equatable, Sendable {
             }
             if isKnown(opening, file.opening) { new.opening = nil }
             if isKnown(ending, file.ending) { new.ending = nil }
+            if isKnown(recap, file.recap) { new.recap = nil }
             if let credits, let known = file.credits, known.rule >= credits.rule, known.isSame(as: credits) { new.credits = nil }
         }
         // As many for each language.
         let known = [shared, others].flatMap { $0?.openings ?? [] }.filter { $0.season == season && $0.language == audioLanguage }
         if known.count >= OpeningSoundStore.maxKnown { new.learned = nil }
+        let recaps = [shared, others].flatMap { $0?.recaps ?? [] }
+        if recaps.contains(.init(season: season, episode: episode, language: audioLanguage)) { new.recapSound = nil }
         return new.isEmpty ? nil : new
     }
 
-    /// GitHub takes 65,536 characters at once, and a theme's fingerprint is up to a half of it.
+    /// GitHub takes 65,536 characters at once, and the fingerprint of a theme or a recap is up to a half of it.
     var parts: [OpeningContribution] {
-        var main = self
-        main.themes = []
+        var main = self, recap = withoutFindings
+        (main.themes, main.recapSound, recap.recapSound) = ([], nil, recapSound)
         let each = themes.map { theme in
-            var one = self
-            (one.opening, one.ending, one.wrong, one.learned, one.themes, one.credits, one.refusedCredits, one.refused, one.looks) = (nil, nil, nil, nil, [theme], nil, nil, nil, nil)
-            one.byHand = nil
+            var one = withoutFindings
+            one.themes = [theme]
             return one
         }
-        return (main.isEmpty ? [] : [main]) + each
+        return [main, recap].filter { !$0.isEmpty } + each
+    }
+
+    /// Only which episode and file it is about.
+    private var withoutFindings: OpeningContribution {
+        var one = self
+        (one.opening, one.ending, one.recap, one.recapSound, one.learned, one.themes) = (nil, nil, nil, nil, nil, [])
+        (one.wrong, one.credits, one.refusedCredits, one.refused, one.looks, one.byHand) = (nil, nil, nil, nil, nil, nil)
+        return one
     }
 
     /// What waits for a third episode; the rest goes at once.
     var onlyOpening: OpeningContribution {
-        var one = self
-        (one.ending, one.wrong, one.themes, one.credits, one.refusedCredits, one.refused, one.looks) = (nil, nil, [], nil, nil, nil, nil)
-        one.byHand = nil
+        var one = withoutFindings
+        (one.opening, one.learned) = (opening, learned)
         return one
     }
 
     /// Times say nothing without a way to tell the file.
     var isEmpty: Bool {
         let isKnownFile = (size ?? 0) > 0 || nameHash != nil || tracks?.audio.isEmpty == false
-        return !(isKnownFile && (opening != nil || ending != nil || wrong != nil || credits != nil || refused?.isEmpty == false || byHand?.isEmpty == false)) && learned == nil && themes.isEmpty
+        return !(isKnownFile && (opening != nil || ending != nil || recap != nil || wrong != nil || credits != nil || refused?.isEmpty == false || byHand?.isEmpty == false))
+            && learned == nil && recapSound == nil && themes.isEmpty
     }
 
     private func creditsKey(_ credits: SharedCredits) -> String {
@@ -185,7 +199,8 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     /// The same finding isn't sent twice, but another time for the same file is.
     var key: String {
         let about = { (times: Times) in Int((times.start / 5).rounded()) }
-        let what = [opening.map { "opening\(about($0))" }, ending.map { "ending\(about($0))" }, learned.map { _ in "sound" }].compactMap { $0 }
+        let what = [opening.map { "opening\(about($0))" }, ending.map { "ending\(about($0))" }, learned.map { _ in "sound" },
+                    recap.map { "recap\(about($0))" }, recapSound.map { _ in "recap-sound" }].compactMap { $0 }
             + (wrong ?? []).map { "wrong-" + $0 }
             + [credits.map { "credits" + creditsKey($0) }, refusedCredits.map { "refused" + creditsKey($0) }].compactMap { $0 }
             // Refused credits are there already, and can be taken back.

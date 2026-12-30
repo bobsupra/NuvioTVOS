@@ -16,6 +16,8 @@ final class OpeningSoundRun {
     var consumer: Task<Void, Never>?
     /// Gets the anime's openings while the listening already goes on.
     var themes: Task<Void, Never>?
+    /// The same for how the episode's recap sounds.
+    var recaps: Task<Void, Never>?
     var isFinished = false
     /// Found, or nothing to compare with: not even going back starts it again.
     var isDone = false
@@ -162,6 +164,7 @@ extension PlayerViewModel {
         run.isFinished = true
         run.consumer?.cancel()
         run.themes?.cancel()
+        run.recaps?.cancel()
         run.unsubscribe?()
         run.unsubscribe = nil
         run.listener = nil
@@ -295,8 +298,7 @@ extension PlayerViewModel {
             guard !Task.isCancelled else { return }
             self?.takeRefused(own)
             self?.showMeasured(opening: own?.opening, ending: own?.ending, by: OpeningSound.keptProvider, duration: duration)
-            guard own?.opening == nil || own?.ending == nil,
-                  let episode = await Self.databaseEpisode(anime: ids, imdbID: imdbID, season: numbers.season, episode: numbers.episode) else { return }
+            guard let episode = await Self.databaseEpisode(anime: ids, imdbID: imdbID, season: numbers.season, episode: numbers.episode) else { return }
             // Only an anime's ending is looked for.
             let isWhole = { @Sendable (file: SharedOpenings.File?) in
                 (own?.opening ?? file?.opening) != nil && (episode.malID == nil || (own?.ending ?? file?.ending) != nil)
@@ -304,15 +306,19 @@ extension PlayerViewModel {
             let ofThisFile = { @Sendable (shared: SharedOpenings) in
                 shared.file(season: episode.season, episode: episode.episode, size: size, duration: duration, tracks: tracks, name: name)
             }
+            var isKnown = own?.opening != nil && own?.ending != nil
             for kind in SharedOpenings.Kind.allCases {
-                let shared = await OpeningDatabase.shared.shared(episode.show, by: kind) { isWhole(ofThisFile($0)) }
+                let isEnough = isKnown
+                let shared = await OpeningDatabase.shared.shared(episode.show, by: kind) { isEnough || isWhole(ofThisFile($0)) }
                 guard !Task.isCancelled else { return }
                 guard let file = shared.flatMap(ofThisFile) else { continue }
+                OpeningSound.toldRecap(file.recap, duration: duration, by: kind.provider).map { self?.showFoundBySound($0) }
+                if isKnown { continue }
                 self?.showMeasured(
                     opening: own?.opening == nil ? file.opening : nil, ending: own?.ending == nil ? file.ending : nil,
                     by: kind.provider, duration: duration
                 )
-                if isWhole(file) { return }
+                isKnown = isWhole(file)
             }
         }
     }
@@ -621,6 +627,13 @@ extension PlayerViewModel {
         let ending = openingSoundRuns[.ending]?.isFallbackTheme == true ? nil
             : OpeningContribution.times(skipSegments.first { $0.isEnding && !OpeningSound.isGuess($0) }, duration: duration)
         let refused = wrongSkipIntervals, refusals = refusals, credits = filmCredits.news
+        let recap = skipSegments.first(where: \.isRecap).flatMap { recap in
+            let times = OpeningContribution.times(recap, duration: duration)
+            return times.flatMap { OpeningSound.toldRecap(.init(start: $0.start, end: $0.end), duration: duration, by: $0.source) == nil ? nil : $0 }
+        }
+        // The file's own chapters know best what its recap is. Found by the sound, the database has that sound already.
+        let recapListener = recap.flatMap { $0.source == OpeningSound.provider ? nil : openingSoundListeners[.opening] }
+        let recapShift = openingSoundRuns[.opening]?.shift ?? 0
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         var numbersElsewhere = ["season": "\(numbers.season)", "episode": "\(numbers.episode)"]
         numbersElsewhere["imdb"] = imdbID
@@ -636,8 +649,8 @@ extension PlayerViewModel {
             guard let way = OpeningShare.way(of: profile),
                   let episode = await Self.databaseEpisode(anime: ids, imdbID: imdbID, season: numbers.season, episode: numbers.episode) else { return }
             // Another viewer's time that doesn't fit, with nothing to put in its place.
-            var wrong = [("opening", opening == nil, true), ("ending", ending == nil, false)].filter { _, isMissing, isIntro in
-                isMissing && refused.contains { $0.isIntro == isIntro && $0.provider == way.kind.provider }
+            var wrong = [("opening", opening == nil), ("ending", ending == nil), ("recap", recap == nil)].filter { kind, isMissing in
+                isMissing && refused.contains { $0.kindName == kind && $0.provider == way.kind.provider }
             }.map(\.0)
             if credits?.refused != nil { wrong.append("credits") }
             var made: [(theme: AnimeTheme, sound: AnimeThemes.Sound)] = [], hasTheme = false
@@ -653,11 +666,15 @@ extension PlayerViewModel {
                 app: version, show: episode.show, season: episode.season, episode: episode.episode,
                 ids: numbersElsewhere.merging(animeIDs) { own, _ in own },
                 title: title, size: size, duration: duration, tracks: tracks, nameHash: nameHash,
-                audioLanguage: language, opening: opening, ending: ending,
+                audioLanguage: language, opening: opening, ending: ending, recap: recap,
                 credits: credits?.found, wrong: wrong.isEmpty ? nil : wrong, refusedCredits: credits?.refused,
                 refused: refusals.isEmpty ? nil : refusals, looks: credits?.looks,
                 themes: made.map { .init(kind: $0.theme.kind, link: $0.theme.link, episodes: $0.theme.episodes, seconds: $0.sound.seconds, signature: $0.sound.signature) }
             )
+            if let recap, let recapListener {
+                let times = HeardOpening(start: max(0, recap.start - recapShift), end: recap.end - recapShift)
+                finding.recapSound = await recapListener.finish().recap(at: times)
+            }
             let stored = opening == nil ? [] : OpeningSoundStore.load(show: showID, season: numbers.season)
             let heard = stored.first { $0.episode == numbers.episode }
             if let heard, heard.hasSureOpening, heard.hasWholeOpening, !hasTheme || heard.isNewSong == true {
@@ -735,8 +752,33 @@ extension PlayerViewModel {
         guard openingSoundRuns[part] === run, !run.isFinished else { return nil }
         run.listener = listener
         openingSoundListeners[part] = listener
-        if part == .opening { addThemes(to: listener, of: run) }
+        if part == .opening {
+            addThemes(to: listener, of: run)
+            addRecaps(to: listener, of: run)
+        }
         return (subscribe(run, to: part), listener)
+    }
+
+    /// The recap comes before the opening mostly, so whoever listens for that one hears it too. Another release of the
+    /// episode tells where it is, unless this very file's is known.
+    private func addRecaps(to listener: OpeningListener, of run: OpeningSoundRun) {
+        guard OpeningDatabase.site != nil, openingFilm == nil, let (meta, (season, episode)) = openEpisode else { return }
+        let ids = animeEpisodeIDs(season: season, episode: episode), imdbID = Self.imdbID(of: meta), shared = sharedOpeningTask
+        run.recaps?.cancel()
+        run.recaps = Task(priority: .utility) { [weak self, weak run] in
+            await shared?.value
+            guard !Task.isCancelled, self?.skipSegments.contains(where: \.isRecap) == false,
+                  let known = await Self.databaseEpisode(anime: ids, imdbID: imdbID, season: season, episode: episode) else { return }
+            let sounds = await OpeningDatabase.shared.recaps(known.show, season: known.season, episode: known.episode)
+            guard !sounds.isEmpty, !Task.isCancelled else { return }
+            await listener.listenForRecap(sounds) { [weak self, weak run] recap in
+                _ = Task { @MainActor in
+                    guard let self, let run, self.openingSoundRuns[.opening] === run else { return }
+                    let here = HeardOpening(start: max(0, recap.start + run.shift), end: recap.end + run.shift)
+                    OpeningSound.toldRecap(here, duration: self.time.duration, by: OpeningSound.provider).map(self.showFoundBySound)
+                }
+            }
+        }
     }
 
     private func subscribe(_ run: OpeningSoundRun, to part: OpeningSoundRun.Part) -> AsyncStream<AudioTapBuffer> {
@@ -977,6 +1019,7 @@ extension PlayerViewModel {
         run.isFinished = true
         run.consumer?.cancel()
         run.themes?.cancel()
+        run.recaps?.cancel()
         run.unsubscribe?()
         run.unsubscribe = nil
         guard let listener = run.listener else { return }

@@ -880,6 +880,52 @@ final class OpeningSoundTests: XCTestCase {
         }
     }
 
+    /// Another release of the same episode begins with a logo, so everything in it comes later.
+    func testARecapIsFoundInAnotherRelease() async throws {
+        let recap = melody(seconds: 40, seed: 7), story = melody(seconds: 30, seed: 8)
+        let one = OpeningListener(episode: 2, others: []) { _, _ in }
+        try await play(recap + story, to: one)
+        let heard = await one.finish()
+        let sound = try XCTUnwrap(heard.recap(at: .init(start: 0, end: 40)))
+        XCTAssertNil(heard.recap(at: .init(start: 300, end: 340)), "never heard")
+
+        let found = Recaps()
+        let two = OpeningListener(episode: 2, others: []) { _, _ in }
+        await two.listenForRecap([sound]) { found.add($0) }
+        try await play(melody(seconds: 12, seed: 1) + Array(recap.prefix(10 * 48_000)), to: two)
+        XCTAssertEqual(try XCTUnwrap(found.all.first).start, 12, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(found.all.first).end, 52, accuracy: 0.5)
+
+        // The sound came from the database only after it was played, and once is enough.
+        let late = Recaps()
+        let three = OpeningListener(episode: 2, others: []) { _, _ in }
+        try await play(melody(seconds: 12, seed: 1) + recap, to: three)
+        await three.listenForRecap([sound]) { late.add($0) }
+        try await play(story, to: three)
+        XCTAssertEqual(late.all.map { $0.start.rounded() }, [12])
+
+        // Another episode has another one.
+        let other = Recaps()
+        let four = OpeningListener(episode: 3, others: []) { _, _ in }
+        await four.listenForRecap([sound]) { other.add($0) }
+        try await play(melody(seconds: 40, seed: 11) + story, to: four)
+        XCTAssertTrue(other.all.isEmpty)
+    }
+
+    func testARecapIsAShortPartOfTheFirstHalf() {
+        XCTAssertEqual(OpeningSound.toldRecap(.init(start: 0, end: 58), duration: 2400, by: "shared")?.type, "recap")
+        XCTAssertNil(OpeningSound.toldRecap(.init(start: 0, end: 400), duration: 2400, by: "shared"))
+        XCTAssertNil(OpeningSound.toldRecap(.init(start: 1300, end: 1360), duration: 2400, by: "shared"))
+        XCTAssertNil(OpeningSound.toldRecap(nil, duration: 2400, by: "shared"))
+    }
+
+    private final class Recaps: @unchecked Sendable {
+        private let lock = NSLock()
+        private var found: [HeardOpening] = []
+        var all: [HeardOpening] { lock.withLock { found } }
+        func add(_ one: HeardOpening) { lock.withLock { found.append(one) } }
+    }
+
     /// The next episode has a middle that is 4 s longer, as real title sequences do.
     func testALongerMiddleIsHeardToTheEnd() async throws {
         let a = melody(seconds: 30, seed: 7), b = melody(seconds: 32, seed: 9)

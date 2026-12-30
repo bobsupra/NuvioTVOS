@@ -229,6 +229,13 @@ enum OpeningSound {
         )
     }
 
+    /// The same for a recap: in the first half, and as long as its chapters are.
+    static func toldRecap(_ times: HeardOpening?, duration: Double, by provider: String) -> SkipInterval? {
+        guard let times, times.start >= 0, times.end <= duration / 2,
+              PlaybackChapters.extraSeconds.contains(times.end - times.start) else { return nil }
+        return SkipInterval(startTime: times.start, endTime: times.end, type: "recap", provider: provider)
+    }
+
     /// The opening somebody else marked in this episode, if it has an opening's length.
     static func marked(in segments: [SkipInterval]) -> SkipInterval? {
         segments.first {
@@ -346,6 +353,13 @@ struct HeardEpisode: Codable, Equatable, Sendable {
     var hasWholeOpening: Bool {
         guard let opening else { return false }
         return heardOpeningSeconds >= 0.9 * (opening.end - opening.start)
+    }
+
+    /// How the recap at `times` sounded: a part of it tells another release where all of it is. Nil when too little of it was heard.
+    func recap(at times: HeardOpening) -> HeardEpisode? {
+        var recap = HeardEpisode(episode: episode, pieces: pieces, opening: times).trimmed
+        recap.pieces = Array(recap.pieces.sorted { $0.start < $1.start }.prefix(RecapMatcher.mostPieces))
+        return recap.heardOpeningSeconds >= min(RecapMatcher.leastHeard, (times.end - times.start) / 2) ? recap : nil
     }
 
     /// Without the pieces the opening has no part in, once it is known.
@@ -697,6 +711,37 @@ struct OpeningMatcher {
     }
 }
 
+/// Tells where an episode's recap is from how the same episode sounded in another release. The two go alike from
+/// one end to the other, so a few seconds of the recap in the same place say where all of it is.
+struct RecapMatcher {
+    static let hitsToKnow = 4
+    /// What is kept of a recap, in minutes and in seconds.
+    static let mostPieces = 2
+    static let leastHeard: Double = 20
+
+    private let recaps: [HeardOpening?]
+    private var runs: [(recap: Int, shift: Double, last: Double, hits: Int)] = []
+
+    init(sounds: [HeardEpisode]) { recaps = sounds.map(\.opening) }
+
+    /// Takes the window that begins at `time`; returns the recap once it is certain.
+    mutating func add(at time: Double, hits: [OpeningMatcher.Hit]) -> HeardOpening? {
+        runs.removeAll { time - $0.last > OpeningMatcher.patience }
+        for hit in hits where recaps.indices.contains(hit.episode) {
+            // The scenes around it are in the pieces as well, but only the recap itself counts.
+            guard let recap = recaps[hit.episode], hit.time >= recap.start - OpeningMatcher.window, hit.time < recap.end else { continue }
+            let shift = time - hit.time
+            guard let index = runs.firstIndex(where: { $0.recap == hit.episode && abs($0.shift - shift) <= OpeningMatcher.tolerance }) else {
+                runs.append((hit.episode, shift, time, 1))
+                continue
+            }
+            if runs[index].last < time { (runs[index].last, runs[index].hits) = (time, runs[index].hits + 1) }
+            if runs[index].hits >= Self.hitsToKnow { return HeardOpening(start: max(0, recap.start + shift), end: recap.end + shift) }
+        }
+        return nil
+    }
+}
+
 /// Listens to the beginning of an episode: keeps how it sounds and compares it with the
 /// season's other episodes.
 actor OpeningListener {
@@ -748,6 +793,9 @@ actor OpeningListener {
     }
 
     private var windows: [Window] = []
+    /// How this episode's recap sounded in other releases, until it is found.
+    private var recap: (matcher: RecapMatcher, session: SHSession, onFound: @Sendable (HeardOpening) -> Void)?
+    private var hasRecapToCompare = false
     private var isAfterGap = false
     private var hasMore = false
 
@@ -807,6 +855,20 @@ actor OpeningListener {
         hasMore = !windows.isEmpty
     }
 
+    /// Looks for the recap as well, also in what was heard already.
+    func listenForRecap(_ sounds: [HeardEpisode], onFound: @escaping @Sendable (HeardOpening) -> Void) {
+        recap = Self.session(comparingWith: sounds).map { (RecapMatcher(sounds: sounds), $0, onFound) }
+        hasRecapToCompare = recap != nil && !windows.isEmpty
+    }
+
+    private func compareWithRecap(_ window: Window) async {
+        guard let session = recap?.session else { return }
+        let hits = await Self.hits(of: window.signature, in: session)
+        guard let found = recap?.matcher.add(at: window.time, hits: hits) else { return }
+        recap?.onFound(found)
+        recap = nil
+    }
+
     private static func session(comparingWith others: [HeardEpisode]) -> SHSession? {
         let catalog = SHCustomCatalog()
         var isEmpty = true
@@ -843,6 +905,10 @@ actor OpeningListener {
         keep(sound, from: tap.sourceTime, to: end)
 
         while hasMore { await compareAgain() }
+        if hasRecapToCompare {
+            hasRecapToCompare = false
+            for window in windows { await compareWithRecap(window) }
+        }
         if recent.isEmpty { recentStart = tap.sourceTime }
         recent.append(contentsOf: UnsafeBufferPointer(start: samples, count: Int(sound.frameLength)))
         let window = Int(OpeningMatcher.window * rate), hop = Int(OpeningMatcher.hop * rate)
@@ -858,6 +924,7 @@ actor OpeningListener {
             if windows.count == Self.maxWindows { windows.removeFirst() }
             windows.append(current)
             await compare(current)
+            await compareWithRecap(current)
         }
     }
 

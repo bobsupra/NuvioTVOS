@@ -477,6 +477,57 @@ final class OpeningDatabaseTests: XCTestCase {
         XCTAssertTrue(told.isEmpty, "nobody knows which file")
     }
 
+    // MARK: Recaps
+
+    func testARecapsTimesAndSoundAreShared() throws {
+        let sound = HeardEpisode(episode: 2, pieces: [.init(start: 0, duration: 60, signature: Data([1]))], opening: .init(start: 4, end: 58))
+        var told = finding()
+        (told.opening, told.audioLanguage) = (nil, "eng")
+        (told.recap, told.recapSound) = (.init(start: 4, end: 58, source: "chapters"), sound)
+        XCTAssertFalse(told.isEmpty)
+        XCTAssertNotEqual(told.key, finding().key)
+        XCTAssertEqual(try JSONDecoder().decode(OpeningContribution.self, from: JSONEncoder().encode(told)), told)
+        // Together with an opening's sound it could be too long.
+        XCTAssertEqual(told.parts.map { [$0.recap != nil, $0.recapSound != nil] }, [[true, false], [false, true]])
+        XCTAssertTrue(told.onlyOpening.isEmpty)
+
+        var known = SharedOpenings(files: [.init(season: 1, episode: 2, size: 1000, duration: 1440, recap: .init(start: 5, end: 57))])
+        XCTAssertNil(told.adding(to: known)?.recap)
+        XCTAssertEqual(told.adding(to: known)?.recapSound, sound)
+        known.recaps = [.init(season: 1, episode: 2, language: "jpn")]
+        XCTAssertNotNil(told.adding(to: known), "another language sounds different")
+        known.recaps?.append(.init(season: 1, episode: 2, language: "eng"))
+        XCTAssertNil(told.adding(to: known))
+
+        (told.recap, told.recapSound, told.wrong) = (nil, nil, ["recap"])
+        XCTAssertEqual(told.adding(to: known)?.wrong, ["recap"])
+        XCTAssertNil(told.adding(to: SharedOpenings()))
+    }
+
+    func testOnlyAnEpisodeWithARecapsSoundIsAskedForIt() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let show = Data(#"{"format":1,"files":[],"openings":[],"recaps":[{"season":1,"episode":2,"language":"eng"}]}"#.utf8)
+        let recap = Data(#"{"format":1,"sounds":[{"language":"eng","sound":{"episode":2,"pieces":[{"start":0,"duration":60,"signature":"AQ=="}],"opening":{"start":4,"end":58}}}]}"#.utf8)
+        let asked = AskedPaths()
+        let database = OpeningDatabase(site: URL(string: "https://example.com"), folder: folder) { url in
+            asked.add(url.path)
+            return url.path == "/data/anonymous/tt1.json" ? show : url.path == "/data/recaps/anonymous/tt1-1-2.json" ? recap : nil
+        }
+        let none = await database.recaps("tt1", season: 1, episode: 3)
+        XCTAssertEqual(none, [])
+        let found = await database.recaps("tt1", season: 1, episode: 2)
+        XCTAssertEqual(found.map(\.opening), [.init(start: 4, end: 58)])
+        XCTAssertEqual(asked.all, ["/data/shared/tt1.json", "/data/anonymous/tt1.json", "/data/recaps/anonymous/tt1-1-2.json"])
+    }
+
+    private final class AskedPaths: @unchecked Sendable {
+        private let lock = NSLock()
+        private var paths: [String] = []
+        var all: [String] { lock.withLock { paths } }
+        func add(_ path: String) { lock.withLock { paths.append(path) } }
+    }
+
     /// A dub's own song has its place next to the original's.
     func testEachLanguageHasItsOpenings() {
         var known = SharedOpenings(openings: (1...OpeningSoundStore.maxKnown).map { .init(season: 1, sound: learned($0), language: "ja") })
