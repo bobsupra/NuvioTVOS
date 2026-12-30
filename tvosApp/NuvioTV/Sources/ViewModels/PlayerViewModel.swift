@@ -808,6 +808,8 @@ class PlayerViewModel: ObservableObject {
     private var didApplySavedAudioSelection = false
     var didApplySavedSubtitleSelection = false
     private var didApplyAudioPreference = false
+    /// The track list last searched for a preferred language, so a poll does not search it again.
+    private var audioTracksSearchedForPreference: [AudioTrack] = []
     var didApplySubtitlePreference = false
     /// Progressive subtitle fetches may improve an automatic match, but must
     /// never replace a subtitle (including Off) explicitly chosen in the panel.
@@ -2321,6 +2323,7 @@ class PlayerViewModel: ObservableObject {
         self.didApplySavedAudioSelection = effectiveSelection?.audio == nil
         self.didApplySavedSubtitleSelection = effectiveSelection?.subtitle == nil
         self.didApplyAudioPreference = false
+        self.audioTracksSearchedForPreference = []
         self.didApplySubtitlePreference = false
         self.hasExplicitSubtitleSelection = false
         self.sceneSessionID = UUID()
@@ -9280,31 +9283,49 @@ class PlayerViewModel: ObservableObject {
     }
 
     private func applyAudioPreferenceIfNeeded() {
-        guard !didApplyAudioPreference, !didApplySavedAudioSelection, pendingTrackSelection?.audio == nil else { return }
+        guard !didApplyAudioPreference, pendingTrackSelection?.audio == nil else { return }
+        // Secondary audio is the viewer's choice, and so is going back from it.
+        guard !externalAudioState.isActive, !externalAudioState.isBusy else {
+            didApplyAudioPreference = true
+            return
+        }
+        // No track is selected until the engine has made its own pick.
+        guard audioTracks != audioTracksSearchedForPreference,
+              let playing = audioTracks.first(where: { $0.isSelected }) else { return }
+        audioTracksSearchedForPreference = audioTracks
         let languages = preferredAudioLanguageCodes()
         guard !languages.isEmpty else {
             didApplyAudioPreference = true
             return
         }
         // The first language with a track wins: the preferred one, then the
-        // secondary one. Within a language, the best-ranked track wins.
+        // secondary one. Within a language, the best-ranked track wins, and
+        // the engine's pick wins a tie: it knows commentary and Atmos tracks.
         let match = languages.lazy.compactMap { language in
             self.audioTracks
                 .enumerated()
                 .compactMap({ offset, track -> (offset: Int, rank: Int, track: AudioTrack)? in
-                    guard let rank = Self.audioTrackMatchRank(track, matches: language) else { return nil }
-                    return (offset, rank, track)
+                    guard Self.audioTagAllows(track, language: language),
+                          let rank = Self.audioTrackMatchRank(track, matches: language) else { return nil }
+                    return (track.id == playing.id ? -1 : offset, rank, track)
                 })
                 .min(by: { ($0.rank, $0.offset) < ($1.rank, $1.offset) })?
                 .track
         }.first
-        guard let matchingTrack = match else { return }
+        // A right pick is not final: on a remote HLS stream, AVPlayer can leave it for the
+        // Apple TV's language a moment later, even after the first frame.
+        guard let matchingTrack = match, matchingTrack.id != playing.id else { return }
         didApplyAudioPreference = true
-        let wasDifferent = audioTracks.first(where: { $0.isSelected })?.id != matchingTrack.id
         selectAudio(matchingTrack, persist: false)
-        if wasDifferent {
+        if !hasExplicitSubtitleSelection {
             didApplySubtitlePreference = false
         }
+    }
+
+    /// A title counts only when the tag names no other language: "Audio en Español" tagged `spa` is not English.
+    private static func audioTagAllows(_ track: AudioTrack, language: String) -> Bool {
+        SubtitleLanguagePreferences.matches(track.language, target: language)
+            || SubtitleLanguagePreferences.detectedTrackLanguage(from: [track.language]) == nil
     }
 
     static func automaticSubtitlePolicy(
