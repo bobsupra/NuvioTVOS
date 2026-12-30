@@ -49,20 +49,20 @@ Download the latest Apple TV `.ipa` from [Releases](https://github.com/bobsupra/
 ## Latest tvOS Beta
 
 <!-- BEGIN LATEST_BETA -->
-**Beta 3.6.1** is the latest tvOS release.
+**Beta 3.6.2** is the latest tvOS release.
 
-[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.6.1/NuvioTV-3.6.1-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.6.1) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
+[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.6.2/NuvioTV-3.6.2-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.6.2) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
 <!-- END LATEST_BETA -->
 
 The IPA requires a compatible tvOS development or sideloading signing workflow before installation.
 
-### New in Beta 3.6.1
+### New in Beta 3.6.2
 
-- **Recognize Openings & Endings by Sound (#1071):** On-device ShazamKit matching for 14,600+ anime songs and learned TV intros/outros so Skip buttons fit every release with zero extra bandwidth, plus anime **filler** and **recap** tags/auto-skip.
-- **Downloads, NAS (WebDAV) & Live TV Recording (#1051):** Background `URLSession` downloads (direct, plugin/AIOStreams, and cached RD/PM/TorBox torrents), optional WebDAV NAS offloading, dedicated **Downloads** tab with progress indicators, and TV guide recording.
-- **Voice Search, Browser & Desktop Settings (#995, #971, #650):** Hold the Siri Remote mic button for voice search and commands, configure add-ons or open `atvloadly` in the built-in browser, and try the optional grouped **Desktop Settings Layout**.
-- **AetherEngine 7.86+, FFmpegBuild 4.2.2 & Audio:** Default `7.1.4` Atmos/DTS:X spatial layout, **DTS-HD + Compressed** preset, **Decode DTS:X**, **Anime4K Line Art** options, Fast VOD Start read-ahead fix (#1069), MPV bridge fix (#1068), and non-English **Sync by Audio** (#987, #1008).
-- **IPTV, Calendar, Streams & Stability:** IPTV Source Load Status tab and faster XMLTV parsing (#1038), Calendar crash & TMDB-reduction overhaul (#1009), Usenet season-pack file matching (#981), 200 MB poster cache cap (#1059), Discover sidebar tab, and 403 localized strings across all 38 languages.
+- **New TV App Layout & Desktop Home (#649, #651):** Showcases the redesigned **TV App** full-screen hero layout with isolated row windowing, scroll hold, and synopsis overlay, plus the optional **Desktop** slideshow layout, **Grid View** hero rows from collections, and **Library premieres in Continue Watching** (#1131).
+- **Phone Remote (#1139, #1150):** Control Apple TV from your phone with a lasting address, live loading progress, auto-opening typing, flick gestures, and quick links.
+- **Catalog Quality Badges, Search & Card Depth:** Adds **4K/HD** and **Blu-ray/Digital** poster/hero badges, a **People** search filter, auto-clear search (#1126), **Card Depth Effect** (with **Liquid Glass Subtle** default), and New Year seasonal icons/animation.
+- **Downloads, P2P (libtorrent 2.1.3) & Usenet Direct (#1122–#1124, #1135):** Usenet and P2P downloads (in parts while asleep) with shared speed limits, **libtorrent 2.1.3** built from source, one-press Usenet Direct install + plugin **Statistics** window, and hardened WebDAV HTTP `412` collision safety.
+- **Playback, Openings by Sound, AetherEngine 8.0.0+ & FFmpegBuild 4.4.0:** Brings sound-based opening/ending skip to **MPVKit** too (#1140, #1119), adds subtitle drop shadow controls in the player panel, fixes false-Cues MKV jumps (#1141), enables fresh manual retry, and lands broad Plex, Debrid, Scene, and perf/stability improvements (#1128–#1160).
 
 ### Built-in Player
 
