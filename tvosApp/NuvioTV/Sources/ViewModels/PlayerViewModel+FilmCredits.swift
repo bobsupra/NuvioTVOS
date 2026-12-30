@@ -222,8 +222,11 @@ extension PlayerViewModel {
                 let ofThisFile = { @Sendable (shared: SharedOpenings) in
                     shared.file(season: film.season, episode: film.episode, size: size, duration: duration, tracks: tracks, name: name)
                 }
-                let shared = await OpeningDatabase.shared.shared(film.show) { ofThisFile($0).map { $0.credits != nil || $0.wrongCredits != nil } ?? false }
-                known = shared.flatMap(ofThisFile)
+                // What those with an account say goes first.
+                for kind in SharedOpenings.Kind.allCases where known == nil {
+                    let shared = await OpeningDatabase.shared.shared(film.show, by: kind) { ofThisFile($0).map { $0.credits != nil || $0.wrongCredits != nil } ?? false }
+                    known = shared.flatMap(ofThisFile).flatMap { $0.credits != nil || $0.wrongCredits != nil ? $0 : nil }
+                }
             }
             guard !Task.isCancelled, let self, self.filmCredits.pictures === pictures else { return }
             (self.filmCredits.lookup, self.filmCredits.isLookedUp) = (nil, true)
