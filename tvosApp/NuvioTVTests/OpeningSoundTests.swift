@@ -1344,6 +1344,7 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: OpeningSound.unsureProvider).sourceLabel, "Sound")
         XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: OpeningSound.sharedProvider).sourceLabel, "Shared")
         XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: OpeningSound.anonymousProvider).sourceLabel, "Shared")
+        XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "outro", provider: FilmCredits.provider).sourceLabel, "Picture")
         XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: "chapters").sourceLabel, "Chapters")
         XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: PlexSkipMarkers.provider).sourceLabel, "Plex")
         XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: "introdb").sourceLabel, "IntroDB")

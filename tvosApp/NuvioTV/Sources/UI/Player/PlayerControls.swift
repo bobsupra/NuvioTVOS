@@ -5979,7 +5979,11 @@ struct PlayerSettingsPanel: View {
                         refuseRow(.opening, title: L10n.string("player_opening_does_not_fit", fallback: "Opening Doesn't Fit"))
                         refuseRow(.ending, title: L10n.string("player_ending_does_not_fit", fallback: "Ending Doesn't Fit"))
                         if let areRefused = viewModel.areCreditsRefused {
-                            simpleRow(title: L10n.string("player_credits_do_not_fit", fallback: "Credits Don't Fit"), isSelected: areRefused, focusKey: .refusedCredits, isRefusal: true) {
+                            simpleRow(
+                                title: L10n.string("player_credits_do_not_fit", fallback: "Credits Don't Fit"),
+                                subtitle: SkipSegmentOverlay.optionSubtitle(for: viewModel.pictureSkipIntervals.first, showSource: showSkipSource),
+                                isSelected: areRefused, focusKey: .refusedCredits, isRefusal: true
+                            ) {
                                 viewModel.refuseCredits()
                             }
                         }

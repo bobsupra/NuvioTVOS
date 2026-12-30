@@ -129,6 +129,8 @@ struct SkipInterval: Identifiable, Equatable, Codable {
             return "Sound"
         case OpeningSound.sharedProvider, OpeningSound.anonymousProvider:
             return "Shared"
+        case FilmCredits.provider:
+            return "Picture"
         case "chapters":
             return "Chapters"
         case PlexSkipMarkers.provider:

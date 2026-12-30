@@ -195,7 +195,7 @@ By voice: "the opening doesn't fit", "the ending is wrong", "the credits don't f
 
 Pressed by mistake? While the row has a check mark, press it again and everything you refused in this episode is back.
 
-To see which source supplied the time (Sound, Shared, Chapters, Plex, IntroDB, AnimeSkip), turn on [Show Skip Source](setting:tvos_settings_show_skip_source) in Settings › Advanced › Diagnostics. It adds the source label to the Skip button and shows the time range and source under **Opening Doesn't Fit** and **Ending Doesn't Fit**.
+To see which source supplied the time (Sound, Picture, Shared, Chapters, Plex, IntroDB, AnimeSkip), turn on [Show Skip Source](setting:tvos_settings_show_skip_source) in Settings › Advanced › Diagnostics. It adds the source label to the Skip button and shows the time range and source under **Opening Doesn't Fit**, **Ending Doesn't Fit** and **Credits Don't Fit**.
 
 ## Share what your Apple TV found
 
