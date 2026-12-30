@@ -327,6 +327,14 @@ struct HeardEpisode: Codable, Equatable, Sendable {
         return reached >= end
     }
 
+    /// With what was heard of the same file before and is missing here.
+    func filled(from before: HeardEpisode?) -> HeardEpisode {
+        guard let before else { return self }
+        var copy = self
+        copy.pieces = (pieces + before.pieces.filter { !covers($0.start, $0.end) }).sorted { $0.start < $1.start }
+        return copy
+    }
+
     /// Seconds of the opening that were heard: what the next episodes are compared with.
     var heardOpeningSeconds: Double {
         guard let opening else { return 0 }

@@ -514,6 +514,21 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertFalse(OpeningSamples.isEndingPlace(1960, like: [], duration: 2000))
     }
 
+    /// Set by hand once the listening is over, the opening is learned from what was heard of the file before.
+    func testAnOpeningSetByHandIsLearnedFromWhatWasHeardBefore() {
+        let mark = HeardOpening(start: 126, end: 216), before = episode(1, heard: 0...290)
+        let nothing = OpeningSound.learned(HeardEpisode(episode: 1), by: nil, marked: mark, isSure: true)
+        XCTAssertLessThan(nothing.heardOpeningSeconds, OpeningListener.shortestPiece)
+        let learned = OpeningSound.learned(HeardEpisode(episode: 1).filled(from: before), by: nil, marked: mark, isSure: true)
+        XCTAssertEqual(learned.opening, mark)
+        XCTAssertTrue(learned.isCertain && learned.hasWholeOpening)
+        // What this time heard as well isn't there twice.
+        XCTAssertEqual(before.filled(from: episode(1, heard: 60...120)).pieces, before.pieces)
+        XCTAssertEqual(before.filled(from: nil), before)
+        let both = episode(1, heard: 200...290).filled(from: episode(1, heard: 0...150))
+        XCTAssertTrue(both.covers(0, 150) && both.covers(200, 290))
+    }
+
     func testTheEndingsOfAShowStandBesideItsOpenings() {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }

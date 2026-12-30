@@ -67,6 +67,8 @@ extension PlayerViewModel {
     /// The last episode being written: the next one waits for it, to be compared with it.
     private static var openingSoundSave: Task<Void, Never>?
     private static var openingFileSave: Task<Void, Never>?
+    /// The file whose beginning was kept last.
+    private static var openingSoundFile: String?
 
     /// Called with every sample of the playback clock.
     func openingSoundTick() {
@@ -149,17 +151,20 @@ extension PlayerViewModel {
         for part in OpeningSoundRun.Part.allCases {
             // Keep parts that already have a confirmed opening/ending: the video's timestamps don't move.
             guard known(part).allSatisfy(OpeningSound.isDoubtful) else { continue }
-            if let run = openingSoundRuns[part], !run.isFinished {
-                run.isFinished = true
-                run.consumer?.cancel()
-                run.themes?.cancel()
-                run.unsubscribe?()
-                run.unsubscribe = nil
-                run.listener = nil
-            }
+            if let run = openingSoundRuns[part], !run.isFinished { stopListening(run) }
             openingSoundRuns[part] = nil
             openingSoundListeners[part] = nil
         }
+    }
+
+    /// Without keeping anything from it.
+    private func stopListening(_ run: OpeningSoundRun) {
+        run.isFinished = true
+        run.consumer?.cancel()
+        run.themes?.cancel()
+        run.unsubscribe?()
+        run.unsubscribe = nil
+        run.listener = nil
     }
 
     /// The episode being played, when openings are to be recognized in it.
@@ -848,6 +853,57 @@ extension PlayerViewModel {
         return min(interval.endTime, heard + run.shift)
     }
 
+    /// What the viewer set by hand teaches the season's next episodes at once: the listening may have ended before
+    /// that, and nothing would start it again. False when too little of the opening was heard, and none of it comes
+    /// after `place`, where playback goes on.
+    func learnMarkedOpening(goingOnAt place: Double) async -> Bool {
+        guard openingFilm == nil, let (meta, numbers) = openEpisode, let sound = playingSound,
+              let mark = markedSkipIntervals.first(where: \.isIntro) else { return false }
+        let difference = sound.position - sound.time, shift = abs(difference) < 0.5 ? 0 : difference
+        let marked = HeardOpening(start: max(0, mark.startTime - shift), end: mark.endTime - shift)
+        let isComing = sound.isHearable && place - shift < marked.end - OpeningListener.shortestPiece
+        let listener = openingSoundListeners[.opening], isSameFile = Self.openingSoundFile == marksFile
+        let previous = Self.openingSoundSave
+        Self.openingSoundFile = marksFile
+        let learning = Task.detached(priority: .utility) {
+            await previous?.value
+            let stored = isSameFile ? OpeningSoundStore.load(show: meta.id, season: numbers.season).first { $0.episode == numbers.episode } : nil
+            let heard = (await listener?.finish() ?? HeardEpisode(episode: numbers.episode)).filled(from: stored)
+            let learned = OpeningSound.learned(heard, by: nil, marked: marked, isSure: true)
+            guard learned.heardOpeningSeconds >= OpeningListener.shortestPiece else { return false }
+            // Set again a little shorter, the times before would win.
+            OpeningSoundStore.forget(episode: numbers.episode, show: meta.id, season: numbers.season)
+            OpeningSoundStore.save(learned, taught: [:], show: meta.id, season: numbers.season)
+            return true
+        }
+        Self.openingSoundSave = Task.detached(priority: .utility) { _ = await learning.value }
+        return await learning.value || isComing
+    }
+
+    /// The viewer took back what was set by hand, so what the episode's own sound learned from it goes as well. Where
+    /// other episodes tell the same, the listening finds it again.
+    func forgetMarkedOpening(_ mark: SkipInterval) {
+        guard openingFilm == nil, let (meta, numbers) = openEpisode else { return }
+        if let run = openingSoundRuns[.opening], !run.isFinished { stopListening(run) }
+        openingSoundRuns[.opening] = nil
+        forgetFoundBySound(like: mark)
+        let ofFile = Self.openingFileSave, times = HeardOpening(start: mark.startTime, end: mark.endTime)
+        Self.openingFileSave = Task.detached(priority: .utility) {
+            await ofFile?.value
+            await OpeningDatabase.shared.forgetOpening(like: times, season: numbers.season, episode: numbers.episode, of: meta.id)
+        }
+        let listener = openingSoundListeners[.opening], isSameFile = Self.openingSoundFile == marksFile, previous = Self.openingSoundSave
+        Self.openingSoundSave = Task.detached(priority: .utility) {
+            await previous?.value
+            let stored = isSameFile ? OpeningSoundStore.load(show: meta.id, season: numbers.season).first { $0.episode == numbers.episode } : nil
+            await listener?.forgetOpening()
+            var heard = (await listener?.finish() ?? HeardEpisode(episode: numbers.episode)).filled(from: stored)
+            heard.opening = nil
+            OpeningSoundStore.forget(episode: numbers.episode, show: meta.id, season: numbers.season)
+            OpeningSoundStore.save(heard, taught: [:], show: meta.id, season: numbers.season)
+        }
+    }
+
     /// The opening somebody else told, in seconds of the sound.
     private func marked(shift: Double) -> HeardOpening? {
         OpeningSound.marked(in: skipSegments).map { HeardOpening(start: max(0, $0.startTime - shift), end: $0.endTime - shift) }
@@ -936,6 +992,7 @@ extension PlayerViewModel {
         guard !isFallbackTheme else { return }
         let marked = marked(shift: run.shift), isSure = OpeningSound.marked(in: skipSegments).map(OpeningSound.isSure) ?? false
         let isAgreed = run.isAgreed, ahead = run.ahead
+        Self.openingSoundFile = marksFile
         let (show, season) = (run.show, run.season), profile = ProfileSettings.activeProfileScope, share = OpeningShare.of(profile)
         let previous = Self.openingSoundSave
         Self.openingSoundSave = Task.detached(priority: .utility) {

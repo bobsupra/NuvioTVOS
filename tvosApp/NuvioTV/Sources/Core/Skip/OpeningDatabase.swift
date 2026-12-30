@@ -125,6 +125,13 @@ struct SharedOpenings: Codable, Equatable, Sendable {
         return ofEpisode.first { $0.names?.contains(name) == true && abs($0.duration - duration) < 1 && !hasOtherSounds($0) }
     }
 
+    /// Told by nobody but the viewer, who took it back.
+    mutating func forgetOpening(like times: HeardOpening, season: Int, episode: Int) {
+        for index in files.indices where files[index].season == season && files[index].episode == episode {
+            if files[index].opening.map(times.isSame) == true { files[index].opening = nil }
+        }
+    }
+
     /// Adds a file's times, or puts them in place of its older ones.
     mutating func keep(_ new: File, atMost most: Int) {
         var new = new
@@ -301,6 +308,17 @@ actor OpeningDatabase {
     func keep(_ file: SharedOpenings.File, of title: String) {
         var kept = own(title)
         kept.keep(file, atMost: Self.maxOwnFiles)
+        save(kept, of: title)
+    }
+
+    /// The viewer took back the times this one was learned from.
+    func forgetOpening(like times: HeardOpening, season: Int, episode: Int, of title: String) {
+        var kept = own(title)
+        kept.forgetOpening(like: times, season: season, episode: episode)
+        save(kept, of: title)
+    }
+
+    private func save(_ kept: SharedOpenings, of title: String) {
         try? FileManager.default.createDirectory(at: ownFolder, withIntermediateDirectories: true)
         try? JSONEncoder().encode(kept).write(to: ownFile(title), options: .atomic)
         OpeningSoundStore.prune(ownFolder)

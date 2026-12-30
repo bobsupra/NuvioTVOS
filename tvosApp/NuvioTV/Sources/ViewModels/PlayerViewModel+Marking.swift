@@ -475,11 +475,13 @@ extension PlayerViewModel {
         takenBackMarks.removeAll { $0.isSameSong(as: first) }
         marksFile.map { SkipMarks.save(markedSkipIntervals, for: $0) }
         endMarking()
-        // Music that goes on after a scene would lead past that scene, so it teaches nothing.
-        let isLearned = !made.isFilm && all.count == 1 && canHear(made.what == .opening ? .opening : .ending)
         let saved = shareMarks([markKind(of: first): all], refused: refused)
             ? L10n.string("player_mark_saved_shared", fallback: "Saved and shared") : L10n.string("tvos_settings_plugin_settings_saved", fallback: "Saved")
-        showPlayerToast(isLearned ? saved + " · " + L10n.string("player_mark_next_by_sound", fallback: "The next episodes are searched by its sound") : saved, durationSeconds: 4)
+        Task {
+            // Music that goes on after a scene would lead past that scene, so it teaches nothing.
+            let isLearned = made.what == .opening ? await learnMarkedOpening(goingOnAt: made.place) : !made.isFilm && all.count == 1 && canHear(.ending)
+            showPlayerToast(isLearned ? saved + " · " + L10n.string("player_mark_next_by_sound", fallback: "The next episodes are searched by its sound") : saved, durationSeconds: 4)
+        }
     }
 
     /// What the database calls it.
@@ -492,6 +494,7 @@ extension PlayerViewModel {
         marksFile.map { SkipMarks.save(markedSkipIntervals, for: $0) }
         _ = shareMarks([markKind(of: interval): []])
         forgetShared(like: removed)
+        removed.first(where: \.isIntro).map(forgetMarkedOpening)
         showPlayerToast(L10n.string("player_mark_removed", fallback: "Your times are gone"))
         updateSkipIntervalState()
     }
@@ -501,6 +504,7 @@ extension PlayerViewModel {
         _ = shareMarks(Dictionary(removed.map { (markKind(of: $0), []) }) { one, _ in one })
         markedSkipIntervals = []
         forgetShared(like: removed)
+        removed.first(where: \.isIntro).map(forgetMarkedOpening)
         marksFile.map { SkipMarks.save([], for: $0) }
         endMarking()
         showPlayerToast(L10n.string("player_mark_removed", fallback: "Your times are gone"))

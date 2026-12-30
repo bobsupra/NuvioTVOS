@@ -3587,6 +3587,10 @@ class PlayerViewModel: ObservableObject {
         updateSkipIntervalState()
     }
 
+    func forgetFoundBySound(like interval: SkipInterval) {
+        soundSkipIntervals.removeAll { OpeningSound.isSameKind($0, interval) && OpeningSound.hasSameTimes($0, interval) }
+    }
+
     /// The row in the player's Options that says a time doesn't fit: nil without one, true when it was said.
     func isRefused(_ kind: PlaybackChapters.Kind) -> Bool? {
         // Without Themeprint the Skip button can still be held, and that can be taken back.
@@ -3638,7 +3642,8 @@ class PlayerViewModel: ObservableObject {
         var isListening = false
         if wrong.isIntro || wrong.isEnding {
             refusedBySound(wrong)
-            isListening = canHear(wrong.isIntro ? .opening : .ending)
+            // Without another episode or a ready-made song there is nothing to know the opening by, and marking it is offered.
+            isListening = canHear(wrong.isIntro ? .opening : .ending) && (!wrong.isIntro || hasOpeningToCompare == true)
         }
         // An episode's are sent when it is over, so that one taken back isn't sent at all.
         if hasEpisodeWithOpening { refusals.append(refusal) } else { shareRefused(refusal) }

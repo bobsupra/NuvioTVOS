@@ -38,6 +38,18 @@ final class OpeningDatabaseTests: XCTestCase {
 
     // MARK: Numbers of other sites
 
+    /// The viewer took back an opening set by hand, and this file's own times were learned from it.
+    func testTimesTakenBackAreForgottenForThatEpisodeOnly() {
+        let mark = HeardOpening(start: 126, end: 216)
+        var kept = SharedOpenings(files: [1, 2].map { SharedOpenings.File(season: 1, episode: $0, size: 5, duration: 1420) }, openings: [])
+        for index in kept.files.indices { kept.files[index].opening = HeardOpening(start: 126.01, end: 216.01) }
+        kept.forgetOpening(like: HeardOpening(start: 30, end: 120), season: 1, episode: 1)
+        XCTAssertNotNil(kept.files[0].opening)
+        kept.forgetOpening(like: mark, season: 1, episode: 1)
+        XCTAssertNil(kept.files[0].opening)
+        XCTAssertNotNil(kept.files[1].opening)
+    }
+
     func testAnotherSitesNumberIsToldByTheDatabase() async throws {
         let list = Data(#"{"anilist":{"154587":52991},"kitsu":{"46474":52991},"anidb":{"17617":52991}}"#.utf8)
         let web = Site(["/data/ids.json": list]), database = database(web)
