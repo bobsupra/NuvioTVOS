@@ -14610,6 +14610,11 @@ enum ProfileSettings {
         return store.string(forKey: profileScopeKey) == "1"
     }
 
+    /// False for an id that no profile of this Apple TV has used.
+    static func isSecondaryProfile(_ profileId: String) -> Bool {
+        store(for: profileId).object(forKey: primaryProfileKey) as? Bool == false
+    }
+
     static func isPrimaryCredentialScope(_ profileScope: String) -> Bool {
         isPrimaryProfileStore(store(for: profileScope))
     }
@@ -14706,6 +14711,9 @@ enum ProfileSettings {
     static func seedNewProfile(_ profileId: String, copyingFrom source: UserDefaults? = nil) {
         let destination = store(for: profileId)
         let sourceStore = source ?? current
+        // First: clearing a login below finds the Keychain items through these two.
+        destination.set(profileId, forKey: profileScopeKey)
+        destination.set(false, forKey: primaryProfileKey)
         copySettings(from: sourceStore, to: destination, includeProfileLocalIntegrationSettings: false)
         if destination.object(forKey: SettingsKey.trailerSound) == nil,
            sourceStore.bool(forKey: previousTrailerSoundMigrationKey)
@@ -14728,7 +14736,6 @@ enum ProfileSettings {
         destination.set(false, forKey: SettingsKey.aiSubtitlesEnabled)
         destination.removeObject(forKey: SettingsKey.aiSubtitlesGeminiAPIKey)
         destination.set(true, forKey: seededFlag)
-        destination.set(false, forKey: primaryProfileKey)
         destination.set(true, forKey: traktIsolationMigrationKey)
         destination.set(true, forKey: simklIsolationMigrationKey)
         destination.set(true, forKey: mdbListIsolationMigrationKey)
@@ -14766,7 +14773,11 @@ enum ProfileSettings {
         in store: UserDefaults,
         isPrimary: Bool
     ) {
-        guard !store.bool(forKey: traktIsolationMigrationKey) else { return }
+        guard !store.bool(forKey: traktIsolationMigrationKey) else {
+            // Profile `1` could take the primary's login after this migration had run.
+            if !isPrimary, TraktAuthStore.holdsPrimaryLogin(in: store) { TraktAuthStore.clearAuth(store: store) }
+            return
+        }
         if !isPrimary {
             clearTraktProfileState(in: store)
         }
