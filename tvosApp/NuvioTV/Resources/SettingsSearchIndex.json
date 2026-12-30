@@ -5117,6 +5117,34 @@
   {
    "category": "Playback",
    "keywords": [
+    "mark opening",
+    "mark ending",
+    "mark credits",
+    "by hand",
+    "manually",
+    "set the opening",
+    "themeprint",
+    "not found",
+    "označit",
+    "ručně"
+   ],
+   "kind": "toggle",
+   "leaf": "pbSkip",
+   "pages": [
+    "themeprint"
+   ],
+   "quickToggle": true,
+   "section": "SKIP SEGMENTS",
+   "subtitle": "tvos_settings_offer_marking_subtitle",
+   "subtitleText": "Nothing found? This button in the place of Skip lets you mark the opening, ending or credits by hand. Off: hold Skip, or ••• → Speed → Options.",
+   "title": "tvos_settings_offer_marking",
+   "titleText": "Offer to Mark by Hand",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.playback.offerMarking"
+  },
+  {
+   "category": "Playback",
+   "keywords": [
     "skip intro",
     "skip opening",
     "skip ending",

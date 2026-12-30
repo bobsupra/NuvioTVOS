@@ -698,4 +698,48 @@ final class OpeningDatabaseTests: XCTestCase {
         settings.set(false, forKey: SettingsKey.creditsByPicture)
         XCTAssertFalse(OpeningShare.isEnabled(in: settings))
     }
+
+    // MARK: Set by hand
+
+    func testWhatIsSetByHandIsSentAndCanBeTakenBack() throws {
+        var one = finding()
+        one.opening = nil
+        XCTAssertTrue(one.isEmpty)
+        one.byHand = ["ending": [.init(start: 1300, end: 1310), .init(start: 1340, end: 1440)]]
+        XCTAssertFalse(one.isEmpty)
+        let said = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(one)) as? [String: Any])
+        XCTAssertEqual(said["byHand"] as? [String: [[String: Double]]], ["ending": [["start": 1300, "end": 1310], ["start": 1340, "end": 1440]]])
+        var back = one
+        back.byHand = ["ending": []]
+        XCTAssertFalse(back.isEmpty)
+        XCTAssertNotEqual(back.key, one.key)
+        XCTAssertNil(one.onlyOpening.byHand, "it doesn't wait for a third episode")
+    }
+
+    func testTheSameTimeSetAgainIsSentAgain() async {
+        let inbox = Inbox(.accepted), share = OpeningShare(folder: folder, send: { await inbox.take($0) })
+        var one = finding(), back = finding()
+        (one.opening, back.opening) = (nil, nil)
+        (one.byHand, back.byHand) = (["opening": [.init(start: 30, end: 120)]], ["opening": []])
+        await share.add(one)
+        await share.add(back)
+        await share.add(one)
+        let got = await inbox.got
+        XCTAssertEqual(got.map(\.byHand), [one.byHand, back.byHand, one.byHand])
+    }
+
+    func testWhatOthersSetByHandIsReadWithItsScene() throws {
+        let read = { (json: String) in try JSONDecoder().decode(SharedOpenings.File.self, from: Data(json.utf8)) }
+        let episode = try read(#"{"season":1,"episode":2,"duration":1440,"opening":{"start":30,"end":120},"credits":{"rule":8,"parts":[{"start":1300,"end":1310},{"start":1340,"end":1440}]},"byHand":{"opening":1,"ending":2}}"#)
+        let marks = episode.marks(isFilm: false, by: .anonymous)
+        XCTAssertEqual(marks.map(\.type), ["intro", SkipInterval.creditsBeforeSceneType, "outro"])
+        XCTAssertEqual(marks.map(\.startTime), [30, 1300, 1340])
+        XCTAssertTrue(marks.allSatisfy(\.isByHand))
+        XCTAssertEqual(marks.first?.sourceLabel, "By Hand")
+        let film = try read(#"{"season":1,"episode":1,"duration":7000,"credits":{"rule":3,"parts":[{"start":6500,"end":7000}]},"byHand":{"credits":1}}"#)
+        XCTAssertEqual(film.marks(isFilm: true, by: .accounts).map(\.type), ["movie-credits"])
+        // Measured ones aren't, and neither is what can't be in the file.
+        XCTAssertEqual(try read(#"{"season":1,"episode":2,"duration":1440,"opening":{"start":30,"end":120}}"#).marks(isFilm: false, by: .accounts), [])
+        XCTAssertEqual(try read(#"{"season":1,"episode":2,"duration":100,"opening":{"start":30,"end":120},"byHand":{"opening":1}}"#).marks(isFilm: false, by: .accounts), [])
+    }
 }

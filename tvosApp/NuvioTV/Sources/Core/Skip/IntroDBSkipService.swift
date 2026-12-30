@@ -131,6 +131,10 @@ struct SkipInterval: Identifiable, Equatable, Codable {
             return "Shared"
         case FilmCredits.provider:
             return "Picture"
+        case SkipMarking.provider:
+            return "You"
+        case SkipMarking.sharedProvider, SkipMarking.anonymousProvider:
+            return "By Hand"
         case "chapters":
             return "Chapters"
         case PlexSkipMarkers.provider:

@@ -44,6 +44,8 @@ struct SharedOpenings: Codable, Equatable, Sendable {
         case anonymous
 
         var provider: String { self == .accounts ? OpeningSound.sharedProvider : OpeningSound.anonymousProvider }
+        /// For what one of them set by hand.
+        var providerByHand: String { self == .accounts ? SkipMarking.sharedProvider : SkipMarking.anonymousProvider }
     }
 
     /// Where the opening and the ending are in one file.
@@ -63,6 +65,22 @@ struct SharedOpenings: Codable, Equatable, Sendable {
         /// A film's closing credits, or those somebody said don't fit: the same rule would find them again.
         var credits: SharedCredits?
         var wrongCredits: SharedCredits?
+        /// Which of these a viewer set by hand ("opening", "ending", "credits"), and how many set the same. An ending
+        /// with a scene in it is where the credits are.
+        var byHand: [String: Int]?
+
+        /// What was set by hand, as the player skips it: it goes before whatever Nuvio finds itself.
+        func marks(isFilm: Bool, by kind: Kind) -> [SkipInterval] {
+            var marks: [SkipInterval] = []
+            if byHand?["opening"] != nil, let opening {
+                marks.append(SkipInterval(startTime: opening.start, endTime: opening.end, type: "intro", provider: kind.providerByHand))
+            }
+            if byHand?["ending"] != nil || byHand?["credits"] != nil {
+                let parts = credits?.parts ?? ending.map { [$0] } ?? []
+                marks += SkipMarking.endings(parts, isFilm: isFilm, by: kind.providerByHand)
+            }
+            return marks.filter { $0.startTime >= 0 && $0.startTime < $0.endTime && $0.endTime <= duration + 1 }
+        }
     }
 
     /// A file's whole name as a hash: enough to tell the same name again, but it can't be read from it.

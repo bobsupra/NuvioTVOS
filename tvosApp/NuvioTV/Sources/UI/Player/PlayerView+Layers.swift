@@ -133,6 +133,7 @@ extension PlayerView {
             pauseOverlayLayer
             pausedDownloadsLayer
             skipSegmentLayer
+            markLayer
             nextEpisodeLayer
             stillWatchingLayer
             playerControlsLayer
@@ -428,7 +429,9 @@ extension PlayerView {
             },
             onTapUp: {
                 if canRevealControlsFromRemotePress {
+                    let leadsToMark = viewModel.showMarkCard
                     viewModel.revealControls()
+                    if leadsToMark { DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { focusSkipSegment() } }
                 } else if canFocusTransportFromTimeline {
                     viewModel.suppressTransportUpBriefly()
                     skipSegmentFocused = false
@@ -839,6 +842,14 @@ extension PlayerView {
                 } label: {
                     Label(interval.refusalLabel, systemImage: "hand.thumbsdown")
                 }
+                if viewModel.canMark {
+                    Button {
+                        viewModel.isSkipMenuOpen = false
+                        viewModel.startMarking(interval.isIntro ? .opening : .ending)
+                    } label: {
+                        Label(L10n.string("player_mark_by_hand", fallback: "Mark by Hand"), systemImage: "slider.horizontal.below.rectangle")
+                    }
+                }
             }
             // The system says nothing about an open menu, but it is the only thing that takes the focus
             // from the button without anything here getting it.
@@ -904,6 +915,36 @@ extension PlayerView {
                 default:
                     break
                 }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .padding(.leading, 60)
+            .padding(.bottom, viewModel.showControls ? 252 : 54)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .zIndex(3)
+        }
+    }
+
+    /// Where the Skip button would be, to mark what nobody found. It never takes the focus by itself.
+    @ViewBuilder
+    var markLayer: some View {
+        if viewModel.showMarkCard, !viewModel.isScrubbing, !viewModel.isHoldingSeek, !viewModel.showPauseOverlay {
+            Button {
+                guard !isWakingFromBackground else { return }
+                skipSegmentFocused = false
+                viewModel.startMarking(viewModel.unfound.first ?? .ending)
+            } label: {
+                MarkOverlay(label: viewModel.unfoundLabel, isFocused: skipSegmentFocused)
+            }
+            .buttonStyle(PosterCardButtonStyle())
+            .focusEffectDisabledIfAvailable()
+            .focused($skipSegmentFocused)
+            .disabled(!viewModel.showControls || (viewModel.isTimelineFocused && !skipSegmentFocused))
+            .onExitCommand(perform: handleRemoteBack)
+            .onMoveCommand { direction in
+                guard !isWakingFromBackground, direction == .down || direction == .right else { return }
+                if direction == .down { viewModel.suppressTimelineDownBriefly() }
+                skipSegmentFocused = false
+                requestedControlFocus = direction == .down ? .timeline : .firstTransportButton
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             .padding(.leading, 60)
@@ -1146,7 +1187,11 @@ extension PlayerView {
     @ViewBuilder
     var settingsPanelLayer: some View {
         // Settings panel (subtitles / audio / speed), over the dimmed video.
-        if viewModel.showSettingsPanel {
+        if viewModel.marking != nil, let pictures = viewModel.markingPictures {
+            SkipMarkingView(viewModel: viewModel, pictures: pictures, onBack: handleRemoteBack)
+                .transition(.opacity)
+                .zIndex(60)
+        } else if viewModel.showSettingsPanel {
             PlayerSettingsPanel(viewModel: viewModel, didReportPlaybackStarted: didReportPlaybackStarted) {
                 viewModel.showSettingsPanel = false
             }

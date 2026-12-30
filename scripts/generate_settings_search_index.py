@@ -234,6 +234,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_settings_credits_ahead": ["skip credits", "end credits", "movie credits", "second connection", "find ahead", "25 minutes", "themeprint", "dopředu", "25 minut"],
     "tvos_settings_credits_by_picture": ["skip credits", "end credits", "closing credits", "film", "movie credits", "post-credits", "scene after the credits", "memory", "themeprint", "závěrečné titulky", "potitulková scéna", "scéna po titulcích", "podle obrazu"],
     "auto_skip_movie_credits": ["skip credits"],
+    "tvos_settings_offer_marking": ["mark opening", "mark ending", "mark credits", "by hand", "manually", "set the opening", "themeprint", "not found", "označit", "ručně"],
     "tvos_settings_auto_play_next_episode": ["binge", "up next"],
     "tvos_settings_still_watching_prompt": ["binge", "idle", "sleep", "auto pause", "countdown"],
     "settings_essential_mode_title": ["simple", "basic", "advanced", "beginner", "minimal", "mode"],
@@ -280,6 +281,7 @@ SUBTITLE_OVERRIDES: dict[str, tuple[str, str]] = {
 # on its group.
 ROWS = {
     "SettingsToggleRow": "toggle",
+    "SettingsMarkingRow": "toggle",
     "SettingsOptionRow": "option",
     "SettingsChoiceRow": "choice",
     "SettingsStepperRow": "stepper",

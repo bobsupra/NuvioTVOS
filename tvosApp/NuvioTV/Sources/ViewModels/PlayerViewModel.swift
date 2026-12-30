@@ -845,6 +845,41 @@ class PlayerViewModel: ObservableObject {
     /// aligned to the chapter they line up with). The IntroDB season template
     /// keeps learning from `skipIntervals` alone.
     private var effectiveSkipIntervals: [SkipInterval] {
+        let found = foundSkipIntervals
+        guard skipSegmentsEnabled else { return found }
+        // What another viewer set by hand goes before what was found, and what this one did before everything.
+        return [goodSharedMarks, markedSkipIntervals].reduce(found) { all, marks in
+            marks.isEmpty ? all : all.filter { one in !marks.contains { $0.isSameSong(as: one) } } + marks
+        }
+    }
+    /// The viewer's own times (PlayerViewModel+Marking).
+    var markedSkipIntervals: [SkipInterval] = [] {
+        didSet { publishSkipSegments() }
+    }
+    /// What other viewers set by hand in this very file.
+    var sharedMarks: [SkipInterval] = [] {
+        didSet { publishSkipSegments() }
+    }
+    /// The viewer's own that were removed: the database still has them for a while.
+    var takenBackMarks: [SkipInterval] = []
+    var marksLookup: Task<Void, Never>?
+    /// The database has answered, or can't be asked.
+    var areMarksLookedUp = false
+    var marksFile: String?
+    @Published var marking: SkipMarking?
+    @Published var markingNote: String?
+    var markingPictures: MarkingPictures?
+    var markingTask: Task<Void, Never>?
+    /// What nobody knows, once nothing looks for it any more.
+    @Published var unfound: [SkipMarking.What] = []
+    /// For a while the button that marks it shows without the controls.
+    @Published var isMarkAnnounced = false
+    var didAnnounceMark = false
+    /// The sources online have answered.
+    private(set) var isSkipLookupOver = false
+    /// Whether there is any sound this episode's opening could be known by. Nil until that was looked up.
+    var hasOpeningToCompare: Bool?
+    private var foundSkipIntervals: [SkipInterval] {
         guard skipSegmentsEnabled else { return [] }
         let told = toldSkipIntervals
         guard !pictureSkipIntervals.isEmpty else { return told }
@@ -2317,6 +2352,10 @@ class PlayerViewModel: ObservableObject {
         }
         self.skipSegmentsEnabled = ProfileSettings.current.object(forKey: SettingsKey.skipIntroEnabled) as? Bool ?? true
         self.skipIntervals = []
+        self.isSkipLookupOver = false
+        forgetMarks()
+        if !unfound.isEmpty { unfound = [] }
+        didAnnounceMark = false
         self.chapterSkipIntervals = []
         self.needsChapterSkipIntervals = true
         self.plexSkipIntervals = []
@@ -3442,6 +3481,7 @@ class PlayerViewModel: ObservableObject {
                     return
                 }
                 self.skipIntervals = intervals
+                self.isSkipLookupOver = true
                 if self.time.duration > 0,
                    !intervals.isEmpty,
                    intervals.allSatisfy({ $0.provider == "introdb" }) {
@@ -3560,6 +3600,7 @@ class PlayerViewModel: ObservableObject {
     /// takes its place, and the sound is listened to again. Said once more, it is taken back.
     func refuse(_ kind: PlaybackChapters.Kind) {
         if let wrong = segment(kind) {
+            if wrong.provider == SkipMarking.provider { return removeMark(like: wrong) }
             if wrong.provider == FilmCredits.provider { refuseCredits() } else { refuse(wrong) }
             return
         }
@@ -3567,9 +3608,10 @@ class PlayerViewModel: ObservableObject {
             refuseCredits()
             guard wrongSkipIntervals.contains(where: \.isEnding) else { return }
         }
-        wrongSkipIntervals.removeAll { kind == .opening ? $0.isIntro : $0.isEnding }
+        wrongSkipIntervals.removeAll { kind == .opening ? $0.isIntro : $0.isOfEnding }
         refusals.removeAll { $0.kind == (kind == .opening ? "opening" : "ending") }
         keepRefused(kind)
+        keepRefusedMarks()
         showPlayerToast("The \(kind == .opening ? "opening" : "ending") is back")
         updateSkipIntervalState()
     }
@@ -3583,10 +3625,11 @@ class PlayerViewModel: ObservableObject {
     func refuseActiveInterval() {
         guard let interval = activeSkipInterval else { return }
         isSkipMenuOpen = false
+        if interval.provider == SkipMarking.provider { return removeMark(like: interval) }
         if interval.provider == FilmCredits.provider { refuseCredits() } else { refuse(interval) }
     }
 
-    private func refuse(_ wrong: SkipInterval) {
+    func refuse(_ wrong: SkipInterval) {
         let name = wrong.kindName, verb = wrong.isMovieCredits ? "are" : "is"
         let run = [OpeningSound.provider, OpeningSound.unsureProvider].contains(wrong.provider) ? openingSoundRuns[wrong.isIntro ? .opening : .ending] : nil
         let basis = run?.basis.map { "\($0)" + (run?.isFallbackTheme == true ? "-fallback" : "") }
@@ -3599,6 +3642,7 @@ class PlayerViewModel: ObservableObject {
         }
         // An episode's are sent when it is over, so that one taken back isn't sent at all.
         if hasEpisodeWithOpening { refusals.append(refusal) } else { shareRefused(refusal) }
+        if wrong.isByHand { keepRefusedMarks() }
         if skipSegments.contains(where: { OpeningSound.isSameKind($0, wrong) }) { showPlayerToast("Another time for the \(name) is used") }
         else { showPlayerToast("The \(name) \(verb) gone" + (isListening ? ", Nuvio listens for the right one" : "")) }
         updateSkipIntervalState()
@@ -3639,6 +3683,7 @@ class PlayerViewModel: ObservableObject {
     }
 
     func updateSkipIntervalState() {
+        takeMarks()
         if !didRefreshIntroDBForKnownDuration,
            skipSegmentsEnabled,
            time.duration > 0,
@@ -3667,6 +3712,7 @@ class PlayerViewModel: ObservableObject {
                               self.activeEpisodeNumbers?.season == numbers?.season,
                               self.activeEpisodeNumbers?.episode == numbers?.episode else { return }
                         self.skipIntervals = intervals
+                        self.isSkipLookupOver = true
                         self.updateSkipIntervalState()
                     }
                 }
@@ -5575,6 +5621,8 @@ class PlayerViewModel: ObservableObject {
             openingSoundTick()
             filmCreditsTick()
             updateSkipIntervalState()
+            lookUpMarks()
+            lookWhatIsUnfound()
             let isCoherentCompletionSample = isTrackablePlayback
                 && c.hasCoherentTimeSample
                 && !isPreSeekSettlingSample

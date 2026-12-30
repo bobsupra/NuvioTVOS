@@ -75,6 +75,9 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     var wrong: [String]?
     var refusedCredits: SharedCredits?
     var refused: [Refusal]?
+    /// What the viewer set by hand, by "opening", "ending" or a film's "credits": an ending with a scene in it has more
+    /// parts. None take back what they said before.
+    var byHand: [String: [HeardOpening]]?
     /// With refused credits, what the rule saw in the film's pictures (`FilmCreditsPictures.summary`): the search
     /// can be run again on it by whoever looks into the mistake, without the film.
     var looks: String?
@@ -146,6 +149,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
         let each = themes.map { theme in
             var one = self
             (one.opening, one.ending, one.wrong, one.learned, one.themes, one.credits, one.refusedCredits, one.refused, one.looks) = (nil, nil, nil, nil, [theme], nil, nil, nil, nil)
+            one.byHand = nil
             return one
         }
         return (main.isEmpty ? [] : [main]) + each
@@ -155,13 +159,14 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     var onlyOpening: OpeningContribution {
         var one = self
         (one.ending, one.wrong, one.themes, one.credits, one.refusedCredits, one.refused, one.looks) = (nil, nil, [], nil, nil, nil, nil)
+        one.byHand = nil
         return one
     }
 
     /// Times say nothing without a way to tell the file.
     var isEmpty: Bool {
         let isKnownFile = (size ?? 0) > 0 || nameHash != nil || tracks?.audio.isEmpty == false
-        return !(isKnownFile && (opening != nil || ending != nil || wrong != nil || credits != nil || refused?.isEmpty == false)) && learned == nil && themes.isEmpty
+        return !(isKnownFile && (opening != nil || ending != nil || wrong != nil || credits != nil || refused?.isEmpty == false || byHand?.isEmpty == false)) && learned == nil && themes.isEmpty
     }
 
     private func creditsKey(_ credits: SharedCredits) -> String {
@@ -185,6 +190,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
             + [credits.map { "credits" + creditsKey($0) }, refusedCredits.map { "refused" + creditsKey($0) }].compactMap { $0 }
             // Refused credits are there already, and can be taken back.
             + (refused ?? []).filter { refusedCredits == nil || $0.kind != "credits" }.map { "refused-\($0.kind)\(Int($0.start.rounded()))" }
+            + (byHand ?? [:]).sorted { $0.key < $1.key }.map { kind, parts in "hand-\(kind)" + parts.map { "\(Int($0.start))-\(Int($0.end))" }.joined(separator: "+") }
             + themes.map(\.link.lastPathComponent).sorted()
         let text = "\(show):\(season):\(episode):\(size ?? 0):\(Int(duration)):" + what.joined(separator: ",")
         return SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
@@ -334,7 +340,8 @@ actor OpeningShare {
         contribution.themes.removeAll { known.contains($0.link.lastPathComponent) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let new = contribution.parts.filter { !known.contains($0.key) }
+        // What the viewer set by hand, took back and set again is there again.
+        let new = contribution.parts.filter { $0.byHand != nil || !known.contains($0.key) }
         guard !new.isEmpty else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for part in new { try? encoder.encode(part).write(to: folder.appendingPathComponent(part.key + ".json"), options: .atomic) }

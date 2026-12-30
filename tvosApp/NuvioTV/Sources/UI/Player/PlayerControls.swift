@@ -1518,7 +1518,7 @@ struct PlayerControls: View {
                 moveFocus(to: origin)
             } else if viewModel.showNextEpisodeCard {
                 onFocusNextEpisode()
-            } else if viewModel.showSkipSegmentCard {
+            } else if viewModel.showSkipSegmentCard || viewModel.showMarkCard {
                 onFocusSkipSegment()
             } else {
                 moveFocus(to: origin)
@@ -1557,7 +1557,7 @@ struct PlayerControls: View {
             } else if let index = transportFocusOrder.firstIndex(of: origin),
                       index > 0 {
                 moveFocus(to: transportFocusOrder[index - 1])
-            } else if origin == transportFocusOrder.first, viewModel.showSkipSegmentCard {
+            } else if origin == transportFocusOrder.first, viewModel.showSkipSegmentCard || viewModel.showMarkCard {
                 onFocusSkipSegment()
             }
         case .right:
@@ -3760,6 +3760,35 @@ struct NextEpisodeOverlay: View {
     }
 }
 
+/// In the place and the look of the Skip button, when there is nothing to skip because nobody knows it.
+struct MarkOverlay: View {
+    let label: String
+    let isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ThemeprintMark(bars: isFocused ? .black : .white)
+                .frame(width: 38, height: 38)
+                .frame(width: 46, height: 46)
+                .background { Circle().fill(isFocused ? Color.black.opacity(0.10) : Color.white.opacity(0.14)) }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundColor(isFocused ? .black : .white)
+                Text(L10n.string("player_mark_not_found", fallback: "Not found"))
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundColor(isFocused ? .black.opacity(0.62) : .white.opacity(0.62))
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 30)
+        .padding(.vertical, 12)
+        .fixedSize()
+        .modifier(PlayerGlassCapsuleBackground(filled: isFocused))
+        .animation(.easeInOut(duration: 0.18), value: isFocused)
+    }
+}
+
 struct SkipSegmentOverlay: View {
     let interval: SkipInterval
     let countdown: Int?
@@ -4330,6 +4359,7 @@ struct PlayerSettingsPanel: View {
         case debugOverlay
         case refused(PlaybackChapters.Kind)
         case refusedCredits
+        case marked
         case aspect(String)
         case style(StyleControl)
         /// A font in the Font list: a built-in option's name, or "custom:" and an added family.
@@ -5988,6 +6018,8 @@ struct PlayerSettingsPanel: View {
                             }
                         }
 
+                        if viewModel.canMark { markRow }
+
                         toggleRow(
                             title: L10n.string("playback_show_loading_status", fallback: "Show loading status"),
                             isOn: viewModel.isShowLoadingStatusEnabled,
@@ -6032,6 +6064,17 @@ struct PlayerSettingsPanel: View {
                 focusKey: .refused(kind),
                 isRefusal: true
             ) { viewModel.refuse(kind) }
+        }
+    }
+
+    /// Sets the times by hand.
+    private var markRow: some View {
+        simpleRow(
+            title: L10n.string("player_mark_by_hand", fallback: "Mark by Hand"),
+            subtitle: viewModel.isMarkingFilm ? L10n.string("player_mark_row_movie", fallback: "Credits or a scene in them") : L10n.string("player_mark_row_episode", fallback: "Opening, ending or a scene"),
+            isSelected: !viewModel.markedSkipIntervals.isEmpty, focusKey: .marked
+        ) {
+            viewModel.startMarking()
         }
     }
 

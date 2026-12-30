@@ -211,6 +211,8 @@ final class SeekPreviewRangeTransport: NSObject, URLSessionDataDelegate, @unchec
     /// Token bucket: a short burst for one interactive decode, then about 1.7 requests a second.
     static let burstRequests: Double = 4
     static let refillInterval: TimeInterval = 0.6
+    /// While the viewer marks a time by hand nothing plays, and they wait for each picture.
+    static let markingRefillInterval: TimeInterval = 0.1
 
     private final class Exchange {
         let task: URLSessionDataTask

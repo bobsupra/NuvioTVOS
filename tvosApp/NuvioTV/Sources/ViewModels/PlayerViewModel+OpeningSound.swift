@@ -334,6 +334,7 @@ extension PlayerViewModel {
                 let unsure = part == .opening
                     ? await Self.unsureSongs(show: meta.id, season: season, episode: episode)
                     : []
+                if part == .opening, !songs.isEmpty || !unsure.isEmpty { self?.hasOpeningToCompare = true }
                 var found: (heard: HeardEpisode, basis: OpeningMatcher.Basis, isFallback: Bool)?
                 if !songs.isEmpty {
                     guard !Task.isCancelled, self?.wantsSamples(of: part) == true else { continue }
@@ -369,6 +370,7 @@ extension PlayerViewModel {
                 }
                 if found == nil, part == .opening, !Task.isCancelled, self?.wantsSamples(of: part) == true {
                     let inherited = await Self.sounds(ofOtherSeasons: otherSeasons, of: meta.id, imdbID: ids.isEmpty ? imdbID : nil)
+                    if !Task.isCancelled, self?.hasOpeningToCompare != true { self?.hasOpeningToCompare = !inherited.isEmpty }
                     if !inherited.isEmpty, !Task.isCancelled, self?.wantsSamples(of: part) == true {
                         if sampler == nil {
                             sampler = await self?.aetherController?.makeOpeningSampler { [weak self] in (self?.clock.buffered ?? 0) - shift }
@@ -888,6 +890,7 @@ extension PlayerViewModel {
         openingFilm = nil
         sharedOpeningTask?.cancel()
         sharedOpeningTask = nil
+        hasOpeningToCompare = nil
         openingSampleTask?.cancel()
         openingSampleTask = nil
         preResolvedOpeningPrefetchTask?.cancel()

@@ -145,6 +145,9 @@ final class SettingsSearchIndexTests: XCTestCase {
             XCTAssertTrue(found(query).prefix(4).contains("Credits and Scenes Between Them by Picture"), "\(query): \(found(query).prefix(5))")
         }
         XCTAssertTrue(found("25 minutes").prefix(3).contains("Look Right After the Start"), "\(found("25 minutes").prefix(5))")
+        for query in ["mark by hand", "mark opening", "ručně"] {
+            XCTAssertTrue(found(query).prefix(3).contains("Offer to Mark by Hand"), "\(query): \(found(query).prefix(5))")
+        }
         XCTAssertTrue(found("shazam").prefix(3).contains("Openings and Endings by Sound"), "\(found("shazam").prefix(5))")
         XCTAssertTrue(found("recognize openings").prefix(3).contains("Openings and Endings by Sound"), "\(found("recognize openings").prefix(5))")
     }

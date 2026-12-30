@@ -1151,6 +1151,7 @@ enum SettingsKey {
     static let openingAhead = "nuvio.tv.settings.playback.openingAhead"
     static let creditsByPicture = "nuvio.tv.settings.playback.creditsByPicture"
     static let creditsAhead = "nuvio.tv.settings.playback.creditsAhead"
+    static let offerMarking = "nuvio.tv.settings.playback.offerMarking"
     static let shareOpenings = "nuvio.tv.settings.playback.shareOpenings"
     /// Whether this Apple TV has asked about it. Not one of `all`: each one is asked on its own.
     static let askedToShareOpenings = "nuvio.tv.settings.playback.askedToShareOpenings"
@@ -1442,7 +1443,7 @@ enum SettingsKey {
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
         streamListHideAddonName, streamListHideTitle, streamListHideDescription, streamListSymbolIcons, streamListFilterCounts,
         streamListTitleSize, streamListTitleWeight, streamListDetailSize, streamListBadgeSize, streamListBadgeSpacing, streamListLogoSize, streamListSpacing, streamListHeight,
-        autoPlayNext, autoPlayNextCountdown, stillWatchingPromptEnabled, autoSkipIntro, openingBySound, openingAhead, creditsByPicture, creditsAhead, shareOpenings, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
+        autoPlayNext, autoPlayNextCountdown, stillWatchingPromptEnabled, autoSkipIntro, openingBySound, openingAhead, creditsByPicture, creditsAhead, offerMarking, shareOpenings, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
         focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage, secondaryAudioLanguage, prioritizeSecondaryAudioLanguage,
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
         forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, fastVODStart, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
@@ -19204,6 +19205,7 @@ struct ThemeprintSheet: View {
     @AppStorage(SettingsKey.openingAhead) private var openingAhead = false
     @AppStorage(SettingsKey.creditsByPicture) private var creditsByPicture = true
     @AppStorage(SettingsKey.creditsAhead) private var creditsAhead = false
+    @AppStorage(SettingsKey.offerMarking) private var offerMarking = true
     @State private var sharingWay: OpeningShare.Way?
     @State private var isUndecided = false
     @State private var isTurnedOn = false
@@ -19238,7 +19240,7 @@ struct ThemeprintSheet: View {
 
     /// In a language whose texts don't fit the screen it scrolls with the focus, so the last things are the buttons.
     private func page(isLong: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             heading
             HStack(alignment: .top, spacing: 24) {
                 shows
@@ -19246,11 +19248,21 @@ struct ThemeprintSheet: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             doesNotFit
+            SettingsMarkingRow(
+                title: L10n.string("tvos_settings_offer_marking", fallback: "Offer to Mark by Hand"),
+                subtitle: L10n.string(
+                    "tvos_settings_offer_marking_subtitle",
+                    fallback: "Nothing found? This button in the place of Skip lets you mark the opening, ending or credits by hand. Off: hold Skip, or ••• → Speed → Options."
+                ),
+                isOn: $offerMarking,
+                accentColor: accentColor
+            )
+            .focusSection()
             sharing(buttonsLast: isLong)
         }
         .frame(width: 1_480)
         .padding(.horizontal, 56)
-        .padding(.vertical, 32)
+        .padding(.vertical, 22)
     }
 
     private var heading: some View {
@@ -19493,7 +19505,7 @@ struct ThemeprintSheet: View {
     }
 
     private func card(_ icon: String, _ title: String, _ text: String, @ViewBuilder _ content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
                 Image(systemName: icon).font(.system(size: 26, weight: .semibold)).frame(width: 40)
                 Text(title).font(.appFont(size: 28, weight: .bold))
@@ -19507,7 +19519,7 @@ struct ThemeprintSheet: View {
             content()
         }
         .padding(.horizontal, 28)
-        .padding(.vertical, 24)
+        .padding(.vertical, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(AppPanelStyle.shape().fill(.white.opacity(0.07)))
         .overlay(AppPanelStyle.shape().strokeBorder(.white.opacity(0.12), lineWidth: 1))
@@ -35043,6 +35055,56 @@ struct SettingsSwitchDisplay {
         isCovered: Bool
     ) -> Bool {
         isOn && isAvailable && enabled && (isCovered ? enabledBeforeCover : environmentEnabled)
+    }
+}
+
+/// A switch of the Themeprint window: whether the player offers to mark by hand what nobody found, with the button as it looks there.
+struct SettingsMarkingRow: View {
+    let title: String
+    let subtitle: String
+    @Binding var isOn: Bool
+    let accentColor: Color
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Button { isOn.toggle() } label: {
+            HStack(spacing: 14) {
+                HStack(spacing: 10) {
+                    ThemeprintMark().frame(width: 28, height: 28).clipShape(Circle())
+                    Text(L10n.string("player_mark_offer_opening", fallback: "Mark Opening")).font(.system(size: 18, weight: .bold))
+                }
+                .foregroundColor(.white)
+                .padding(.leading, 8)
+                .padding(.trailing, 18)
+                .frame(height: 44)
+                .background(.white.opacity(0.16), in: Capsule())
+                Text(subtitle)
+                    .font(.appFont(size: 19, weight: .medium))
+                    .foregroundColor(.white.opacity(0.8))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 10)
+                Spacer(minLength: 24)
+                Capsule()
+                    .fill(isOn ? accentColor : .white.opacity(0.24))
+                    .frame(width: 54, height: 30)
+                    .overlay(alignment: isOn ? .trailing : .leading) {
+                        Circle().fill(isOn && accentColor == .white ? .black : .white).frame(width: 22, height: 22).padding(4)
+                    }
+            }
+            .lineLimit(2)
+            .padding(.horizontal, 28)
+            .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+            .background(AppPanelStyle.shape().fill(.white.opacity(0.07)))
+            .overlay(AppPanelStyle.shape().strokeBorder(
+                isFocused ? AppFocusOutline.color : .white.opacity(0.12), lineWidth: isFocused ? AppFocusOutline.width : 1
+            ))
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .settingsSearchAnchor(title: title, focus: $isFocused)
+        .focusEffectDisabledIfAvailable()
+        .accessibilityLabel(title)
+        .accessibilityValue(isOn ? L10n.string("tvos_common_on", fallback: "On") : L10n.string("tvos_common_off", fallback: "Off"))
     }
 }
 

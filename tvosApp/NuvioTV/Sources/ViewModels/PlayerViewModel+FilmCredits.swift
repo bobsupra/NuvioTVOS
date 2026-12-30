@@ -89,6 +89,11 @@ extension PlayerViewModel {
         return (meta, numbers)
     }
 
+    /// Nobody looks for this title's credits any more, or it never came to it because of too little memory.
+    var isCreditsSearchOver: Bool {
+        titleWithCredits != nil && filmCredits.task == nil && filmCredits.lookup == nil && (filmCredits.isDone || time.duration - time.current < 60)
+    }
+
     private var isEndingTold: Bool { toldSkipIntervals.contains(where: \.isEnding) }
 
     private func hearEnding(over controller: AetherPlaybackController) async {
@@ -119,7 +124,7 @@ extension PlayerViewModel {
         }
         lookUpCredits(meta, episode)
         let now = Date()
-        guard status == .playing, !filmCredits.isDone, filmCredits.task == nil, now >= filmCredits.notBefore,
+        guard status == .playing, !filmCredits.isDone, !isEndingMarked, filmCredits.task == nil, now >= filmCredits.notBefore,
               filmCredits.isLookedUp || now >= filmCredits.notBefore + FilmCredits.calm,
               FilmCredits.mayLook(at: time.current, of: duration, isEpisode: episode != nil, settings: ProfileSettings.current),
               episode == nil || !isEndingTold, let pictures = filmCredits.pictures else { return }
@@ -227,6 +232,8 @@ extension PlayerViewModel {
                     let shared = await OpeningDatabase.shared.shared(film.show, by: kind) { ofThisFile($0).map { $0.credits != nil || $0.wrongCredits != nil } ?? false }
                     known = shared.flatMap(ofThisFile).flatMap { $0.credits != nil || $0.wrongCredits != nil ? $0 : nil }
                 }
+                // Set by hand they aren't the rule's (`lookUpMarks`).
+                if known?.byHand?.keys.contains(where: { $0 != "opening" }) == true { known = nil }
             }
             guard !Task.isCancelled, let self, self.filmCredits.pictures === pictures else { return }
             (self.filmCredits.lookup, self.filmCredits.isLookedUp) = (nil, true)
@@ -242,9 +249,10 @@ extension PlayerViewModel {
 
     /// The row in the player's Options: nil without credits, true when they were refused. An episode's are its ending.
     var areCreditsRefused: Bool? {
-        guard activeMeta?.isSeries != true else { return nil }
-        if !pictureSkipIntervals.isEmpty { return false }
-        return hasRefusedCredits ? true : nil
+        // Where the viewer has set them there is nothing to refuse.
+        guard activeMeta?.isSeries != true, !markedSkipIntervals.contains(where: \.isOfEnding) else { return nil }
+        if !pictureSkipIntervals.isEmpty || goodSharedMarks.contains(where: \.isOfEnding) { return false }
+        return hasRefusedCredits || wrongSkipIntervals.contains(where: \.isByHand) ? true : nil
     }
 
     private var hasRefusedCredits: Bool { pictureSkipIntervals.isEmpty && filmCredits.refused?.parts.isEmpty == false }
@@ -255,6 +263,7 @@ extension PlayerViewModel {
     /// The viewer says that the credits aren't there. The button is gone, and what another source or a newer rule says
     /// takes its place. Said once more, it is taken back.
     func refuseCredits() {
+        if activeMeta?.isSeries != true, refuseSharedCredits() { return }
         guard let pictures = filmCredits.pictures else { return }
         let remember = { (refused: SharedCredits?) in
             FilmCreditsStore.change(film: pictures.film, duration: pictures.duration) { $0.refused = refused }

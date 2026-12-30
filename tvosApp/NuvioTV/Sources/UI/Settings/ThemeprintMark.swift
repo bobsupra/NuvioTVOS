@@ -7,16 +7,19 @@ struct ThemeprintMark: View {
         (40.5, 12.7, 28.4), (40.5, 37.6, 51.3), (49, 20.7, 24.4), (49, 33.6, 43.3),
     ]
 
+    /// Only the bars, in this color, for a button of its own.
+    var bars: Color?
+
     var body: some View {
         Canvas { context, size in
             let unit = size.width / 64
-            context.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 15 * unit, style: .continuous), with: .color(.white))
+            if bars == nil { context.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 15 * unit, style: .continuous), with: .color(.white)) }
             var path = Path()
             for bar in Self.bars {
                 path.move(to: CGPoint(x: bar.x * unit, y: bar.from * unit))
                 path.addLine(to: CGPoint(x: bar.x * unit, y: bar.to * unit))
             }
-            context.stroke(path, with: .color(.black), style: StrokeStyle(lineWidth: 5.4 * unit, lineCap: .round))
+            context.stroke(path, with: .color(bars ?? .black), style: StrokeStyle(lineWidth: 5.4 * unit, lineCap: .round))
         }
         .accessibilityHidden(true)
     }

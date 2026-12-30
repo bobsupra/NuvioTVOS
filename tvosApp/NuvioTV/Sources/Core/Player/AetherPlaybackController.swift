@@ -3981,12 +3981,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     /// The playing film's pictures for the search of its credits, over a connection like the seek previews' and by
     /// their rule for reading beside playback. A file on this device has no such limits.
-    func makeCreditsStills() async -> CreditsStills? {
+    func makeCreditsStills(isSparing: Bool = true) async -> CreditsStills? {
         guard let context = thumbnailSourceContext else { return nil }
         guard let origin = await SeekPreviewLaneHost.origin(of: context), thumbnailSourceContext == context else {
             return engine.makeFrameExtractor().map { CreditsStills(extractor: $0) }
         }
-        let stills = CreditsStills(from: origin.url, headers: origin.headers)
+        let stills = CreditsStills(from: origin.url, headers: origin.headers, isSparing: isSparing)
         stills.mayRead = { [weak self] in self?.mayReadCredits(of: context) ?? false }
         return stills
     }
