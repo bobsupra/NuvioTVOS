@@ -312,7 +312,7 @@ extension PlayerViewModel {
                 let shared = await OpeningDatabase.shared.shared(episode.show, by: kind) { isEnough || isWhole(ofThisFile($0)) }
                 guard !Task.isCancelled else { return }
                 guard let file = shared.flatMap(ofThisFile) else { continue }
-                OpeningSound.toldRecap(file.recap, duration: duration, by: kind.provider).map { self?.showFoundBySound($0) }
+                self?.showRecap(OpeningSound.toldRecap(file.recap, duration: duration, by: kind.provider))
                 if isKnown { continue }
                 self?.showMeasured(
                     opening: own?.opening == nil ? file.opening : nil, ending: own?.ending == nil ? file.ending : nil,
@@ -321,6 +321,12 @@ extension PlayerViewModel {
                 isKnown = isWhole(file)
             }
         }
+    }
+
+    /// The viewer's own that was taken back stays in the database for a while, with its sound. It must not come back from there.
+    private func showRecap(_ recap: SkipInterval?) {
+        guard let recap, !takenBackMarks.contains(where: { $0.isRecap && OpeningSound.hasSameTimes($0, recap) }) else { return }
+        showFoundBySound(recap)
     }
 
     // MARK: Ahead
@@ -631,9 +637,12 @@ extension PlayerViewModel {
             let times = OpeningContribution.times(recap, duration: duration)
             return times.flatMap { OpeningSound.toldRecap(.init(start: $0.start, end: $0.end), duration: duration, by: $0.source) == nil ? nil : $0 }
         }
-        // The file's own chapters know best what its recap is. Found by the sound, the database has that sound already.
-        let recapListener = recap.flatMap { $0.source == OpeningSound.provider ? nil : openingSoundListeners[.opening] }
-        let recapShift = openingSoundRuns[.opening]?.shift ?? 0
+        // The file's own chapters and the viewer know best what its recap is. Found by the sound, the database has that sound already.
+        let recapShift = openingSoundRuns[.opening]?.shift ?? 0, recapListener = openingSoundListeners[.opening]
+        let recapToHear = skipSegments.first { segment in
+            segment.isRecap && (segment.provider == SkipMarking.provider || recap.map { $0.source != OpeningSound.provider } ?? false)
+        }.flatMap { OpeningSound.toldRecap(.init(start: $0.startTime, end: $0.endTime), duration: duration, by: $0.provider) }
+            .map { HeardOpening(start: max(0, $0.startTime - recapShift), end: $0.endTime - recapShift) }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         var numbersElsewhere = ["season": "\(numbers.season)", "episode": "\(numbers.episode)"]
         numbersElsewhere["imdb"] = imdbID
@@ -671,10 +680,7 @@ extension PlayerViewModel {
                 refused: refusals.isEmpty ? nil : refusals, looks: credits?.looks,
                 themes: made.map { .init(kind: $0.theme.kind, link: $0.theme.link, episodes: $0.theme.episodes, seconds: $0.sound.seconds, signature: $0.sound.signature) }
             )
-            if let recap, let recapListener {
-                let times = HeardOpening(start: max(0, recap.start - recapShift), end: recap.end - recapShift)
-                finding.recapSound = await recapListener.finish().recap(at: times)
-            }
+            if let recapToHear, let recapListener { finding.recapSound = await recapListener.finish().recap(at: recapToHear) }
             let stored = opening == nil ? [] : OpeningSoundStore.load(show: showID, season: numbers.season)
             let heard = stored.first { $0.episode == numbers.episode }
             if let heard, heard.hasSureOpening, heard.hasWholeOpening, !hasTheme || heard.isNewSong == true {
@@ -775,7 +781,7 @@ extension PlayerViewModel {
                 _ = Task { @MainActor in
                     guard let self, let run, self.openingSoundRuns[.opening] === run else { return }
                     let here = HeardOpening(start: max(0, recap.start + run.shift), end: recap.end + run.shift)
-                    OpeningSound.toldRecap(here, duration: self.time.duration, by: OpeningSound.provider).map(self.showFoundBySound)
+                    self.showRecap(OpeningSound.toldRecap(here, duration: self.time.duration, by: OpeningSound.provider))
                 }
             }
         }

@@ -340,6 +340,7 @@ extension VoicePlayerAction {
     private static let marking = ["mark", "set", "adjust", "correct"]
     private static let byHand = ["by hand", "manually", "myself"]
     private static let markedScenes: Set<String> = ["scene", "scene in the credits", "scene in the ending", "scene between the credits", "scene after the credits", "post credits scene"]
+    private static let markedRecaps: Set<String> = ["recap", "summary", "previously on", "last time"]
     private static let unmarks: Set<String> = Set(["remove", "delete", "clear"].flatMap { ["\($0) my times", "\($0) my marks", "\($0) the times i set"] })
     private static let watching = ["go to", "go back to", "back to", "skip to", "skip back to", "skip ahead to", "jump to", "jump back to", "rewind to", "fast forward to",
                                    "play", "watch", "show", "show me", "replay", "dont skip", "do not skip", "i want to watch", "i want to see", "let me watch", "let me see"]
@@ -370,6 +371,7 @@ extension VoicePlayerAction {
         let isByHand = words.before(byHand) != nil
         guard isByHand || plain.hasPrefix("mark "), let rest = words.after(marking)?.dropping(ends: byHand).dropping(starts: ["the", "a"]).plain.replacingOccurrences(of: "-", with: " ") else { return nil }
         if markedScenes.contains(rest) { return .mark(.scene) }
+        if markedRecaps.contains(rest) { return .mark(.recap) }
         return songs.first { $0.1.contains(rest) }.map { .mark($0.0 == .opening ? .opening : .ending) }
     }
 

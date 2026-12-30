@@ -1,9 +1,9 @@
 import Foundation
 import UIKit
 
-/// The viewer sets the opening, the ending, a film's credits or a scene in them by hand.
+/// The viewer sets the opening, the recap, the ending, a film's credits or a scene in them by hand.
 struct SkipMarking: Equatable {
-    enum What: Hashable { case opening, ending, scene }
+    enum What: Hashable { case opening, recap, ending, scene }
     enum Step: Equatable { case choose, start, end, check, trying }
 
     static let provider = "you"
@@ -11,7 +11,7 @@ struct SkipMarking: Equatable {
     static let sharedProvider = "by-hand", anonymousProvider = "by-hand-anonymous"
     /// Two times this near are the same: nobody stops at the very same second.
     static let sameTimes: Double = 3
-    /// Shorter is no opening, no ending and no scene.
+    /// Shorter is no opening, no recap, no ending and no scene.
     static let shortest = 5
     /// Whether an opening may still come, or be just over. Later the button would only stand there in every episode without one.
     static func isOpeningNear(at time: Double, of duration: Double) -> Bool {
@@ -52,7 +52,9 @@ struct SkipMarking: Equatable {
     /// What the Skip button goes by then: around a scene the ending has two parts.
     var intervals: [SkipInterval] {
         let to = end.map(Double.init) ?? duration
-        if what == .opening { return [SkipInterval(startTime: Double(start), endTime: to, type: "intro", provider: Self.provider)] }
+        if what == .opening || what == .recap {
+            return [SkipInterval(startTime: Double(start), endTime: to, type: what == .recap ? "recap" : "intro", provider: Self.provider)]
+        }
         let whole = what == .scene ? (Double(ending?.from ?? 0), Double(ending?.to ?? last)) : (Double(start), to)
         let inside = (what == .scene ? scenes.filter { $0.end <= Double(start) || $0.start >= to } + [HeardOpening(start: Double(start), end: to)] : scenes)
             .filter { $0.start > whole.0 && $0.start < whole.1 }.sorted { $0.start < $1.start }
@@ -119,9 +121,9 @@ enum SkipMarks {
 }
 
 extension SkipInterval {
-    /// An opening for an opening, an ending or credits for either of them.
+    /// An opening for an opening, a recap for a recap, an ending or credits for either of them.
     func isSameSong(as other: SkipInterval) -> Bool {
-        (isIntro && other.isIntro) || (isOfEnding && other.isOfEnding)
+        (isIntro && other.isIntro) || (isRecap && other.isRecap) || (isOfEnding && other.isOfEnding)
     }
 
     var isOfEnding: Bool { isEnding || isMovieCredits || type == Self.creditsBeforeSceneType }
@@ -236,7 +238,7 @@ extension PlayerViewModel {
         keepRefusedMarks()
     }
 
-    /// For everybody else who will play this file, unless sharing is off: by "opening", "ending" or a film's "credits".
+    /// For everybody else who will play this file, unless sharing is off: by "opening", "recap", "ending" or a film's "credits".
     /// Without parts what was said before is taken back. `refused` is what was there instead.
     private func shareMarks(_ marks: [String: [SkipInterval]], refused: OpeningContribution.Refusal? = nil) -> Bool {
         let profile = ProfileSettings.activeProfileScope, duration = time.duration, numbers = activeEpisodeNumbers
@@ -299,16 +301,24 @@ extension PlayerViewModel {
             && !showSettingsPanel && !showScenePanel && !isSceneDetailVisible && !postPlayState.isVisible && sidePanel == nil
     }
 
-    /// The button's name, by what is missing.
+    /// The button's name, by what is missing. Most episodes have no recap, so that one is only named beside the opening.
     var unfoundLabel: String {
-        if unfound.count > 1 { return L10n.string("player_mark_offer_both", fallback: "Mark Opening & Ending") }
-        if unfound.first == .opening { return L10n.string("player_mark_offer_opening", fallback: "Mark Opening") }
+        if unfound.first == .opening {
+            return times(of: .recap).isEmpty ? L10n.string("player_mark_offer_opening_recap", fallback: "Mark Opening or Recap")
+                : L10n.string("player_mark_offer_opening", fallback: "Mark Opening")
+        }
         return isMarkingFilm ? L10n.string("player_mark_offer_credits", fallback: "Mark Credits") : L10n.string("player_mark_offer_ending", fallback: "Mark Ending")
     }
 
-    /// The Skip button's times of the opening, or of the ending with all its parts.
+    /// The Skip button's times of the opening or the recap, or of the ending with all its parts.
     private func times(of what: SkipMarking.What) -> [SkipInterval] {
-        skipSegments.filter { what == .opening ? $0.isIntro : $0.isOfEnding }.sorted { $0.startTime < $1.startTime }
+        skipSegments.filter {
+            switch what {
+            case .opening: $0.isIntro
+            case .recap: $0.isRecap
+            case .ending, .scene: $0.isOfEnding
+            }
+        }.sorted { $0.startTime < $1.startTime }
     }
 
     /// For the rows: "41:02–44:58 · Sound", or that nothing is known.
@@ -351,15 +361,15 @@ extension PlayerViewModel {
     func chooseMark(_ what: SkipMarking.What) {
         guard var made = marking, made.step == .choose else { return }
         let duration = made.duration, place = made.noticed, all = times(of: what)
-        let scenes = what == .opening ? [] : zip(all, all.dropFirst()).map { HeardOpening(start: $0.endTime, end: $1.startTime) }
+        let scenes = what == .opening || what == .recap ? [] : zip(all, all.dropFirst()).map { HeardOpening(start: $0.endTime, end: $1.startTime) }
         (made.what, made.step, made.jump, made.scenes, made.ending, made.end) = (what, .start, 10, scenes, nil, nil)
         made.usual = nil
         switch what {
-        case .opening:
-            let isNear = place > 5 && place < min(900, duration * 0.4)
+        case .opening, .recap:
+            let isNear = place > 5 && place < min(900, duration * 0.4), usual = what == .recap ? 60 : 90
             made.start = Int(all.first?.startTime ?? (isNear ? place : 0))
-            made.end = Int(all.first?.endTime ?? Double(made.start + 90))
-            if all.isEmpty { made.usual = 90 }
+            made.end = Int(all.first?.endTime ?? Double(made.start + usual))
+            if all.isEmpty { made.usual = usual }
         case .ending:
             let isNear = place > duration * 0.75
             made.start = min(Int(all.first?.startTime ?? (isNear ? place : max(0, duration - (made.isFilm ? 480 : 120)))), made.last - 10)
@@ -483,14 +493,21 @@ extension PlayerViewModel {
         let saved = shareMarks([markKind(of: first): all], refused: refused)
             ? L10n.string("player_mark_saved_shared", fallback: "Saved and shared") : L10n.string("tvos_settings_plugin_settings_saved", fallback: "Saved")
         Task {
+            let isLearned = switch made.what {
+            case .opening: await learnMarkedOpening(goingOnAt: made.place)
+            // No other episode has the same one.
+            case .recap: false
             // Music that goes on after a scene would lead past that scene, so it teaches nothing.
-            let isLearned = made.what == .opening ? await learnMarkedOpening(goingOnAt: made.place) : !made.isFilm && all.count == 1 && canHear(.ending)
+            case .ending, .scene: !made.isFilm && all.count == 1 && canHear(.ending)
+            }
             showPlayerToast(isLearned ? saved + " · " + L10n.string("player_mark_next_by_sound", fallback: "The next episodes are searched by its sound") : saved, durationSeconds: 4)
         }
     }
 
     /// What the database calls it.
-    private func markKind(of interval: SkipInterval) -> String { interval.isIntro ? "opening" : isMarkingFilm ? "credits" : "ending" }
+    private func markKind(of interval: SkipInterval) -> String {
+        interval.isIntro ? "opening" : interval.isRecap ? "recap" : isMarkingFilm ? "credits" : "ending"
+    }
 
     /// The viewer takes back what was marked: what Nuvio found is good again.
     func removeMark(like interval: SkipInterval) {
@@ -500,6 +517,7 @@ extension PlayerViewModel {
         _ = shareMarks([markKind(of: interval): []])
         forgetShared(like: removed)
         removed.first(where: \.isIntro).map(forgetMarkedOpening)
+        removed.first(where: \.isRecap).map(forgetFoundBySound)
         showPlayerToast(L10n.string("player_mark_removed", fallback: "Your times are gone"))
         updateSkipIntervalState()
     }
@@ -510,6 +528,7 @@ extension PlayerViewModel {
         markedSkipIntervals = []
         forgetShared(like: removed)
         removed.first(where: \.isIntro).map(forgetMarkedOpening)
+        removed.first(where: \.isRecap).map(forgetFoundBySound)
         marksFile.map { SkipMarks.save([], for: $0) }
         endMarking()
         showPlayerToast(L10n.string("player_mark_removed", fallback: "Your times are gone"))

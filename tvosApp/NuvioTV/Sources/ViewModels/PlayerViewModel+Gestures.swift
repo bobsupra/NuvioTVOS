@@ -144,8 +144,14 @@ extension PlayerViewModel {
         guard marking == nil else { return }
         if sidePanel != nil { closeSidePanel() }
         startMarking(what ?? .ending)
-        // A movie has no opening to mark, and a scene lies in an ending that is known.
-        if let what, what == .opening ? !isMarkingFilm : what == .ending || canMarkScene { chooseMark(what) }
+        // A movie has no opening and no recap to mark, and a scene lies in an ending that is known.
+        let canChoose = switch what {
+        case .opening, .recap: !isMarkingFilm
+        case .ending: true
+        case .scene: canMarkScene
+        case nil: false
+        }
+        if let what, canChoose { chooseMark(what) }
     }
 
     private func refuseByVoice(_ kind: PlaybackChapters.Kind) {

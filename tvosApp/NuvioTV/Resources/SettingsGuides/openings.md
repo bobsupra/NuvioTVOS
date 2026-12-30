@@ -200,17 +200,17 @@ Pressed by mistake? While the row has a check mark, press it again and everythin
 To see which source supplied the time (Sound, Picture, Shared, You, By Hand, Chapters, Plex, IntroDB, AnimeSkip), turn on [Show Skip Source](setting:tvos_settings_show_skip_source) in Settings › Advanced › Diagnostics. It adds the source label to the Skip button and shows the time range and source under **Opening Doesn't Fit**, **Ending Doesn't Fit** and **Credits Don't Fit**.
 
 ## Mark it by hand
-When nobody knows the opening, the ending or the credits, or the time is off, set it yourself. You see the video's own pictures while you do it, so it takes a few presses.
+When nobody knows the opening, the recap, the ending or the credits, or the time is off, set it yourself. You see the video's own pictures while you do it, so it takes a few presses.
 
 ![Marking an ending: the picture, the time line, the pictures around it and the three steps](images/openings-mark-by-hand.jpg)
 
 There are three ways to it:
-- **Mark Opening**, **Mark Ending** or **Mark Credits** in the place of the Skip button. It comes by itself when Nuvio has stopped looking and found nothing, with the player's controls. To do without it, turn [Offer to Mark by Hand](setting:tvos_settings_offer_marking) off.
+- **Mark Opening or Recap**, **Mark Ending** or **Mark Credits** in the place of the Skip button. It comes by itself when Nuvio has stopped looking and found nothing, with the player's controls. To do without it, turn [Offer to Mark by Hand](setting:tvos_settings_offer_marking) off.
 - Hold the **Skip** button and choose **Mark by Hand**.
 - **•••** › **Speed** › **Options** › **Mark by Hand**, at any time.
 
 Then:
-1. Choose **Opening**, **Ending** or **Scene in the Ending**; in a movie **Credits** or **Scene in the Credits**.
+1. Choose **Recap**, **Opening**, **Ending** or **Scene in the Ending**; in a movie **Credits** or **Scene in the Credits**.
 2. Press left and right until you are near the beginning. Hold them to go faster, press up for bigger jumps: 20 or 30 seconds, 1 or 5 minutes.
 3. Press down until the jump is **1 s** and find the exact second.
 4. Press OK. The same again for the end. An ending mostly goes to the end of the episode: press OK right away then.
@@ -219,13 +219,14 @@ Then:
 - **The video waits while you mark**, and goes on where it was. Back always returns one step.
 - **A scene between the credits**: mark the ending or the credits first, then **Scene in the Ending** or **Scene in the Credits**. Skip then stops before the scene and comes back after it.
 - **It belongs to this very file**, and it goes before everything else Nuvio knows. Automatic skipping goes by it as well.
-- **The next episodes find it by themselves.** Nuvio learns the opening's music from what you marked, and an ending's when no scene is in it. In a movie there is nothing to learn.
+- **The next episodes find it by themselves.** Nuvio learns the opening's music from what you marked, and an ending's when no scene is in it. In a movie there is nothing to learn, and no other episode has the same recap.
+- **A recap helps other files of the same episode.** With sharing on, how it sounds is sent when you leave the episode, and Nuvio finds it by that in another release.
 - **With sharing on, it is sent at once**, and whoever plays the same file has it from the start. The Themeprint website lists it under **Marked by hand**. A time that was there before and was wrong is sent as one that doesn't fit.
 - **To take it back**, open **Mark by Hand** again and choose **Remove My Times**. What Nuvio found is used again, and the database forgets yours.
 - **Another viewer's mark is wrong?** **Doesn't Fit** works for it like for any other time.
 - It works in Nuvio's own player, AetherEngine, for videos longer than 5 minutes, not for live TV.
 
-By voice: "mark the opening", "mark the credits by hand", "mark by hand", "remove my times".
+By voice: "mark the opening", "mark the recap", "mark the credits by hand", "mark by hand", "remove my times".
 
 ## Share what your Apple TV found
 

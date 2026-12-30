@@ -845,7 +845,7 @@ extension PlayerView {
                 if viewModel.canMark {
                     Button {
                         viewModel.isSkipMenuOpen = false
-                        viewModel.startMarking(interval.isIntro ? .opening : .ending)
+                        viewModel.startMarking(interval.isIntro ? .opening : interval.isRecap ? .recap : .ending)
                     } label: {
                         Label(L10n.string("player_mark_by_hand", fallback: "Mark by Hand"), systemImage: "slider.horizontal.below.rectangle")
                     }

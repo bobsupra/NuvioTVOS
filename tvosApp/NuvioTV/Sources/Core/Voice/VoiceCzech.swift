@@ -23,6 +23,7 @@ enum VoiceCzech {
         add("the credits are wrong", ["titulky filmu nesedi", "konec nesedi", "zaverecne titulky nesedi", "ending nesedi"])
         add("mark the opening", ["oznac uvod", "oznac znelku", "oznacit uvod", "oznac opening", "oznac uvod rucne"])
         add("mark the ending", ["oznac konec", "oznac zaver", "oznac ending", "oznac titulky", "oznacit konec", "oznac konec rucne"])
+        add("mark the recap", ["oznac rekapitulaci", "oznac recap", "oznac shrnuti", "oznacit rekapitulaci", "oznac rekapitulaci rucne"])
         add("mark the scene", ["oznac scenu", "oznac scenu v titulcich"])
         add("mark by hand", ["oznac rucne", "oznacit rucne", "rucni oznaceni"])
         add("remove my times", ["smaz moje casy", "odstran moje casy", "zrus moje casy"])

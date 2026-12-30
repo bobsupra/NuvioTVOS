@@ -66,7 +66,7 @@ struct SharedOpenings: Codable, Equatable, Sendable {
         /// A film's closing credits, or those somebody said don't fit: the same rule would find them again.
         var credits: SharedCredits?
         var wrongCredits: SharedCredits?
-        /// Which of these a viewer set by hand ("opening", "ending", "credits"), and how many set the same. An ending
+        /// Which of these a viewer set by hand ("opening", "recap", "ending", "credits"), and how many set the same. An ending
         /// with a scene in it is where the credits are.
         var byHand: [String: Int]?
 
@@ -75,6 +75,9 @@ struct SharedOpenings: Codable, Equatable, Sendable {
             var marks: [SkipInterval] = []
             if byHand?["opening"] != nil, let opening {
                 marks.append(SkipInterval(startTime: opening.start, endTime: opening.end, type: "intro", provider: kind.providerByHand))
+            }
+            if byHand?["recap"] != nil, let recap {
+                marks.append(SkipInterval(startTime: recap.start, endTime: recap.end, type: "recap", provider: kind.providerByHand))
             }
             if byHand?["ending"] != nil || byHand?["credits"] != nil {
                 let parts = credits?.parts ?? ending.map { [$0] } ?? []

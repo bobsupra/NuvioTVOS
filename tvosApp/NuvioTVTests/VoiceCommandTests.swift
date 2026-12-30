@@ -84,6 +84,9 @@ final class VoiceCommandTests: XCTestCase {
         for said in ["mark the scene", "mark a scene in the credits", "mark the post-credits scene"] {
             XCTAssertEqual(command(said, inPlayer: true), .player(.mark(.scene)), said)
         }
+        for said in ["mark the recap", "mark recap by hand", "set the recap manually"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.mark(.recap)), said)
+        }
         XCTAssertEqual(command("mark by hand", inPlayer: true), .player(.mark(nil)))
         XCTAssertEqual(command("mark it manually", inPlayer: true), .player(.mark(nil)))
         XCTAssertEqual(command("remove my times", inPlayer: true), .player(.removeMarks))

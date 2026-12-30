@@ -799,6 +799,11 @@ final class OpeningDatabaseTests: XCTestCase {
         XCTAssertEqual(marks.map(\.startTime), [30, 1300, 1340])
         XCTAssertTrue(marks.allSatisfy(\.isByHand))
         XCTAssertEqual(marks.first?.sourceLabel, "By Hand")
+        let recap = try read(#"{"season":1,"episode":2,"duration":1440,"opening":{"start":90,"end":180},"recap":{"start":5,"end":65},"byHand":{"recap":1}}"#).marks(isFilm: false, by: .accounts)
+        XCTAssertEqual(recap.map(\.type), ["recap"])
+        XCTAssertEqual(recap.map(\.endTime), [65])
+        XCTAssertFalse(marks.contains { $0.isSameSong(as: recap[0]) }, "neither the opening nor the ending")
+        XCTAssertTrue(recap[0].isSameSong(as: recap[0]))
         let film = try read(#"{"season":1,"episode":1,"duration":7000,"credits":{"rule":3,"parts":[{"start":6500,"end":7000}]},"byHand":{"credits":1}}"#)
         XCTAssertEqual(film.marks(isFilm: true, by: .accounts).map(\.type), ["movie-credits"])
         // Measured ones aren't, and neither is what can't be in the file.

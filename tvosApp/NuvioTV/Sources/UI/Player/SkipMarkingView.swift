@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// The screen on which the viewer sets where an opening, an ending, credits or a scene in them are.
+/// The screen on which the viewer sets where an opening, a recap, an ending, credits or a scene in them are.
 struct SkipMarkingView: View {
     @ObservedObject var viewModel: PlayerViewModel
     @ObservedObject var pictures: MarkingPictures
@@ -71,8 +71,11 @@ struct SkipMarkingView: View {
         VStack(spacing: 34) {
             Text(L10n.string("player_mark_what", fallback: "What do you want to mark?"))
                 .font(.system(size: 42, weight: .bold))
-            HStack(alignment: .top, spacing: 28) {
-                if !made.isFilm { card(L10n.string("player_mark_opening", fallback: "Opening"), icon: "music.note", .opening) }
+            HStack(alignment: .top, spacing: made.isFilm ? 28 : 20) {
+                if !made.isFilm {
+                    card(L10n.string("player_mark_recap", fallback: "Recap"), icon: "clock.arrow.circlepath", .recap)
+                    card(L10n.string("player_mark_opening", fallback: "Opening"), icon: "music.note", .opening)
+                }
                 card(made.isFilm ? L10n.string("player_mark_credits", fallback: "Credits") : L10n.string("player_mark_ending", fallback: "Ending"), icon: "text.alignleft", .ending)
                 card(
                     made.isFilm ? L10n.string("player_mark_scene_in_credits", fallback: "Scene in the Credits") : L10n.string("player_mark_scene_in_ending", fallback: "Scene in the Ending"),
@@ -90,12 +93,12 @@ struct SkipMarkingView: View {
     }
 
     private func card(_ title: String, icon: String, _ what: SkipMarking.What) -> some View {
-        let isFocused = focus == .what(what), isOff = what == .scene && !viewModel.canMarkScene
+        let isFocused = focus == .what(what), isOff = what == .scene && !viewModel.canMarkScene, isFilm = viewModel.isMarkingFilm
         return Button { if !isOff { viewModel.chooseMark(what) } } label: {
-            HStack(spacing: 22) {
+            HStack(spacing: isFilm ? 22 : 18) {
                 Image(systemName: icon).font(.system(size: 36, weight: .semibold)).frame(width: 48)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(title).font(.system(size: 31, weight: .bold))
+                    Text(title).font(.system(size: 31, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
                     Text(viewModel.markDetail(of: what))
                         .font(.system(size: 22, weight: .medium).monospacedDigit())
                         .foregroundColor(isFocused ? .black.opacity(0.62) : .white.opacity(0.62))
@@ -105,8 +108,8 @@ struct SkipMarkingView: View {
                 Spacer(minLength: 0)
             }
             .foregroundColor(isFocused ? .black : .white)
-            .padding(.horizontal, 30)
-            .frame(width: 500, height: 128)
+            .padding(.horizontal, isFilm ? 30 : 24)
+            .frame(width: isFilm ? 500 : 425, height: 128)
             .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(isFocused ? Color.white : .white.opacity(0.1)))
             .opacity(isOff ? 0.45 : 1)
         }
@@ -219,6 +222,7 @@ struct SkipMarkingView: View {
         let isStart = made.step == .start
         return switch made.what {
         case .opening: isStart ? L10n.string("player_mark_opening_begins", fallback: "Where does the opening begin?") : L10n.string("player_mark_opening_ends", fallback: "Where does the opening end?")
+        case .recap: isStart ? L10n.string("player_mark_recap_begins", fallback: "Where does the recap begin?") : L10n.string("player_mark_recap_ends", fallback: "Where does the recap end?")
         case .scene: isStart ? L10n.string("player_mark_scene_begins", fallback: "Where does the scene begin?") : L10n.string("player_mark_scene_ends", fallback: "Where does the scene end?")
         case .ending where made.isFilm: isStart ? L10n.string("player_mark_credits_begin", fallback: "Where do the credits begin?") : L10n.string("player_mark_credits_end", fallback: "Where do the credits end?")
         case .ending: isStart ? L10n.string("player_mark_ending_begins", fallback: "Where does the ending begin?") : L10n.string("player_mark_ending_ends", fallback: "Where does the ending end?")
@@ -228,7 +232,7 @@ struct SkipMarkingView: View {
     /// One part of an ending or an opening is known in the next episodes by its music.
     private func note(_ made: SkipMarking) -> String {
         if made.isFilm { return L10n.string("player_mark_kept_movie", fallback: "Kept for this movie") }
-        return made.intervals.count > 1 ? L10n.string("player_mark_kept_episode", fallback: "Kept for this episode")
+        return made.what == .recap || made.intervals.count > 1 ? L10n.string("player_mark_kept_episode", fallback: "Kept for this episode")
             : L10n.string("player_mark_next_by_sound", fallback: "The next episodes are searched by its sound")
     }
 
