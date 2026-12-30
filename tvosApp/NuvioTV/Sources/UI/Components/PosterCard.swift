@@ -4146,7 +4146,13 @@ struct CachedRemoteImage<Content: View, Placeholder: View>: View {
         }
         .task(id: request) {
             let pending = request
-            guard resolvedImage == nil else { return }
+            guard loaded?.request != pending else { return }
+            // Kept like one that had to be loaded: the cache can drop it while it is on screen,
+            // and the next redraw would find nothing.
+            if let remembered = resolvedImage {
+                loaded = LoadedImage(request: pending, image: remembered)
+                return
+            }
             guard let image = await PosterArtworkCache.shared.image(
                 for: pending.url,
                 maxPixelSize: pending.maxPixelSize
