@@ -311,7 +311,7 @@ class SearchViewModel: ObservableObject {
             applyFilter()
             showSettled(reason: cached.results.isEmpty ? cached.reason : nil)
             if !cached.results.isEmpty { commitRecentSearch(trimmed, from: originProfileScope) }
-            if SearchResultEnrichment.hasIncompleteLeadingResults(cached.results) {
+            if SearchResultEnrichment.hasIncompleteLeadingResults(cached.results, and: order.closestShow(in: cached.results, for: cacheKey)) {
                 enrich(cached.results, cacheKey: cacheKey, generation: generation, cacheable: true)
             }
             return
@@ -380,7 +380,7 @@ class SearchViewModel: ObservableObject {
                                     : nil,
                                 reason: reason
                             )
-                            if SearchResultEnrichment.hasIncompleteLeadingResults(found) {
+                            if SearchResultEnrichment.hasIncompleteLeadingResults(found, and: self.order.closestShow(in: found, for: cacheKey)) {
                                 self.enrich(
                                     found,
                                     cacheKey: cacheKey,
@@ -431,7 +431,7 @@ class SearchViewModel: ObservableObject {
 
         if self.hasReceivedResultsForGeneration && !self.allResults.isEmpty {
             self.showSettled(reason: nil)
-            if SearchResultEnrichment.hasIncompleteLeadingResults(self.allResults) {
+            if SearchResultEnrichment.hasIncompleteLeadingResults(self.allResults, and: self.order.closestShow(in: self.allResults, for: queryKey)) {
                 self.enrich(
                     self.allResults,
                     cacheKey: queryKey,
@@ -465,6 +465,7 @@ class SearchViewModel: ObservableObject {
             guard let self else { return }
             let enriched = await SearchResultEnrichment.enrich(
                 found,
+                and: self.order.closestShow(in: found, for: cacheKey),
                 repository: self.repository
             )
             guard !Task.isCancelled,

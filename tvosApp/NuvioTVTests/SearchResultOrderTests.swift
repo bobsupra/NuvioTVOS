@@ -113,6 +113,31 @@ final class SearchResultOrderTests: XCTestCase {
         }
     }
 
+    /// Only the first titles get their full record: the show moved up, and the films that had it without the show.
+    func testTheShowMovedUpGetsItsFullRecord() async throws {
+        let settings = ProfileSettings.current, history = settings.object(forKey: SearchHistoryStore.storageKey)
+        defer { settings.set(history, forKey: SearchHistoryStore.storageKey) }
+        let repository = StepwiseSearchRepository()
+        let films = titles("movie", (1...30).map { "Unrelated \($0)" }), show = titles("series", ["Shannara"])
+        for model in models(repository) {
+            repository.search = nil
+            model.searchText = "shannara"
+            try await waitUntil { repository.search != nil }
+            repository.answer(films)
+            try await waitUntil { model.results == films }
+            // The show comes after a film has had the focus: it is moved up later, by the filter.
+            model.order.focusMoved(to: films[0].id)
+            repository.answer(films + show, isFinal: true)
+            try await waitUntil { model.results.contains { $0.tmdbId != nil } }
+            XCTAssertEqual(model.results.map(\.id), (films + show).map(\.id))
+            model.setType(.all)
+            XCTAssertEqual(model.results.map(\.id), (show + films).map(\.id))
+            XCTAssertEqual(model.results.filter { $0.tmdbId != nil }.map(\.id), (show + films.prefix(24)).map(\.id))
+            XCTAssertEqual(model.listedResults.map(\.id), (films + show).map(\.id), "voice search reads the sources' order")
+            model.searchText = ""
+        }
+    }
+
     private func waitUntil(_ condition: () -> Bool, line: UInt = #line) async throws {
         for _ in 0..<3000 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), "timed out", line: line)
@@ -149,7 +174,11 @@ private final class StepwiseSearchRepository: MockCatalogRepository {
         AsyncThrowingStream { self.search = $0 }
     }
 
-    func answer(_ results: [NuvioMeta]) {
-        search?.yield(CatalogSearchProgress(results: results, isFinal: false, isComplete: false))
+    func answer(_ results: [NuvioMeta], isFinal: Bool = false) {
+        search?.yield(CatalogSearchProgress(results: results, isFinal: isFinal, isComplete: isFinal))
+    }
+
+    override func getMetadata(id: String, type: String) async throws -> NuvioMeta {
+        NuvioMeta(id: id, name: "Full", tmdbId: abs(id.hashValue), type: type, year: nil)
     }
 }

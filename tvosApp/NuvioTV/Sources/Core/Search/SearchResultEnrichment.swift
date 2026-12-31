@@ -25,10 +25,10 @@ enum SearchResultEnrichment {
     /// Refresh requests run in waves of this size (about four at a time).
     static let maxConcurrentRequests = 4
 
-    static func hasIncompleteLeadingResults(_ results: [NuvioMeta]) -> Bool {
-        results
-            .filter { !isAniListCard($0) && !isPortalVODCard($0) }
-            .prefix(maxResultsToEnrich)
+    /// - Parameter show: the one that `SearchResultOrder` moves up from wherever it is listed.
+    static func hasIncompleteLeadingResults(_ results: [NuvioMeta], and show: NuvioMeta? = nil) -> Bool {
+        let refreshable = results.filter { !isAniListCard($0) && !isPortalVODCard($0) }
+        return (refreshable.prefix(maxResultsToEnrich) + refreshable.filter { $0.id == show?.id })
             .contains { $0.needsSearchMetadataEnrichment }
     }
 
@@ -51,6 +51,7 @@ enum SearchResultEnrichment {
     /// repeated queries from re-fetching what the cache already enriched.
     static func enrich(
         _ results: [NuvioMeta],
+        and show: NuvioMeta? = nil,
         repository: CatalogRepository
     ) async -> [NuvioMeta] {
         guard !results.isEmpty else { return results }
@@ -58,7 +59,8 @@ enum SearchResultEnrichment {
         // Search lists AniList's cards first; they stay first and as they are.
         let aniListCards = results.filter(isAniListCard)
         let deduplicatedResults = CinemetaCatalogRepository.deduplicatedSearchResults(results.filter { !isAniListCard($0) })
-        let candidateIndices = Array(deduplicatedResults.indices.prefix(maxResultsToEnrich))
+        let candidateIndices = deduplicatedResults.indices
+            .filter { $0 < maxResultsToEnrich || deduplicatedResults[$0].id == show?.id }
             .filter { !isPortalVODCard(deduplicatedResults[$0]) && deduplicatedResults[$0].needsSearchMetadataEnrichment }
         guard !candidateIndices.isEmpty else { return aniListCards + deduplicatedResults }
 
