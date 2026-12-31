@@ -41,6 +41,32 @@ final class FirstAudioTrackTests: XCTestCase {
         XCTAssertEqual(startedTrack(of: [track(1, "", ""), track(2, "", "", playing: true)]), "2")
     }
 
+    func testACommentaryOrADescriptionDoesNotReplaceTheFilmsSound() {
+        let names = [
+            "English Commentary", "Commentary (English)", "Director's Commentary [English]", "English Audio Description",
+            "English (AD)", "Kommentar (English)", "Commentaire anglais (English)", "Audiodescription English"
+        ]
+        for name in names {
+            for film in [track(1, "Surround 5.1", "und", playing: true), track(1, "Japanese", "", playing: true),
+                         track(1, "Japanese", "jpn", playing: true)] {
+                XCTAssertEqual(startedTrack(of: [film, track(2, name, "und")]), "1", "\(film.title), \(name)")
+            }
+        }
+    }
+
+    func testTheFilmsTrackStartsAfterACommentaryInThePreferredLanguage() {
+        XCTAssertEqual(startedTrack(of: [
+            track(1, "Japanese", "", playing: true), track(2, "English Commentary", ""), track(3, "English", "")
+        ]), "3")
+    }
+
+    /// Nothing says that the engine's pick is in another language: it can be the film in the preferred one.
+    func testATrackOfUnknownLanguageIsNotReplaced() {
+        for name in ["Surround 5.1", "DTS-HD MA 5.1", "TrueHD Atmos 7.1", "AC-3 | 6 ch", "Stereo", "Track 1", "Main", ""] {
+            XCTAssertEqual(startedTrack(of: [track(1, name, "", playing: true), track(2, "English 2.0", "")]), "1", name)
+        }
+    }
+
     /// AVPlayer first reports an HLS stream's default track, then moves to the Apple TV's language.
     func testPreferredLanguageComesBackWhenThePlayerLeavesIt() {
         ProfileSettings.current.set("Hindi", forKey: SettingsKey.audioLanguage)

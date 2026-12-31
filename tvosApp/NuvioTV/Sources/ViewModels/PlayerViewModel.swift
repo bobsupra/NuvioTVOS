@@ -9303,11 +9303,15 @@ class PlayerViewModel: ObservableObject {
         // The first language with a track wins: the preferred one, then the
         // secondary one. Within a language, the best-ranked track wins, and
         // the engine's pick wins a tie: it knows commentary and Atmos tracks.
+        // It also stays when nothing tells its language: it is then likely the film's own
+        // sound. No track named as a commentary or an audio description replaces it.
+        guard Self.audioTrackHasKnownLanguage(playing) else { return }
         let match = languages.lazy.compactMap { language in
             self.audioTracks
                 .enumerated()
                 .compactMap({ offset, track -> (offset: Int, rank: Int, track: AudioTrack)? in
-                    guard Self.audioTagAllows(track, language: language),
+                    guard track.id == playing.id || !Self.isNamedAsCommentaryOrDescription(track),
+                          Self.audioTagAllows(track, language: language),
                           let rank = Self.audioTrackMatchRank(track, matches: language) else { return nil }
                     return (track.id == playing.id ? -1 : offset, rank, track)
                 })
@@ -9328,6 +9332,13 @@ class PlayerViewModel: ObservableObject {
     private static func audioTagAllows(_ track: AudioTrack, language: String) -> Bool {
         SubtitleLanguagePreferences.matches(track.language, target: language)
             || SubtitleLanguagePreferences.detectedTrackLanguage(from: [track.language]) == nil
+    }
+
+    /// In the languages that share these roots: "Commentary", "Kommentar", "Audiodescription", "AD".
+    private static func isNamedAsCommentaryOrDescription(_ track: AudioTrack) -> Bool {
+        track.name.range(
+            of: #"[ck]om+ent|des[ck]r[iy]|\b(ad|dvs)\b"#, options: [.regularExpression, .caseInsensitive]
+        ) != nil
     }
 
     static func automaticSubtitlePolicy(
