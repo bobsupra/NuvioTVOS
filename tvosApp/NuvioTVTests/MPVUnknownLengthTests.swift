@@ -87,6 +87,37 @@ final class MPVUnknownLengthTests: XCTestCase {
         XCTAssertTrue(played, "Step \(step)")
     }
 
+    /// mpv stops on the last picture there. Going back from it opens the file again.
+    func testTheLengthIsKeptWhenTheFileIsOpenedAgain() async throws {
+        var step = 0
+        var length: Int64?
+        _ = try await play(Self.film(.none), isAction: true) { controller, _ in
+            guard !controller.isPlayerLoading, controller.hasCoherentTimeSample else { return false }
+            switch step {
+            case 0: controller.seekToMs(594_000, exact: true)
+            case 1 where controller.isAtEndOfFile && controller.durationMs > 0: controller.seekToMs(100_000)
+            case 2 where controller.positionMs < 200_000: length = controller.durationMs
+            default: return false
+            }
+            step += 1
+            return length != nil
+        }
+        XCTAssertEqual(length, 595_000, "Step \(step)")
+    }
+
+    func testGoingToTheBackgroundGivesNoLengthToSave() async throws {
+        var saved: Int64?
+        let played = try await play(Self.film(.none), isAction: true) { controller, _ in
+            guard controller.positionMs > 0 else { return false }
+            controller.onPlaybackSuspended = { saved = $1 }
+            NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            controller.updateState()
+            return true
+        }
+        XCTAssertTrue(played)
+        XCTAssertEqual(saved, 0)
+    }
+
     func testAFilmWithALengthAndALiveStreamAreUnchanged() async throws {
         for (length, isLiveStream) in [(Length.told(600), false), (.none, true)] {
             var first: Int64?

@@ -1338,6 +1338,8 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
     /// has read: not the film's length until it has read all of it.
     private let entryWithoutLength = OSAllocatedUnfairLock<Int64?>(initialState: nil)
     private var entryReadToItsEnd: Int64?
+    /// What was known of the length when the same file had to be opened again.
+    private var lengthBeforeReloadMs: Int64 = 0
     private var lengthIsEstimate: Bool {
         guard let entry = entryWithoutLength.withLock({ $0 }) else { return false }
         return entry != entryReadToItsEnd && lastSubmittedLoadRequest?.isLiveStream != true
@@ -1700,7 +1702,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         pausePlayback()
         setStringProperty("vid", "no")
         publishLifecycleSnapshot()
-        onPlaybackSuspended?(safePositionMs, lengthIsEstimate ? 0 : lifecycleDurationMs ?? 0)
+        onPlaybackSuspended?(safePositionMs, lengthIsEstimate ? lengthBeforeReloadMs : lifecycleDurationMs ?? 0)
     }
 
     private func restorePlaybackFromBackgroundOrInactive() {
@@ -1803,7 +1805,9 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         postWakePlayVerifyWorkItem = nil
         clearPlaybackError()
         screensaverDebugLog("[ScreensaverDebug][MPVController] reloadLastSubmittedRequest: targetMs=\(String(describing: targetMs)), autoplay=\(request.autoplay)")
+        let lengthMs = max(durationMs, lengthBeforeReloadMs)
         load(request)
+        lengthBeforeReloadMs = lengthMs
     }
 
     @objc private func appWillResignActive() {
@@ -1982,6 +1986,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
 
     func load(_ request: PlaybackLoadRequest) {
         lastSubmittedLoadRequest = request
+        lengthBeforeReloadMs = 0
         resignedActiveAt = nil
         wasPausedAtResign = false
         sawMediaServicesReset = false
@@ -3196,7 +3201,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             if let entry = entryWithoutLength.withLock({ $0 }), entry != entryReadToItsEnd, hasLoadedAll {
                 entryReadToItsEnd = entry
             }
-            self.durationMs = lengthIsEstimate ? 0 : durationMs
+            self.durationMs = lengthIsEstimate ? lengthBeforeReloadMs : durationMs
             self.positionMs = max(positionMs, 0)
             self.bufferedMs = MPVBufferedPosition.endMs(positionMs: positionMs, cacheEndMs: cacheEndMs)
         }
