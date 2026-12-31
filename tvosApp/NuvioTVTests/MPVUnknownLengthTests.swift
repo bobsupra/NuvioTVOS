@@ -219,6 +219,23 @@ final class MPVUnknownLengthTests: XCTestCase {
         XCTAssertEqual(TraktProgressService.currentContinueWatchingItem(for: film)?.position ?? 0, 100, accuracy: 10)
     }
 
+    func testAWatchPartyCanStartOnTheFilm() async throws {
+        let film = filmInItsOwnProfile()
+        var room: Result<WatchPartyRoomCreationSnapshot, Error>?
+        var sample: WatchPartyPlayerSample?
+        _ = try await play(Self.film(.none), as: film) { controller, model in
+            guard !controller.isPlayerLoading, model.clock.position > 1 else { return false }
+            if room == nil {
+                room = Result { try model.watchPartyRoomCreationSnapshot() }
+                _ = try? model.attachWatchPartyPlayerBridge(isCurrent: { true }).onSample = { sample = $0 }
+            }
+            return sample?.coherent == true
+        }
+        XCTAssertNoThrow(try XCTUnwrap(room).get())
+        XCTAssertEqual(sample?.coherent, true)
+        XCTAssertGreaterThan(sample?.durationMs ?? 0, 0)
+    }
+
     func testAFilmWithALengthAndALiveStreamAreUnchanged() async throws {
         for (length, isLiveStream) in [(Length.told(600), false), (.none, true)] {
             var first: Int64?

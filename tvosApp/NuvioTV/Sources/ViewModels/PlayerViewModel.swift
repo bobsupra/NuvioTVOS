@@ -5893,7 +5893,7 @@ class PlayerViewModel: ObservableObject {
               controller.hasCoherentTimeSample, !controller.isPlayerLoading,
               controller.currentErrorMessage.isEmpty, sessionCoordinator.lastLoadError == nil,
               status == .playing || status == .paused,
-              controller.positionMs >= 0, controller.durationMs > 0,
+              controller.positionMs >= 0, watchPartyLengthMs(of: controller) > 0,
               controller.currentSpeed.isFinite, (0.25...4).contains(controller.currentSpeed) else {
             throw WatchPartyRoomCreationError.playbackNotReady
         }
@@ -5903,7 +5903,8 @@ class PlayerViewModel: ObservableObject {
               rate.isFinite, (0.25...4).contains(rate) else {
             throw WatchPartyRoomCreationError.playbackNotReady
         }
-        let positionMs = Int64((min(positionSeconds, Double(controller.durationMs) / 1_000) * 1_000).rounded())
+        let lengthMs = watchPartyLengthMs(of: controller)
+        let positionMs = Int64((min(positionSeconds, Double(lengthMs) / 1_000) * 1_000).rounded())
 
         var media = canonicalMedia
         media.videoID = currentEpisodeVideo?.id
@@ -5917,7 +5918,7 @@ class PlayerViewModel: ObservableObject {
         return WatchPartyRoomCreationSnapshot(
             media: media,
             paused: status == .paused,
-            positionMs: min(positionMs, controller.durationMs),
+            positionMs: min(positionMs, lengthMs),
             rate: rate,
             stamp: stamp,
             sourceURL: sourceURL,
@@ -6095,22 +6096,29 @@ class PlayerViewModel: ObservableObject {
         PictureInPictureManager.shared.refreshController(for: sessionCoordinator)
     }
 
+    /// The length that a room's seeks stay inside. No end stops them in a film that plays in MPV without
+    /// telling its length.
+    private func watchPartyLengthMs(of controller: PlaybackEngineControlling) -> Int64 {
+        activeEngineKind == .mpv && controller.durationMs == 0 ? .max : controller.durationMs
+    }
+
     /// Read current engine properties and UI admission flags without starting another
     /// poll or issuing playback commands. The binding validates the exact stamp.
     private func watchPartySampleForCurrentState() -> WatchPartyPlayerSample? {
         guard !didShutdown, let stamp = watchPartyPlayerStamp() else { return nil }
         let controller = engine
         let kind = activeEngineKind
+        let lengthMs = watchPartyLengthMs(of: controller)
         let presented = currentLoadPresentationIsConfirmed(
             engineKind: kind, generation: sessionCoordinator.loadGeneration
         )
         return WatchPartyPlayerSample(
-            stamp: stamp, positionMs: controller.positionMs, durationMs: controller.durationMs,
+            stamp: stamp, positionMs: controller.positionMs, durationMs: lengthMs,
             rate: controller.currentSpeed, paused: !controller.isTransportPlaying,
             loading: !presented || controller.isPlayerLoading || isSwitchingSource
                 || isReloadingStream || isFailingOver || isAwaitingStreamStart
                 || isScrubbing || isHoldingSeek || pendingSeekDelta != 0,
-            coherent: controller.hasCoherentTimeSample && controller.durationMs > 0 && controller.currentErrorMessage.isEmpty
+            coherent: controller.hasCoherentTimeSample && lengthMs > 0 && controller.currentErrorMessage.isEmpty
                 && !controller.isPlayerEnded && !isLiveStream,
             seeking: kind == .mpv && playerController.isSeekingForWatchParty,
             rendered: presented && hasRenderedFirstFrame,
@@ -6214,7 +6222,7 @@ class PlayerViewModel: ObservableObject {
         switch intent {
         case .seek, .seekAndPlay:
             recordCommittedSeek(to: Double(sample.positionMs) / 1000, previous: time.current,
-                                duration: Double(sample.durationMs) / 1000)
+                                duration: Double(engine.durationMs) / 1000)
         default: break
         }
         // UI effects happen after admission/completion, never through play()/pause() again.
