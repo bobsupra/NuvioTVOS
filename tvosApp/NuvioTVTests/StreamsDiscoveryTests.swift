@@ -3096,6 +3096,71 @@ final class StreamsDiscoveryTests: XCTestCase {
         XCTAssertEqual(servers.map(\.streamRequestCount), [2, 2], "Refresh asks each add-on again")
         XCTAssertEqual(viewModel.uiState.streams.map(\.name), ["first", "second"])
     }
+
+    /// An add-on that did not answer was never asked for the title: it can't be said not to support it.
+    @MainActor
+    func testAnAddonThatCannotBeReachedIsNotSaidToNotSupportTheTitle() async throws {
+        let unreachable = StreamAddonPreference(url: "http://127.0.0.1:9/manifest.json", name: "Unreachable")
+
+        let alone = try await discover(besides: [unreachable])
+        XCTAssertEqual(alone.emptyStateReason, .addonsUnreachable(["Unreachable"]))
+        let besideAnother = try await discover(answeringIdPrefix: "kitsu:", besides: [unreachable])
+        XCTAssertEqual(besideAnother.emptyStateReason, .addonsUnreachable(["Unreachable"]))
+
+        XCTAssertEqual(
+            StreamPickerListBuilder.unreachableAddonsDetail(["First", "Second"]),
+            "First could not be reached\nSecond could not be reached"
+        )
+    }
+
+    @MainActor
+    func testAddonsThatAnswerKeepTheirEmptyState() async throws {
+        let unsupported = try await discover(answeringIdPrefix: "kitsu:")
+        XCTAssertEqual(unsupported.emptyStateReason, .noCompatibleAddons)
+
+        let unreachable = StreamAddonPreference(url: "http://127.0.0.1:9/manifest.json", name: "Unreachable")
+        let supported = try await discover(answeringIdPrefix: "tt", besides: [unreachable])
+        XCTAssertEqual(supported.emptyStateReason, .noStreamsFound)
+        XCTAssertEqual(supported.groups.map(\.displayName), ["Answering"])
+    }
+
+    /// The end of a search for a film by the add-ons in `others` and, with an id prefix, one that answers without a stream.
+    @MainActor
+    private func discover(
+        answeringIdPrefix: String? = nil,
+        besides others: [StreamAddonPreference] = []
+    ) async throws -> StreamsDiscoveryState {
+        let previousProfileID = ProfileSettings.activeProfileID
+        let previousProfileIsPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+        let testProfileID = "unreachable-addon-\(UUID().uuidString)"
+        ProfileSettings.setActiveProfile(testProfileID, isPrimary: false)
+        defer {
+            StreamsRepository.shared.resetForProfileChange()
+            if let previousProfileID {
+                ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousProfileIsPrimary)
+            } else {
+                ProfileSettings.clearActiveProfile()
+            }
+            UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(testProfileID)")
+        }
+
+        var preferences = others
+        var server: LocalDelayedStreamAddonServer?
+        defer { server?.stop() }
+        if let answeringIdPrefix {
+            let answering = try LocalDelayedStreamAddonServer(
+                manifestJSON: #"{"id":"test.answering","version":"1.0.0","name":"Answering","resources":["stream"],"types":["movie"],"idPrefixes":["\#(answeringIdPrefix)"]}"#,
+                streamsJSON: #"{"streams":[]}"#,
+                streamDelaySeconds: 0
+            )
+            server = answering
+            preferences.append(StreamAddonPreference(url: try await answering.start().absoluteString))
+        }
+        CinemetaCatalogRepository.setConfiguredStreamAddonPreferences(preferences, in: ProfileSettings.current)
+
+        _ = await StreamsRepository.shared.collectStreams(type: "movie", videoId: "tt1234567", forceRefresh: true)
+        return StreamsRepository.shared.state
+    }
 }
 
 private final class MemoryJellyfinCredentialStorage: JellyfinCredentialStorage {

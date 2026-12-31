@@ -4970,6 +4970,12 @@ enum StreamPickerListBuilder {
         return !unfiltered.isEmpty
     }
 
+    /// One line per add-on that could not be reached, for the empty panel.
+    static func unreachableAddonsDetail(_ names: [String]) -> String {
+        let issue = L10n.string("error_state_issue_addon_unreachable", fallback: "could not be reached")
+        return names.map { "\($0) \(issue)" }.joined(separator: "\n")
+    }
+
     static func showsCachedOnlyFilter(
         debridEnabled: Bool,
         cachedOnlyPreference: Bool,
@@ -16570,7 +16576,7 @@ private struct TvStreamPickerOverlay: View {
             return L10n.string("details_no_stream_addons_configured", fallback: "No stream add-ons configured")
         case .noCompatibleAddons:
             return L10n.string("details_no_compatible_addons", fallback: "No compatible add-ons")
-        case .noStreamsFound, .none:
+        case .addonsUnreachable, .noStreamsFound, .none:
             return isLoading
                 ? L10n.string("details_finding_streams", fallback: "Finding streams")
                 : L10n.string("details_no_playable_streams_found", fallback: "No playable streams found")
@@ -16589,6 +16595,8 @@ private struct TvStreamPickerOverlay: View {
             return L10n.string("details_enable_stream_addon_settings", fallback: "Enable a stream add-on in Settings.")
         case .noCompatibleAddons:
             return L10n.string("details_addons_do_not_support_title", fallback: "Installed add-ons do not support this title.")
+        case .addonsUnreachable(let names):
+            return StreamPickerListBuilder.unreachableAddonsDetail(names)
         case .noStreamsFound:
             return isLoading ? nil : L10n.string("details_try_another_addon_later", fallback: "Try another add-on or check back later.")
         case .none:

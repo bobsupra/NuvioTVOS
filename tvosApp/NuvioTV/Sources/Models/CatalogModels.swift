@@ -2647,6 +2647,8 @@ struct AddonStreamGroup: Identifiable, Sendable {
 enum StreamsEmptyStateReason: Equatable {
     case noAddonsConfigured
     case noCompatibleAddons
+    /// No add-on that answered takes the title, and these (display names) could not be asked.
+    case addonsUnreachable([String])
     case noStreamsFound
 }
 

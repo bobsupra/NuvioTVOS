@@ -1016,6 +1016,8 @@ final class StreamsRepository: ObservableObject {
             manifests: Array(manifestsByURL.values)
         )
         guard !targets.isEmpty || !pluginTargets.isEmpty || startingAIO || hasExternalSubtitleCandidates else {
+            let unreachable = enabledURLs.filter { manifestsByURL[$0] == nil }
+                .map { CinemetaCatalogRepository.streamAddonDisplayName(for: $0) }
             activeRequestCompletedAt = Date()
             recordQualityBadges(groups: resolvedLocalGroups, videoId: videoId, tmdbIDHint: tmdbIDHint, profileID: activeProfileID)
             state = StreamsDiscoveryState(
@@ -1023,7 +1025,8 @@ final class StreamsRepository: ObservableObject {
                 revision: state.revision &+ 1,
                 groups: resolvedLocalGroups,
                 isAnyLoading: false,
-                emptyStateReason: resolvedLocalGroups.isEmpty ? .noCompatibleAddons : nil,
+                emptyStateReason: !resolvedLocalGroups.isEmpty ? nil
+                    : unreachable.isEmpty ? .noCompatibleAddons : .addonsUnreachable(unreachable),
                 hasResolvedTargets: true
             )
             return
