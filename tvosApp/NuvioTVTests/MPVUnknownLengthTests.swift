@@ -110,12 +110,19 @@ final class MPVUnknownLengthTests: XCTestCase {
         let played = try await play(Self.film(.none), isAction: true) { controller, _ in
             guard controller.positionMs > 0 else { return false }
             controller.onPlaybackSuspended = { saved = $1 }
-            NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+            Self.leaveTheAppAndComeBack()
             controller.updateState()
             return true
         }
         XCTAssertTrue(played)
         XCTAssertEqual(saved, 0)
+    }
+
+    private static func leaveTheAppAndComeBack() {
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                     UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
+            NotificationCenter.default.post(name: name, object: nil)
+        }
     }
 
     func testAFilmWithALengthAndALiveStreamAreUnchanged() async throws {
