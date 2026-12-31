@@ -2650,8 +2650,8 @@ struct ContentView: View {
 
     private var voiceSearchState: (text: String, isLoading: Bool, results: [NuvioMeta]) {
         usesNetflixSearch
-            ? (netflixSearchViewModel.searchText, netflixSearchViewModel.isLoading, netflixSearchViewModel.results)
-            : (searchViewModel.searchText, searchViewModel.isLoading, searchViewModel.results)
+            ? (netflixSearchViewModel.searchText, netflixSearchViewModel.isLoading, netflixSearchViewModel.listedResults)
+            : (searchViewModel.searchText, searchViewModel.isLoading, searchViewModel.listedResults)
     }
 
     private enum VoiceTitleAction { case results, resultsAndOpen, open, play, download }

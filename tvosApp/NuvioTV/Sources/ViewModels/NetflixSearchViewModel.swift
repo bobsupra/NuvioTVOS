@@ -37,6 +37,7 @@ class NetflixSearchViewModel: ObservableObject {
     private let peopleSearcher: (String) async -> [TmdbPersonMetadata]
     private let isPeopleSearchAvailableProvider: () -> Bool
     private var allResults: [NuvioMeta] = []
+    var order = SearchResultOrder()
     private var cancellables = Set<AnyCancellable>()
     private var searchTask: Task<Void, Never>?
     private var peopleSearchTask: Task<Void, Never>?
@@ -162,6 +163,7 @@ class NetflixSearchViewModel: ObservableObject {
     }
 
     private func handleQueryChange(_ query: String) {
+        order.release()
         invalidateSourceCacheIfNeeded()
         refreshPeopleSearchAvailability()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -466,16 +468,24 @@ class NetflixSearchViewModel: ObservableObject {
 
     func setType(_ type: SearchContentType) {
         selectedType = type
+        order.release()
         applyFilter()
     }
 
-    private func applyFilter() {
-        let shown: [NuvioMeta] = switch selectedType {
+    /// The results in the order the sources list them, which tells voice search the best known.
+    var listedResults: [NuvioMeta] {
+        switch selectedType {
         case .all: allResults
         case .movie: allResults.filter { $0.type == "movie" }
         case .series: allResults.filter { $0.type == "series" }
         case .people: []
         }
+    }
+
+    private func applyFilter() {
+        let shown = selectedType == .all
+            ? order.arrange(allResults, for: displayedResultsQueryKey ?? "", shown: results)
+            : listedResults
         // Every field is compared, so an enriched title with the same id still shows.
         if results != shown { results = shown }
     }

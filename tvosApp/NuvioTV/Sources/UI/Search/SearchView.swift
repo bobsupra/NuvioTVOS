@@ -143,6 +143,7 @@ struct SearchView: View {
             if let newValue {
                 restoreArmTask?.cancel()
                 lastFocusedResultID = newValue
+                viewModel.order.focusMoved(to: newValue)
                 shouldRestoreResultFocus = false
                 // Restoration complete -- lift the focus restriction.
                 if isEnabled, newValue == overlayRestoreResultID { overlayRestoreResultID = nil }

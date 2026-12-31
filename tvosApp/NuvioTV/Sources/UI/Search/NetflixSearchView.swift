@@ -209,6 +209,7 @@ struct NetflixSearchView: View {
                     }
                 }
                 lastFocusedItemID = newValue
+                viewModel.order.focusMoved(to: newValue)
                 shouldRestoreFocus = false
             } else if lastFocusedItemID != nil {
                 // A fast lazy-list/grid transition can briefly report nil
