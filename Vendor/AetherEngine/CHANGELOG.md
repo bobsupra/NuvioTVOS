@@ -12,6 +12,12 @@ the public-API contract.
 
 ### Nuvio Host Patches
 
+- **What plays can be shown on a second screen at home (Nuvio host patch).** `secondScreen` is the
+  address of a playlist of the session's own segments, `secondScreenClock` says where the player stands
+  in it, and `secondScreenSourceShift` moves subtitle times onto it. On the software path, for example
+  while the upscaler runs, no segments are cut: `makeSecondScreenCopy()` opens a second session beside
+  the playback that the other screen drives. Nothing is encoded again and nothing is served until the
+  host hands the address out. Nuvio shows the video on its page on a phone with it.
 - **A keyframe with the time it stands at (Nuvio host patch).** `FrameExtractor.keyframe(at:maxWidth:)`
   returns a `KeyframeOutcome`: the picture and its own timestamp. A host that looks through a whole
   stretch of a title has to know which picture it got, and `thumbnail` does not say. In a Matroska file

@@ -464,6 +464,24 @@ Read `audioTapHasDeliverySource` synchronously after installing. `false` means t
 
 Pass an `IOReader` of your own to say over which connection it reads; the sampler closes it. Without one it reads through the engine's byte store, which a source limited to one request (`heldSourceConnection`, `sequentialOrigin`) does not allow. It returns `nil` then, and also for live, for remote HLS, for a separate audio file, and when nothing is loaded.
 
+### The picture and sound on a second screen
+
+**What the host must do:** hand the address only to a device the user has let in, ask for it again after every load, and `stop()` a copy it made.
+
+A host can show what plays on another device in the same network, for example on its page on a phone. The engine serves its own segments for that as a second HLS playlist. Nothing is encoded again, so the other screen gets the file's picture and the sound the session delivers.
+
+| The session | What to use |
+|---|---|
+| Native path | `secondScreen`: a `SecondScreen` with the `port` and the `path` of the playlist. It serves what the player has brought in, so it costs no connection of its own. |
+| Software path, for example while the upscaler runs | `makeSecondScreenCopy()`: a `SecondScreenCopy`, a second session beside the playback that cuts the source as it is. The other screen drives it, four segments ahead. |
+| Live, audio only, remote HLS, a custom source or external audio | Neither. Both return `nil`. |
+
+`path` holds the session's token: whoever has it can watch. Append `?at=<seconds>` to begin there.
+
+**Keeping both together.** `secondScreenClock` says where the player stands on the playlist's axis and how fast it runs, 0 while it is paused or waiting. The other screen follows it. `secondScreenSourceShift` is what to take from `sourceTime` and from the times of `subtitleCues` to get a time of the playlist, for subtitles that the host draws there.
+
+**A copy** has the same three: its own `secondScreen` (`nil` until it is ready), `secondScreenClock(in:)` and `secondScreenSourceShift(in:)`. `hasFailed` says that the source can't be cut or couldn't be opened a second time. `plays(_:)` is `false` once another title, a rebuilt session or another audio track plays; stop it then and make a new one. Ask for `secondScreenClock(in:)` about once a second while somebody watches: that is how the copy learns of a seek.
+
 ### Correcting a `LoadOption` without restarting the item
 
 **What the host must do:** to change an option on a playing session, call `reloadAtCurrentPosition(applying:)`, not a fresh `load()`. Handle its two refusals, and do not use it to change `autoplay`.
@@ -1823,6 +1841,15 @@ A settings screen reads `AetherEngine.displayCapabilities` instead of guessing f
 - **visionOS:** `supportsHDR` comes from `AVPlayer.eligibleForHDRPlayback`; `supportsHDR10`, `supportsHLG` and `supportsDolbyVision` are all false.
 - **It answers at CALL TIME**, so a stored value is a snapshot of one moment. On tvOS a backgrounded process gets an answer for its own state: every term reads false until the app returns.
 - A session reads it once, at the load, and every route and rebuild of that session answers to that one table (AE#535).
+
+## A second screen
+
+| Symbol | Notes |
+| --- | --- |
+| `secondScreen`, `SecondScreen` | Port and path of a playlist of what plays, for another device at home. `nil` where the session cuts no segments. See [a second screen](#the-picture-and-sound-on-a-second-screen). |
+| `secondScreenClock`, `secondScreenSourceShift` | Where the player stands on that playlist and how fast it runs, and what to take from source times to get its times. Not published. |
+| `makeSecondScreenCopy()`, `SecondScreenCopy` | The same for the software path: a second session that the other screen drives. The host stops it. |
+| `plays(_:)`, `secondScreenClock(in:)`, `secondScreenSourceShift(in:)` | Whether a copy still shows what plays, and the two above on the copy's axis. |
 
 ## Audio tracks
 

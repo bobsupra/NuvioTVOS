@@ -3246,6 +3246,9 @@ final class SoftwarePlaybackHost {
         return state
     }
 
+    /// The clock itself for a second screen, on the source's axis: the published one lags it by up to a tick.
+    var clockNow: (seconds: Double, rate: Double)? { audioOutput.map { ($0.currentTimeSeconds, Double($0.rate)) } }
+
     /// The position the recovery returns to, on the session axis `seek(to:)` takes. The synchronizer is
     /// read directly on VOD (the published `currentTime` lags it by up to a tick); a live DVR session
     /// keeps its own offset and uses the published value.

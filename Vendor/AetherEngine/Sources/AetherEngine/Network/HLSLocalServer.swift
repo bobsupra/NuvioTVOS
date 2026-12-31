@@ -320,6 +320,12 @@ final class HLSLocalServer: @unchecked Sendable {
 
     // MARK: - Public state
 
+    /// A session of a `SecondScreenCopy`: no player of its own, so what the second screen asks for is where the producer goes.
+    var secondScreenDrives = false
+
+    /// A second screen that drives begins anew, for example after it waited too long.
+    var onSecondScreenJoins: (@Sendable () -> Void)?
+
     /// Per-session capability token, first component of every path this server answers.
     /// The listener binds 0.0.0.0 so an AirPlay receiver can reach it over the LAN (#86), which
     /// also puts it in front of every other host on that network. The endpoint names are fixed,
@@ -1006,7 +1012,13 @@ final class HLSLocalServer: @unchecked Sendable {
         close(null)
     }
 
-    private func currentPort() -> UInt16 {
+    var isServing: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return !shouldStop
+    }
+
+    func currentPort() -> UInt16 {
         stateLock.lock(); defer { stateLock.unlock() }
         return port
     }
@@ -1462,7 +1474,7 @@ final class HLSLocalServer: @unchecked Sendable {
         // Reject anything that does not carry this session's token before it reaches the router.
         // The listener is reachable from the whole LAN, so an unprefixed request is a scan or a
         // stale URL, never AVPlayer following a playlist we handed out.
-        guard let routePath = Self.pathAfterToken(pathToken, in: path) else {
+        guard let routePath = Self.pathAfterToken(pathToken, in: path).map(secondScreenRoute) else {
             // One line for the rejection and the 404 together: the path is the stranger's text.
             emitRequestProblem(
                 "[HLSLocalServer] rejected request without a valid session token, -> 404: "
@@ -1513,6 +1525,12 @@ final class HLSLocalServer: @unchecked Sendable {
             // Range / capability header that explains the 404. Revert with the
             // arrival-line promotion above once #50 is root-caused.
             EngineLog.emit("[HLSLocalServer] first request headers fd=\(fd): \(headers)", category: .hlsServer)  // #50 diag: .info, revert post-root-cause
+        }
+
+        if routePath.hasPrefix(Self.secondScreenPrefix) {
+            return serveSecondScreen(routePath, query: query, fd: fd, provider: provider as? VideoSegmentProvider) {
+                send200File(fd: fd, path: routePath, fileURL: $0, contentType: "video/mp4", buffers: buffers).writeSucceeded
+            }
         }
 
         if normalizedPath == HLSOriginRelay.route {
@@ -2024,7 +2042,7 @@ final class HLSLocalServer: @unchecked Sendable {
 
     /// Body for an early-header serve: the whole segment as one chunk. Uses writev() so mmap-backed
     /// segment Data is never copied into a Swift heap buffer and framing goes out in a single syscall.
-    private func sendChunkedBody(fd: Int32, path: String, data: Data) -> Bool {
+    func sendChunkedBody(fd: Int32, path: String, data: Data) -> Bool {
         EngineLog.emit(
             "[HLSLocalServer] -> 200 \(path) bytes=\(data.count) type=video/mp4 [chunked, early header]",
             category: .hlsServer, level: .verbose)
@@ -2075,7 +2093,7 @@ final class HLSLocalServer: @unchecked Sendable {
         return Data(header.utf8)
     }
 
-    private func send200(fd: Int32, path: String, data: Data, contentType: String) -> Bool {
+    func send200(fd: Int32, path: String, data: Data, contentType: String) -> Bool {
         let headerData = Self.responseHeader(status: "200 OK", contentLength: data.count, contentType: contentType)
 
         EngineLog.emit("[HLSLocalServer] -> 200 \(path) bytes=\(data.count) type=\(contentType)",
@@ -2290,7 +2308,7 @@ final class HLSLocalServer: @unchecked Sendable {
         }
     }
 
-    private func send404(fd: Int32, path: String, reason: String, logged: Bool = true) -> Bool {
+    func send404(fd: Int32, path: String, reason: String, logged: Bool = true) -> Bool {
         let response = Self.responseHeader(status: "404 Not Found", contentLength: 0, contentType: nil)
         if logged {
             EngineLog.emit("[HLSLocalServer] -> 404 \(path) reason=\(reason)",
@@ -2379,7 +2397,7 @@ final class HLSLocalServer: @unchecked Sendable {
     }
 
     /// Blocking send loop. Uses withUnsafeBytes so mmap-backed Data stays mmap-backed (kernel page-faults in only the bytes copied to the socket send buffer, no heap accumulation).
-    private func writeAll(fd: Int32, data: Data, path: String) -> Bool {
+    func writeAll(fd: Int32, data: Data, path: String) -> Bool {
         var written = 0
         let total = data.count
         if total == 0 { return true }
