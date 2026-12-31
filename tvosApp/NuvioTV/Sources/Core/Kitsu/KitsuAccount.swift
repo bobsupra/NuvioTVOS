@@ -39,7 +39,7 @@ enum KitsuAccount {
         }
     }
 
-    static var login: Login? { KitsuKeychain.login(for: ProfileSettings.activeProfileScope) }
+    static var login: Login? { KitsuKeychain.login(for: AnimeListProfile.scope) }
     static var isLoggedIn: Bool { KitsuSettings.isEnabled && login != nil }
 
     // MARK: Logging in
@@ -146,7 +146,9 @@ enum KitsuAccount {
     /// A token that still works: refreshed a day before it ends; nil when logged out (or Kitsu
     /// no longer takes the refresh token).
     static func validToken() async -> (token: String, userID: String)? {
-        guard KitsuSettings.isEnabled, let login else { return nil }
+        // Captured before the refresh awaits, as in MALAccount.validToken.
+        let profileScope = AnimeListProfile.scope
+        guard KitsuSettings.isEnabled, let login = KitsuKeychain.login(for: profileScope) else { return nil }
         if login.expiresAt.timeIntervalSinceNow > 24 * 3600 { return (login.accessToken, login.userID) }
         guard !login.refreshToken.isEmpty,
               let fresh = try? await tokens(form: ["grant_type": "refresh_token", "refresh_token": login.refreshToken]) else {
@@ -156,7 +158,7 @@ enum KitsuAccount {
         renewed.accessToken = fresh.accessToken
         if !fresh.refreshToken.isEmpty { renewed.refreshToken = fresh.refreshToken }
         renewed.expiresAt = fresh.expiresAt
-        KitsuKeychain.save(renewed, for: ProfileSettings.activeProfileScope)
+        KitsuKeychain.save(renewed, for: profileScope)
         return (renewed.accessToken, renewed.userID)
     }
 
@@ -325,12 +327,27 @@ actor KitsuLists {
     }
 }
 
-/// The Kitsu login in the Keychain, one per profile, never synced.
+/// Where Kitsu logins are kept: the Keychain in the app, memory in tests, as for MAL.
+protocol KitsuLoginStorage: AnyObject {
+    func login(for profileScope: String) -> KitsuAccount.Login?
+    func save(_ login: KitsuAccount.Login, for profileScope: String)
+    func remove(for profileScope: String)
+}
+
 enum KitsuKeychain {
+    static var storage: KitsuLoginStorage = KitsuKeychainLoginStorage()
+
+    static func login(for profileScope: String) -> KitsuAccount.Login? { storage.login(for: profileScope) }
+    static func save(_ login: KitsuAccount.Login, for profileScope: String) { storage.save(login, for: profileScope) }
+    static func remove(for profileScope: String) { storage.remove(for: profileScope) }
+}
+
+/// The Kitsu login in the Keychain, one per profile, never synced.
+final class KitsuKeychainLoginStorage: KitsuLoginStorage {
     private static let service = "com.nuvio.tv.kitsu.auth"
 
-    static func login(for profileScope: String) -> KitsuAccount.Login? {
-        var query = base(profileScope)
+    func login(for profileScope: String) -> KitsuAccount.Login? {
+        var query = Self.base(profileScope)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
@@ -338,17 +355,17 @@ enum KitsuKeychain {
         return try? JSONDecoder().decode(KitsuAccount.Login.self, from: data)
     }
 
-    static func save(_ login: KitsuAccount.Login, for profileScope: String) {
+    func save(_ login: KitsuAccount.Login, for profileScope: String) {
         guard let data = try? JSONEncoder().encode(login) else { return }
-        SecItemDelete(base(profileScope) as CFDictionary)
-        var item = base(profileScope)
+        SecItemDelete(Self.base(profileScope) as CFDictionary)
+        var item = Self.base(profileScope)
         item[kSecValueData as String] = data
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         SecItemAdd(item as CFDictionary, nil)
     }
 
-    static func remove(for profileScope: String) {
-        SecItemDelete(base(profileScope) as CFDictionary)
+    func remove(for profileScope: String) {
+        SecItemDelete(Self.base(profileScope) as CFDictionary)
     }
 
     private static func base(_ profileScope: String) -> [String: Any] {

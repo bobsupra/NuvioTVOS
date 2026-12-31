@@ -13,9 +13,9 @@ final class AnimeListProfileSwitchTests: XCTestCase {
     override func setUp() {
         super.setUp()
         let profile = ProfileSettings.activeProfileID, isPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
-        let (client, aniList, mal) = (AniListClient.shared, AniListAccount.storage, MALKeychain.storage)
+        let (client, aniList, mal, kitsu) = (AniListClient.shared, AniListAccount.storage, MALKeychain.storage, KitsuKeychain.storage)
         restore = {
-            (AniListClient.shared, AniListAccount.storage, MALKeychain.storage) = (client, aniList, mal)
+            (AniListClient.shared, AniListAccount.storage, MALKeychain.storage, KitsuKeychain.storage) = (client, aniList, mal, kitsu)
             if let profile { ProfileSettings.setActiveProfile(profile, isPrimary: isPrimary) } else { ProfileSettings.clearActiveProfile() }
         }
         let configuration = URLSessionConfiguration.ephemeral
@@ -25,10 +25,11 @@ final class AnimeListProfileSwitchTests: XCTestCase {
         ListServicesStub.start()
         AniListAccount.storage = AniListMemoryTokenStorage()
         MALKeychain.storage = MALMemoryLoginStorage()
+        KitsuKeychain.storage = KitsuMemoryLoginStorage()
         AniListAccount.clearStates()
         for id in [b, a] {
             ProfileSettings.setActiveProfile(id, isPrimary: false)
-            for key in [SettingsKey.aniListEnabled, SettingsKey.malEnabled] { ProfileSettings.current.set(true, forKey: key) }
+            for key in [SettingsKey.aniListEnabled, SettingsKey.malEnabled, SettingsKey.kitsuEnabled] { ProfileSettings.current.set(true, forKey: key) }
         }
     }
 
@@ -78,6 +79,20 @@ final class AnimeListProfileSwitchTests: XCTestCase {
         XCTAssertEqual(ProfileSettings.activeProfileID, b)
     }
 
+    /// The first request here renews A's login, which must not become B's either.
+    func testKitsuWriteAndRenewedLoginKeepTheProfileThatWatched() async throws {
+        logIn(mal: true)
+        for (id, name) in [(a, "A"), (b, "B")] {
+            KitsuKeychain.save(.init(accessToken: name, refreshToken: name, expiresAt: Date().addingTimeInterval(3600), userID: name, userName: name), for: id)
+        }
+        switchDuringTheFirstRequest()
+        AniListScrobbler.recordPlayback(meta: NuvioMeta(id: "kitsu:99999903", name: "Film", type: "movie"), video: nil, season: nil, episode: nil)
+        try await wait { !ListServicesStub.writes.isEmpty }
+        XCTAssertEqual(ListServicesStub.writes, ["A2 PATCH kitsu.app"])
+        XCTAssertEqual(KitsuKeychain.login(for: a)?.accessToken, "A2")
+        XCTAssertEqual(KitsuKeychain.login(for: b)?.accessToken, "B")
+    }
+
     func testWithoutASwitchTheActiveProfileIsWritten() async throws {
         logIn(aniList: true, mal: true)
         AniListScrobbler.recordPlayback(meta: film, video: nil, season: nil, episode: nil)
@@ -86,7 +101,14 @@ final class AnimeListProfileSwitchTests: XCTestCase {
     }
 }
 
-/// arm, AniList and MyAnimeList; notes the login ("A", "B") each request carries.
+private final class KitsuMemoryLoginStorage: KitsuLoginStorage {
+    private var values: [String: KitsuAccount.Login] = [:]
+    func login(for profileScope: String) -> KitsuAccount.Login? { values[profileScope] }
+    func save(_ login: KitsuAccount.Login, for profileScope: String) { values[profileScope] = login }
+    func remove(for profileScope: String) { values[profileScope] = nil }
+}
+
+/// arm, AniList, MyAnimeList and Kitsu; notes the login ("A", "B") each request carries.
 private final class ListServicesStub: URLProtocol {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var log: [(text: String, isWrite: Bool)] = []
@@ -100,7 +122,7 @@ private final class ListServicesStub: URLProtocol {
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
-        ["arm.haglund.dev", "graphql.anilist.co", "api.myanimelist.net", "raw.githubusercontent.com", "github.com"]
+        ["arm.haglund.dev", "graphql.anilist.co", "api.myanimelist.net", "kitsu.app", "raw.githubusercontent.com", "github.com"]
             .contains(request.url?.host ?? "")
     }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -129,6 +151,9 @@ private final class ListServicesStub: URLProtocol {
         switch host {
         case "arm.haglund.dev": return #"[{"anilist":99999901}]"#
         case "api.myanimelist.net": return #"{"num_episodes":1}"#
+        case "kitsu.app":
+            if path.hasSuffix("token") { return #"{"access_token":"A2","refresh_token":"A2","expires_in":9999999}"# }
+            return #"{"data":[{"id":"7","type":"libraryEntries","attributes":{"status":"current","progress":0}}]}"#
         default:
             if query.contains("idMal") { return #"{"data":{"Media":{"idMal":99999902}}}"# }
             return #"{"data":{"Page":{"mediaList":[],"media":[{"id":99999901,"format":"MOVIE","episodes":1}]}}}"#
