@@ -22793,7 +22793,7 @@ enum TVHeroSlideshowCountdown {
     }
 }
 
-private struct AppleTvPageSlider: View {
+struct AppleTvPageSlider: View {
     let totalCount: Int
     let selectedIndex: Int
     var isFocused: Bool = false
@@ -22809,8 +22809,6 @@ private struct AppleTvPageSlider: View {
 
     var body: some View {
         let trackWidth: CGFloat = isFocused ? 46 : 40
-        let clampedProgress = CGFloat(min(max(progress, 0), 1))
-        let fillWidth = 14 + (trackWidth - 14) * clampedProgress
 
         HStack(spacing: 10) {
             ForEach(0..<totalCount, id: \.self) { dotIndex in
@@ -22821,9 +22819,9 @@ private struct AppleTvPageSlider: View {
                             .fill(Color.white.opacity(0.28))
                             .frame(width: trackWidth, height: 8)
 
-                        Capsule()
-                            .fill(Color.white)
-                            .frame(width: fillWidth, height: 8)
+                        AppleTvPageSliderThumb(progress: progress, trackWidth: trackWidth)
+                            .frame(width: trackWidth, height: 8)
+                            .flipsForRightToLeftLayoutDirection(true)
                     }
                     .transition(.opacity)
                 } else {
@@ -22842,7 +22840,6 @@ private struct AppleTvPageSlider: View {
         .shadow(color: .black.opacity(0.45), radius: 10, y: 5)
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: selectedIndex)
         .animation(.easeOut(duration: 0.15), value: isFocused)
-        .animation(.linear(duration: 0.25), value: progress)
     }
 
     private func dotSize(for dotIndex: Int) -> CGFloat {
@@ -22863,6 +22860,35 @@ private struct AppleTvPageSlider: View {
             return 0.40
         }
         return 0.55
+    }
+}
+
+/// The active dot's thumb, moved by Core Animation from one progress tick to the next. A SwiftUI
+/// animation here, started again four times a second, kept Home drawing on the main thread at
+/// every frame for as long as the hero was in view.
+private struct AppleTvPageSliderThumb: UIViewRepresentable {
+    let progress: Double
+    let trackWidth: CGFloat
+
+    private var frame: CGRect {
+        CGRect(x: 0, y: 0, width: 14 + (trackWidth - 14) * CGFloat(min(max(progress, 0), 1)), height: 8)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let thumb = UIView(frame: frame)
+        thumb.backgroundColor = .white
+        thumb.layer.cornerRadius = 4
+        let view = UIView()
+        view.addSubview(thumb)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let frame = frame
+        guard let thumb = view.subviews.first, thumb.frame != frame else { return }
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveLinear, .beginFromCurrentState]) {
+            thumb.frame = frame
+        }
     }
 }
 
