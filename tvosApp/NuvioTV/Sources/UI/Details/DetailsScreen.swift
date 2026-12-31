@@ -8238,7 +8238,7 @@ private struct TvDetailsScrollTransitionShadow: View {
     }
 }
 
-private struct TvDetailsBackdrop: View {
+struct TvDetailsBackdrop: View {
     let meta: NuvioMeta
     var blurRadius: CGFloat = 0
     var player: AVPlayer? = nil
@@ -8334,6 +8334,7 @@ private struct TvDetailsBackdrop: View {
                 TrailerPlayerSurface(
                     player: player,
                     currentItem: currentItem,
+                    sharesPlayer: true,
                     onLayerAvailable: onTrailerLayerAvailable
                 ) {
                     onTrailerReadyForDisplay?()
@@ -11556,6 +11557,7 @@ struct AVPlayerFullscreenOverlay: View {
                     TrailerPlayerSurface(
                         player: player,
                         videoGravity: .resizeAspect,
+                        sharesPlayer: true,
                         onLayerAvailable: { layer in
                             guard AVPictureInPictureController.isPictureInPictureSupported(),
                                   pipController?.playerLayer !== layer else { return }

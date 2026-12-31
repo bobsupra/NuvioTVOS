@@ -1339,6 +1339,45 @@ final class TrailerPlayerHolderTests: XCTestCase {
         XCTAssertTrue(overlayShowsPanel(isUnavailable: true))
     }
 
+    /// The Trailer button hands the backdrop's playing trailer to fullscreen, and Back returns it.
+    func testTrailerKeepsItsVideoBetweenTheBackdropAndFullscreen() throws {
+        let item = AVPlayerItem(url: try makeSilentAudioFile())
+        let player = AVPlayer(playerItem: item)
+        let backdrop = AnyView(TvDetailsBackdrop(
+            meta: NuvioMeta(id: "tt1", name: "Title", type: "movie"), player: player, currentItem: item, isTrailerVisible: true
+        ))
+        let fullscreen = AnyView(AVPlayerFullscreenOverlay(
+            player: player, title: "Title", year: nil, isLive: false, isReady: true, onTrailerReady: {}, onDismiss: {}
+        ))
+        let host = UIHostingController(rootView: backdrop)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        for next in [fullscreen, backdrop] {
+            var left: AVPlayerLayer?
+            XCTAssertTrue(wait { left = self.trailerLayer(in: host.view); return left?.player === player }, "The surface should show the player")
+            host.rootView = next
+            XCTAssertTrue(wait { left?.player == nil }, "The surface left should let go of the player")
+            XCTAssertTrue(player.currentItem === item, "The trailer should go on in the other surface")
+        }
+    }
+
+    private func trailerLayer(in view: UIView) -> AVPlayerLayer? {
+        (view as? TrailerPlayerLayerView)?.playerLayer ?? view.subviews.lazy.compactMap(trailerLayer).first
+    }
+
+    private func wait(until condition: () -> Bool) -> Bool {
+        let limit = Date(timeIntervalSinceNow: 30)
+        while !condition() {
+            guard Date() < limit else { return false }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
+        }
+        return true
+    }
+
     /// Whether anything is drawn in the middle of the overlay, black otherwise, once its trailer
     /// counts as ready.
     private func overlayShowsPanel(isUnavailable: Bool) -> Bool {

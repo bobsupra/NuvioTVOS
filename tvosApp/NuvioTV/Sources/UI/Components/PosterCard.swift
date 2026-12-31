@@ -1847,6 +1847,7 @@ extension PosterCard: Equatable {
 #if os(tvOS)
 final class TrailerPlayerLayerView: UIView {
     weak var trackedPlayer: AVPlayer?
+    var sharesPlayer = false
 
     var playerLayer: AVPlayerLayer {
         layer as! AVPlayerLayer
@@ -1873,6 +1874,9 @@ struct TrailerPlayerSurface: UIViewRepresentable {
     let player: AVPlayer
     var currentItem: AVPlayerItem? = nil
     var videoGravity: AVLayerVideoGravity = .resizeAspectFill
+    /// Another surface takes the player over (Details' backdrop and its fullscreen trailer): when
+    /// this one goes away, it only lets go of the player instead of emptying it.
+    var sharesPlayer = false
     var onLayerAvailable: ((AVPlayerLayer) -> Void)? = nil
     let onReadyForDisplay: () -> Void
 
@@ -1884,6 +1888,7 @@ struct TrailerPlayerSurface: UIViewRepresentable {
         let view = TrailerPlayerLayerView()
         view.playerLayer.videoGravity = videoGravity
         view.trackedPlayer = player
+        view.sharesPlayer = sharesPlayer
         view.playerLayer.player = player
         context.coordinator.observe(layer: view.playerLayer, player: player, currentItem: currentItem)
         if let onLayerAvailable {
@@ -1921,7 +1926,9 @@ struct TrailerPlayerSurface: UIViewRepresentable {
         coordinator.cleanup(deferKVODisposal: true)
         let player = uiView.trackedPlayer
         uiView.trackedPlayer = nil
-        if let player {
+        if uiView.sharesPlayer {
+            uiView.playerLayer.player = nil
+        } else if let player {
             TrailerPlayerHolder.detachLayerAfterTeardown(uiView: uiView, player: player)
         }
     }
