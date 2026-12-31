@@ -38,6 +38,42 @@ What you choose there isn't lost: see A Settings Code below.
 - **Type or speak**: the words show in the field beside the microphone and go to Nuvio like a voice command, see Voice Control. When the TV waits for text, such as a search, a password or a key, the field opens on the phone by itself; on an iPhone tap it once for the keyboard. What you paste there needn't be typed on the TV.
 - **Links**: paste a link to a film or a series from **IMDb** or **TMDB** into the field, and its page opens on the TV.
 
+## All of Nuvio on the Phone or Tablet
+The round button with a window in it, at the top of the remote, opens Nuvio's own menu: **Home**, **Search**, **Library**, **Calendar**, **Downloads**, **Watch Party** and **Settings**, with your rows, posters and icons in the same order as on the TV. On an iPad or a computer the sidebar stands on the left as on the TV, on a phone it's at the bottom. Tap **Remote** there to go back.
+
+![Nuvio's menu on an iPad, beside the TV](images/phone-remote-menu.jpg)
+
+- **A title's page** has the description, ratings, cast, seasons and episodes. **Play** starts it on the TV.
+- **Streams** are the TV's own list, with its order, badges and filters. Tap one to play it on the TV.
+- **Hold a poster** for the same menu as on the TV: go to details, mark as watched, add to the library, start from the beginning, remove and more.
+- **Settings** change the settings of the Apple TV. The few that need the TV itself open there.
+- **Skip Intro**, **Doesn't Fit** and **Mark by Hand** are in Playing as on the TV.
+
+Nothing changes on the TV while you look around. Only what you play, open or set does.
+
+### The Video on the Phone
+**Playing** shows the video that runs on the TV, with its subtitles and the same buttons. Its sound is off until you tap the speaker. That's only the sound of the phone or the tablet, the TV's stays as it is.
+
+![The video stays in its window while you browse](images/phone-remote-window.jpg)
+
+- Leave Playing and a small player stays in the corner. Tap it to see the video in it, tap again to make it small. Hold it to go back to Playing.
+- Drag it anywhere. When it shows the video, pull its free corner for another size, or tap the button for the full screen.
+- The Apple TV sends the video only while you look at it, in the quality of the file. In the rest of the menu and in the small remote it sends none.
+
+There's no video on the page opened over the internet, with the **MPV** player, on live channels, and in browsers that can't play the file's video or sound, such as Chrome with Dolby sound. The title's picture is there instead, and the buttons work as well.
+
+## Notifications on an iPhone or iPad
+Your iPhone or iPad can say when a download is done or a recording has ended, and when your add-ons have a new episode. It works away from home too, and with the phone locked. It needs iOS 18.4 or newer.
+
+![The series to hear about, and two messages](images/phone-remote-notifications.jpg)
+
+1. In the remote open **Customize** › **Notifications** and tap **Turn on notifications**. The phone leads you through saving the remote on the Home Screen.
+2. Open the remote from its icon, turn on **Downloads** or **New episodes** and tap **Allow**.
+
+**Which series?** Everything you're watching and everything in your calendar. Choose among them in the remote under **Choose series**, in [Episode Alerts](setting:phone_episodes) on the TV, or hold a poster and select **Get episode alerts** or **Stop episode alerts**. These choices are there only while Phone Remote is on.
+
+New episodes are looked for while Nuvio is closed or the Apple TV sleeps. tvOS picks the moment, so a message can come hours after the episode. Turn off **Show titles** when the phone's locked screen shouldn't say what it's about.
+
 ## The Microphone and the Gyroscope
 Browsers allow both only on a page loaded over **https**, which an Apple TV can't offer. So for these two the same page is on GitHub, too:
 1. Tap the microphone or **Gyroscope** in the remote.
@@ -50,6 +86,9 @@ Browsers allow both only on a page loaded over **https**, which an Apple TV can'
 | Typing, and the microphone on the phone's keyboard | Yes | Yes |
 | Microphone button in the remote | No | Yes |
 | Gyroscope | No | Yes |
+| The whole menu of Nuvio | Yes | Yes |
+| The video on the phone | Yes | No |
+| Notifications (iPhone and iPad) | No | Yes, from the Home Screen |
 | Opens without the internet | Yes | No |
 | Opens while the Apple TV sleeps, to show how far the downloads were | No | Yes |
 
@@ -122,6 +161,8 @@ The code holds only the look and the switches, nothing about you or your Apple T
 - **The page from the internet** comes from GitHub, which sees your IP address as any website does. The address and the key of your Apple TV are after the **#**, a part browsers never send.
 - **What you say** is written down by the phone or its browser, which may use Apple, Google or Microsoft for it. Only the text goes to the Apple TV.
 - **Pictures and titles** come from the Apple TV. Addresses of your streams and add-ons never go to the phone.
+- **The video** goes from the Apple TV to the phone over your home network, to phones that scanned the code. Its address is made up anew for every video.
+- **Notifications** go from the Apple TV through Apple's push server, sealed so that only your phone can read them. No other server is involved.
 
 ## Problems
 - **It stays at Connecting**: is Nuvio open, and is [Phone Remote](setting:phone_remote) on? Is the phone on the same network, not on mobile data, a guest network, a VPN or behind another router? Is **Local Network** allowed?
@@ -134,4 +175,7 @@ The code holds only the look and the switches, nothing about you or your Apple T
 - **The top or the bottom is cut off**: turn the phone and back, or save the remote on the Home Screen. Customize › **Lock rotation** stops it from turning.
 - **The screen goes dark**: that's Customize › **Dim the screen**. One tap wakes it, and that tap presses nothing.
 - **No Skip Intro, no marks, no similar titles**: the remote shows what Nuvio knows. More like this uses the same source as the title's page on the TV, for example TMDB. Set it up in Settings › Integrations.
+- **The video on the phone stops now and then**: it needs a good Wi-Fi connection of both the Apple TV and the phone. Without its sound it's easier for an older iPad.
+- **The display goes dark during the video**: on the page from the Apple TV the browser can't prevent that. Set a longer time in the phone's own settings.
+- **No notification came**: is Phone Remote still on? Is the switch on in the remote opened from the Home Screen? For new episodes, is the series on in [Episode Alerts](setting:phone_episodes)?
 - **A phone shouldn't control the TV any more**: select [Forget All Phones](setting:phone_remote_forget). The QR code changes, and only phones that scan the new one can connect. One phone alone can't be removed.

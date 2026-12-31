@@ -1355,6 +1355,26 @@
   },
   {
    "category": "Layout & Discovery",
+   "keywords": [
+    "notification",
+    "notifications",
+    "new episode",
+    "iphone",
+    "ipad",
+    "calendar",
+    "upozornění"
+   ],
+   "kind": "action",
+   "leaf": "cd",
+   "pages": [],
+   "section": "PHONE REMOTE",
+   "subtitle": "phone_episodes_row_subtitle",
+   "subtitleText": "Which series your phone hears about when they have a new episode",
+   "title": "phone_episodes",
+   "titleText": "Episode Alerts"
+  },
+  {
+   "category": "Layout & Discovery",
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
    "keywords": [
