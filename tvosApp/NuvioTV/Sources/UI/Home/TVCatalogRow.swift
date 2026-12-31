@@ -1347,9 +1347,13 @@ final class TVRowScrollIndexBox {
 }
 
 /// The rows a grid layout's lazy stack holds at the moment, or the cards one of its rows holds. It
-/// takes down those far off the screen. Not observed: only a press of Back reads it.
+/// takes down those far off the screen. Not observed: only a press of Back reads it, and the page
+/// when it stops.
 final class TVHomeLazyRows {
     fileprivate var built: Set<String> = []
+    /// The row a page jumped to, until it stops. SwiftUI can set the jump's offset again after the
+    /// first step of tvOS's scroll for focus; that scroll is relative, and ends 10 pt low.
+    var jumpedTo: String?
 
     /// `.top` for a page, but known to `TVGridHeroScrollTarget`, which leaves the jump alone. SwiftUI
     /// sets the jump's offset again without that rule once the row is built, then with it, while
@@ -1373,6 +1377,7 @@ final class TVHomeLazyRows {
         withTransaction(transaction) {
             proxy.scrollTo(id, anchor: Self.jumpAnchor)
         }
+        jumpedTo = id
         return true
     }
 }

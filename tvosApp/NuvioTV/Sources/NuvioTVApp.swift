@@ -14072,9 +14072,9 @@ struct TVHomeView: View {
     /// and SwiftUI's animated scroll ends while nothing else is scrolling. A row that a quick
     /// second Down focused while SwiftUI stopped the focus engine's scroll comes into view.
     /// With focus outside the rows (the sidebar, a card restore pending on the hero), it waits
-    /// for the next stop.
+    /// for the next stop. After Back's jump, only while its row still has focus.
     private func settleGridPageScroll(_ proxy: ScrollViewProxy, phase: ScrollPhase) {
-        guard phase == .idle, gridPageScrollNeedsSettle else { return }
+        guard phase == .idle, gridPageScrollNeedsSettle || focusWork.lazyRows.jumpedTo != nil else { return }
         // TV App uses native UIKit vertical scrolling, and multi-row grids are not settled.
         guard TVHomeLayout.showsOneRowPerCatalog(homeLayout),
               !TVAppHome.usesSystemVerticalScroll(homeLayout) else {
@@ -14092,7 +14092,10 @@ struct TVHomeView: View {
         } else {
             return
         }
+        let settles = gridPageScrollNeedsSettle || target == focusWork.lazyRows.jumpedTo
         gridPageScrollNeedsSettle = false
+        focusWork.lazyRows.jumpedTo = nil
+        guard settles else { return }
         TVHomeDebugTrace.log("home.gridPageScroll settle id=\(target)")
         var transaction = Transaction()
         transaction.disablesAnimations = true

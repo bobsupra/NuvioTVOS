@@ -44,7 +44,19 @@ final class TVHomeLazyRowsTests: XCTestCase {
     /// the page stops there although Home asks for focus on the row's card during the jump, which
     /// starts tvOS's own scroll.
     func testBackFromTheFourthRowStopsUnderTheHeroLogo() async throws {
+        try await backStopsUnderTheHeroLogo(PageModel())
+    }
+
+    /// SwiftUI sets the jump's offset again once the row is built. When tvOS's scroll has made its
+    /// first step by then, that step is lost, and the scroll, which is relative, ends 10 pt low.
+    func testBackStopsUnderTheHeroLogoWhenTheJumpIsSetAgainLate() async throws {
         let model = PageModel()
+        model.setsJumpAgainLate = true
+        try await backStopsUnderTheHeroLogo(model)
+        XCTAssertFalse(model.setsJumpAgainLate, "the jump was set again")
+    }
+
+    private func backStopsUnderTheHeroLogo(_ model: PageModel) async throws {
         model.heroText = CGRect(x: 80, y: 360, width: 960, height: 288)
         let host = UIHostingController(rootView: Page(model: model))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -119,6 +131,8 @@ final class TVHomeLazyRowsTests: XCTestCase {
         @ObservationIgnored var heroText: CGRect?
         /// Back gives focus to the first row's card, as Home does: no other card can take it meanwhile.
         @ObservationIgnored var backTakesFocus = false
+        /// Sets the jump's offset again after the first step of tvOS's scroll, once.
+        @ObservationIgnored var setsJumpAgainLate = false
     }
 
     /// The hero with its button, then a lazy stack of rows, scrolled as Desktop scrolls them.
@@ -126,6 +140,7 @@ final class TVHomeLazyRowsTests: XCTestCase {
         let model: PageModel
         @State private var rows = TVHomeLazyRows()
         @State private var isReturning = false
+        @State private var scrollBox = TVScrollViewBox()
         @FocusState private var focused: Int?
 
         var body: some View {
@@ -150,6 +165,7 @@ final class TVHomeLazyRowsTests: XCTestCase {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.bottom, 80)
+                    .background { TVScrollViewFinder(box: scrollBox).frame(width: 1, height: 1) }
                 }
                 .scrollTargetBehavior(TVGridHeroScrollTarget(
                     heroText: { model.heroText }, rowsTop: { 858 }, heroHasFocus: false, firstRowHeight: 419.5, homePlacesRows: true
@@ -157,8 +173,20 @@ final class TVHomeLazyRowsTests: XCTestCase {
                 .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
                     model.offset = y
                     model.moves += 1
+                    if model.setsJumpAgainLate, model.backTakesFocus, y < 858 {
+                        model.setsJumpAgainLate = false
+                        scrollBox.scrollView?.contentOffset.y = 858
+                    }
                 }
-                .onScrollPhaseChange { _, phase in model.isScrolling = phase != .idle }
+                .onScrollPhaseChange { _, phase in
+                    model.isScrolling = phase != .idle
+                    // Home's `settleGridPageScroll`.
+                    guard phase == .idle, let row = rows.jumpedTo, focused == Int(row) else { return }
+                    rows.jumpedTo = nil
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { proxy.scrollTo(row, anchor: nil) }
+                }
                 .onChange(of: model.focus) { _, row in
                     focused = row
                     scroll(proxy, to: row, anchor: UnitPoint(x: 0.5, y: 0.62))
