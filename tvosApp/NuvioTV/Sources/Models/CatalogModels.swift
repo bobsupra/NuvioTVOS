@@ -4272,8 +4272,12 @@ enum ContinueWatchingStore {
         diskWrites.sync {}
     }
 
-    /// True while the Top Shelf's feed lacks what the player's periodic saves recorded. Main thread only.
-    private static var owesTopShelfFeed = false
+    /// Since when the Top Shelf's feed lacks what the player's periodic saves recorded. Main thread only.
+    private static var owesTopShelfFeedSince: TimeInterval?
+    /// tvOS can end the app during a film, and nothing writes the feed then: a periodic save writes
+    /// one that has waited this long.
+    private static let topShelfFeedMaxDelay: TimeInterval = 300
+    static var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     private static func invalidateCache(ifStillAt generation: UInt64? = nil) {
         cacheLock.withLock {
@@ -5177,6 +5181,7 @@ enum ContinueWatchingStore {
             let persistStarted = TVHomeDebugTrace.now()
             // The Top Shelf is not on screen while the player saves its position: see `ProgressAnnouncements`.
             let holdsTopShelfFeed = ProgressAnnouncements.areHeld
+                && owesTopShelfFeedSince.map { uptime() - $0 < topShelfFeedMaxDelay } ?? true
             let storedItems = Array(items.prefix(maxItems))
             let key = storageKey
             let kept = storedItems
@@ -5259,10 +5264,10 @@ enum ContinueWatchingStore {
             }
 
             if holdsTopShelfFeed {
-                owesTopShelfFeed = true
+                owesTopShelfFeedSince = owesTopShelfFeedSince ?? uptime()
             } else if !isUnchanged, Thread.isMainThread {
                 // This save writes the feed itself.
-                owesTopShelfFeed = false
+                owesTopShelfFeedSince = nil
             }
 
             if !isUnchanged, !ProgressAnnouncements.holds(changedNotification) {
@@ -5285,8 +5290,8 @@ enum ContinueWatchingStore {
 
     /// Writes the feed the periodic saves left behind, unless a later save did.
     static func writeOwedTopShelfFeed() {
-        guard owesTopShelfFeed else { return }
-        owesTopShelfFeed = false
+        guard owesTopShelfFeedSince != nil else { return }
+        owesTopShelfFeedSince = nil
         writeTopShelfFeed()
     }
 

@@ -875,7 +875,8 @@ enum WatchProgressLedger {
 /// Inside `holding` (or between `beginHolding` and `endHolding`), the ledger is written off the main thread and its change notification, and
 /// Continue Watching's, are owed instead of posted. `releaseOwed` posts each once. The player calls
 /// it after any save of its own (pausing, stopping, leaving, backgrounding, the end of a title),
-/// and those save anyway. The Top Shelf's Continue Watching feed is owed in the same way.
+/// and those save anyway. The Top Shelf's Continue Watching feed is owed in the same way,
+/// for five minutes at most.
 enum ProgressAnnouncements {
     /// Main thread only, both.
     private static var heldDepth = 0
