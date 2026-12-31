@@ -35,6 +35,42 @@ final class DetailsTrailerButtonTests: XCTestCase {
         try await wait(for: "Play to work again") { isEnabled("Play") }
     }
 
+    /// Paused in fullscreen, the trailer stayed behind Details as a still picture. Pressed from the cast it
+    /// did not: the page scrolls back up, which starts it again. Hence the button next to Play, by remote.
+    func testTrailerPausedInFullscreenPlaysOnBehindDetails() async throws {
+        let meta = NuvioMeta(id: "nuvio-tests-trailer-button", name: "Title", type: "movie")
+        TrailerPlaybackHandoff.shared.recordHandoff(
+            metaId: meta.id, time: 0, playbackSource: TrailerPlaybackSource(videoUrl: try makeSilentAudioFile().absoluteString)
+        )
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        window.rootViewController = UIHostingController(rootView: TvDetailsContent(
+            uiState: DetailsUiState(isLoading: false, meta: meta),
+            onPlayClick: {}, onEpisodeSelected: { _ in }, onWatchlistClick: {}, onWatchedClick: {},
+            onShareClick: {}, onTrailerClick: { _ in }, onBack: {}
+        ).defaultAppStorage(store))
+        window.makeKeyAndVisible()
+        try await wait(for: "the background trailer") { (trailerPlayer(in: window)?.rate ?? 0) > 0 }
+        try await wait(for: "the focus on Play") { isFocused("Play") }
+        // Trailer is the last button of the row: a press too many stays on it.
+        for _ in 0..<20 where !isFocused("Trailer") {
+            try await press(.rightArrow)
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        try await press(.select)
+        try await wait(for: "fullscreen") { !isEnabled("Play") }
+        let player = try XCTUnwrap(trailerPlayer(in: window))
+
+        player.pause()
+        // A first Back may come before fullscreen listens, and one only hides the trailer's controls.
+        for _ in 0..<5 where !isEnabled("Play") {
+            try await press(.menu)
+            _ = try await holds { isEnabled("Play") }
+        }
+
+        try await wait(for: "Details") { isEnabled("Play") }
+        try await wait(for: "the trailer to play on") { player.rate > 0 }
+    }
+
     /// Opens Details on a title whose trailer a Home card was playing, presses Trailer and returns the
     /// trailer's player. A test can press the Trailer button of the cast, not the one next to Play, and only
     /// with the focus on the cast. Details gives the focus half a second to get there, then puts it on Play:
@@ -82,12 +118,34 @@ final class DetailsTrailerButtonTests: XCTestCase {
         return inside(window)
     }
 
+    private func isFocused(_ label: String) -> Bool {
+        guard let item = UIFocusSystem.focusSystem(for: window)?.focusedItem,
+              let space = item.parentFocusEnvironment?.focusItemContainer?.coordinateSpace else { return false }
+        let frame = space.convert(item.frame, to: window.screen.coordinateSpace)
+        return buttons(label).contains { $0.accessibilityFrame.contains(CGPoint(x: frame.midX, y: frame.midY)) }
+    }
+
+    /// Presses a button of the remote, for what listens to it in the window and in the page.
+    private func press(_ type: UIPress.PressType) async throws {
+        let press = RemotePress(type), event = RemoteEvent(press)
+        let listeners = [window, window.rootViewController?.view].flatMap { $0?.gestureRecognizers ?? [] }
+            .filter { $0.allowedPressTypes.contains(type.rawValue as NSNumber) }
+        listeners.forEach { $0.pressesBegan([press], with: event) }
+        try await Task.sleep(for: .milliseconds(60))
+        press.current = .ended
+        listeners.forEach { $0.pressesEnded([press], with: event) }
+    }
+
     private func wait(for what: String, line: UInt = #line, _ condition: () -> Bool) async throws {
+        if try await !holds(condition) { XCTFail("timed out waiting for \(what)", line: line) }
+    }
+
+    private func holds(_ condition: () -> Bool) async throws -> Bool {
         for _ in 0..<200 {
-            if condition() { return }
+            if condition() { return true }
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTFail("timed out waiting for \(what)", line: line)
+        return false
     }
 
     /// SwiftUI describes its buttons, and lets them be pressed, only while automation is on.
@@ -106,4 +164,20 @@ final class DetailsTrailerButtonTests: XCTestCase {
         try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
         return url
     }
+}
+
+private final class RemotePress: UIPress {
+    private let button: UIPress.PressType
+    var current = UIPress.Phase.began
+    init(_ button: UIPress.PressType) { self.button = button }
+    override var type: UIPress.PressType { button }
+    override var phase: UIPress.Phase { current }
+}
+
+private final class RemoteEvent: UIPressesEvent {
+    private let press: UIPress
+    init(_ press: UIPress) { self.press = press }
+    override var type: UIEvent.EventType { .presses }
+    override var allPresses: Set<UIPress> { [press] }
+    override func presses(for gesture: UIGestureRecognizer) -> Set<UIPress> { [press] }
 }

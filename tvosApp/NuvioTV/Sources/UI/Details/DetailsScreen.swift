@@ -5859,6 +5859,9 @@ struct TvDetailsContent: View {
         }
         if !isBackgroundTrailerAllowed() {
             stopBackgroundTrailer(manual: false)
+        } else if isTrailerPlaying {
+            // Paused in fullscreen, it would stay behind Details as a still picture.
+            trailerPlayerHolder.play()
         }
         DispatchQueue.main.async { updateTrailerParkingForScroll() }
         DispatchQueue.main.async {
