@@ -96,6 +96,137 @@ final class MediaServerSettingsSyncTests: XCTestCase {
         XCTAssertEqual(heldIDs, Array(repeating: ["old"], count: 3))
     }
 
+    /// The lists carry what the Apple TV that saved them has synced: here, "old" on another one.
+    func testWhatThisAppleTVHasSyncedStaysItsOwn() async throws {
+        let here = Date(timeIntervalSince1970: 1_000), there = Date(timeIntervalSince1970: 2_000)
+        saveSynced(at: here, titles: 40)
+        try pullSynced(at: there, titles: 7)
+        await deliverReload()
+        XCTAssertEqual(heldSyncDates, [here, here, here])
+        XCTAssertEqual(heldTitleCounts, [40, 40, 40])
+        XCTAssertEqual(PlexServerStore.shared.server(id: "old")?.baseURLString, "http://here")
+    }
+
+    func testWhatThisAppleTVHasSyncedStaysItsOwnAfterARelaunch() async throws {
+        let here = Date(timeIntervalSince1970: 1_000), there = Date(timeIntervalSince1970: 2_000)
+        saveSynced(at: here, titles: 40)
+        try pullSynced(at: there, titles: 7)
+        await deliverReload()
+        reloadStores()
+        XCTAssertEqual(heldSyncDates, [here, here, here])
+        XCTAssertEqual(heldTitleCounts, [40, 40, 40])
+    }
+
+    /// 3.6.2 kept only the shared list. The first sync can come before anything is saved here.
+    func testTheFirstSyncAfterTheUpdateKeepsWhatThisAppleTVHasSynced() async throws {
+        let here = Date(timeIntervalSince1970: 1_000), there = Date(timeIntervalSince1970: 2_000)
+        saveSynced(at: here, titles: 40)
+        for key in [SettingsKey.smbServersHere, SettingsKey.jellyfinServersHere, SettingsKey.plexServersHere] {
+            ProfileSettings.current.removeObject(forKey: key)
+        }
+        reloadStores()
+        try pullSynced(at: there, titles: 7)
+        await deliverReload()
+        XCTAssertEqual(heldSyncDates, [here, here, here])
+        XCTAssertEqual(heldTitleCounts, [40, 40, 40])
+    }
+
+    func testASyncOnAnotherAppleTVPublishesNothing() async throws {
+        saveSynced(at: Date(timeIntervalSince1970: 1_000), titles: 40)
+        var publications = 0
+        let observers = [
+            SMBServerStore.shared.objectWillChange.sink { publications += 1 },
+            JellyfinServerStore.shared.objectWillChange.sink { publications += 1 },
+            PlexServerStore.shared.objectWillChange.sink { publications += 1 }
+        ]
+        try pullSynced(at: Date(timeIntervalSince1970: 2_000), titles: 7)
+        await deliverReload()
+        XCTAssertEqual(publications, 0)
+        withExtendedLifetime(observers) {}
+    }
+
+    func testThisAppleTVsOwnListsAreNotSent() {
+        let sent = NuvioAPIClient().exportSettings(localProfileId: profileID).keys
+        XCTAssertTrue(sent.contains(SettingsKey.plexServers))
+        for key in [SettingsKey.smbServersHere, SettingsKey.jellyfinServersHere, SettingsKey.plexServersHere] {
+            XCTAssertNotNil(ProfileSettings.current.data(forKey: key))
+            XCTAssertFalse(sent.contains(key))
+        }
+    }
+
+    /// Nothing of a server that arrives is indexed here, however recently the other Apple TV synced it.
+    func testAServerThatArrivesHasNotSyncedHere() async throws {
+        try pullSynced(at: Date(), titles: 0, id: "new")
+        await deliverReload()
+        XCTAssertEqual(heldSyncDates, [nil, nil, nil])
+        let jellyfin = try XCTUnwrap(JellyfinServerStore.shared.server(id: "new"))
+        XCTAssertTrue(JellyfinSessionManager.needsFirstSyncHere(jellyfin, indexedTitles: 0))
+        let plex = try XCTUnwrap(PlexServerStore.shared.server(id: "new"))
+        XCTAssertTrue(PlexSessionManager.needsFirstSyncHere(plex, indexedTitles: 0))
+        XCTAssertNil(plex.oversizedLibraries)
+        XCTAssertEqual(plex.baseURLString, "http://there")
+    }
+
+    /// With no library picked, the sync date is what says that the viewer unpicked them all.
+    func testAServerThatArrivesWithItsLibrariesUnpickedKeepsThemSo() async throws {
+        try pullSynced(at: Date(), titles: 0, id: "new", libraries: [])
+        await deliverReload()
+        let jellyfin = try XCTUnwrap(JellyfinServerStore.shared.server(id: "new"))
+        XCTAssertFalse(JellyfinSessionManager.picksVideoLibrariesOnFirstSync(jellyfin))
+        let plex = try XCTUnwrap(PlexServerStore.shared.server(id: "new"))
+        XCTAssertFalse(PlexSessionManager.picksVideoLibrariesOnFirstSync(plex))
+    }
+
+    private func saveSynced(at date: Date, titles: Int) {
+        SMBServerStore.shared.upsert(smb("old", date, titles))
+        JellyfinServerStore.shared.upsert(jellyfin("old", date, titles, ["1"]))
+        PlexServerStore.shared.upsert(plex("old", date, titles, ["1"], address: "http://here"))
+    }
+
+    private func pullSynced(at date: Date, titles: Int, id: String = "old", libraries: [String] = ["1"]) throws {
+        var plex = plex(id, date, titles, libraries, address: "http://there")
+        plex.oversizedLibraries = ["1": 30_000]
+        try importLists([smb(id, date, titles)], [jellyfin(id, date, titles, libraries)], [plex])
+    }
+
+    private var heldSyncDates: [Date?] {
+        [SMBServerStore.shared.servers.first?.lastScanDate, JellyfinServerStore.shared.servers.first?.lastSyncDate,
+         PlexServerStore.shared.servers.first?.lastSyncDate]
+    }
+
+    private var heldTitleCounts: [Int?] {
+        [SMBServerStore.shared.servers.first?.lastScanTitleCount,
+         JellyfinServerStore.shared.servers.first?.lastSyncTitleCount,
+         PlexServerStore.shared.servers.first?.lastSyncTitleCount]
+    }
+
+    private func smb(_ id: String, _ date: Date, _ titles: Int) -> SMBServerConfig {
+        .init(id: id, displayName: id, host: "127.0.0.1", lastScanDate: date, lastScanTitleCount: titles)
+    }
+
+    private func jellyfin(_ id: String, _ date: Date, _ titles: Int, _ libraries: [String]) -> JellyfinServerConfig {
+        .init(id: id, displayName: id, baseURLString: "", selectedLibraryIDs: libraries,
+              lastSyncDate: date, lastSyncTitleCount: titles)
+    }
+
+    private func plex(
+        _ id: String, _ date: Date, _ titles: Int, _ libraries: [String], address: String
+    ) -> PlexServerConfig {
+        .init(id: id, displayName: id, baseURLString: address, selectedLibraryIDs: libraries,
+              lastSyncDate: date, lastSyncTitleCount: titles)
+    }
+
+    private func importLists(
+        _ smb: [SMBServerConfig], _ jellyfin: [JellyfinServerConfig], _ plex: [PlexServerConfig]
+    ) throws {
+        let lists = [SettingsKey.smbServers: try JSONEncoder().encode(smb),
+                     SettingsKey.jellyfinServers: try JSONEncoder().encode(jellyfin),
+                     SettingsKey.plexServers: try JSONEncoder().encode(plex)]
+        NuvioAPIClient().importSettings(
+            lists.mapValues { ["type": "data", "value": $0.base64EncodedString()] }, localProfileId: profileID
+        )
+    }
+
     private func smb(_ id: String) -> SMBServerConfig { .init(id: id, displayName: id, host: "127.0.0.1") }
     private func jellyfin(_ id: String) -> JellyfinServerConfig { .init(id: id, displayName: id, baseURLString: "") }
     private func plex(_ id: String) -> PlexServerConfig { .init(id: id, displayName: id) }

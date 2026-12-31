@@ -14402,6 +14402,13 @@ enum ProfileSettings {
 
     private static var profileLocalTraktKeys: Set<String> { profileLocalIntegrationKeys }
 
+    /// The first time, takes the server list stored under `key` for this Apple TV's own: until then
+    /// nothing says which part of it was synced here, and a settings sync may replace it next.
+    static func keepOwnServers(from key: String, under ownKey: String) {
+        guard current.data(forKey: ownKey) == nil else { return }
+        current.set(current.data(forKey: key) ?? Data("[]".utf8), forKey: ownKey)
+    }
+
     static func notifySettingsChanged() {
         if Thread.isMainThread {
             NotificationCenter.default.post(name: settingsChangedNotification, object: nil)
