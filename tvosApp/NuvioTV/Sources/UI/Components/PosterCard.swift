@@ -5876,7 +5876,7 @@ struct TitleActionsMenuContent: View {
     /// Whether the phones that ask for new episodes hear of this series.
     @ViewBuilder
     private var episodeNoticesButton: some View {
-        if EpisodeNoticeChoices.isOffered(for: meta) {
+        if meta.isSeries, EpisodeNoticeChoices.isOffered {
             let isOn = EpisodeNoticeChoices.isOn(for: meta)
             Button {
                 Task { await EpisodeNoticeChoices.set(!isOn, for: meta) }

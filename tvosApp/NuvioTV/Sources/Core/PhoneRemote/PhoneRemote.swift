@@ -211,6 +211,7 @@ final class PhoneRemote: ObservableObject {
             if value == "sources" { say("srcs", video.sources(opened: false)) }
             if value == "subs" { say("subs", video.subtitles()) }
             if value == "get" { say("files", PhoneDownloads.list) }
+            if value == "follow" { say("follow", followed) }
             if value == "info" { say("info", video.details(similar: message["like"] as? Bool == true)) }
         case "me":
             phone?.told["look"] = nil
@@ -226,6 +227,10 @@ final class PhoneRemote: ObservableObject {
             phoneLog.notice("bell: \(PhoneNotices.shared.phones.contains { $0.id == phone } ? "on" : "off", privacy: .public)")
             self.phone?.told["bell"] = nil
             say("bell", PhoneNotices.shared.state(of: phone))
+        case "follow":
+            guard PhoneRemote.shared.isOn else { return }
+            let items = EpisodeNoticeChoices.all().filter { value == "*" || $0.id == value }.map(\.item)
+            Task { await EpisodeNoticeChoices.set(message["on"] as? Bool == true, for: items) }
         case "skip": video.skip(number("v"))
         case "seek": video.seek(number("v"))
         case "next": video.next()
@@ -247,6 +252,9 @@ final class PhoneRemote: ObservableObject {
             switch value {
             case "info": say("info", video.details(similar: message["like"] as? Bool == true))
             case "get": say("files", PhoneDownloads.list)
+            case "follow":
+                phone?.told["follow"] = nil
+                say("follow", followed)
             case "sources": say("srcs", video.sources(opened: true))
             case "subs": say("subs", video.subtitles())
             default: say("eps", video.episodes(season: message["s"] as? Int))
@@ -344,6 +352,14 @@ final class PhoneRemote: ObservableObject {
                 guard !Task.isCancelled else { return }
                 tell()
             }
+        }
+    }
+
+    private var followed: [[String: Any]] {
+        EpisodeNoticeChoices.all().map { one in
+            var row: [String: Any] = ["i": one.id, "n": String(one.name.prefix(80)), "o": one.isOn]
+            if let next = one.next { row["d"] = next.iso }
+            return row
         }
     }
 

@@ -61,6 +61,20 @@ final class PhoneNoticesTests: XCTestCase {
         XCTAssertTrue(PhoneNotices(store: store).phones.isEmpty)
     }
 
+    func testAPhoneKeptBeforeTheListOfDownloadsIsStillKnown() throws {
+        let name = "PhoneNoticesTests.older", store = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { store.removePersistentDomain(forName: name) }
+        let older = """
+        [{"id": "aaaaaa11", "endpoint": "https://web.push.apple.com/abc", "key": "\(phoneKey)", "secret": "\(secret)", "downloads": true, "episodes": false, "names": true, "home": ""}]
+        """
+        store.set(Data(older.utf8), forKey: "nuvio.tv.phoneRemote.notices")
+        let notices = PhoneNotices(store: store)
+        XCTAssertEqual(notices.phones.map(\.id), ["aaaaaa11"])
+        XCTAssertNil(notices.phones.first?.list)
+        notices.keep(said().merging(["list": true]) { $1 }, of: "aaaaaa11", home: "")
+        XCTAssertEqual(PhoneNotices(store: store).phones.first?.list, true)
+    }
+
     private func episode(_ number: Int, on day: CalendarDay, at time: Date? = nil, kind: CalendarMediaKind = .series) -> CalendarEntry {
         var entry = CalendarEntry(
             itemId: "tt1", kind: kind, tmdbId: 1, title: "Example Show", date: day, releaseKind: kind == .series ? .episode : .digital,
@@ -98,10 +112,10 @@ final class PhoneNoticesTests: XCTestCase {
         )
         let all = await EpisodeNoticeChoices.wanted(entries, in: calendar, profile: profile)
         XCTAssertEqual(all.map(\.tmdbId), [1, 2, 3, 4])
-        EpisodeNoticeChoices.write(.init(quiet: [["tt0000001"], ["tt0000099", "tmdb:2"], ["tt0000003"]]), profile)
+        EpisodeNoticeChoices.write([["tt0000001"], ["tt0000099", "tmdb:2"], ["tt0000003"]], profile)
         let left = await EpisodeNoticeChoices.wanted(entries, in: calendar, profile: profile)
         XCTAssertEqual(left.map(\.tmdbId), [4])
         EpisodeNoticeChoices.clear(profileID: profile)
-        XCTAssertEqual(EpisodeNoticeChoices.read(profile), .init())
+        XCTAssertTrue(EpisodeNoticeChoices.read(profile).isEmpty)
     }
 }

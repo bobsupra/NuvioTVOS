@@ -369,7 +369,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) retur
 window.addEventListener('hashchange', () => location.reload());
 
 // ---- messages from the Apple TV: the browser gives an address at Apple's push server, the Apple TV sends there by itself
-let bell = null, push = null, asking = 0, due = false;
+let bell = null, push = null, asking = 0, due = false, follow = null;
 const alone = navigator.standalone || matchMedia('(display-mode: standalone)').matches, pushes = isSecureContext && self.pushManager;
 // Saved from the Apple TV's own page: the page from the internet runs in it too, but an iPhone allows no notifications there.
 const old = alone && (!isSecureContext || to.in === 'icon'); let wish = '';
@@ -379,7 +379,7 @@ const bytes = (v) => btoa(String.fromCharCode(...new Uint8Array(v))).replace(/\+
 async function ring(v) {
   if (old) return steps('old'); if (!isSecureContext) return web('bell'); if (!alone) return steps('save'); if (Date.now() - asking < 15000 || !bell) return;
   if (!ready()) return note('The remote isn’t connected to the Apple TV.', 5000);
-  const was = bell.on || { downloads: false, episodes: false, names: true }, on = { ...was, [v]: !was[v] };
+  const was = bell.on || { downloads: false, episodes: false, names: true, list: false }, on = { ...was, [v]: !was[v] };
   if (!on.downloads && !on.episodes) { bell.on = null; say({ k: 'bell', me, v: {} }); return render(); }
   asking = Date.now();
   try {
@@ -415,11 +415,12 @@ function rung(v) {
 }
 const bells = () => {
   if (!bell) return ''; const on = bell.on || {}, any = on.downloads || on.episodes, start = `<button type="button" class="lone" ${go('bell:downloads')}>Turn on notifications</button>`;
-  const switches = () => `<div class="group">${sw('Downloads', !!on.downloads, 'bell:downloads', 'Saved, recorded, or something went wrong')}${sw('New episodes', !!on.episodes, 'bell:episodes', 'As soon as your add-ons have one')}${any ? sw('Show titles', on.names !== false, 'bell:names', 'Off: they don’t say what it is about') : ''}</div>`;
-  const [what, help] = pushes && alone && !old ? [switches(), any ? 'The Apple TV sends them itself, sealed for this phone only. They arrive away from home, too. Hold a series in Nuvio to leave it out or to add one.' : 'A message on this phone, even when the remote is closed.']
+  const switches = () => `<div class="group">${sw('Downloads', !!on.downloads, 'bell:downloads', 'Saved, recorded, or something went wrong')}${sw('New episodes', !!on.episodes, 'bell:episodes', 'As soon as your add-ons have one')}${any ? sw('Show titles', on.names !== false, 'bell:names', 'Off: they don’t say what it is about') : ''}${on.downloads ? sw('Open the downloads', !!on.list, 'bell:list', 'When you tap their message') : ''}</div>`;
+  const pick = on.episodes ? `<button type="button" class="lone" ${go('page:follow')}>Choose series</button>` : '';
+  const [what, help] = pushes && alone && !old ? [switches(), any ? 'The Apple TV sends them itself, sealed for this phone only. They arrive away from home, too.' : 'A message on this phone, even when the remote is closed.']
     : isSecureContext && alone && !old ? ['', 'This needs an iPhone or iPad with iOS 18.4 or newer.']
     : any ? ['', 'They are on for this phone. Change them in the remote on the Home Screen.'] : [start, 'When a download ends or a series has a new episode, even when the remote is closed.'];
-  return `<h2 id="bells">Notifications</h2>${what}<p class="help">${help}</p>`;
+  return `<h2 id="bells">Notifications</h2>${what}${pick}<p class="help">${help}</p>`;
 };
 
 // ---- what is on the remote
@@ -588,6 +589,11 @@ const nap = () => {
   return `<header><h1>Downloads</h1>${dot()}${gear()}</header><div class="list grow nap" data-list><div class="big">${wheel(g.part)}<b class="num">${g.part == null ? '' : Math.floor(g.part * 100) + '%'}</b></div><strong>${esc(g.name)}</strong>${soft('As of ' + asOf() + (STATES[g.state] ? ', ' + STATES[g.state] : '') + '. The Apple TV doesn’t answer, it may be asleep.')}${more.length ? `<div class="group gets">${loadRows(more)}</div>` : ''}</div>`;
 };
 const loads = () => `<header><h1>Downloads</h1><button type="button" class="main" ${go('page:remote')}>Done</button></header><div class="list grow" data-list>${files && !stated ? files.length ? '<div class="group files" data-files></div>' : soft('Nothing has been downloaded yet.') : gets.length ? '<div class="group gets" data-gets></div>' + (asOf() ? soft('As of ' + asOf() + '. The Apple TV doesn’t answer now, it may be asleep.') : '') : soft('Nothing is downloading.')}</div>`;
+const follows = () => {
+  const row = (f) => sw(esc(f.n), f.o, 'follow:' + esc(f.i), f.d ? 'Next episode ' + date(f.d) : ''), some = (t, l) => l.length ? `<h2>${t}</h2><div class="group">${l.map(row).join('')}</div>` : '';
+  return `<header><h1>Episode alerts</h1><button type="button" class="main" ${go('page:set')}>Done</button></header><div class="list grow" data-list style="gap:12px">${!follow ? soft('Asking the Apple TV…') : !follow.length ? soft('No series in the calendar yet. What you watch gets there by itself.')
+    : `<div class="group">${sw('All series', follow.every((f) => f.o), 'follow:*', follow.filter((f) => f.o).length + ' of ' + follow.length + ' on')}</div>${some('New episodes ahead', follow.filter((f) => f.d))}${some('Other series', follow.filter((f) => !f.d))}`}</div>`;
+};
 const customize = () => `<header><h1>Customize</h1><button type="button" class="main" ${go('page:remote')}>Done</button></header><div class="list grow" data-list style="gap:12px"><a class="item link" href="https://bobsupra.github.io/NuvioTVOS/#/g/phone-remote" target="_blank" rel="noopener noreferrer"><div><strong>Set up this phone</strong><span class="soft">Home Screen, microphone, gyroscope, and what to do when something doesn’t work</span></div>${svg(D.ri, 20)}</a><h2>Look</h2><div class="looks">${LOOKS.map(([v, n]) => `<button type="button" aria-pressed="${v === look}" ${go('look:' + v)}>${mini(v)}${n}</button>`).join('')}</div><h2>On the remote</h2><div class="group">${PARTS.map(([v, n]) => sw(n, has(v), 'part:' + v, { jump: 'While there is something to skip', get: 'While something is downloading' }[v])).join('')}</div>${has('now') ? `<h2>Tap the title for details</h2>${picks('pills', CARDS, shape, 'shape')}${shape ? `<div class="group">${sw('More like this', alike, 'alike', 'Similar titles under the details, one tap opens them on the TV')}</div>` : ''}` : ''}<h2>Opening and ending</h2>${picks('pills', LINES, tint, 'tint')}<div class="sample" aria-hidden="true">${rail(tint ? [{ a: 6, z: 14, t: 'OP', c: '#F2C94C' }, { a: 87, z: 95, t: 'ED', c: '#56CCF2' }] : [], 100, 'value="50" max="100" tabindex="-1" style="--p:50%"')}</div>${soft('In the colors of Nuvio, when it knows the times.')}<h2>Phone</h2><div class="group">${sw('Haptic feedback', haptics, 'haptics')}${phone ? sw('Lock rotation', upright, 'upright', 'The remote stays upright when you turn the phone') : ''}${sw('Keep the screen on', awake, 'awake', 'While the Apple TV is connected')}${sw('Dim the screen', dim, 'dim', 'When you don’t touch it, a tap wakes it')}${dim ? `<div class="speed"><span>Dim after</span><button type="button" aria-label="Sooner" ${go('dimmer:-1')} ${dimAt === DIMS[0] ? 'disabled' : ''}>−</button><output>${long(dimAt)}</output><button type="button" aria-label="Later" ${go('dimmer:1')} ${dimAt === DIMS[DIMS.length - 1] ? 'disabled' : ''}>+</button></div>` : ''}${has('gyro') ? `<div class="speed"><span>Gyroscope speed</span><button type="button" aria-label="Slower" ${go('pace:-1')} ${pace <= 1 ? 'disabled' : ''}>−</button><output>${pace}</output><button type="button" aria-label="Faster" ${go('pace:1')} ${pace >= 7 ? 'disabled' : ''}>+</button></div>` : ''}</div><h2>Settings code</h2><p class="help">All of the choices above in eight characters. Enter the code in the remote on another phone and it takes them over.</p><div class="code"><b class="num">${code()}</b><button type="button" class="lone" ${go('copy')}>Copy</button></div><input id="code" type="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="Settings code from another remote" placeholder="Enter a code">${bells()}${has('get') ? `<h2>Downloads</h2><button type="button" class="lone" ${go('page:get')}>Show all downloads</button><p class="help">When the Apple TV sleeps, the remote shows how far the downloads were. ${location.protocol === 'https:' ? 'This page came from the internet, so it opens even then.' : 'To open the remote then, it needs the page from the internet: a sleeping Apple TV can’t send its own.'}</p>${location.protocol === 'https:' ? '' : `<button type="button" class="lone" ${go('web:get')}>Use the page from the internet</button>`}` : ''}<h2>Dictation</h2><p class="help">Tap the text field, then the microphone on the phone’s keyboard, and say a command or a title, such as “play The Godfather” or “skip intro”. The phone writes it down, only the text goes to the Apple TV.</p><p class="help">${!to.a ? 'Open this page with the QR code on the Apple TV, it holds the address and the key.' : location.protocol === 'https:' ? 'This page came from the internet, for the gyroscope and the microphone. Commands go straight to the Apple TV. If the browser asks about the local network, allow it.' : 'This page came from the Apple TV and needs no internet. The Apple TV remembers how you set it up here.'}</p></div>`;
 
 let dirty = false, drawn = '';
@@ -613,7 +619,7 @@ function render(cramped) {
   const scroll = $('[data-list]') && drawn === look + page + season + quality + lang ? $('[data-list]').scrollTop : -1; drawn = look + page + season + quality + lang;
   if (opened) opened = w || cramped === true ? 'B' : shape; else chosen = null; const at_ = opened && $('.strip') && [$('.facts') ? $('.facts').scrollTop : 0, $('.strip').scrollLeft];
   app.className = 'look' + look + (w ? ' wide' : '') + (page === 'remote' ? '' : ' away') + (look === 'A' && skips() && has('now') ? ' six' : '') + (opened ? ' open' + opened : '');
-  app.innerHTML = (page === 'set' ? customize() : page === 'get' ? loads() : dozing && page === 'remote' ? nap() : opened === 'B' ? full(w) : VIEW[look](w) + (opened === 'C' ? panel() : '')) + (writing ? `<button type="button" class="veil" aria-label="Close" ${go('write')}></button><div class="sheet">${form()}</div>` : chosen ? `<button type="button" class="veil" aria-label="Close" ${go('unpick')}></button><div class="sheet" role="dialog" aria-label="${esc(chosen.name)}">${offer(chosen)}</div>` : ''); if (at_) { const f_ = $('.facts'), l_ = $('.strip'); if (f_) f_.scrollTop = at_[0]; if (l_) l_.scrollLeft = at_[1]; }
+  app.innerHTML = (page === 'set' ? customize() : page === 'get' ? loads() : page === 'follow' ? follows() : dozing && page === 'remote' ? nap() : opened === 'B' ? full(w) : VIEW[look](w) + (opened === 'C' ? panel() : '')) + (writing ? `<button type="button" class="veil" aria-label="Close" ${go('write')}></button><div class="sheet">${form()}</div>` : chosen ? `<button type="button" class="veil" aria-label="Close" ${go('unpick')}></button><div class="sheet" role="dialog" aria-label="${esc(chosen.name)}">${offer(chosen)}</div>` : ''); if (at_) { const f_ = $('.facts'), l_ = $('.strip'); if (f_) f_.scrollTop = at_[0]; if (l_) l_.scrollLeft = at_[1]; }
   if ($('#text')) $('#text').value = words;
   const list = $('[data-list]'); if (list) { if (scroll >= 0) list.scrollTop = scroll; else { const c = $('.cur', list); if (c) list.scrollTop = c.offsetTop - list.offsetTop - 80; } }
   if (mark && $(mark)) $(mark).focus({ preventScroll: true });
@@ -687,6 +693,7 @@ function told(m) {
   if (m.get) { for (const g of m.get) { const was = gets.find((o) => o.name === g.name); if (was && was.state !== g.state && (g.state === 'done' || g.state === 'failed')) note((g.state === 'done' ? 'Downloaded: ' : 'Couldn’t be downloaded: ') + g.name, 6000); } new_ = (page === 'set' || page === 'get') && !m.get.length !== !gets.length; gets = m.get; getsAt = Date.now(); kept('gets', JSON.stringify([getsAt, gets])); }
   if (m.no) note(m.no, 5000);
   if (m.bell && rung(m.bell)) new_ = true;
+  if (m.follow) { follow = m.follow; if (page === 'follow') new_ = true; }
   if (m.field) asked_(m.field);
   if (m.files) { const was = files && files.length; files = m.files; if (page === 'get' && !was !== !files.length) new_ = true; }
   if (m.art !== undefined && m.art !== art) { art = m.art; new_ = true; }
@@ -701,7 +708,7 @@ function told(m) {
 }
 setInterval(() => { if (now.plays && !document.hidden) live(); }, 1000);
 // The lists are long, so they come only when they are open.
-const ask = (v, s) => { if (v === 'episodes') say({ k: 'list', v, s: s ?? undefined }); else if (v === 'sources' || v === 'subs' || v === 'get' || v === 'info') say({ k: 'list', v, like: alike }); };
+const ask = (v, s) => { if (v === 'episodes') say({ k: 'list', v, s: s ?? undefined }); else if (v === 'sources' || v === 'subs' || v === 'get' || v === 'follow' || v === 'info') say({ k: 'list', v, like: alike }); };
 
 // ---- how this phone wants its remote: the Apple TV keeps it, the browser too, so that it is right at once
 const outfit = () => ({ look, off: [...off], card: shape, like: alike, line: tint, haptics, awake, upright, dim, dimAt, pace });
@@ -764,6 +771,7 @@ const DO = {
   ep(s, e) { const x = eps.list.find((o) => o.e === +e); if (+s !== now.s || +e !== now.e) { say({ k: 'ep', s: +s, e: +e }); note(`Opening E${e}${x.t ? ' · ' + x.t : ''}`); } page = 'remote'; render(); },
   src(id) { const x = srcs.list.find((o) => o.id === id); if (!x.on) { say({ k: 'src', v: id }); note(`${now.pick ? 'Opening' : 'Switching to'} ${x.name}`); } page = 'remote'; render(); },
   web(v) { web(v); }, bell(v) { ring(v); },
+  follow(...a) { const v = a.join(':'), l = (follow || []).filter((f) => v === '*' || f.i === v); if (!l.length || !ready()) return; const on = !l.every((f) => f.o); for (const f of l) f.o = on; say({ k: 'follow', v, on }); render(); },
   load(v, id) { say({ k: 'load', v, id }); const g = files.find((o) => o.id === id); if (g) { g.can = ''; delete g.speed; if (v === 'pause') g.state = 'paused'; } live(); },
   sure(id) { sure = id; live(); }, drop(id) { say({ k: 'load', v: 'delete', id }); sure = ''; files = files.filter((o) => o.id !== id); if (files.length) live(); else render(); },
   jump() { say({ k: 'jump' }); delete now.jump; render(); },
@@ -956,6 +964,7 @@ $('#dark').addEventListener('click', () => { touched = Date.now(); document.body
 setInterval(() => { if (from || ear) touched = Date.now(); document.body.classList.toggle('dark', dim && ready() && Date.now() - touched > dimAt * 1000); stay(); }, 1000);
 
 WIDE.addEventListener('change', render); for (const x of ['resize', 'orientationchange', 'pageshow', 'scroll']) addEventListener(x, soon); if (self.visualViewport) for (const x of ['resize', 'scroll']) visualViewport.addEventListener(x, soon); addEventListener('focusout', () => { if (typing()) typed = Date.now(); setTimeout(settle, 750); }); setInterval(() => { if (!document.hidden) settle(); }, 1000);
+if (to.go === 'get') { to.go = ''; page = 'get'; }
 if (to.go === 'bell' && isSecureContext) { if (old) steps('old'); else if (!alone) steps('save'); else if (!kept('bell')) page = 'set'; }
 stated = state(); render(); stand_(); connect(); move();
 </script>

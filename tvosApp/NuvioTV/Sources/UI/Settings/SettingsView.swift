@@ -10901,6 +10901,9 @@ private struct LayoutDiscoverySettingsView: View {
                     }
                     .settingsLeaf(.cd, section: "PHONE REMOTE")
 
+                    PhoneEpisodesRow(accentColor: accentColor)
+                        .settingsLeaf(.cd, section: "PHONE REMOTE")
+
                     SettingsActionRow(
                         title: L10n.string("phone_remote_forget", fallback: "Forget All Phones"),
                         subtitle: L10n.string("phone_remote_forget_subtitle", fallback: "Makes a new QR code. Phones that used the old one have to scan it again"),

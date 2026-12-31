@@ -7,7 +7,7 @@ import UIKit
 /// Apple TV an address at Apple's push server; Nuvio seals each message for that phone alone and
 /// sends it there itself. No server of Nuvio's own is needed, and Apple can't read what it says.
 @MainActor
-final class PhoneNotices {
+final class PhoneNotices: ObservableObject {
     static let shared = PhoneNotices()
 
     enum Kind { case downloads, episodes }
@@ -21,16 +21,18 @@ final class PhoneNotices {
         var downloads: Bool, episodes: Bool
         /// Off: the message doesn't say which title it is about.
         var names: Bool
+        /// A tap on a download's message opens the list of downloads. Not in what older versions kept.
+        var list: Bool?
         /// What comes after # in the page's address, to open the remote with a tap on the message.
         var home = ""
 
         func wants(_ kind: Kind) -> Bool { kind == .downloads ? downloads : episodes }
     }
 
-    static let page = "https://david325345.github.io/nuvio-openings/remote/"
+    nonisolated static let page = "https://david325345.github.io/nuvio-openings/remote/"
     private static let storeKey = "nuvio.tv.phoneRemote.notices", most = 6
     private let store: UserDefaults
-    private(set) var phones: [Phone] {
+    @Published private(set) var phones: [Phone] {
         didSet {
             guard phones != oldValue else { return }
             store.set(try? JSONEncoder().encode(phones), forKey: Self.storeKey)
@@ -54,7 +56,7 @@ final class PhoneNotices {
         guard let key = try? Self.signingKey() else { return [:] }
         var state: [String: Any] = ["key": WebPush.text(key.publicKey.x963Representation)]
         if let phone = phones.first(where: { $0.id == phone }) {
-            state["on"] = ["downloads": phone.downloads, "episodes": phone.episodes, "names": phone.names]
+            state["on"] = ["downloads": phone.downloads, "episodes": phone.episodes, "names": phone.names, "list": phone.list == true]
         }
         return state
     }
@@ -82,7 +84,7 @@ final class PhoneNotices {
         let phone = Phone(
             id: id, endpoint: endpoint, key: key, secret: secret,
             downloads: said["downloads"] as? Bool == true, episodes: said["episodes"] as? Bool == true,
-            names: said["names"] as? Bool != false, home: home
+            names: said["names"] as? Bool != false, list: said["list"] as? Bool, home: home
         )
         return phone.downloads || phone.episodes ? phone : nil
     }
@@ -95,7 +97,7 @@ final class PhoneNotices {
     /// `name` is the title it is about, `text` what happened to it, without the title.
     func tell(_ kind: Kind, name: String, _ text: String) {
         guard PhoneRemote.shared.isOn else { return }
-        for phone in phones where phone.wants(kind) { send(phone.names ? name : "Nuvio", text, to: phone) }
+        for phone in phones where phone.wants(kind) { send(phone.names ? name : "Nuvio", text, to: phone, opening: kind == .downloads && phone.list == true ? "get" : nil) }
     }
 
     /// The first message to a phone, so that its owner sees that it works.
@@ -109,14 +111,14 @@ final class PhoneNotices {
         for task in sending.values { await task.value }
     }
 
-    private func send(_ title: String, _ text: String, to phone: Phone) {
+    private func send(_ title: String, _ text: String, to phone: Phone, opening page: String? = nil) {
         let fragment = PhoneRemote.shared.fragment ?? phone.home
         let message: [String: Any] = [
             // The number tells the phone that this is the message itself: it shows it without running anything.
             "web_push": 8030,
             "notification": [
                 "title": String(title.prefix(120)), "body": String(text.prefix(240)),
-                "navigate": Self.page + (fragment.isEmpty ? "" : "#\(fragment)&i=\(phone.id)"),
+                "navigate": Self.page + (fragment.isEmpty ? "" : "#\(fragment)&i=\(phone.id)" + (page.map { "&go=\($0)" } ?? "")),
             ],
         ]
         guard let key = try? Self.signingKey(), let data = try? JSONSerialization.data(withJSONObject: message),
