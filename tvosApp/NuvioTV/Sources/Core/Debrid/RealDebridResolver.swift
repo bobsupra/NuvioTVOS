@@ -9,9 +9,11 @@ struct RealDebridResolver: DebridProvider {
 
     private let base = URL(string: "https://api.real-debrid.com/rest/1.0")!
     private let session: URLSession
+    let patience: DebridPatience
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = .shared, patience: DebridPatience = .link) {
         self.session = session
+        self.patience = patience
     }
 
     func resolve(_ request: DebridRequest, apiKey: String) async -> DebridResult {
@@ -93,7 +95,6 @@ struct RealDebridResolver: DebridProvider {
     private func request(_ path: String, method: String, key: String, form: [String: String]?) -> URLRequest {
         var req = URLRequest(url: base.appendingPathComponent(path))
         req.httpMethod = method
-        req.timeoutInterval = 15
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         if let form {
             req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -106,7 +107,7 @@ struct RealDebridResolver: DebridProvider {
     }
 
     private func send(_ req: URLRequest) async throws -> Data {
-        let (data, response) = try await session.data(for: req)
+        let (data, response) = try await patience.data(for: req, session: session)
         guard let http = response as? HTTPURLResponse else { throw DebridHTTPError(status: -1) }
         guard 200..<300 ~= http.statusCode else { throw DebridHTTPError(status: http.statusCode) }
         return data
