@@ -776,6 +776,22 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         ))
     }
 
+    func testMPVEndJumpTheViewerAskedForIsNotImplausible() {
+        func isImplausible(requested: Int64?) -> Bool {
+            MPVPlaybackLifecyclePolicy.isImplausibleEndJump(
+                positionMs: 7_199_000,
+                previousPositionMs: 1_200_000,
+                requestedPositionMs: requested,
+                referenceDurationMs: 7_200_000,
+                isLiveStream: false
+            )
+        }
+        XCTAssertFalse(isImplausible(requested: 7_199_000))
+        // An older seek, to somewhere else, does not explain the end.
+        XCTAssertTrue(isImplausible(requested: 600_000))
+        XCTAssertTrue(isImplausible(requested: nil))
+    }
+
     func testMPVImplausibleEndJumpNeverAppliesToLiveStreams() {
         // A live MPEG-TS channel whose clock wrapped: 194 s -> 95,243 s.
         XCTAssertFalse(MPVPlaybackLifecyclePolicy.isImplausibleEndJump(

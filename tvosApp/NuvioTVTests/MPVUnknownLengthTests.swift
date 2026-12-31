@@ -109,6 +109,31 @@ final class MPVUnknownLengthTests: XCTestCase {
         XCTAssertEqual(length, 595_000, "Step \(step)")
     }
 
+    /// Just after a jump mpv still gives the old time. Read then, it made the app take the end for a false one
+    /// and go back. That moment is short: read at once, ten times.
+    func testAJumpToTheEndIsNotTakenBack() async throws {
+        for attempt in 0..<10 {
+            let length = attempt.isMultiple(of: 2) ? Length.none : .told(595)
+            var jumped = false
+            var saved: Int64?
+            let ended = try await play(Self.film(length), isAction: true) { controller, _ in
+                if jumped {
+                    guard controller.isAtEndOfFile else { return false }
+                    Self.leaveTheAppAndComeBack()
+                    return true
+                }
+                guard controller.isPlayerPlaying, controller.hasCoherentTimeSample else { return false }
+                controller.onPlaybackSuspended = { position, _ in saved = position }
+                controller.seekToMs(594_000, exact: true)
+                for _ in 0..<5 { controller.updateState() }
+                jumped = true
+                return false
+            }
+            guard ended else { return XCTFail("Taken back, \(length)") }
+            XCTAssertGreaterThan(saved ?? 0, 590_000, "\(length)")
+        }
+    }
+
     func testGoingToTheBackgroundGivesNoLengthToSave() async throws {
         var saved: Int64?
         let played = try await play(Self.film(.none), isAction: true) { controller, _ in

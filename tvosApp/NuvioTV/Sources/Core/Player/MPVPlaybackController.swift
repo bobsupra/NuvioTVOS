@@ -175,14 +175,16 @@ enum MPVPlaybackLifecyclePolicy {
     /// well before the end. Live streams are excluded: a timestamp reset (such as
     /// an MPEG-TS clock wrap) looks like the same jump, but a live stream cannot
     /// seek back, and MPV continues playing by itself after the reset.
+    /// MPV still gives the old time just after a seek is asked for: where it was asked to go counts too.
     static func isImplausibleEndJump(
         positionMs: Int64,
         previousPositionMs: Int64?,
+        requestedPositionMs: Int64? = nil,
         referenceDurationMs: Int64,
         isLiveStream: Bool
     ) -> Bool {
         guard !isLiveStream else { return false }
-        let previousMs = previousPositionMs ?? positionMs
+        let previousMs = max(previousPositionMs ?? positionMs, requestedPositionMs ?? 0)
         return referenceDurationMs >= 60_000
             && positionMs >= referenceDurationMs - 5_000
             && previousMs < referenceDurationMs * 85 / 100
@@ -1375,6 +1377,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
     /// Independent of the UI-facing position, which MPV can overwrite with the
     /// final frame just before tvOS delivers didEnterBackground.
     private var lastVerifiedPositionMs: Int64?
+    private var lastRequestedPositionMs: Int64?
     private var lastVerifiedDurationMs: Int64?
     private var lastVerifiedWasPlaying = false
     private var foregroundRestoreTargetMs: Int64?
@@ -1672,7 +1675,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
 
         let sampledDurationMs = milliseconds(from: readDoubleProperty("duration")) ?? durationMs
         let sampledPositionMs = milliseconds(from: readDoubleProperty("time-pos")) ?? positionMs
-        let verifiedPositionMs = lastVerifiedPositionMs ?? positionMs
+        let verifiedPositionMs = max(lastVerifiedPositionMs ?? positionMs, lastRequestedPositionMs ?? 0)
         let verifiedDurationMs = lastVerifiedDurationMs ?? durationMs
         let referenceDurationMs = max(sampledDurationMs, verifiedDurationMs)
 
@@ -2077,6 +2080,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         lifecyclePositionMs = nil
         lifecycleDurationMs = nil
         lastVerifiedPositionMs = nil
+        lastRequestedPositionMs = nil
         lastVerifiedDurationMs = nil
         lastVerifiedWasPlaying = false
         foregroundRestoreTargetMs = nil
@@ -2312,6 +2316,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
     private func rememberExplicitSeek(to requestedMs: Int64) {
         let upperBound = durationMs > 0 ? max(durationMs - 1, 0) : Int64.max
         lastVerifiedPositionMs = min(max(requestedMs, 0), upperBound)
+        lastRequestedPositionMs = lastVerifiedPositionMs
         if durationMs > 0 {
             lastVerifiedDurationMs = durationMs
         }
@@ -3174,6 +3179,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             let implausibleEndJump = MPVPlaybackLifecyclePolicy.isImplausibleEndJump(
                 positionMs: positionMs,
                 previousPositionMs: previousPositionMs,
+                requestedPositionMs: lastRequestedPositionMs,
                 referenceDurationMs: referenceDurationMs,
                 isLiveStream: lastSubmittedLoadRequest?.isLiveStream == true
             )
