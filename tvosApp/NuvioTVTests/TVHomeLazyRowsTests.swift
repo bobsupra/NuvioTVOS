@@ -2,7 +2,7 @@ import SwiftUI
 import XCTest
 @testable import NuvioTV
 
-/// Back from a low row of Desktop, on a page laid out as Home's.
+/// Back from a low row of Desktop, on a page laid out as Home's, and from far along one of its rows.
 @MainActor
 final class TVHomeLazyRowsTests: XCTestCase {
     func testBackFromTheFourthRowReachesTheFirst() async throws {
@@ -61,6 +61,32 @@ final class TVHomeLazyRowsTests: XCTestCase {
         await settle(until: { model.focused == 1 && model.offset == 300 })
         XCTAssertEqual(model.focused, 1, "the first row's card")
         XCTAssertEqual(model.offset, 300, accuracy: 1, "with the logo 60 pt from the top")
+    }
+
+    /// Back from the 16th card of a row of Desktop (`TVHomeCatalogGridSection` itself), whose lazy
+    /// grid has taken the first card down.
+    func testBackFromFarAlongARowReachesItsFirstCard() async throws {
+        let suite = "TVHomeLazyRowsTests.row"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("Desktop", forKey: SettingsKey.homeLayout)
+        let model = RowModel()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: Row(model: model).defaultAppStorage(defaults))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        for card in 0...15 {
+            model.focus = card
+            await settle(until: { model.focused == card })
+            XCTAssertEqual(model.focused, card, "Right to card \(card)")
+        }
+
+        // tvOS may still be scrolling the row to that card: the jump stops it first.
+        model.backs += 1
+        await settle(until: { model.focused == 0 && !model.isReturning })
+        XCTAssertEqual(model.focused, 0, "the row's first card")
     }
 
     /// Waits for `condition` to hold for a few turns in a row, 5 s at most.
@@ -162,6 +188,52 @@ final class TVHomeLazyRowsTests: XCTestCase {
                 .buttonStyle(.plain)
                 .focused($focused, equals: row)
                 .disabled(isReturning && row != 1)
+        }
+    }
+
+    @Observable
+    final class RowModel {
+        let section = TVHomeSection(id: "row", title: "Row", items: (0..<30).map {
+            NuvioMeta(id: "\($0)", name: "Film \($0)", type: "movie")
+        })
+        var focus = 0
+        var backs = 0
+        var isReturning = false
+        /// The card tvOS gave focus to.
+        @ObservationIgnored var focused: Int?
+
+        func key(_ card: Int) -> String { TVHomeCardIdentity.key(rowID: section.id, item: section.items[card]) }
+    }
+
+    /// One row of Desktop, with focus put on its cards as Home does.
+    private struct Row: View {
+        let model: RowModel
+        @FocusState private var focused: String?
+
+        var body: some View {
+            TVHomeCatalogGridSection(
+                section: model.section,
+                watchedTitleKeys: [],
+                initialFocusCardKey: nil,
+                externalFocus: $focused,
+                restrictFocusToCardKey: model.isReturning ? model.key(0) : nil,
+                onInitialFocusRequested: {},
+                onFocus: { model.focused = Int($0.id) },
+                onSelect: { _ in },
+                onSeeAllFocus: {},
+                onSeeAll: {}
+            )
+            .onChange(of: model.focus, initial: true) { _, card in focused = model.key(card) }
+            // Home asks for focus on the first card four times, then lets any card take it.
+            .task(id: model.backs) {
+                guard model.backs > 0 else { return }
+                model.isReturning = true
+                for wait in [60, 120, 170, 100] {
+                    focused = model.key(0)
+                    try? await Task.sleep(for: .milliseconds(wait))
+                }
+                model.isReturning = false
+            }
         }
     }
 }
