@@ -296,6 +296,8 @@ final class AIHomeCatalogStore: ObservableObject {
     @Published private(set) var cache: AIHomeCatalogCache? {
         didSet { revision &+= 1 }
     }
+    /// The rows Home shows: `cache`, once `showBuiltRows` lets a new build in.
+    private var shownCache: AIHomeCatalogCache?
     @Published private(set) var isBuilding = false
     /// Changes whenever Home should redraw the For You rows.
     @Published private(set) var revision = 0
@@ -323,7 +325,7 @@ final class AIHomeCatalogStore: ObservableObject {
         reloadIfProfileChanged()
         let kinds = AIHomeCatalogs.enabledKinds()
         guard !kinds.isEmpty, configuration().isUsable else { return nil }
-        return SectionsSnapshotInput(cache: cache, kinds: kinds)
+        return SectionsSnapshotInput(cache: shownCache, kinds: kinds)
     }
 
     /// Computes For You rows from a pre-captured snapshot. Safe off the main actor.
@@ -334,6 +336,9 @@ final class AIHomeCatalogStore: ObservableObject {
             history.contains(meta) || WatchedStore.contains(meta: meta)
         }
     }
+
+    var hasBuiltRows: Bool { shownCache != cache }
+    func showBuiltRows() { shownCache = cache }
 
     /// Home rows to show now, from the cache.
     func sections() -> [TVHomeSection] {
@@ -403,9 +408,13 @@ final class AIHomeCatalogStore: ObservableObject {
                 historyCount: history.titleCount,
                 provider: configuration.provider.rawValue
             )
-            AIHomeCatalogs.saveCache(built)
-            cache = built
+            finishBuild(built)
         }
+    }
+
+    func finishBuild(_ built: AIHomeCatalogCache) {
+        AIHomeCatalogs.saveCache(built)
+        cache = built
     }
 
     /// Settings changed which rows are on: redraw Home, and build what's missing.
@@ -420,6 +429,7 @@ final class AIHomeCatalogStore: ObservableObject {
     func clear() {
         invalidateRunningBuild()
         AIHomeCatalogs.saveCache(nil)
+        shownCache = nil
         cache = nil
     }
 
@@ -429,7 +439,8 @@ final class AIHomeCatalogStore: ObservableObject {
         if hasLoadedCache && loadedProfileID != profileID { invalidateRunningBuild() }
         hasLoadedCache = true
         loadedProfileID = profileID
-        cache = AIHomeCatalogs.loadCache()
+        shownCache = AIHomeCatalogs.loadCache()
+        cache = shownCache
     }
 
     private func invalidateRunningBuild() {

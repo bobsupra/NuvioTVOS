@@ -127,6 +127,21 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
         let isInScrollView: Bool
     }
 
+    @MainActor
+    private func homeView(
+        _ store: TVHomeStore, isSignedOut: Bool = false, isActive: Bool = true, isCovered: Bool = false
+    ) -> some View {
+        TVHomeView(
+            store: store, repository: MockCatalogRepository(), isActive: isActive,
+            isFullScreenOverlayPresented: isCovered, isDetailsOrPlayerOverlayPresented: false,
+            isVisibleCardMenuPresented: false, detailsDidDisappearGeneration: 0,
+            contentIdentity: TVHomeContentIdentity(profileId: profileID, catalogRevision: 0),
+            collectionsRevision: 0, sessionNeedsReauthentication: isSignedOut,
+            onNavigateToDetails: { _, _ in }, onPlayTitle: { _, _ in },
+            onOpenCollectionFolder: { _, _ in }, onResumePlayback: { _ in }
+        ).defaultAppStorage(ProfileSettings.current)
+    }
+
     /// Home with an expired session: what can take focus, once the banner can (after a card or
     /// the hero had it). The banner's last button is told apart by its size.
     @MainActor
@@ -135,15 +150,7 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = UIWindow(windowScene: try XCTUnwrap(scene))
         let store = await loadedHome()
-        window.rootViewController = UIHostingController(rootView: TVHomeView(
-            store: store, repository: MockCatalogRepository(), isActive: true,
-            isFullScreenOverlayPresented: false, isDetailsOrPlayerOverlayPresented: false,
-            isVisibleCardMenuPresented: false, detailsDidDisappearGeneration: 0,
-            contentIdentity: TVHomeContentIdentity(profileId: profileID, catalogRevision: 0),
-            collectionsRevision: 0, sessionNeedsReauthentication: true,
-            onNavigateToDetails: { _, _ in }, onPlayTitle: { _, _ in },
-            onOpenCollectionFolder: { _, _ in }, onResumePlayback: { _ in }
-        ).defaultAppStorage(ProfileSettings.current))
+        window.rootViewController = UIHostingController(rootView: homeView(store, isSignedOut: true))
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
 
@@ -292,5 +299,51 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
         let published = await rowsPublishedByTheLoad()
         XCTAssertFalse(published.isEmpty)
         XCTAssertFalse(published.contains { $0.contains(forYouRow) })
+    }
+
+    /// A For You row built while the viewer is on a card waits for the next return to Home.
+    @MainActor
+    func testANewForYouRowDoesNotMoveTheFocusedCard() async throws {
+        turnOnForYouMovies()
+        ProfileSettings.current.set(false, forKey: SettingsKey.heroEnabled)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        for layout in ["Modern", "Compact", "Grid View", "Desktop", "TV App"] {
+            ProfileSettings.current.set(layout, forKey: SettingsKey.homeLayout)
+            AIHomeCatalogStore.shared.clear()
+            let window = UIWindow(windowScene: try XCTUnwrap(scene))
+            let store = await loadedHome()
+            let host = UIHostingController(rootView: homeView(store))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+
+            func focusedCard() -> CGRect? {
+                guard let item = UIFocusSystem.focusSystem(for: window)?.focusedItem,
+                      let space = item.parentFocusEnvironment?.focusItemContainer?.coordinateSpace else { return nil }
+                return space.convert(item.frame, to: window)
+            }
+            // At rest once it has not moved for a second.
+            var card: CGRect?
+            var still = 0
+            for _ in 0..<600 where still < 10 {
+                try await Task.sleep(for: .milliseconds(100))
+                let now = focusedCard()
+                still = now != nil && now == card ? still + 1 : 0
+                card = now
+            }
+            XCTAssertEqual(still, 10, "\(layout): no card has focus")
+
+            AIHomeCatalogStore.shared.finishBuild(forYouRows)
+            for _ in 0..<15 {
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertEqual(focusedCard(), card, layout)
+            }
+            XCTAssertFalse(store.sections.contains { $0.id == forYouRow }, layout)
+
+            // Another tab for one layout, Details or the player for the others.
+            host.rootView = homeView(store, isActive: layout != "Compact", isCovered: layout != "Compact")
+            for _ in 0..<50 where store.sections.first?.id != forYouRow { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertEqual(store.sections.first?.id, forYouRow, layout)
+        }
     }
 }

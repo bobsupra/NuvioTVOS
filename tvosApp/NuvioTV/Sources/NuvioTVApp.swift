@@ -11433,6 +11433,7 @@ struct TVHomeView: View {
         .onChange(of: isFullScreenOverlayPresented) { oldVal, isPresented in
             if isPresented {
                 hasReceivedNativeHomeFocusSinceLaunch = true
+                if AIHomeCatalogStore.shared.hasBuiltRows { applyAIHomeSections(addingBuiltRows: true) }
             }
             if oldVal && !isPresented && isActive {
                 handleMainHomePublication()
@@ -11453,6 +11454,7 @@ struct TVHomeView: View {
         .onChange(of: isActive) { oldVal, active in
             if !active {
                 hasReceivedNativeHomeFocusSinceLaunch = true
+                if AIHomeCatalogStore.shared.hasBuiltRows { applyAIHomeSections(addingBuiltRows: true) }
             }
             if !oldVal && active && !isFullScreenOverlayPresented {
                 handleMainHomePublication()
@@ -11493,9 +11495,10 @@ struct TVHomeView: View {
             _ = schedulePendingManualCatalogRefresh()
         }
         .onReceive(AIHomeCatalogStore.shared.$revision.dropFirst()) { _ in
-            applyAIHomeSections()
+            applyAIHomeSections(addingBuiltRows: !isActive || isFullScreenOverlayPresented || store.sections.isEmpty)
         }
         .task {
+            applyAIHomeSections(addingBuiltRows: true)
             if isActive, collectionHome == nil { AIHomeCatalogStore.shared.refreshIfNeeded() }
         }
         .task(id: "\(ambientModeEnabled):\(store.sectionsRevision)") {
@@ -15817,10 +15820,13 @@ struct TVHomeView: View {
     }
 
     /// Puts the current For You rows at the top of the rows already on Home,
-    /// without reloading the catalogs.
+    /// without reloading the catalogs. Rows just built would push the page down under the
+    /// viewer, so `addingBuiltRows` is for when Home is out of sight or opening.
     @MainActor
-    private func applyAIHomeSections() {
-        guard collectionHome == nil, !store.sections.isEmpty else { return }
+    private func applyAIHomeSections(addingBuiltRows: Bool) {
+        guard collectionHome == nil else { return }
+        if addingBuiltRows { AIHomeCatalogStore.shared.showBuiltRows() }
+        guard !store.sections.isEmpty else { return }
         let ai = AIHomeCatalogStore.shared.sections()
         let rest = store.sections.filter { !AIHomeCatalogs.isSectionID($0.id) }
         let updated = ai + rest
