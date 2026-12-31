@@ -54,7 +54,7 @@ final class PhoneChannel {
     /// The page has said the password in here. Its checks on the way are signed with it, but anybody who picked one up could send it again.
     var trusted = false
     /// What its page shows, and when it last said anything: how many cards of the list of streams, the video, a page of Settings.
-    var rows: Int?, showsFilm = false, showsSettings = false, heard: TimeInterval = 0
+    var rows: Int?, showsFilm = false, showsSettings = false, heard = ProcessInfo.processInfo.systemUptime
     var message: (Data) -> Void = { _ in }, closed: () -> Void = {}
 
     init(_ c: NWConnection) {
@@ -243,7 +243,7 @@ final class PhoneLink {
     private let s: Int32
     private var source: DispatchSourceRead?, dtls: NWListener?, timer: Timer?
     private var inside: [String: NWConnection] = [:], known: [String: Date] = [:]
-    /// The newest last. A page that went away says nothing, so the oldest go when there are too many.
+    /// The newest last. A page that went away says nothing, see `surplus`.
     private var channels: [PhoneChannel] = []
 
     init() throws {
@@ -278,9 +278,10 @@ final class PhoneLink {
                 c.cancel()
                 return
             }
+            if let gone = Self.surplus(channels.map(\.heard), now: ProcessInfo.processInfo.systemUptime) { channels.remove(at: gone).c.cancel() }
+            guard channels.count < 24 else { return c.cancel() }
             let n = PhoneChannel(c)
             channels.append(n)
-            if channels.count > 4 { channels.removeFirst().c.cancel() }
             made(n)
         }
         dtls!.stateUpdateHandler = { [weak self] in if case .failed(let e) = $0 { self?.failed(e) } }
@@ -328,6 +329,13 @@ final class PhoneLink {
     /// Every phone has to scan the code again.
     static func forget() {
         for key in ["name", "password"] { UserDefaults.standard.removeObject(forKey: "nuvio.tv.phoneRemote.\(key)") }
+    }
+
+    /// Which connection makes room for a new one once there are many: the one that is silent the longest. A page somebody is at says
+    /// something every two seconds and stays. Shut out, it would come back at once and shut out the next one, and so on without end.
+    static func surplus(_ heard: [TimeInterval], now: TimeInterval) -> Int? {
+        guard heard.count > 7, let last = heard.min(), now - last > 5 else { return nil }
+        return heard.firstIndex(of: last)
     }
 
     /// The pages somebody has open: such a page asks every two seconds.

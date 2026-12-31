@@ -14,6 +14,12 @@ final class PhonePlayerTests: XCTestCase {
         }
     }
 
+    func testANewPageNeverShutsOutOneSomebodyIsAt() {
+        XCTAssertNil(PhoneLink.surplus([10, 11, 12], now: 100), "There is room for more")
+        XCTAssertNil(PhoneLink.surplus([98, 99, 97, 96, 99, 98, 97, 99], now: 100), "All of them are in use")
+        XCTAssertEqual(PhoneLink.surplus([98, 40, 97, 20, 99, 98, 97, 99], now: 100), 3, "The one silent the longest goes, wherever it stands")
+    }
+
     func testNoAddressOfAStreamGoesToThePhone() throws {
         let stream = NuvioStream(url: "https://example.com/secret-key/film.mkv", name: "Add-on\n4K", description: "Film 2160p HDR\nmore", addonName: "Add-on", videoSize: 5_000_000_000)
         let line = PhonePlayer.line(for: stream), mark = PhonePlayer.mark(stream.id)
