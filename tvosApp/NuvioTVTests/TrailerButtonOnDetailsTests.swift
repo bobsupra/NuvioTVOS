@@ -4,8 +4,12 @@ import XCTest
 @testable import NuvioTV
 
 /// The Trailer button on the real Details page, with its background trailer playing.
+///
+/// Classes run in the order of their names. Switching automation on loads accessibility libraries that stay
+/// for the rest of the run and slow down every later page: enough, on CI, to fail a test with a fixed wait.
+/// Hence a name after `SettingsRebuiltFocusTests`, which already loads them.
 @MainActor
-final class DetailsTrailerButtonTests: XCTestCase {
+final class TrailerButtonOnDetailsTests: XCTestCase {
     private let suite = "nuvio.tests.details-trailer-button"
     private var window: UIWindow!
 
@@ -18,6 +22,7 @@ final class DetailsTrailerButtonTests: XCTestCase {
     override func tearDown() async throws {
         window.isHidden = true
         window.rootViewController = nil
+        window = nil
         TrailerPlaybackHandoff.shared.clear()
         UserDefaults.standard.removePersistentDomain(forName: suite)
         try switchAutomation(false)
