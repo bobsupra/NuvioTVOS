@@ -54,11 +54,12 @@ final class SkipLookupSharingTests: XCTestCase {
         XCTAssertEqual(start, 10)
     }
 
-    func testTheRequestHasItsOwnTimeLimit() async {
+    /// Nothing asks again for the episode: a slow answer must still give it its Skip button.
+    func testASlowAnswerIsWaitedFor() async {
         let lookup = await lookUp(episode: 1, requests: 1)
         HeldSkipAnswers.answerAll()
         _ = await lookup.value
-        XCTAssertEqual(HeldSkipAnswers.requests.first?.timeoutInterval, 8)
+        XCTAssertEqual(HeldSkipAnswers.requests.first?.timeoutInterval, 60)
     }
 
     /// Starts a lookup, whose value is the intro's start, and leaves it a bounded time to make the `requests`th request.

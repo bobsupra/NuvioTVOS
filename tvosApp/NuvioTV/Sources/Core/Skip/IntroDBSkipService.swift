@@ -367,9 +367,7 @@ final class IntroDBSkipService: @unchecked Sendable {
     /// Nil when the request failed.
     private func fetchIntervals(from url: URL, isMovie: Bool) async -> [SkipInterval]? {
         do {
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 8
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await session.data(from: url)
             guard let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode) else {
                 return nil
