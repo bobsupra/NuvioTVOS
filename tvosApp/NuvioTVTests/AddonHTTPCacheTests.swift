@@ -22,6 +22,12 @@ final class AddonHTTPCacheTests: XCTestCase {
             let waiting: [StubProtocol] = lock.withLock { defer { held = nil }; return held ?? [] }
             waiting.forEach { $0.answer() }
         }
+        /// Answers one held request, by the order they came in; the others stay without an answer.
+        static func answer(held index: Int) {
+            let request: StubProtocol? = lock.withLock { held?.indices.contains(index) == true ? held?.remove(at: index) : nil }
+            request?.answer()
+        }
+        static var heldCount: Int { lock.withLock { held?.count ?? 0 } }
         static func setReply(_ reply: Reply, for path: String) { lock.withLock { replies[path] = reply } }
         static var recorded: [URLRequest] { lock.withLock { requests } }
         static func requests(containing fragment: String) -> [URLRequest] {
@@ -278,7 +284,7 @@ final class AddonHTTPCacheTests: XCTestCase {
     }
 
     func testASecondCallerGetsTheAnswerOfTheRequestInFlight() async throws {
-        let cache = AddonHTTPCache(directory: directory)
+        let cache = AddonHTTPCache(directory: directory, sharedRequestPatience: .seconds(3600))
         let callers = await twoCallers(cache)
         StubProtocol.release()
         let answers = [try await callers.first.value, try await callers.second.value]
@@ -288,7 +294,7 @@ final class AddonHTTPCacheTests: XCTestCase {
     }
 
     func testTheRequestOutlivesTheCallerThatStartedIt() async throws {
-        let cache = AddonHTTPCache(directory: directory)
+        let cache = AddonHTTPCache(directory: directory, sharedRequestPatience: .seconds(3600))
         let callers = await twoCallers(cache)
         callers.first.cancel()
         let key = AddonHTTPCache.key(for: metaURL)
@@ -302,7 +308,7 @@ final class AddonHTTPCacheTests: XCTestCase {
     }
 
     func testAFailedRequestIsNotHandedToTheNextCaller() async throws {
-        let cache = AddonHTTPCache(directory: directory)
+        let cache = AddonHTTPCache(directory: directory, sharedRequestPatience: .seconds(3600))
         let callers = await twoCallers(cache)
         StubProtocol.setReply(.init(status: 500, headers: [:], body: Data()), for: path(metaURL))
         StubProtocol.release()
@@ -334,6 +340,107 @@ final class AddonHTTPCacheTests: XCTestCase {
         let next = try await get(metaURL, cache: cache)
         XCTAssertEqual(next, metaBody)
         XCTAssertEqual(StubProtocol.recorded.count, 2)
+    }
+
+    /// Home's request hangs; a page opened meanwhile waited for it, and gave up with it.
+    func testACallerPastItsPatienceTakesTheFirstOfTwoAnswers() async throws {
+        for answered in [1, 0] {
+            var hasJoined = false
+            for _ in 0..<20 where !hasJoined { hasJoined = try await joinThenAnswer(held: answered) }
+            XCTAssertTrue(hasJoined)
+        }
+    }
+
+    /// False when a slow machine left the second caller too late to join the first one's request.
+    private func joinThenAnswer(held answered: Int) async throws -> Bool {
+        StubProtocol.reset()
+        StubProtocol.setReply(.init(status: 200, headers: noCacheHeaders, body: metaBody), for: path(metaURL))
+        StubProtocol.hold()
+        let cache = AddonHTTPCache(directory: directory, sharedRequestPatience: .milliseconds(500))
+        let key = AddonHTTPCache.key(for: metaURL)
+        let first = Task { try await self.get(self.metaURL, cache: cache) }
+        await waitPatiently(until: "the first request reaches the add-on") { StubProtocol.heldCount == 1 }
+        let second = Task { try await self.get(self.metaURL, cache: cache) }
+        var hasJoined = false
+        await waitPatiently(until: "the second caller asks for itself") {
+            hasJoined = hasJoined || cache.callersInFlight(forKey: key) == 2
+            return StubProtocol.heldCount == 2
+        }
+        if hasJoined {
+            StubProtocol.answer(held: answered)
+            let body = try await second.value
+            XCTAssertEqual(body, metaBody)
+        }
+        StubProtocol.release()
+        _ = try await [first.value, second.value]
+        XCTAssertEqual(StubProtocol.recorded.count, 2)
+        XCTAssertEqual(cache.callersInFlight(forKey: key), 0)
+        return hasJoined
+    }
+
+    func testDetailsHasItsEpisodesWhileHomesRequestForTheSeriesHangs() async throws {
+        try await withMetaAddon {
+            launch()
+            // The manifest is known; only the series' own requests are held.
+            _ = try await CinemetaCatalogRepository().refreshMetadata(id: "tt7654321", type: "series")
+            CinemetaCatalogRepository.clearMetadataCache()
+            AddonRefreshTimes.setSharedForTesting(nil)
+            StubProtocol.hold()
+            let home = Task { try? await CinemetaCatalogRepository().refreshMetadata(id: "tt7654321", type: "series") }
+            await waitPatiently(until: "Home asks") { StubProtocol.heldCount == 1 }
+            let details = Task {
+                try await AniListClient.$isInteractive.withValue(true) {
+                    try await CinemetaCatalogRepository().getMetadata(id: "tt7654321", type: "series")
+                }
+            }
+            await waitPatiently(until: "the page asks for itself") { StubProtocol.heldCount == 2 }
+            StubProtocol.answer(held: 1)
+            let episodes = try await details.value.videos?.count
+            XCTAssertEqual(episodes, 2)
+            XCTAssertEqual(StubProtocol.heldCount, 1, "Home's request still hangs")
+            home.cancel()
+            _ = await home.value
+        }
+    }
+
+    func testACancelledCallerIsReleasedWhileAnotherWaits() async throws {
+        let cache = AddonHTTPCache(directory: directory, sharedRequestPatience: .seconds(3600))
+        let callers = await twoCallers(cache)
+        let released = expectation(description: "the cancelled caller returns")
+        let watching = Task {
+            let result = await callers.second.result
+            released.fulfill()
+            return result
+        }
+        callers.second.cancel()
+        await fulfillment(of: [released], timeout: 60)
+        StubProtocol.release()
+        let result = await watching.value
+        XCTAssertThrowsError(try result.get()) { XCTAssertEqual(($0 as? URLError)?.code, .cancelled) }
+        let answer = try await callers.first.value
+        XCTAssertEqual(answer, metaBody)
+        XCTAssertEqual(StubProtocol.recorded.count, 1)
+    }
+
+    /// The hung request is no longer the one later callers find, but it still ends with its caller.
+    func testARequestLeftByEveryCallerIsCancelledOnceItIsNotTheNewest() async throws {
+        let cache = AddonHTTPCache(directory: directory, sharedRequestPatience: .zero)
+        let callers = await twoCallers(cache)
+        await wait(until: "each caller has its request") { StubProtocol.heldCount == 2 }
+        callers.first.cancel()
+        await waitPatiently(until: "the first request is cancelled") { StubProtocol.heldCount == 1 }
+        StubProtocol.release()
+        let answer = try await callers.second.value
+        XCTAssertEqual(answer, metaBody)
+        XCTAssertEqual(StubProtocol.recorded.count, 2)
+    }
+
+    /// As `wait`, for what a timer brings.
+    private func waitPatiently(until what: String, _ condition: () -> Bool) async {
+        for _ in 0..<3000 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
+        guard !condition() else { return }
+        XCTFail("never happened: \(what)")
+        StubProtocol.release()
     }
 
     // MARK: - Refresh times

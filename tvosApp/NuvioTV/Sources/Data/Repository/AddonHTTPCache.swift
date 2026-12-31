@@ -65,17 +65,21 @@ final class AddonHTTPCache: @unchecked Sendable {
     private var indexSaveScheduled = false
     private let ioQueue = DispatchQueue(label: "nuvio.addon-http-cache.index", qos: .utility)
 
-    private struct Flight {
-        let identity: UUID
-        let task: Task<Data, Error>
-        var callers: Int
+    /// Guarded by `lock`.
+    private final class Flight: @unchecked Sendable {
+        let startedAt = ContinuousClock.now
+        var task: Task<Data, Error>?
+        var callers = 0
     }
-    /// Requests in flight by key, guarded by `lock`.
+    /// The newest request in flight by key, guarded by `lock`.
     private var flights: [String: Flight] = [:]
+    /// How old a request another caller started can get before a caller sends its own.
+    private let sharedRequestPatience: Duration
 
-    init(directory: URL, capBytes: Int = AddonHTTPCache.defaultCapBytes) {
+    init(directory: URL, capBytes: Int = AddonHTTPCache.defaultCapBytes, sharedRequestPatience: Duration = .seconds(1)) {
         self.directory = directory
         self.capBytes = capBytes
+        self.sharedRequestPatience = sharedRequestPatience
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         loadIndex()
     }
@@ -284,37 +288,72 @@ final class AddonHTTPCache: @unchecked Sendable {
         return try await cache.shared(key) { try await answer(to: request, session: session, cache: cache, key: key) }
     }
 
-    /// One request per address at a time: a caller that asks while one is in flight waits for its
-    /// answer instead of asking the add-on again. The request belongs to all its callers: it
-    /// outlives the one that started it, and is cancelled only once every caller is. It leaves the
-    /// table when it ends, so a failure is never handed to a later caller.
+    /// A caller that asks while a request for the address is in flight waits for its answer instead
+    /// of asking the add-on again, but only while that request is young: one that hangs would hold
+    /// every later caller. Past `sharedRequestPatience` the caller sends its own, and takes the
+    /// first answer of the two. A request belongs to all its callers: it outlives the one that
+    /// started it, and is cancelled only once every caller has left. It leaves the table when it
+    /// ends, so a failure is never handed to a later caller.
     private func shared(_ key: String, _ request: @escaping @Sendable () async throws -> Data) async throws -> Data {
-        let flight: Flight = lock.withLock {
-            if let current = flights[key] {
-                flights[key]?.callers += 1
-                return current
+        let (results, result) = AsyncStream.makeStream(of: Result<Data, Error>?.self)
+        var joined: [Flight] = []
+        defer { joined.forEach { leave($0, key: key) } }
+
+        func ask() {
+            let (flight, task, isOwn) = join(key, request)
+            joined.append(flight)
+            Task { result.yield(await task.result) }
+            guard !isOwn else { return }
+            Task { [sharedRequestPatience] in
+                try await Task.sleep(until: flight.startedAt + sharedRequestPatience)
+                result.yield(nil)
             }
-            let identity = UUID()
+        }
+
+        ask()
+        var failures = 0
+        for await result in results {
+            switch result {
+            case .success(let data): return data
+            case .failure(let error):
+                failures += 1
+                if failures == joined.count { throw error }
+            case nil: ask()
+            }
+        }
+        // Only the caller's own cancellation ends the stream.
+        throw URLError(.cancelled)
+    }
+
+    /// The young request in flight for `key`, or a new one.
+    private func join(
+        _ key: String, _ request: @escaping @Sendable () async throws -> Data
+    ) -> (flight: Flight, task: Task<Data, Error>, isOwn: Bool) {
+        lock.withLock {
+            if let flight = flights[key], let task = flight.task, ContinuousClock.now - flight.startedAt < sharedRequestPatience {
+                flight.callers += 1
+                return (flight, task, false)
+            }
+            let flight = Flight()
             let task = Task {
-                defer { self.lock.withLock { if self.flights[key]?.identity == identity { self.flights[key] = nil } } }
+                defer { self.lock.withLock { if self.flights[key] === flight { self.flights[key] = nil } } }
                 return try await request()
             }
-            let started = Flight(identity: identity, task: task, callers: 1)
-            flights[key] = started
-            return started
+            flight.task = task
+            flight.callers = 1
+            flights[key] = flight
+            return (flight, task, true)
         }
-        return try await withTaskCancellationHandler {
-            try await flight.task.value
-        } onCancel: {
-            let wasLast: Bool = lock.withLock {
-                guard flights[key]?.identity == flight.identity else { return false }
-                flights[key]?.callers -= 1
-                guard flights[key]?.callers == 0 else { return false }
-                flights[key] = nil
-                return true
-            }
-            if wasLast { flight.task.cancel() }
+    }
+
+    private func leave(_ flight: Flight, key: String) {
+        let abandoned: Task<Data, Error>? = lock.withLock {
+            flight.callers -= 1
+            guard flight.callers == 0 else { return nil }
+            if flights[key] === flight { flights[key] = nil }
+            return flight.task
         }
+        abandoned?.cancel()
     }
 
     private static func answer(to request: URLRequest, session: URLSession, cache: AddonHTTPCache, key: String) async throws -> Data {
