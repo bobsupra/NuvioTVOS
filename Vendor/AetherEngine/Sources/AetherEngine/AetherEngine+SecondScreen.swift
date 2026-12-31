@@ -52,7 +52,9 @@ extension AetherEngine {
 
     /// Whether the copy still shows what plays here. Another title, a rebuilt session or another audio track takes a new one.
     public func plays(_ copy: SecondScreenCopy) -> Bool {
-        playbackBackend == .software && copy.generation == loadGeneration && copy.audio == chosenAudioTrackIndex
+        // Another engine counts its loads from the start again, so the generation alone doesn't tell two titles apart.
+        playbackBackend == .software && copy.generation == loadGeneration && copy.session.sourceURL == loadedURL
+            && copy.audio == chosenAudioTrackIndex
     }
 
     /// `secondScreenClock` on the axis of the copy.
