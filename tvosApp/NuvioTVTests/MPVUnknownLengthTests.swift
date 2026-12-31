@@ -179,9 +179,21 @@ final class MPVUnknownLengthTests: XCTestCase {
             let kept = try XCTUnwrap(ContinueWatchingStore.item(for: film), "after AetherEngine: \(afterAether)")
             XCTAssertEqual(kept.position, 100, accuracy: 10)
             XCTAssertEqual(kept.duration, 0, "The length mpv has read is not the film's")
-            XCTAssertEqual(ContinueWatchingStore.resumePosition(for: film, season: nil, episode: nil), kept.position)
+            XCTAssertEqual(ContentView.resumePosition(for: kept), kept.position)
+            XCTAssertEqual(ContentView.resumePosition(for: film, episode: nil), kept.position)
             XCTAssertEqual(WatchProgressLedger.continueWatchingCandidates().map(\.contentId), [film.id])
         }
+    }
+
+    /// It starts over, as any watched movie whose progress has no length: no card may say that it resumes.
+    func testAFilmAlreadyMarkedWatchedLeavesNoCard() async throws {
+        let film = filmInItsOwnProfile()
+        XCTAssertTrue(WatchedStore.markWatched(film))
+        let left = try await leave(film) { $0.saveProgress(force: true) }
+        XCTAssertTrue(left)
+        XCTAssertNil(ContinueWatchingStore.item(for: film))
+        XCTAssertEqual(WatchProgressLedger.continueWatchingCandidates(), [])
+        XCTAssertNil(ContentView.resumePosition(for: film, episode: nil))
     }
 
     func testLeavingTheAppKeepsTheFilmWhereItWasLeft() async throws {

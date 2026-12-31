@@ -11454,6 +11454,8 @@ class PlayerViewModel: ObservableObject {
               progressTime.duration.isFinite,
               progressTime.current > 0,
               progressTime.duration > 0 ? progressTime.current < progressTime.duration : playsFilmWithoutLengthInMPV,
+              // A watched movie starts over from progress without a length: a card would say Resume for nothing.
+              progressTime.duration > 0 || activeMeta.isSeries || !WatchedStore.contains(meta: activeMeta),
               isTrackablePlayback,
               !loadedStreamLooksLikeReplacement(),
               !didDetectReplacementStream,
