@@ -54,6 +54,9 @@ struct DetailsScreen: View {
     var onOpenProduction: ((MetaCompany, DetailsFocusTarget?, [RelatedTitle]?, [TmdbPersonMetadata], [MetaCompany], SimklTitleRatings?) -> Void)? = nil
     /// Open the movies and series associated with a TMDB person.
     var onOpenPerson: ((TmdbPersonMetadata, DetailsFocusTarget?, [RelatedTitle]?, [TmdbPersonMetadata], [MetaCompany], SimklTitleRatings?, Bool) -> Void)? = nil
+    /// Only its list of streams, for the phone, while a video plays over it.
+    var isBehindVideo = false
+    var onReplacesVideo: (() -> Void)?
     let initiallyPresentStreamPicker: Bool
     let initialStreamPickerEpisode: NuvioVideo?
     let initialStreamPickerResumePosition: Double?
@@ -229,6 +232,8 @@ struct DetailsScreen: View {
         initialPlaybackRequestID: UInt? = nil,
         initialPlaybackPicksSource: Bool = false,
         onInitialPlaybackRequestConsumed: ((UInt) -> Void)? = nil,
+        isBehindVideo: Bool = false,
+        onReplacesVideo: (() -> Void)? = nil,
         initiallyPresentStreamPicker: Bool = false,
         initialStreamPickerEpisode: NuvioVideo? = nil,
         initialStreamPickerResumePosition: Double? = nil,
@@ -277,6 +282,8 @@ struct DetailsScreen: View {
         self.onOpenTitle = onOpenTitle
         self.onOpenProduction = onOpenProduction
         self.onOpenPerson = onOpenPerson
+        self.isBehindVideo = isBehindVideo
+        self.onReplacesVideo = onReplacesVideo
         self.initiallyPresentStreamPicker = initiallyPresentStreamPicker
         self.initialStreamPickerEpisode = initialStreamPickerEpisode
         self.initialStreamPickerResumePosition = initialStreamPickerResumePosition
@@ -300,7 +307,11 @@ struct DetailsScreen: View {
 
     var body: some View {
         ZStack {
-            if viewModel.uiState.isLoading {
+            if isBehindVideo {
+                #if os(tvOS)
+                if isStreamPickerPresented, let meta = viewModel.uiState.meta { streamPicker(meta) }
+                #endif
+            } else if viewModel.uiState.isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .opacity(showsLoadingSpinner ? 1 : 0)
@@ -453,35 +464,9 @@ struct DetailsScreen: View {
         // this overlay inside the details screen's vertical ScrollView ancestry
         // lets tvOS apply focus-visibility corrections to the shared host,
         // occasionally translating the filters and stream panel below screen.
-        .fullScreenCover(isPresented: $isStreamPickerPresented) {
+        .fullScreenCover(isPresented: Binding(get: { isStreamPickerPresented && !isBehindVideo }, set: { isStreamPickerPresented = $0 })) {
             if let meta = viewModel.uiState.meta {
-                TvStreamPickerOverlay(
-                    meta: meta,
-                    episode: pendingEpisode,
-                    streams: viewModel.uiState.streams,
-                    groups: viewModel.uiState.streamGroups,
-                    streamsRevision: viewModel.uiState.streamsRevision,
-                    isLoading: viewModel.uiState.isLoadingStreams,
-                    emptyReason: viewModel.uiState.streamsEmptyReason,
-                    includeDebrid: true,
-                    isResolvingDebrid: isResolvingDebrid,
-                    availabilityMessage: $streamPickerAvailabilityMessage,
-                    onSelect: { stream, player in
-                        let startupToken = ensureStartupRequest(title: meta.name)
-                        streamPickerAvailabilityMessage = nil
-                        isStreamPickerPresented = false
-                        isPreparingPlayback = true
-                        playStream(stream, meta: meta, player: player, startupToken: startupToken)
-                    },
-                    onRefresh: {
-                        refreshSources()
-                    },
-                    onDismiss: {
-                        streamPickerAvailabilityMessage = nil
-                        pendingStreamPickerResumePosition = nil
-                        isStreamPickerPresented = false
-                    }
-                )
+                streamPicker(meta)
                 .ignoresSafeArea()
                 // A CloudStream extension updated since it was converted is converted again
                 // as it searches: its progress over the picker, not behind it.
@@ -658,6 +643,56 @@ struct DetailsScreen: View {
             viewModel.refreshWatchlistAndWatchedStatus()
         }
     }
+
+    #if os(tvOS)
+    private func streamPicker(_ meta: NuvioMeta) -> some View {
+        TvStreamPickerOverlay(
+            meta: meta,
+            episode: pendingEpisode,
+            streams: viewModel.uiState.streams,
+            groups: viewModel.uiState.streamGroups,
+            streamsRevision: viewModel.uiState.streamsRevision,
+            isLoading: viewModel.uiState.isLoadingStreams,
+            emptyReason: viewModel.uiState.streamsEmptyReason,
+            includeDebrid: true,
+            isBehindVideo: isBehindVideo,
+            isResolvingDebrid: isResolvingDebrid,
+            availabilityMessage: $streamPickerAvailabilityMessage,
+            onSelect: { stream, player in
+                if isBehindVideo {
+                    playInPlaceOfVideo(stream, meta: meta, player: player)
+                    return
+                }
+                let startupToken = ensureStartupRequest(title: meta.name)
+                streamPickerAvailabilityMessage = nil
+                isStreamPickerPresented = false
+                isPreparingPlayback = true
+                playStream(stream, meta: meta, player: player, startupToken: startupToken)
+            },
+            onRefresh: {
+                refreshSources()
+            },
+            onDismiss: {
+                streamPickerAvailabilityMessage = nil
+                pendingStreamPickerResumePosition = nil
+                isStreamPickerPresented = false
+            }
+        )
+    }
+
+    /// Picked on the phone while another video plays: that one ends as with Back, and this page takes its place.
+    private func playInPlaceOfVideo(_ stream: NuvioStream, meta: NuvioMeta, player: ExternalPlayer?) {
+        streamPickerAvailabilityMessage = nil
+        isStreamPickerPresented = false
+        isPreparingPlayback = true
+        onReplacesVideo?()
+        Task { @MainActor in
+            await PhoneRemote.shared.video.leavesScreen()
+            guard isDetailsPlaybackContextActive else { return }
+            playStream(stream, meta: meta, player: player, startupToken: ensureStartupRequest(title: meta.name))
+        }
+    }
+    #endif
 
     /// Stop Details work before asking the parent to remove this screen.
     /// Waiting for onDisappear is too late: enrichment can still publish
@@ -1182,6 +1217,7 @@ struct DetailsScreen: View {
     /// stops when the viewer leaves the page or playback starts, and keeps
     /// within `DebridLinkPreparation`'s budget.
     private func prepareDebridLinksIfNeeded() {
+        guard !isBehindVideo else { return }
         let settings = ProfileSettings.current
         let limit = DebridLinkPreparation.limit(in: settings)
         guard limit > 0 else {
@@ -1338,7 +1374,7 @@ struct DetailsScreen: View {
     }
 
     private func performBackgroundAutoSelectionAndPreResolution() {
-        guard isDetailsPlaybackContextActive, !didHandOffPlayback else { return }
+        guard isDetailsPlaybackContextActive, !didHandOffPlayback, !isBehindVideo else { return }
         guard backgroundStreamPreFetch else {
             resetPreResolutionCandidate()
             return
@@ -14992,6 +15028,8 @@ private struct TvStreamPickerOverlay: View {
     let emptyReason: StreamsEmptyStateReason?
     /// Whether torrent-only streams should be listed (Debrid or local P2P is enabled).
     var includeDebrid: Bool = true
+    /// Nothing of it is on the TV, only on the phone (see `DetailsScreen.isBehindVideo`).
+    var isBehindVideo = false
     /// A torrent stream is being turned into a playable link right now.
     let isResolvingDebrid: Bool
     /// Why the last pick didn't play. Cleared once shown: this picker appears again, state kept, after a failed pick.
@@ -15101,6 +15139,7 @@ private struct TvStreamPickerOverlay: View {
     @State private var hasPendingListUpdate = false
     /// The list with them, for the phone, where nothing slides from under a focus.
     @State private var heldStreams: [NuvioStream] = []
+    @State private var heldRowFocusIDs: [String] = []
     /// Count of newly arrived rows waiting above the focused stream (0 if only reordered).
     @State private var pendingAboveCount = 0
     /// Monotonic uptime deadline until which a direct Select on a stream card is ignored
@@ -15191,7 +15230,8 @@ private struct TvStreamPickerOverlay: View {
             listKey: displayedStreamsCacheKey,
             badgeSettingsRevision: streamBadgeSettingsRevision,
             visibleLimit: visibleStreamLimit,
-            lastPlayedRowFocusID: lastPlayedSourceRowFocusID
+            lastPlayedRowFocusID: lastPlayedSourceRowFocusID,
+            heldRowFocusIDs: hasPendingListUpdate && PhoneRemote.shared.isOn ? heldRowFocusIDs : []
         )
     }
 
@@ -15338,7 +15378,8 @@ private struct TvStreamPickerOverlay: View {
         .background(Color.black.ignoresSafeArea())
         .modifier(PhoneSources(
             title: [meta.name, episode.map { "S\($0.season) E\($0.episode)" }].compactMap { $0 }.joined(separator: " · "),
-            streams: hasPendingListUpdate ? heldStreams : activePickerStreams, isLoading: isLoading, pick: { [cardActions] in cardActions.pick($0) }
+            streams: hasPendingListUpdate ? heldStreams : activePickerStreams, isLoading: isLoading, pick: { [cardActions] in cardActions.pick($0) },
+            look: phoneLook, list: { [cardActions] in cardActions.list() }, isBehindVideo: isBehindVideo
         ))
         .onReceive(NotificationCenter.default.publisher(for: AddonRatingsService.ratingOrderChangedNotification).receive(on: RunLoop.main)) { _ in
             ratingOrderRevision &+= 1
@@ -15379,7 +15420,7 @@ private struct TvStreamPickerOverlay: View {
         .alert(
             L10n.string("details_source_unavailable", fallback: "Source unavailable"),
             isPresented: Binding(
-                get: { unavailableAlertMessage != nil },
+                get: { unavailableAlertMessage != nil && !isBehindVideo },
                 set: { if !$0 { unavailableAlertMessage = nil } }
             )
         ) {
@@ -15391,7 +15432,7 @@ private struct TvStreamPickerOverlay: View {
         }
         .alert(
             L10n.string("tvos_settings_p2p_consent_title", fallback: "P2P Torrent Streaming"),
-            isPresented: $showingP2PConsent
+            isPresented: Binding(get: { showingP2PConsent && !isBehindVideo }, set: { showingP2PConsent = $0 })
         ) {
             Button(L10n.string("tvos_settings_p2p_consent_enable", fallback: "Enable P2P")) {
                 TorrentSettings.setConsentAccepted(true)
@@ -15568,6 +15609,7 @@ private struct TvStreamPickerOverlay: View {
                ) {
                 hasPendingListUpdate = true
                 heldStreams = candidatePromotedStreams
+                heldRowFocusIDs = candidatePromotedRowFocusIDs
                 pendingAboveCount = newAboveCount
                 return
             }
@@ -15654,6 +15696,7 @@ private struct TvStreamPickerOverlay: View {
            case .changedAboveAnchor(let newAboveCount) = anchorChange {
             hasPendingListUpdate = true
             heldStreams = candidatePromotedStreams
+            heldRowFocusIDs = candidatePromotedRowFocusIDs
             pendingAboveCount = newAboveCount
             return
         }
@@ -15752,8 +15795,10 @@ private struct TvStreamPickerOverlay: View {
     @MainActor
     private func rebuildStreamCardPresentations() async {
         let cacheKey = streamCardPresentationCacheKey
-        let pickerStreams = activePickerStreams
-        let pickerRowFocusIDs = activePickerRowFocusIDs
+        // The phone shows at once what this list holds back while a card is focused.
+        let held = hasPendingListUpdate && PhoneRemote.shared.isOn
+        let pickerStreams = held ? heldStreams : activePickerStreams
+        let pickerRowFocusIDs = held ? heldRowFocusIDs : activePickerRowFocusIDs
         let maxNeeded = min(visibleStreamLimit + StreamPickerListBuilder.defaultPageSize, pickerStreams.count)
         let streamsToBuild = Array(pickerStreams.prefix(maxNeeded))
         let settings = streamBadgeSettings
@@ -16180,6 +16225,142 @@ private struct TvStreamPickerOverlay: View {
         }
     }
 
+    /// What the phone shows besides the streams themselves. Empty while there is no phone to tell.
+    private var phoneLook: String {
+        guard PhoneRemote.shared.showsStreams else { return "" }
+        return [
+            selectedAddonId ?? "", pickerSortOption.rawValue, "\(effectiveCachedOnly) \(isRefreshing) \(isResolvingDebrid) \(visibleStreamLimit) \(streamCardPresentations.count)",
+            filterGroups.map { "\($0.addonId) \($0.streams.count) \($0.isLoading)" }.joined(separator: ","),
+            unavailableAlertMessage ?? "", "\(showingP2PConsent) \(speedVerdicts.count) \(episodeRatings.count) \(isFillerEpisode) \(isRecapEpisode)",
+        ].joined(separator: "|")
+    }
+
+    /// This list for the phone, which shows the same and works it by the same actions.
+    private func phoneList(page: (rows: [TvStreamPickerRow], totalCount: Int), recommended: NuvioStream?, picks: [(NuvioStream, Int)], hasCards: Bool) -> PhoneStreamList {
+        let style = streamListStyle, badges = streamBadgeSettings
+        func card(_ stream: NuvioStream, _ rowID: String) -> PhoneStreamList.Card {
+            let presentation = streamCardPresentations[rowID] ?? TvStreamCardPresentation(pending: badges)
+            let availability = usenetRows.rowFocusIDs.contains(rowID) ? UsenetAvailabilityChecker.shared.state(for: stream) : nil
+            let lastPlayedAt = lastPlayedSourceRowFocusID == rowID ? lastPlayedSourceMatch?.updatedAt : nil
+            let hasOther = !presentation.importedBadges.isEmpty || !presentation.nuvioBadges.isEmpty || presentation.isPending || presentation.showAddonLogo
+                || (!style.hideFileSize && presentation.fileSizeLabel != nil) || lastPlayedAt != nil || stream.debridCacheStatusUnavailable == true || availability != nil
+            return .init(
+                key: rowID, stream: stream, text: style.resolvedCardText(for: stream, hasOtherContent: hasOther), presentation: presentation,
+                lastPlayedAt: lastPlayedAt, availability: availability, downloadWay: downloadWay(stream)
+            )
+        }
+        func pick(_ stream: NuvioStream, _ title: String, _ key: String) -> PhoneStreamList.Card {
+            var card = card(stream, "recommended::" + key)
+            card.pick = title
+            card.speed = switch speedVerdicts[stream.id] {
+            case .fast: L10n.string("stream_speed_fast", fallback: "⚡ Fast")
+            case .slow: L10n.string("stream_speed_slow", fallback: "🐢 Slow")
+            case .ok, nil: nil
+            }
+            return card
+        }
+
+        var list = PhoneStreamList()
+        list.title = meta.name
+        if let episode {
+            list.episode = AniListMetaBuilder.episodeHeading(episode)
+            list.line = displayEpisodeTitle(for: episode)
+            list.ratings = episodeRatingItems.map { ($0.displayName, $0.valueText) }
+            if showFillerTags && isFillerEpisode { list.flags.append(L10n.string("details_episode_filler", fallback: "FILLER")) }
+            if showRecapTags && isRecapEpisode { list.flags.append(L10n.string("details_episode_recap", fallback: "RECAP")) }
+        } else {
+            list.line = summaryItems.joined(separator: "  •  ")
+        }
+        list.head = [
+            episode.map { L10n.format("details_season_episode", fallback: "Season %1$d · Episode %2$d", $0.season, $0.episode) } ?? "",
+            episode.flatMap { revealedEpisodeTitle(for: $0) } ?? "", summaryItems.joined(separator: "  •  "),
+        ]
+
+        let all = StreamPickerListBuilder.sourceStreams(streams: streams, groups: groups, selectedAddonId: nil).count
+        list.tabs = [(nil, StreamPickerListBuilder.filterTitle(L10n.string("action_all", fallback: "All"), count: all, showsCount: streamListFilterCounts))] + filterGroups.map {
+            ($0.addonId, StreamPickerListBuilder.filterTitle($0.displayName, count: $0.streams.count, isLoading: $0.isLoading, showsCount: streamListFilterCounts))
+        }
+        list.tab = selectedAddonId
+        list.isRefreshing = isRefreshing
+        list.orders = StreamSortOption.allCases.filter { $0 != .recommended } + [.recommended]
+        list.order = pickerSortOption
+        list.cachedOnly = showsCachedOnlyFilter ? cachedOnly : nil
+        list.isChanged = filterOptionsActive
+
+        list.style = style
+        if pickerSortOption == .recommended, let lastPlayedSourceStream, let lastPlayedSourceRowFocusID {
+            list.cards = [card(lastPlayedSourceStream, lastPlayedSourceRowFocusID)]
+        }
+        let first = list.cards.count
+        list.cards += page.rows.map { card($0.stream, $0.focusID) }
+        list.total = page.totalCount + first
+        if recommended != nil || !picks.isEmpty {
+            list.picksNote = selectedAddonId == nil
+                ? L10n.string("stream_recommendation_all_addons", fallback: "Among available results from all add-ons")
+                : L10n.string("stream_recommendation_selected_addon", fallback: "Among results from the selected add-on")
+            list.picksNote += "\n" + L10n.string("stream_recommended_criteria", fallback: "Based on reported resolution, HDR, release, audio, codec, availability and size")
+            list.picks = (recommended.map {
+                [pick($0, isLoading || selectedGroupIsLoading
+                    ? L10n.string("stream_best_overall_so_far", fallback: "Best overall so far")
+                    : L10n.string("stream_best_overall", fallback: "Best overall"), "overall")]
+            } ?? []) + picks.map { pick($0.0, L10n.format("stream_best_resolution", fallback: "Best %@", $0.1 == 2160 ? "4K" : "\($0.1)p"), "\($0.1)") }
+        }
+        if isResolvingDebrid {
+            list.state = (L10n.string("details_preparing_stream", fallback: "Preparing stream"), nil, true, false)
+        } else if !hasCards {
+            list.state = isLoading && selectedGroupError == nil
+                ? (L10n.string("details_finding_streams", fallback: "Finding streams"), nil, true, false)
+                : selectedGroupIsLoading
+                    ? (L10n.format("details_checking_addon", fallback: "Checking %@…", selectedGroupName), nil, true, false)
+                    : (emptyPanelTitle, emptyPanelDetail, false, cachedOnlyHidAllStreams && selectedGroupError == nil)
+        } else if page.totalCount > page.rows.count {
+            list.more = L10n.format("details_showing_sources_format", fallback: "Showing %1$d of %2$d sources…", page.rows.count, page.totalCount)
+        } else if isLoading {
+            list.more = L10n.string("details_checking_more_addons", fallback: "Checking more add-ons…")
+        }
+
+        if showingP2PConsent {
+            let consent = L10n.string(
+                "tvos_settings_p2p_consent_message",
+                fallback: "P2P connects directly to other peers. Your public IP address may be visible to them, and your device may upload data. Enable this only for content you have the legal right to access."
+            )
+            list.question = .init(
+                title: L10n.string("tvos_settings_p2p_consent_title", fallback: "P2P Torrent Streaming"),
+                text: [DebridResolver(store: ProfileSettings.current).missingKeyMessage, consent].compactMap { $0 }.joined(separator: "\n\n"),
+                yes: L10n.string("tvos_settings_p2p_consent_enable", fallback: "Enable P2P"), no: L10n.string("tvos_settings_p2p_consent_cancel", fallback: "Cancel")
+            ) { answerP2P($0) }
+        } else if let unavailableAlertMessage {
+            list.question = .init(
+                title: L10n.string("details_source_unavailable", fallback: "Source unavailable"), text: unavailableAlertMessage, yes: L10n.string("common_ok", fallback: "OK")
+            ) { _ in self.unavailableAlertMessage = nil }
+        }
+
+        list.select = { selectedAddonId = $0 }
+        list.sort = { option in
+            recommendedSort = option == .recommended
+            if option != .recommended { sortOption = option }
+        }
+        list.toggleCached = { cachedOnly.toggle() }
+        if onRefresh != nil { list.refresh = { performRefresh() } }
+        list.grow = { wanted in
+            let most = min(wanted, hasPendingListUpdate ? heldStreams.count : activeSourceRows.count)
+            if visibleStreamLimit < most { visibleStreamLimit = most }
+        }
+        list.play = { select($0, player: $1, onPhone: true) }
+        list.download = { cardActions.download($0, $1) }
+        return list
+    }
+
+    private func answerP2P(_ enables: Bool) {
+        showingP2PConsent = false
+        let pending = pendingTorrentSelection
+        pendingTorrentSelection = nil
+        guard enables else { return }
+        TorrentSettings.setConsentAccepted(true)
+        TorrentSettings.setEnabled(true)
+        if let pending { onSelect(pending.stream, pending.player) }
+    }
+
     private func sortMenuTitle(_ title: String, selected: Bool) -> String {
         selected ? "\(title) ✓" : title
     }
@@ -16226,6 +16407,19 @@ private struct TvStreamPickerOverlay: View {
         }
         let hasPickerCards = !streamsToShow.isEmpty
             || (pickerSortOption == .recommended && (recommendedStream != nil || lastPlayedSourceStream != nil))
+        cardActions.list = {
+            phoneList(
+                page: hasPendingListUpdate
+                    ? StreamPickerListBuilder.sourceRowsPage(
+                        streams: heldStreams, rowFocusIDs: heldRowFocusIDs,
+                        excludedRowFocusID: pickerSortOption == .recommended ? lastPlayedSourceRowFocusID : nil,
+                        limit: visibleStreamLimit, makeRow: TvStreamPickerRow.init
+                    )
+                    : page,
+                recommended: recommendedStream.flatMap { $0.id == lastPlayedID ? nil : $0 },
+                picks: recommendationPicks.map { ($0.stream, $0.resolution) }, hasCards: hasPickerCards
+            )
+        }
         return ZStack {
             if isLoading && !hasPickerCards && selectedGroupError == nil {
                 VStack(spacing: 24) {
@@ -16668,6 +16862,7 @@ private struct TvStreamPickerOverlay: View {
         DispatchQueue.main.async {
             guard pickerIsVisible else { return }
             refreshDisplayedStreamsIfNeeded()
+            guard !isBehindVideo else { return }
             guard focusedItem == nil || focusedItem == filterAllKey else { return }
             if didSeedStreamFocus {
                 // The focused row can lose focus when more sources arrive and
@@ -17107,6 +17302,7 @@ private struct TvStreamCardPresentationCacheKey: Equatable {
     let badgeSettingsRevision: UInt64
     let visibleLimit: Int
     let lastPlayedRowFocusID: String?
+    let heldRowFocusIDs: [String]
 }
 
 /// Internal, not private: the player's Sources panel draws the same cards.
@@ -17311,6 +17507,8 @@ private final class TvStreamCardActions {
     var select: (NuvioStream, ExternalPlayer?) -> Void = { _, _ in }
     /// Picked on the phone by its name, so a list that has just moved doesn't matter.
     var pick: (NuvioStream) -> Void = { _ in }
+    /// The list as it was last drawn, for the phone.
+    var list: () -> PhoneStreamList? = { nil }
     var download: (NuvioStream, _ toNAS: Bool) -> Void = { _, _ in }
 }
 
@@ -17626,7 +17824,7 @@ struct TvStreamCard: View, Equatable {
     }
 }
 
-private extension StreamListStyle {
+extension StreamListStyle {
     var primaryTitleFontWeight: Font.Weight {
         switch titleWeight {
         case .regular: return .regular
@@ -17648,9 +17846,23 @@ private extension StreamListStyle {
 
 /// A Usenet stream card's line for its check on the servers: under way, what was found,
 /// or why it couldn't be checked.
-private struct TvStreamAvailabilityLine: View {
+struct TvStreamAvailabilityLine: View {
     let state: UsenetAvailabilityChecker.State
     let fontSize: CGFloat
+
+    /// The same in words, for the phone.
+    static func told(_ state: UsenetAvailabilityChecker.State) -> (kind: String, text: String) {
+        switch state {
+        case .queued, .checking: return ("wait", L10n.string("usenet_check_checking", fallback: "Checking on your Usenet servers…"))
+        case .failed(let message): return ("none", L10n.format("usenet_check_failed", fallback: "Couldn't check: %@", message))
+        case .checked(let report):
+            switch report.verdict {
+            case .available: return ("yes", text(report))
+            case .partial: return ("part", text(report))
+            case .incomplete: return ("no", text(report))
+            }
+        }
+    }
 
     private static let green = Color(red: 0.33, green: 0.80, blue: 0.47)
     private static let amber = Color(red: 0.98, green: 0.73, blue: 0.27)

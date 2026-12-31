@@ -449,13 +449,13 @@ struct WatchPartyLobbyView: View {
             } catch {
                 guard previewRequestID == requestID,
                       WatchPartyCode.normalize(code) == requestedCode else { return }
-                recentRoomPreviewMessage = recentRoomPreviewFailureMessage(error)
+                recentRoomPreviewMessage = Self.recentRoomPreviewFailureMessage(error)
                 focusedAction = "recent-room-preview-change"
             }
         }
     }
 
-    private func recentRoomPreviewFailureMessage(_ error: Error) -> String {
+    static func recentRoomPreviewFailureMessage(_ error: Error) -> String {
         guard let serviceError = error as? WatchPartyServiceError,
               case let .rejected(failure) = serviceError else {
             return L10n.string("party_saved_details_fallback", fallback: "Couldn't check this room. Showing saved room details.")
@@ -926,7 +926,7 @@ struct WatchPartyLobbyView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
-                Text(presenceLabel(room.presence[member.id]?.status))
+                Text(Self.presenceLabel(room.presence[member.id]?.status))
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(.white.opacity(0.62))
                     .lineLimit(1)
@@ -1170,7 +1170,7 @@ struct WatchPartyLobbyView: View {
                     statusRow(symbol: "exclamationmark.triangle.fill", title: message, tint: .orange)
                 }
                 if let failure = service.failure {
-                    statusRow(symbol: "exclamationmark.triangle.fill", title: failureText(failure), tint: .orange)
+                    statusRow(symbol: "exclamationmark.triangle.fill", title: Self.failureText(failure), tint: .orange)
                 }
                 if service.session?.membershipExit != nil {
                     statusRow(
@@ -1408,7 +1408,7 @@ struct WatchPartyLobbyView: View {
         return L10n.string("party_membership_ended_new_request", fallback: "Your previous room membership ended. Joining again requires a new request.")
     }
 
-    private func presenceLabel(_ status: WatchPartyMemberStatus?) -> String {
+    static func presenceLabel(_ status: WatchPartyMemberStatus?) -> String {
         switch status ?? .browsing {
         case .browsing: return L10n.string("party_status_browsing", fallback: "Browsing")
         case .loading: return L10n.string("party_status_loading", fallback: "Choosing a source")
@@ -1418,7 +1418,7 @@ struct WatchPartyLobbyView: View {
         }
     }
 
-    private func failureText(_ failure: WatchPartyFailure?) -> String {
+    static func failureText(_ failure: WatchPartyFailure?) -> String {
         switch failure {
         case .invalidCode: return L10n.string("party_failure_invalid_code", fallback: "Enter a valid room code.")
         case .notFound: return L10n.string("party_failure_not_found", fallback: "Room not found. Check the invitation code.")

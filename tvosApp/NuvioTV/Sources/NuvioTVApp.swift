@@ -934,6 +934,7 @@ final class TVTabModels: ObservableObject {
     init(search: SearchViewModel? = nil, netflixSearch: NetflixSearchViewModel? = nil) {
         self.search = search ?? SearchViewModel()
         self.netflixSearch = netflixSearch ?? NetflixSearchViewModel()
+        PhoneMenu.shared.tabs = self
     }
 }
 
@@ -1061,6 +1062,8 @@ struct ContentView: View {
     @State private var detailsLibraryWatchedContext: LibraryWatchedContext?
     @State private var reopenStreamPickerOnDetails = false
     @State private var reopenStreamPickerEpisode: NuvioVideo?
+    /// The title whose streams the phone looks through while a video plays: its page waits unseen behind the player.
+    @State private var phoneStreams: PhoneStreamsPage?
     @State private var reopenStreamPickerResumePosition: Double?
     @State private var reopenStreamPickerForceRefresh = false
     /// Episode to select when Details opens from the calendar.
@@ -2273,7 +2276,14 @@ struct ContentView: View {
             guard let id = components?.queryItems?.first(where: { $0.name == "id" })?.value, !id.isEmpty else { return }
             VoiceInbox.shared.titleTask?.cancel()
             leaveScreensForVoice()
-            openDetailsRoot(id: id, type: components?.queryItems?.first(where: { $0.name == "type" })?.value ?? "movie")
+            let plays = components?.queryItems?.contains { $0.name == "play" } == true
+            openDetailsRoot(id: id, type: components?.queryItems?.first(where: { $0.name == "type" })?.value ?? "movie", startPlayback: plays, picksSource: plays)
+            return
+        }
+
+        // Tapped in the menu on the phone: a tab, a row of Home, a folder or a setting.
+        if host == "place", let item = components?.queryItems?.first, let value = item.value {
+            openForPhone(item.name, value)
             return
         }
 
@@ -2311,6 +2321,75 @@ struct ContentView: View {
 
         withAnimation(.easeInOut(duration: 0.28)) {
             openDetailsRoot(id: id, type: type)
+        }
+    }
+
+    private func openForPhone(_ kind: String, _ value: String) {
+        let inbox = VoiceInbox.shared
+        inbox.titleTask?.cancel()
+        // What was open under the video stays.
+        guard kind != "stop" else { stopPlayerForVoice(); return }
+        guard kind != "leave" else { phoneStreams = nil; return }
+        guard kind != "gone" else { Self.continueWatchingItem(forShelfID: value).map(removeFromContinueWatching); return }
+        phoneStreams = nil
+        // The video goes on until one of the streams is picked.
+        if kind == "streams", activeScreen.isPlayer, let picked = PhoneMenu.shared.picked, picked.id == value {
+            inbox.titleTask = Task { @MainActor in
+                // Once the one before is gone, which may be another episode of the same series.
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled else { return }
+                phoneStreams = PhoneStreamsPage(id: picked.id, type: picked.type, episode: picked.episode)
+            }
+            return
+        }
+        leaveScreensForVoice()
+        switch kind {
+        case "tab":
+            if let tab = (TVTab.allCases + [.profile]).first(where: { $0.rawValue.lowercased() == value }) { selectedTab = tab }
+        case "row":
+            _ = openCatalogForVoice("", id: value, words: "Phone", loosely: false)
+        case "resume":
+            guard let item = Self.continueWatchingItem(forShelfID: value) else { return }
+            inbox.titleTask = Task { @MainActor in
+                // Once the screens changed: a change of the screen cancels resuming.
+                await PhoneRemote.shared.video.leavesScreen()
+                guard !Task.isCancelled else { return }
+                resumeTopShelfContinueWatching(item, shelfID: value)
+            }
+        case "again":
+            guard let item = Self.continueWatchingItem(forShelfID: value) else { return }
+            inbox.titleTask = Task { @MainActor in
+                await PhoneRemote.shared.video.leavesScreen()
+                guard !Task.isCancelled else { return }
+                resumePlayback(item, startFromBeginning: true)
+            }
+        case "streams":
+            guard let picked = PhoneMenu.shared.picked, picked.id == value else { return }
+            inbox.titleTask = Task { @MainActor in
+                // The page of the same title may be open: it has to go first.
+                await PhoneRemote.shared.video.leavesScreen()
+                guard !Task.isCancelled else { return }
+                if let item = picked.item { return playContinueWatchingManually(item) }
+                openDetailsRoot(id: picked.id, type: picked.type)
+                reopenStreamPickerOnDetails = true
+                reopenStreamPickerEpisode = picked.episode
+            }
+        case "download", "party":
+            inbox.titleTask = Task { @MainActor in
+                // Once what covered the tabs is gone.
+                await PhoneRemote.shared.video.leavesScreen()
+                guard !Task.isCancelled else { return }
+                if kind == "party" { return PhoneParty.shared.onTV(value) }
+                if let item = DownloadManager.shared.items.first(where: { PhonePlayer.mark($0.id) == value }) { playDownload(item, origin: .main) }
+            }
+        case "category":
+            inbox.settings = VoiceInbox.SettingsRequest(answer: nil, category: SettingsCategory(rawValue: value))
+            selectedTab = .settings
+        case "setting":
+            guard let entry = SettingsSearchIndex.shared.entries.first(where: { $0.id == value }) else { return }
+            inbox.settings = VoiceInbox.SettingsRequest(answer: VoiceSettingsSearch.Answer(query: entry.localizedTitle, entry: entry, results: []))
+            selectedTab = .settings
+        default: break
         }
     }
 
@@ -3533,7 +3612,7 @@ struct ContentView: View {
     /// Episode entry the stream picker should open on, or nil for a movie.
     /// Provider-backed rows often arrive without an episode guide, so fall back
     /// to the same `id:season:episode` video id the resume path already uses.
-    private static func manualPlaybackEpisode(for item: ContinueWatchingItem) -> NuvioVideo? {
+    static func manualPlaybackEpisode(for item: ContinueWatchingItem) -> NuvioVideo? {
         guard item.meta.isSeries, let numbers = item.episodeNumbers else { return nil }
         if let current = episodeContext(for: item).current { return current }
         return NuvioVideo(
@@ -4460,9 +4539,12 @@ struct ContentView: View {
                     transaction.animation = nil
                 }
 
-            if case .details(let contentId, let contentType) = activeScreen {
-                detailsScreen(contentId: contentId, contentType: contentType)
-                    .id("\(contentType):\(contentId)")
+            if let page = shownDetails {
+                detailsScreen(contentId: page.id, contentType: page.type, isBehindVideo: page.isBehindVideo)
+                    .id("\(page.type):\(page.id)")
+                    .opacity(page.isBehindVideo ? 0 : 1)
+                    .disabled(page.isBehindVideo)
+                    .accessibilityHidden(page.isBehindVideo)
                     .modifier(LeavingScreenModifier(isLeaving: isLeavingDetailsForHome))
                     .transition(.steadyDetailsScreen)
                     .onDisappear {
@@ -4910,7 +4992,14 @@ struct ContentView: View {
         }
     }
 
-    private func detailsScreen(contentId: String, contentType: String) -> some View {
+    /// The title's page on screen, or the one behind the player. Picking a stream there brings the same page
+    /// to the front, which then plays it.
+    private var shownDetails: PhoneStreamsPage? {
+        if case let .details(id, type) = activeScreen { return PhoneStreamsPage(id: id, type: type, isBehindVideo: false) }
+        return activeScreen.isPlayer ? phoneStreams : nil
+    }
+
+    private func detailsScreen(contentId: String, contentType: String, isBehindVideo: Bool = false) -> some View {
         let provenance = detailsCollectionContext
         let focusRestoreEntry: DetailsNavigationEntry? = pendingDetailsFocusRequest.flatMap { entry in
             guard entry.id == contentId,
@@ -4933,14 +5022,16 @@ struct ContentView: View {
                       pendingDetailsFocusRequest?.focusTarget == focusedTarget else { return }
                 pendingDetailsFocusRequest = nil
             },
-            initialPlaybackRequestID: pendingDetailsPlaybackRequestID,
+            initialPlaybackRequestID: isBehindVideo ? nil : pendingDetailsPlaybackRequestID,
             initialPlaybackPicksSource: detailsPlaybackPicksSource,
             onInitialPlaybackRequestConsumed: { requestID in
                 guard pendingDetailsPlaybackRequestID == requestID else { return }
                 pendingDetailsPlaybackRequestID = nil
             },
-            initiallyPresentStreamPicker: reopenStreamPickerOnDetails,
-            initialStreamPickerEpisode: reopenStreamPickerEpisode,
+            isBehindVideo: isBehindVideo,
+            onReplacesVideo: { stopPlayerForVoice() },
+            initiallyPresentStreamPicker: isBehindVideo || reopenStreamPickerOnDetails,
+            initialStreamPickerEpisode: isBehindVideo ? phoneStreams?.episode : reopenStreamPickerEpisode,
             initialStreamPickerResumePosition: reopenStreamPickerResumePosition,
             initialStreamPickerForceRefresh: reopenStreamPickerForceRefresh,
             initialFocusEpisode: detailsFocusEpisode.flatMap { $0.metaID == contentId ? $0 : nil },
@@ -6060,7 +6151,9 @@ struct ContentView: View {
         let isActionPlaybackSession = playbackIsActionPlaybackSession
         if protectsBackHandoff {
             let dismissalTarget: TVScreen
-            if playbackPartyID != nil {
+            if let phoneStreams {
+                dismissalTarget = .details(id: phoneStreams.id, type: phoneStreams.type)
+            } else if playbackPartyID != nil {
                 dismissalTarget = .main
             } else {
                 switch playbackOrigin {
@@ -6093,6 +6186,12 @@ struct ContentView: View {
             if !keepsPiP { watchPartyOwner.finishPlayback(); playbackPartyID = nil }
             selectedTab = WatchPartyConfiguration.isEnabled ? .party : .home
             activeScreen = .main
+            showPhoneStreams()
+            return
+        }
+        if phoneStreams != nil {
+            withAnimation(.easeInOut(duration: 0.24)) { showPhoneStreams() }
+            playbackLibraryWatchedContext = nil
             return
         }
         withAnimation(.easeInOut(duration: 0.24)) {
@@ -6124,6 +6223,18 @@ struct ContentView: View {
             }
             playbackLibraryWatchedContext = nil
         }
+    }
+
+    /// The video ended while the phone looks for a stream of another title: its page takes over, as it opens
+    /// when nothing plays.
+    private func showPhoneStreams() {
+        guard let page = phoneStreams else { return }
+        phoneStreams = nil
+        reopenStreamPickerOnDetails = false
+        reopenStreamPickerEpisode = nil
+        reopenStreamPickerResumePosition = nil
+        reopenStreamPickerForceRefresh = false
+        openDetailsRoot(id: page.id, type: page.type)
     }
 
     private func openLiveMultiview(_ context: IPTVMultiviewLaunchContext, animated: Bool) {
@@ -7464,6 +7575,12 @@ private struct TVMainTabView: View {
                 tabs
             }
         }
+        .background(PhonePartySource(doors: .init(
+            owner: watchPartyOwner, canUseAccount: canUsePartyAccount, isChoosing: partyIsChoosing, chooseSource: onChoosePartySource, chooseSharedSource: onChoosePartySharedSource,
+            returnToPlayer: { PictureInPictureManager.shared.restoreFullscreenFromApp() }, cancelSelection: onCancelPartySelection, openProfile: openPartyProfile,
+            roomExited: onPartyRoomExited, detailsMedia: partyDetailsMedia
+        )))
+        .background(PhoneSettingsSource(who: (profileTabTitle, displayedProfile?.avatarId ?? ProfileAvatarCatalog.defaultId)) { AnyView(settingsView(phonePlace: $0)) })
         .onChange(of: discoverLocation) { _, location in
             if location != "Sidebar", selectedTab == .discover { selectedTab = .home }
         }
@@ -7762,8 +7879,9 @@ private struct TVMainTabView: View {
         selectedTab = .liveTV
     }
 
-    private var settingsTabContent: some View {
-        SettingsView(
+    /// - Parameter phonePlace: only the rows of that page, for the phone.
+    private func settingsView(phonePlace: String? = nil) -> SettingsView {
+        var view = SettingsView(
             selectedCategory: $selectedSettingsCategory,
             search: $settingsSearch,
             activeProfile: displayedProfile,
@@ -7792,6 +7910,12 @@ private struct TVMainTabView: View {
                 ? { selectedTab = .party }
                 : nil
         )
+        view.phonePlace = phonePlace
+        return view
+    }
+
+    private var settingsTabContent: some View {
+        settingsView()
         .onReceive(VoiceInbox.shared.$settings.receive(on: RunLoop.main)) { _ in
             guard let request = VoiceInbox.shared.settings else { return }
             VoiceInbox.shared.settings = nil
@@ -8002,22 +8126,22 @@ private struct TVMainTabView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var canUsePartyAccount: Bool { isAuthenticated && !sessionNeedsReauthentication && activeProfile != nil }
+
+    private func openPartyProfile() {
+        if !isAuthenticated || sessionNeedsReauthentication { onSignIn() } else { onSwitchProfile() }
+    }
+
     @ViewBuilder
     private var partyTabContent: some View {
         if let service = watchPartyOwner.service {
             WatchPartyLobbyView(owner: watchPartyOwner, service: service,
                 onChooseSharedSource: onChoosePartySharedSource,
                 onReturnToPlayer: { PictureInPictureManager.shared.restoreFullscreenFromApp() },
-                canUseAccount: isAuthenticated && !sessionNeedsReauthentication && activeProfile != nil,
+                canUseAccount: canUsePartyAccount,
                 isChoosing: partyIsChoosing, onCreate: onCreateParty,
                 onChooseSource: onChoosePartySource, onCancelSelection: onCancelPartySelection,
-                onOpenProfile: {
-                    if !isAuthenticated || sessionNeedsReauthentication {
-                        onSignIn()
-                    } else {
-                        onSwitchProfile()
-                    }
-                },
+                onOpenProfile: openPartyProfile,
                 detailsMedia: partyDetailsMedia, onRoomExited: onPartyRoomExited)
         } else {
             Text(L10n.string("party_signin_profile_prompt", fallback: "Sign in and choose a profile to use Watch Party."))
@@ -11231,6 +11355,9 @@ struct TVHomeView: View {
                 for: Array(continueWatchingByMetaId.values),
                 force: true
             )
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PhoneMenu.refreshRow)) { note in
+            if collectionHome == nil, let row = note.object as? String { refreshHomeSection(sectionId: row) }
         }
         .onReceive(NotificationCenter.default.publisher(for: WatchedStore.changedNotification).receive(on: RunLoop.main)) { _ in
             if collectionHome != nil {

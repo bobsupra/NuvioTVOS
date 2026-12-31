@@ -125,7 +125,7 @@ struct SkipMarkingView: View {
         return Button { if !isHeld { viewModel.markingSelect() } } label: {
             VStack(spacing: 18) {
                 HStack {
-                    Text(question(made)).font(.system(size: 40, weight: .bold))
+                    Text(Self.question(made)).font(.system(size: 40, weight: .bold))
                     Spacer()
                     jumps(made)
                 }
@@ -140,7 +140,7 @@ struct SkipMarkingView: View {
                 .animation(.easeOut(duration: 0.18), value: made.shown)
                 .animation(.easeInOut(duration: 0.28), value: made.jump)
                 strip(made)
-                Text(isAtEnd ? endName(made) : PlayerTime.formatted(time: Double(made.shown)))
+                Text(isAtEnd ? Self.endName(made) : PlayerTime.formatted(time: Double(made.shown)))
                     .font(.system(size: 58, weight: .bold).monospacedDigit())
                     .contentTransition(.numericText())
                 guide(made)
@@ -218,7 +218,7 @@ struct SkipMarkingView: View {
         (hold, isHeld, isPressing, lastTouch) = (nil, false, false, Date())
     }
 
-    private func question(_ made: SkipMarking) -> String {
+    static func question(_ made: SkipMarking) -> String {
         let isStart = made.step == .start
         return switch made.what {
         case .opening: isStart ? L10n.string("player_mark_opening_begins", fallback: "Where does the opening begin?") : L10n.string("player_mark_opening_ends", fallback: "Where does the opening end?")
@@ -230,13 +230,13 @@ struct SkipMarkingView: View {
     }
 
     /// One part of an ending or an opening is known in the next episodes by its music.
-    private func note(_ made: SkipMarking) -> String {
+    static func note(_ made: SkipMarking) -> String {
         if made.isFilm { return L10n.string("player_mark_kept_movie", fallback: "Kept for this movie") }
         return made.what == .recap || made.intervals.count > 1 ? L10n.string("player_mark_kept_episode", fallback: "Kept for this episode")
             : L10n.string("player_mark_next_by_sound", fallback: "The next episodes are searched by its sound")
     }
 
-    private func endName(_ made: SkipMarking) -> String {
+    static func endName(_ made: SkipMarking) -> String {
         made.isFilm ? L10n.string("player_mark_end_of_movie", fallback: "End of the Movie") : L10n.string("player_mark_end_of_episode", fallback: "End of the Episode")
     }
 
@@ -351,7 +351,7 @@ struct SkipMarkingView: View {
                 .font(.system(size: 42, weight: .bold))
             VStack(spacing: 6) {
                 ForEach(made.intervals) { part in
-                    Text("\(PlayerTime.formatted(time: part.startTime)) – \(part.reachesEnd(of: made.duration) ? endName(made) : PlayerTime.formatted(time: part.endTime))")
+                    Text("\(PlayerTime.formatted(time: part.startTime)) – \(part.reachesEnd(of: made.duration) ? Self.endName(made) : PlayerTime.formatted(time: part.endTime))")
                         .font(.system(size: made.intervals.count > 1 ? 38 : 54, weight: .bold).monospacedDigit())
                 }
             }
@@ -361,7 +361,7 @@ struct SkipMarkingView: View {
                 button(L10n.string("tvos_common_save", fallback: "Save"), icon: "checkmark", .save) { viewModel.saveMark() }
                 button(L10n.string("tvos_profile_avatar_change", fallback: "Change"), icon: "arrow.uturn.backward", .change) { viewModel.changeMark() }
             }
-            Text(note(made))
+            Text(Self.note(made))
                 .font(.system(size: 24, weight: .medium))
                 .foregroundColor(.white.opacity(0.7))
         }

@@ -1,24 +1,5 @@
 import SwiftUI
 
-/// Leads there from Settings, while a phone asks for new episodes.
-struct PhoneEpisodesRow: View {
-    let accentColor: Color
-
-    @ObservedObject private var notices = PhoneNotices.shared
-    @State private var isShown = false
-
-    var body: some View {
-        if EpisodeNoticeChoices.isOffered {
-            SettingsActionRow(
-                title: L10n.string("phone_episodes", fallback: "Episode Alerts"),
-                subtitle: L10n.string("phone_episodes_row_subtitle", fallback: "Which series your phone hears about when they have a new episode"),
-                value: "", accentColor: accentColor
-            ) { isShown = true }
-                .fullScreenCover(isPresented: $isShown) { PhoneEpisodesView(accentColor: accentColor) }
-        }
-    }
-}
-
 /// The series whose new episodes the phones hear about, each with its switch (`EpisodeNoticeChoices`).
 struct PhoneEpisodesView: View {
     let accentColor: Color

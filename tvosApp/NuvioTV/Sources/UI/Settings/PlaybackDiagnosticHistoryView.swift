@@ -120,7 +120,7 @@ struct PlaybackDiagnosticHistoryView: View {
     var body: some View {
         Group {
             if asPage {
-                history
+                history.phoneSetting { .init(kind: .action, title: L10n.string("diagnostic_history_title", fallback: "Playback Diagnostic History"), subtitle: L10n.string("diagnostic_history_subtitle", fallback: "Recent playback actions saved on this Apple TV.")) }
             } else {
                 ScrollView {
                     history

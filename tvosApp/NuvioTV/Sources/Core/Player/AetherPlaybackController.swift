@@ -3996,6 +3996,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return secondConnectionDecision(duringPlayback: true, linkMbps: creditsLinkMbps, forwardBufferSeconds: secondsLoadedAhead) == .allowed
     }
 
+    /// Reading a few pictures beside playback can't make it wait then.
+    var hasPlentyLoaded: Bool { secondsLoadedAhead > 20 }
+
     private var secondsLoadedAhead: Double {
         if let ahead = engine.liveTelemetry?.forwardBufferSeconds { return ahead }
         let ahead = engine.bufferedPosition - engine.currentTime

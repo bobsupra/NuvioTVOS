@@ -164,11 +164,13 @@ struct DownloadsView: View {
         .padding(.bottom, 80)
     }
 
-    private var notes: String {
+    private var notes: String { Self.notes(manager.items) }
+
+    static func notes(_ items: [DownloadItem]) -> String {
         let storage = L10n.string(
             "downloads_storage_note", fallback: "The Apple TV may delete downloads by itself when it runs out of space and Nuvio is closed."
         )
-        guard manager.items.contains(where: { $0.needsNuvio && ($0.state == .downloading || $0.state == .paused) }) else { return storage }
+        guard items.contains(where: { $0.needsNuvio && ($0.state == .downloading || $0.state == .paused) }) else { return storage }
         return L10n.string(
             "downloads_in_app_text",
             fallback: "Usenet and torrents over P2P download at full speed while Nuvio is open. While it is closed or the Apple TV sleeps, they download in parts, whenever tvOS gives Nuvio a moment."
@@ -297,7 +299,7 @@ private struct DownloadRowButton<Content: View>: View {
     }
 }
 
-private struct DownloadRow: View {
+struct DownloadRow: View {
     let item: DownloadItem
     let speed: Double?
     let secondsLeft: Double?
@@ -316,15 +318,7 @@ private struct DownloadRow: View {
                         .font(.appFont(size: 28, weight: .semibold))
                         .foregroundColor(.white)
                         .lineLimit(1)
-                    if item.recording != nil {
-                        badge("IPTV", systemImage: "tv")
-                    } else if item.needsNuvio, item.state == .downloading || item.state == .paused {
-                        if item.inAppKind == nil {
-                            badge(L10n.string("downloads_while_open", fallback: "While Nuvio is open"), systemImage: "eye")
-                        } else {
-                            badge(L10n.string("downloads_in_parts", fallback: "In parts while asleep"), systemImage: "moon.zzz")
-                        }
-                    }
+                    if let mark { badge(mark.title, systemImage: mark.symbol) }
                 }
                 if !line.isEmpty {
                     Text(line)
@@ -349,6 +343,14 @@ private struct DownloadRow: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var mark: (title: String, symbol: String)? {
+        if item.recording != nil { return ("IPTV", "tv") }
+        guard item.needsNuvio, item.state == .downloading || item.state == .paused else { return nil }
+        return item.inAppKind == nil
+            ? (L10n.string("downloads_while_open", fallback: "While Nuvio is open"), "eye")
+            : (L10n.string("downloads_in_parts", fallback: "In parts while asleep"), "moon.zzz")
     }
 
     private func badge(_ title: String, systemImage: String) -> some View {
@@ -386,12 +388,12 @@ private struct DownloadRow: View {
     }
 
     /// The episode, or when a programme is on.
-    private var line: String {
+    var line: String {
         guard let recording = item.recording else { return item.episodeLine }
         return (recording.start..<recording.end).formatted(.interval.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
     }
 
-    private var symbol: String {
+    var symbol: String {
         switch item.state {
         case .planned: return "clock"
         case .paused: return "pause.circle"
@@ -403,7 +405,7 @@ private struct DownloadRow: View {
         }
     }
 
-    private var details: String {
+    var details: String {
         switch item.state {
         case .done:
             if let problem = item.problem { return problem }
