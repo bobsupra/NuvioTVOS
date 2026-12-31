@@ -1518,7 +1518,7 @@ struct PlayerControls: View {
                 moveFocus(to: origin)
             } else if viewModel.showNextEpisodeCard {
                 onFocusNextEpisode()
-            } else if viewModel.showSkipSegmentCard {
+            } else if viewModel.showSkipSegmentCard || viewModel.showMarkCard {
                 onFocusSkipSegment()
             } else {
                 moveFocus(to: origin)
@@ -1557,7 +1557,7 @@ struct PlayerControls: View {
             } else if let index = transportFocusOrder.firstIndex(of: origin),
                       index > 0 {
                 moveFocus(to: transportFocusOrder[index - 1])
-            } else if origin == transportFocusOrder.first, viewModel.showSkipSegmentCard {
+            } else if origin == transportFocusOrder.first, viewModel.showSkipSegmentCard || viewModel.showMarkCard {
                 onFocusSkipSegment()
             }
         case .right:
@@ -3760,11 +3760,41 @@ struct NextEpisodeOverlay: View {
     }
 }
 
+/// In the place and the look of the Skip button, when there is nothing to skip because nobody knows it.
+struct MarkOverlay: View {
+    let label: String
+    let isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ThemeprintMark(bars: isFocused ? .black : .white)
+                .frame(width: 38, height: 38)
+                .frame(width: 46, height: 46)
+                .background { Circle().fill(isFocused ? Color.black.opacity(0.10) : Color.white.opacity(0.14)) }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundColor(isFocused ? .black : .white)
+                Text(L10n.string("player_mark_not_found", fallback: "Not found"))
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundColor(isFocused ? .black.opacity(0.62) : .white.opacity(0.62))
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 30)
+        .padding(.vertical, 12)
+        .fixedSize()
+        .modifier(PlayerGlassCapsuleBackground(filled: isFocused))
+        .animation(.easeInOut(duration: 0.18), value: isFocused)
+    }
+}
+
 struct SkipSegmentOverlay: View {
     let interval: SkipInterval
     let countdown: Int?
     var isFocused: Bool
     var targetsPostCredits: Bool = false
+    var showsHint: Bool = false
     @AppStorage(SettingsKey.showSkipSource) private var showSkipSource = false
 
     var body: some View {
@@ -3797,6 +3827,17 @@ struct SkipSegmentOverlay: View {
         .padding(.vertical, 12)
         .fixedSize()
         .modifier(PlayerGlassCapsuleBackground(filled: isFocused))
+        .overlay(alignment: .bottomLeading) {
+            // The menu under a held Select can't be seen, so a word about it. Under the capsule, which stays short.
+            Text(L10n.string("player_skip_hold", fallback: "Hold if it doesn't fit"))
+                .font(.system(size: 18, weight: .medium))
+                .foregroundColor(.white.opacity(0.85))
+                .shadow(color: .black.opacity(0.7), radius: 4)
+                .fixedSize()
+                .padding(.leading, 28)
+                .offset(y: 32)
+                .opacity(showsHint && isFocused ? 1 : 0)
+        }
         .animation(.easeInOut(duration: 0.18), value: isFocused)
         .animation(.easeInOut(duration: 0.18), value: countdown)
     }
@@ -3820,6 +3861,17 @@ struct SkipSegmentOverlay: View {
             return "\(range) · \(source)"
         }
         return range
+    }
+}
+
+extension SkipInterval {
+    var refusalLabel: String {
+        switch kindName {
+        case "opening": L10n.string("player_opening_does_not_fit", fallback: "Opening Doesn't Fit")
+        case "ending": L10n.string("player_ending_does_not_fit", fallback: "Ending Doesn't Fit")
+        case "credits": L10n.string("player_credits_do_not_fit", fallback: "Credits Don't Fit")
+        default: L10n.string("player_time_does_not_fit", fallback: "Doesn't Fit")
+        }
     }
 }
 
@@ -4306,6 +4358,8 @@ struct PlayerSettingsPanel: View {
         case loadingStatus
         case debugOverlay
         case refused(PlaybackChapters.Kind)
+        case refusedCredits
+        case marked
         case aspect(String)
         case style(StyleControl)
         /// A font in the Font list: a built-in option's name, or "custom:" and an added family.
@@ -5954,6 +6008,17 @@ struct PlayerSettingsPanel: View {
                     VStack(spacing: 12) {
                         refuseRow(.opening, title: L10n.string("player_opening_does_not_fit", fallback: "Opening Doesn't Fit"))
                         refuseRow(.ending, title: L10n.string("player_ending_does_not_fit", fallback: "Ending Doesn't Fit"))
+                        if let areRefused = viewModel.areCreditsRefused {
+                            simpleRow(
+                                title: L10n.string("player_credits_do_not_fit", fallback: "Credits Don't Fit"),
+                                subtitle: SkipSegmentOverlay.optionSubtitle(for: viewModel.pictureSkipIntervals.first, showSource: showSkipSource),
+                                isSelected: areRefused, focusKey: .refusedCredits, isRefusal: true
+                            ) {
+                                viewModel.refuseCredits()
+                            }
+                        }
+
+                        if viewModel.canMark { markRow }
 
                         toggleRow(
                             title: L10n.string("playback_show_loading_status", fallback: "Show loading status"),
@@ -5996,8 +6061,20 @@ struct PlayerSettingsPanel: View {
                 title: title,
                 subtitle: SkipSegmentOverlay.optionSubtitle(for: viewModel.segment(kind), showSource: showSkipSource),
                 isSelected: isRefused,
-                focusKey: .refused(kind)
+                focusKey: .refused(kind),
+                isRefusal: true
             ) { viewModel.refuse(kind) }
+        }
+    }
+
+    /// Sets the times by hand.
+    private var markRow: some View {
+        simpleRow(
+            title: L10n.string("player_mark_by_hand", fallback: "Mark by Hand"),
+            subtitle: viewModel.isMarkingFilm ? L10n.string("player_mark_row_movie", fallback: "Credits or a scene in them") : L10n.string("player_mark_row_episode", fallback: "Opening, ending or a scene"),
+            isSelected: !viewModel.markedSkipIntervals.isEmpty, focusKey: .marked
+        ) {
+            viewModel.startMarking()
         }
     }
 
@@ -6343,16 +6420,19 @@ struct PlayerSettingsPanel: View {
         subtitle: String? = nil,
         isSelected: Bool,
         focusKey: Focus,
+        isRefusal: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         let isFocused = focus == focusKey
+        // A darker red on the focused row's white.
+        let color: Color = isRefusal ? (isFocused ? Color(red: 0.78, green: 0.08, blue: 0.10) : Color(red: 1, green: 0.42, blue: 0.40)) : isFocused ? .black : .white
         return Button(action: action) {
             HStack(spacing: 14) {
                 if let subtitle {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
                             .font(.system(size: 27, weight: .semibold))
-                            .foregroundColor(isFocused ? .black : .white)
+                            .foregroundColor(color)
                             .lineLimit(1)
                         Text(subtitle)
                             .font(.system(size: 19, weight: .medium))
@@ -6362,14 +6442,14 @@ struct PlayerSettingsPanel: View {
                 } else {
                     Text(title)
                         .font(.system(size: 27, weight: .semibold))
-                        .foregroundColor(isFocused ? .black : .white)
+                        .foregroundColor(color)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 if isSelected {
                     Image(systemName: "checkmark")
                         .font(.system(size: 25, weight: .bold))
-                        .foregroundColor(isFocused ? .black : .white)
+                        .foregroundColor(color)
                 }
             }
             .padding(.horizontal, 26)
@@ -6378,7 +6458,7 @@ struct PlayerSettingsPanel: View {
             .frame(height: subtitle == nil ? 68 : nil)
             .background(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(isFocused ? Color.white : Color.white.opacity(0.07))
+                    .fill(isFocused ? Color.white : isRefusal ? Color.red.opacity(0.18) : Color.white.opacity(0.07))
             )
         }
         .buttonStyle(PosterCardButtonStyle())

@@ -1,5 +1,5 @@
 {
-  "version": 22,
+  "version": 24,
   "guides": [
     {
       "id": "aiostreams",
@@ -639,7 +639,7 @@
     },
     {
       "id": "openings",
-      "title": "Openings and Endings by Sound",
+      "title": "Themeprint: Openings, Endings and Credits",
       "file": "openings.md",
       "keywords": [
         "animethemes",
@@ -678,7 +678,36 @@
         "whole file",
         "second connection",
         "skip source",
-        "show skip source"
+        "show skip source",
+        "themeprint",
+        "credits by picture",
+        "movie credits",
+        "closing credits",
+        "end credits",
+        "skip credits",
+        "post-credits",
+        "post credits",
+        "scene after the credits",
+        "credits don't fit",
+        "wrong credits",
+        "titulky filmu",
+        "závěrečné titulky",
+        "zaverecne titulky",
+        "potitulk",
+        "scéna po titulc",
+        "25 minutes",
+        "share anonymously",
+        "anonymous",
+        "anonymn",
+        "don't share",
+        "mark by hand",
+        "mark opening",
+        "mark ending",
+        "mark credits",
+        "manually",
+        "označit ručně",
+        "rucne",
+        "ručně"
       ]
     },
     {

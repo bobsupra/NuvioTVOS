@@ -12,6 +12,14 @@ the public-API contract.
 
 ### Nuvio Host Patches
 
+- **A keyframe with the time it stands at (Nuvio host patch).** `FrameExtractor.keyframe(at:maxWidth:)`
+  returns a `KeyframeOutcome`: the picture and its own timestamp. A host that looks through a whole
+  stretch of a title has to know which picture it got, and `thumbnail` does not say. In a Matroska file
+  without Cues it lands on a cluster shortly before the time and takes the first keyframe after it,
+  instead of reading up to the last one before it, and every cluster found narrows the next search;
+  `isNearby` tells the host that other keyframes may lie in between. Nuvio finds a movie's closing
+  credits with it. `softwareBytesAhead` states what the software path has loaded ahead in bytes, for
+  streams whose packets carry no times (VC-1) and whose `bufferedPosition` stays at the playhead.
 - **A jump lands where it was asked to after a segment opened below its boundary (Nuvio host patch).**
   Such a segment (AE#418) makes AVPlayer show its whole run late, and a seek was aimed through that
   delay. AVPlayer takes the delay along only once it holds a second segment of the run, so a jump soon

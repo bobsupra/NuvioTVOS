@@ -479,6 +479,93 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertFalse(OpeningSound.hasMarkedEnding(in: [outro("introdb-season"), outro(OpeningSound.provider), intro(1, 91, "introdb")]))
     }
 
+    /// Every episode closes with the same jingle, and the credits before it can be longer or shorter.
+    func testAnEndingIsToldByItsBeginningOnly() {
+        var known = episode(1, heard: 1300...1340, opening: .init(start: 1300, end: 1340))
+        known.isToldByBeginning = true
+        var matcher = OpeningMatcher(episodes: [known])
+        XCTAssertTrue(findings(&matcher, to: 1500, same: 1430...1440, shift: 100).isEmpty)
+        matcher = OpeningMatcher(episodes: [known])
+        XCTAssertEqual(findings(&matcher, to: 1500, same: 1405...1440, shift: 100).map(\.finding.opening), [.init(start: 1400, end: 1440)])
+    }
+
+    func testOnlyAWholeEndingMeasuredOnThisFileTeachesTheNextEpisodes() {
+        func ending(_ provider: String, _ start: Double = 1300, _ end: Double = 1340, _ type: String = "outro") -> SkipInterval {
+            SkipInterval(startTime: start, endTime: end, type: type, provider: provider)
+        }
+        let measured = { OpeningSound.measuredEnding(in: $0, duration: 1340) }
+        XCTAssertEqual(measured([intro(60, 90, "chapters"), ending(FilmCredits.provider, 1300, 1345)]), .init(start: 1300, end: 1340))
+        XCTAssertNotNil(measured([ending("chapters")]))
+        XCTAssertNil(measured([ending("introdb")]))
+        XCTAssertNil(measured([ending(OpeningSound.provider)]))
+        XCTAssertNil(measured([]))
+        // A scene between them isn't skipped, and the music doesn't know about it.
+        XCTAssertNil(measured([ending(FilmCredits.provider, 1200, 1230, SkipInterval.creditsBeforeSceneType), ending(FilmCredits.provider)]))
+    }
+
+    func testAnEndingIsListenedToWhereTheOtherEpisodesHadIt() {
+        let songs = [episode(1, opening: .init(start: 1300, end: 1340)), episode(2, opening: .init(start: 1262, end: 1300))]
+        XCTAssertEqual(OpeningSamples.endingPlaces(like: songs, duration: 2000), [1970, 1978])
+        XCTAssertEqual(OpeningSamples.endingPlaces(like: songs + [episode(3, opening: .init(start: 1200, end: 1300))], duration: 2000), [1970, 1978, 1910, 1918])
+        XCTAssertEqual(OpeningSamples.endingPlaces(like: [], duration: 2000), [])
+        // The closing music repeats every 16 seconds, and it began under the last scene.
+        XCTAssertFalse(OpeningSamples.isEndingPlace(1944, like: songs, duration: 2000))
+        XCTAssertTrue(OpeningSamples.isEndingPlace(1955, like: songs, duration: 2000))
+        XCTAssertFalse(OpeningSamples.isEndingPlace(1960, like: [], duration: 2000))
+    }
+
+    /// Beside the closing credits nobody wants to mark an opening. Where there is another episode to compare with, the
+    /// offer waits for the end of the listening, so a short episode needs time after that as well.
+    func testMarkingTheOpeningIsOfferedOnlyWhereOneCanBe() {
+        XCTAssertTrue(SkipMarking.isOpeningNear(at: 600, of: 2895))
+        XCTAssertFalse(SkipMarking.isOpeningNear(at: 2828, of: 2895))
+        XCTAssertTrue(SkipMarking.isOpeningNear(at: OpeningSound.listenSeconds, of: 1420))
+        XCTAssertFalse(SkipMarking.isOpeningNear(at: 1330, of: 1420))
+    }
+
+    /// Set by hand once the listening is over, the opening is learned from what was heard of the file before.
+    func testAnOpeningSetByHandIsLearnedFromWhatWasHeardBefore() {
+        let mark = HeardOpening(start: 126, end: 216), before = episode(1, heard: 0...290)
+        let nothing = OpeningSound.learned(HeardEpisode(episode: 1), by: nil, marked: mark, isSure: true)
+        XCTAssertLessThan(nothing.heardOpeningSeconds, OpeningListener.shortestPiece)
+        let learned = OpeningSound.learned(HeardEpisode(episode: 1).filled(from: before), by: nil, marked: mark, isSure: true)
+        XCTAssertEqual(learned.opening, mark)
+        XCTAssertTrue(learned.isCertain && learned.hasWholeOpening)
+        // What this time heard as well isn't there twice.
+        XCTAssertEqual(before.filled(from: episode(1, heard: 60...120)).pieces, before.pieces)
+        XCTAssertEqual(before.filled(from: nil), before)
+        let both = episode(1, heard: 200...290).filled(from: episode(1, heard: 0...150))
+        XCTAssertTrue(both.covers(0, 150) && both.covers(200, 290))
+    }
+
+    func testTheEndingsOfAShowStandBesideItsOpenings() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let show = OpeningSoundStore.endings(of: "tt1"), whole = 1300.0...1340.0
+        OpeningSoundStore.save(episode(1, opening: .init(start: 60, end: 90)), taught: [:], show: "tt1", season: 2, in: folder)
+        for (season, number) in [(1, 10), (2, 1), (2, 2)] {
+            OpeningSoundStore.save(episode(number, heard: whole, opening: .init(start: 1300, end: 1340)), taught: [:], show: show, season: season, in: folder)
+        }
+        var unsure = episode(3, heard: whole, opening: .init(start: 1300, end: 1340))
+        unsure.isUnsure = true
+        OpeningSoundStore.save(unsure, taught: [:], show: show, season: 2, in: folder)
+        let songs = OpeningSoundStore.loadEndings(show: "tt1", season: 2, without: 2, in: folder)
+        XCTAssertEqual(songs.map(\.episode), [1, 10])
+        XCTAssertTrue(songs.allSatisfy { $0.isToldByBeginning == true })
+        XCTAssertEqual(OpeningSoundStore.load(show: "tt1", season: 2, in: folder).count, 1)
+    }
+
+    /// Many shows play another song after every episode.
+    func testThreeEndingsWithAnotherSongAreEnoughToAskNoMore() {
+        var one = episode(1, opening: .init(start: 1300, end: 1340))
+        let two = episode(2, opening: .init(start: 1300, end: 1340))
+        let three = episode(3, opening: .init(start: 1300, end: 1340))
+        XCTAssertTrue(OpeningSoundStore.areEndingsAlike([one, two]))
+        XCTAssertFalse(OpeningSoundStore.areEndingsAlike([one, two, three]))
+        one.isAlike = true
+        XCTAssertTrue(OpeningSoundStore.areEndingsAlike([one, two, three]))
+    }
+
     func testOnlyAnOpeningSomebodyMarkedIsLearned() {
         XCTAssertNil(OpeningSound.marked(in: [intro(200, 290, OpeningSound.provider), intro(200, 290, "introdb-season")]))
         XCTAssertNil(OpeningSound.marked(in: [intro(0, 400, "introdb"), intro(0, 2, "introdb")]))
@@ -617,6 +704,10 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(segments(without: [intro(101, 189, OpeningSound.keptProvider)], sound: []), [outro])
         let better = intro(400, 490, OpeningSound.provider)
         XCTAssertEqual(segments(without: [intro(100, 190, OpeningSound.provider)], sound: [better]), [better, outro])
+        // A recap is refused as one, too.
+        let recap = SkipInterval(startTime: 100, endTime: 190, type: "recap", provider: "introdb")
+        XCTAssertEqual(segments(without: [recap]), [shared, outro])
+        XCTAssertTrue(OpeningSound.isSameKind(recap, SkipInterval(startTime: 0, endTime: 30, type: "Recap", provider: "chapters")))
         // An opening's refusal says nothing about the ending.
         XCTAssertEqual(segments(without: [intro(1300, 1390, "introdb")]), [shared, outro])
     }
@@ -787,6 +878,52 @@ final class OpeningSoundTests: XCTestCase {
             part.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: part.count) }
             await listener.hear(AudioTapBuffer(buffer: buffer, sourceTime: Double(start) / 48_000))
         }
+    }
+
+    /// Another release of the same episode begins with a logo, so everything in it comes later.
+    func testARecapIsFoundInAnotherRelease() async throws {
+        let recap = melody(seconds: 40, seed: 7), story = melody(seconds: 30, seed: 8)
+        let one = OpeningListener(episode: 2, others: []) { _, _ in }
+        try await play(recap + story, to: one)
+        let heard = await one.finish()
+        let sound = try XCTUnwrap(heard.recap(at: .init(start: 0, end: 40)))
+        XCTAssertNil(heard.recap(at: .init(start: 300, end: 340)), "never heard")
+
+        let found = Recaps()
+        let two = OpeningListener(episode: 2, others: []) { _, _ in }
+        await two.listenForRecap([sound]) { found.add($0) }
+        try await play(melody(seconds: 12, seed: 1) + Array(recap.prefix(10 * 48_000)), to: two)
+        XCTAssertEqual(try XCTUnwrap(found.all.first).start, 12, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(found.all.first).end, 52, accuracy: 0.5)
+
+        // The sound came from the database only after it was played, and once is enough.
+        let late = Recaps()
+        let three = OpeningListener(episode: 2, others: []) { _, _ in }
+        try await play(melody(seconds: 12, seed: 1) + recap, to: three)
+        await three.listenForRecap([sound]) { late.add($0) }
+        try await play(story, to: three)
+        XCTAssertEqual(late.all.map { $0.start.rounded() }, [12])
+
+        // Another episode has another one.
+        let other = Recaps()
+        let four = OpeningListener(episode: 3, others: []) { _, _ in }
+        await four.listenForRecap([sound]) { other.add($0) }
+        try await play(melody(seconds: 40, seed: 11) + story, to: four)
+        XCTAssertTrue(other.all.isEmpty)
+    }
+
+    func testARecapIsAShortPartOfTheFirstHalf() {
+        XCTAssertEqual(OpeningSound.toldRecap(.init(start: 0, end: 58), duration: 2400, by: "shared")?.type, "recap")
+        XCTAssertNil(OpeningSound.toldRecap(.init(start: 0, end: 400), duration: 2400, by: "shared"))
+        XCTAssertNil(OpeningSound.toldRecap(.init(start: 1300, end: 1360), duration: 2400, by: "shared"))
+        XCTAssertNil(OpeningSound.toldRecap(nil, duration: 2400, by: "shared"))
+    }
+
+    private final class Recaps: @unchecked Sendable {
+        private let lock = NSLock()
+        private var found: [HeardOpening] = []
+        var all: [HeardOpening] { lock.withLock { found } }
+        func add(_ one: HeardOpening) { lock.withLock { found.append(one) } }
     }
 
     /// The next episode has a middle that is 4 s longer, as real title sequences do.
@@ -1277,6 +1414,7 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: OpeningSound.unsureProvider).sourceLabel, "Sound")
         XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: OpeningSound.sharedProvider).sourceLabel, "Shared")
         XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: OpeningSound.anonymousProvider).sourceLabel, "Shared")
+        XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "outro", provider: FilmCredits.provider).sourceLabel, "Picture")
         XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: "chapters").sourceLabel, "Chapters")
         XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: PlexSkipMarkers.provider).sourceLabel, "Plex")
         XCTAssertEqual(SkipInterval(startTime: 0, endTime: 90, type: "intro", provider: "introdb").sourceLabel, "IntroDB")

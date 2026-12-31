@@ -664,6 +664,10 @@ extension AetherEngine {
         softwareHost?.vodPacketCacheSnapshot
     }
 
+    /// Bytes the software route has loaded and not played yet (Nuvio host patch). `bufferedPosition` stays at the
+    /// playhead for a stream whose packets don't tell their time (VC-1). nil on the other routes.
+    public var softwareBytesAhead: Int? { softwarePacketCacheSnapshot?.bytes }
+
     /// Freshly stat-ed on-disk footprint of the segment cache. nil when no native session is active. Used by `aetherctl live --report-cache-bytes`.
     public var segmentCacheDiskBytes: Int64? {
         nativeVideoSession?.segmentCacheDiskBytes

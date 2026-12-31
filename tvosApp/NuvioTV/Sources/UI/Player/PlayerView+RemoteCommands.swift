@@ -16,6 +16,7 @@ extension PlayerView {
                     transportTrace("source=remoteCommand outcome=suppressed-error")
                     return
                 }
+                guard viewModel.marking == nil else { return }
                 guard didReportPlaybackStarted else {
                     transportTrace("source=remoteCommand outcome=reveal-controls")
                     revealControlsAndFocusSettings()
@@ -58,6 +59,10 @@ extension PlayerView {
         viewModel.lastRemoteBackHandledAt = now
 
         PlaybackTimelineRecorder.record(.backPressed, engine: viewModel.activeEngineKind)
+        if viewModel.marking != nil {
+            viewModel.markingBack()
+            return
+        }
         if viewModel.isSceneDetailVisible {
             withAnimation(.easeInOut(duration: 0.2)) {
                 viewModel.closeSceneDetail()

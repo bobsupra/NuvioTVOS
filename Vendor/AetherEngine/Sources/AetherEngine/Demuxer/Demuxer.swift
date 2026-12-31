@@ -468,6 +468,10 @@ public final class Demuxer: @unchecked Sendable {
     /// AE#1320: how long a seek to a keyframe reads for one. Past that it lands further back unchecked, and the
     /// caller reads up to the keyframe itself. A variable for the tests, which must not depend on the clock.
     var matroskaKeyframeReadSeconds = 3.0
+    /// The clusters `seekNearby` has come across, in the order of the file (Nuvio host patch).
+    var nearbyClusters: [MatroskaClusterLocator.Cluster] = []
+    /// Whether the last seek was a `seekNearby` without an index: keyframes may lie between where it landed and its target.
+    var landedNearby = false
     /// AE#1320: the video stream a seek landed on without a keyframe there. Its packets are dropped up to the next
     /// one, or up to the seek's target: libavformat does that only for a stream it does not parse, and H.264 is
     /// parsed. Guarded by `accessLock`.
@@ -5689,5 +5693,54 @@ struct ProbeReport: Equatable, Sendable {
         default:
             return false
         }
+    }
+}
+
+// MARK: - Single pictures without Cues (Nuvio host patch)
+
+extension Demuxer {
+    /// For single pictures from many places of a film without Cues. The next video packet is the first keyframe
+    /// after a cluster shortly before `seconds`, so nothing is read twice, and every cluster found on the way
+    /// narrows the next search. Everywhere else it is the ordinary seek.
+    func seekNearby(to seconds: Double) -> Bool {
+        accessLock.lock()
+        var isUnlocked = false
+        landedNearby = false
+        func plain() -> Bool { accessLock.unlock(); isUnlocked = true; return seek(to: seconds) }
+        defer { if !isUnlocked { accessLock.unlock() } }
+        guard let ctx = formatContext, timeSeekableReader == nil, !isDiscSource, ctx.pointee.duration > 0,
+              Self.isMatroska(ctx), let scale = Self.matroskaTimestampScale(ctx), let pb = ctx.pointee.pb,
+              case let anchor = av_find_default_stream_index(ctx), anchor >= 0, let stream = ctx.pointee.streams[Int(anchor)],
+              let start = Self.firstMatroskaIndexEntry(ctx) else { return plain() }
+        let reach = Int64(Self.matroskaIndexReachSeconds / scale)
+        guard !matroskaIndexCovers(ctx, target: Int64(seconds / scale), scale: scale, reach: reach),
+              beginByteSpaceRepositionLocked(ctx) else { return plain() }
+        if matroskaIndexedThrough == nil {
+            // As above: the Cues are read on the first seek.
+            _ = Self.seekToMatroskaEntry(ctx, stream: stream, start)
+            clearLatchedReadStateLocked(ctx)
+            latchMatroskaIndexReachLocked(ctx)
+            guard !matroskaIndexCovers(ctx, target: Int64(seconds / scale), scale: scale, reach: reach) else { return plain() }
+        }
+        let began = Date(), target = Int64(seconds / scale), size = avio_size(pb)
+        let endSeconds = (Double(max(0, ctx.pointee.start_time)) + Double(ctx.pointee.duration)) / Double(AV_TIME_BASE)
+        let below = nearbyClusters.last { $0.ticks <= target } ?? start
+        let above = nearbyClusters.first { $0.ticks > target }
+        let isSparing = openProfile.avioHeldConnection || (avioProvider as? AVIOReader)?.originAllowsOneRequest == true
+        var found: [MatroskaClusterLocator.Cluster] = []
+        let result = MatroskaClusterLocator.locate(
+            target: target, window: Int64(5 / scale), start: below, size: above?.position ?? size,
+            endTicks: above?.ticks ?? Int64(endSeconds / scale),
+            maxProbes: isSparing ? MatroskaClusterLocator.maxProbesOnSparingOrigin : MatroskaClusterLocator.maxProbes, note: { found.append($0) }
+        ) { offset, count in readForClusterSearchLocked(ctx, pb: pb, offset: offset, count: count) }
+        nearbyClusters = (nearbyClusters + found.filter { !nearbyClusters.contains($0) }).sorted { $0.position < $1.position }
+        matroskaIndexHasHoles = true
+        clearLatchedReadStateLocked(ctx)
+        let ok = Self.seekToMatroskaEntry(ctx, stream: stream, result.cluster)
+        (dropsUntilKeyframe, landedNearby) = ((anchor, Int64.max), true)
+        finishByteSpaceRepositionLocked(ctx, landedTimestampSeek: ok)
+        EngineLog.emit(String(format: "[Demuxer] nearby %.1f s: cluster at %.1f s, %d probes, %d KB, %.1f s%@", seconds, Double(result.cluster.ticks) * scale,
+                              result.probes, Int(result.bytesRead) / 1024, Date().timeIntervalSince(began), avioProvider?.readDeadlineFired == true ? ", out of time" : ""), category: .demux)
+        return ok
     }
 }

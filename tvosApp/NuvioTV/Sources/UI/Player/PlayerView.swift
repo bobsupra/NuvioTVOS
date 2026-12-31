@@ -360,7 +360,7 @@ struct PlayerView: View {
 
     func focusSkipSegment() {
         DispatchQueue.main.async {
-            guard viewModel.showSkipSegmentCard,
+            guard viewModel.showSkipSegmentCard || viewModel.showMarkCard,
                   !viewModel.postPlayState.isVisible,
                   !viewModel.showSettingsPanel,
                   !viewModel.showScenePanel,

@@ -133,6 +133,7 @@ extension PlayerView {
             pauseOverlayLayer
             pausedDownloadsLayer
             skipSegmentLayer
+            markLayer
             nextEpisodeLayer
             stillWatchingLayer
             playerControlsLayer
@@ -428,7 +429,9 @@ extension PlayerView {
             },
             onTapUp: {
                 if canRevealControlsFromRemotePress {
+                    let leadsToMark = viewModel.showMarkCard
                     viewModel.revealControls()
+                    if leadsToMark { DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { focusSkipSegment() } }
                 } else if canFocusTransportFromTimeline {
                     viewModel.suppressTransportUpBriefly()
                     skipSegmentFocused = false
@@ -802,6 +805,10 @@ extension PlayerView {
             .zIndex(3)
     }
 
+    private var isFocusAway: Bool {
+        !(skipSegmentFocused || nextEpisodeFocused || cancelAutoPlayFocused || remoteInputFocused)
+    }
+
     @ViewBuilder
     var skipSegmentLayer: some View {
         if viewModel.showSkipSegmentCard
@@ -820,13 +827,37 @@ extension PlayerView {
                 SkipSegmentOverlay(
                     interval: interval,
                     countdown: viewModel.skipSegmentCountdown,
-                    isFocused: skipSegmentFocused,
-                    targetsPostCredits: viewModel.activeSkipTargetsPostCredits
+                    isFocused: skipSegmentFocused || viewModel.isSkipMenuOpen,
+                    targetsPostCredits: viewModel.activeSkipTargetsPostCredits,
+                    showsHint: viewModel.isThemeprintOn(for: interval)
                 )
             }
             .buttonStyle(PosterCardButtonStyle())
             .focusEffectDisabledIfAvailable()
             .focused($skipSegmentFocused)
+            .contentShape(.contextMenuPreview, Capsule())
+            .contextMenu {
+                Button(role: .destructive) {
+                    viewModel.refuseActiveInterval()
+                } label: {
+                    Label(interval.refusalLabel, systemImage: "hand.thumbsdown")
+                }
+                if viewModel.canMark {
+                    Button {
+                        viewModel.isSkipMenuOpen = false
+                        viewModel.startMarking(interval.isIntro ? .opening : interval.isRecap ? .recap : .ending)
+                    } label: {
+                        Label(L10n.string("player_mark_by_hand", fallback: "Mark by Hand"), systemImage: "slider.horizontal.below.rectangle")
+                    }
+                }
+            }
+            // The system says nothing about an open menu, but it is the only thing that takes the focus
+            // from the button without anything here getting it.
+            .onChange(of: isFocusAway) { _, isAway in
+                let isOpen = isAway && !viewModel.showControls
+                if viewModel.isSkipMenuOpen != isOpen { viewModel.isSkipMenuOpen = isOpen }
+            }
+            .onDisappear { if viewModel.isSkipMenuOpen { viewModel.isSkipMenuOpen = false } }
             .onExitCommand(perform: handleRemoteBack)
             .onAppear {
                 guard !viewModel.showControls,
@@ -883,6 +914,43 @@ extension PlayerView {
                     }
                 default:
                     break
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .padding(.leading, 60)
+            .padding(.bottom, viewModel.showControls ? 252 : 54)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .zIndex(3)
+        }
+    }
+
+    /// Whether the Next Episode card leads to the Skip button, or to the one in its place, which only works with the controls.
+    private var canFocusSkipSegment: Bool { viewModel.showSkipSegmentCard || (viewModel.showMarkCard && viewModel.showControls) }
+
+    /// Where the Skip button would be, to mark what nobody found. It never takes the focus by itself.
+    @ViewBuilder
+    var markLayer: some View {
+        if viewModel.showMarkCard, !viewModel.isScrubbing, !viewModel.isHoldingSeek, !viewModel.showPauseOverlay {
+            Button {
+                guard !isWakingFromBackground else { return }
+                skipSegmentFocused = false
+                viewModel.startMarking(viewModel.unfound.first ?? .ending)
+            } label: {
+                MarkOverlay(label: viewModel.unfoundLabel, isFocused: skipSegmentFocused)
+            }
+            .buttonStyle(PosterCardButtonStyle())
+            .focusEffectDisabledIfAvailable()
+            .focused($skipSegmentFocused)
+            .disabled(!viewModel.showControls || (viewModel.isTimelineFocused && !skipSegmentFocused))
+            .onExitCommand(perform: handleRemoteBack)
+            .onMoveCommand { direction in
+                guard !isWakingFromBackground, direction == .down || direction == .right else { return }
+                if direction == .down { viewModel.suppressTimelineDownBriefly() }
+                skipSegmentFocused = false
+                if direction == .right, viewModel.showNextEpisodeCard {
+                    focusNextEpisode(allowWhenControlsVisible: true)
+                } else {
+                    requestedControlFocus = direction == .down ? .timeline : .firstTransportButton
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -1014,7 +1082,7 @@ extension PlayerView {
                             requestedControlFocus = .settings
                         }
                     case .left:
-                        if viewModel.showSkipSegmentCard {
+                        if canFocusSkipSegment {
                             nextEpisodeFocused = false
                             focusSkipSegment()
                         } else if viewModel.showControls {
@@ -1067,7 +1135,7 @@ extension PlayerView {
                                 requestedControlFocus = .settings
                             }
                         case .left:
-                            if viewModel.showSkipSegmentCard {
+                            if canFocusSkipSegment {
                                 cancelAutoPlayFocused = false
                                 focusSkipSegment()
                             } else if viewModel.showControls {
@@ -1126,7 +1194,11 @@ extension PlayerView {
     @ViewBuilder
     var settingsPanelLayer: some View {
         // Settings panel (subtitles / audio / speed), over the dimmed video.
-        if viewModel.showSettingsPanel {
+        if viewModel.marking != nil, let pictures = viewModel.markingPictures {
+            SkipMarkingView(viewModel: viewModel, pictures: pictures, onBack: handleRemoteBack)
+                .transition(.opacity)
+                .zIndex(60)
+        } else if viewModel.showSettingsPanel {
             PlayerSettingsPanel(viewModel: viewModel, didReportPlaybackStarted: didReportPlaybackStarted) {
                 viewModel.showSettingsPanel = false
             }

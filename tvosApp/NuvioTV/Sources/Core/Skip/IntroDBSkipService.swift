@@ -80,6 +80,13 @@ struct SkipInterval: Identifiable, Equatable, Codable {
     /// A look at the next episode.
     var isPreview: Bool { type == Self.previewType }
 
+    /// "opening", "ending", "recap", "preview" or "credits", whatever its source calls it.
+    var kindName: String {
+        if isIntro { return "opening" }
+        if isMovieCredits { return "credits" }
+        return isRecap ? "recap" : isPreview ? "preview" : "ending"
+    }
+
     /// Whether nothing but a last moment comes after it.
     func reachesEnd(of duration: Double) -> Bool {
         duration > 0 && duration - endTime <= Self.lastMoment
@@ -122,6 +129,12 @@ struct SkipInterval: Identifiable, Equatable, Codable {
             return "Sound"
         case OpeningSound.sharedProvider, OpeningSound.anonymousProvider:
             return "Shared"
+        case FilmCredits.provider:
+            return "Picture"
+        case SkipMarking.provider:
+            return "You"
+        case SkipMarking.sharedProvider, SkipMarking.anonymousProvider:
+            return "By Hand"
         case "chapters":
             return "Chapters"
         case PlexSkipMarkers.provider:

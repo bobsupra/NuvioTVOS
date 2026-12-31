@@ -98,6 +98,11 @@ extension PlayerViewModel {
         case .unknown: showPlayerToast("Nuvio can't do that")
         case .skipIntro: skipSegmentByGesture()
         case .watch(let kind): watchByVoice(kind)
+        case .scene: sceneByVoice()
+        case .refuse(let kind): refuseByVoice(kind)
+        case .mark(let what): markByVoice(what)
+        case .removeMarks:
+            if markedSkipIntervals.isEmpty { showPlayerToast("You have set no times here") } else { removeAllMarks() }
         case .restart: seek(to: 0)
         case .nextChapter: jumpChapter(forward: true)
         case .previousChapter: jumpChapter(forward: false)
@@ -116,6 +121,46 @@ extension PlayerViewModel {
         }
         watchInterval(segment)
         showPlayerToast(kind == .opening ? "Opening" : "Ending")
+    }
+
+    /// The next scene between or after the credits, or the last one again.
+    private func sceneByVoice() {
+        let duration = time.duration
+        let scenes = skipSegments.compactMap { $0.followingPostCreditsScene(intervals: skipSegments, duration: duration) }.filter { !$0.isPreview }.map(\.startTime)
+        guard let scene = scenes.filter({ $0 > time.current }).min() ?? scenes.max() else {
+            showPlayerToast("No scene after the credits is known here")
+            return
+        }
+        seek(to: scene)
+        showPlayerToast("Scene after the credits")
+    }
+
+    /// Without a word of what to mark the screen asks first.
+    private func markByVoice(_ what: SkipMarking.What?) {
+        guard canMark else {
+            showPlayerToast("Nothing can be marked here")
+            return
+        }
+        guard marking == nil else { return }
+        if sidePanel != nil { closeSidePanel() }
+        startMarking(what ?? .ending)
+        // A movie has no opening and no recap to mark, and a scene lies in an ending that is known.
+        let canChoose = switch what {
+        case .opening, .recap: !isMarkingFilm
+        case .ending: true
+        case .scene: canMarkScene
+        case nil: false
+        }
+        if let what, canChoose { chooseMark(what) }
+    }
+
+    private func refuseByVoice(_ kind: PlaybackChapters.Kind) {
+        if kind == .ending, areCreditsRefused == false { refuseCredits(); return }
+        guard isRefused(kind) == false else {
+            showPlayerToast(kind == .opening ? "No opening is known here" : "No ending is known here")
+            return
+        }
+        refuse(kind)
     }
 
     /// Not past the end, which would start the next episode: a misheard number.

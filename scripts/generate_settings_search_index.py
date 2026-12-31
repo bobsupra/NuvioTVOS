@@ -79,6 +79,7 @@ PAGES = {
     ("SubtitleStyleEditor", "showingPresetsSheet"): "subtitlePresets",
     ("AboutSettingsView", "showingSideloadUpdates"): "sideloadUpdates",
     ("UsenetSettingsSection", "showingUsenetSettings"): "usenetSettings",
+    ("PlaybackSettingsView", "showingThemeprint"): "themeprint",
 }
 
 # Editors of one item (a server, a collection, a badge group), opened from a list: their
@@ -224,9 +225,16 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_playback_player_buttons": ["transport controls", "osd", "pip", "picture in picture", "speed"],
     "tvos_settings_chapters_skip": ["skip intro", "skip credits", "introdb", "aniskip"],
     "auto_skip_intro": ["skip intro", "introdb", "aniskip"],
-    "tvos_settings_opening_ahead": ["skip intro", "skip opening", "skip ending", "second connection", "find ahead", "dopředu", "druhé spojení"],
-    "tvos_settings_opening_by_sound": ["skip intro", "skip opening", "skip ending", "fingerprint", "animethemes", "shazam", "podle zvuku", "znělka"],
+    "tvos_settings_opening_ahead": ["skip intro", "skip opening", "skip ending", "second connection", "find ahead", "themeprint", "dopředu", "druhé spojení"],
+    "tvos_settings_opening_by_sound": ["skip intro", "skip opening", "skip ending", "fingerprint", "animethemes", "shazam", "themeprint", "recognize openings", "anime movies", "podle zvuku", "znělka", "anime filmy"],
+    "tvos_settings_themeprint": [
+        "skip intro", "skip credits", "skip opening", "skip ending", "post-credits", "scene after the credits", "fingerprint", "share", "sharing", "share openings", "share credits",
+        "don't share", "database", "github", "anonymous", "account", "sdílení", "sdílet", "databáze", "anonymně", "znělky", "titulky",
+    ],
+    "tvos_settings_credits_ahead": ["skip credits", "end credits", "movie credits", "second connection", "find ahead", "25 minutes", "themeprint", "dopředu", "25 minut"],
+    "tvos_settings_credits_by_picture": ["skip credits", "end credits", "closing credits", "film", "movie credits", "post-credits", "scene after the credits", "memory", "themeprint", "závěrečné titulky", "potitulková scéna", "scéna po titulcích", "podle obrazu"],
     "auto_skip_movie_credits": ["skip credits"],
+    "tvos_settings_offer_marking": ["mark opening", "mark ending", "mark credits", "by hand", "manually", "set the opening", "themeprint", "not found", "označit", "ručně"],
     "tvos_settings_auto_play_next_episode": ["binge", "up next"],
     "tvos_settings_still_watching_prompt": ["binge", "idle", "sleep", "auto pause", "countdown"],
     "settings_essential_mode_title": ["simple", "basic", "advanced", "beginner", "minimal", "mode"],
@@ -273,6 +281,7 @@ SUBTITLE_OVERRIDES: dict[str, tuple[str, str]] = {
 # on its group.
 ROWS = {
     "SettingsToggleRow": "toggle",
+    "SettingsMarkingRow": "toggle",
     "SettingsOptionRow": "option",
     "SettingsChoiceRow": "choice",
     "SettingsStepperRow": "stepper",

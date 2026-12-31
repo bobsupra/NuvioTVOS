@@ -88,6 +88,8 @@ final class OpeningInboxTests: XCTestCase {
         XCTAssertTrue(asks(site))
         XCTAssertFalse(asks(nil), "nowhere to send it")
         settings.set(false, forKey: SettingsKey.openingBySound)
+        XCTAssertTrue(asks(site), "movies' credits are found all the same")
+        settings.set(false, forKey: SettingsKey.creditsByPicture)
         XCTAssertFalse(asks(site))
         settings.set(true, forKey: SettingsKey.openingBySound)
         settings.set(true, forKey: SettingsKey.askedToShareOpenings)
@@ -122,6 +124,34 @@ final class OpeningInboxTests: XCTestCase {
         OpeningShare.stop(for: profile)
         XCTAssertNil(OpeningInbox.sender(of: profile))
         XCTAssertFalse(OpeningShare.isEnabled(in: settings))
+    }
+
+    /// On unless turned off, but not before the window about it was closed.
+    func testSharingIsOnOnceTheWindowWasSeen() {
+        let settings = ProfileSettings.store(for: profile), keys = [SettingsKey.shareOpenings, SettingsKey.askedToShareOpenings]
+        keys.forEach(settings.removeObject)
+        defer {
+            OpeningShare.stop(for: profile)
+            keys.forEach(settings.removeObject)
+        }
+        XCTAssertTrue(OpeningShare.isUndecided(settings))
+        XCTAssertFalse(OpeningShare.isSharing(profile, settings: settings, site: site), "nobody saw it yet")
+        OpeningShare.windowClosed(for: profile, site: nil)
+        XCTAssertFalse(OpeningShare.isSharing(profile, settings: settings, site: site), "nowhere to send it")
+        OpeningShare.windowClosed(for: profile, site: site)
+        XCTAssertTrue(OpeningShare.isSharing(profile, settings: settings, site: site))
+        XCTAssertEqual(OpeningShare.way(of: profile, site: site), .anonymous)
+        XCTAssertFalse(OpeningShare.shouldAsk(profile: profile, settings: settings, site: site))
+
+        OpeningShare.stop(for: profile)
+        OpeningShare.windowClosed(for: profile, site: site)
+        XCTAssertFalse(OpeningShare.isSharing(profile, settings: settings, site: site), "turned off stays off")
+        settings.removeObject(forKey: SettingsKey.askedToShareOpenings)
+        OpeningShare.windowClosed(for: profile, site: site)
+        XCTAssertFalse(OpeningShare.isSharing(profile, settings: settings, site: site), "turned off on another Apple TV")
+
+        settings.removeObject(forKey: SettingsKey.shareOpenings)
+        XCTAssertFalse(OpeningShare.isUndecided(settings), "who closed the older window without an answer was told that nothing is sent")
     }
 
     // MARK: Two kinds of times

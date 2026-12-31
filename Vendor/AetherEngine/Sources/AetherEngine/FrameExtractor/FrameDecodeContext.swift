@@ -168,6 +168,11 @@ final class FrameDecodeContext: @unchecked Sendable {
     static let stillReadDeadlineSeconds: TimeInterval = 8
     /// The deadline this context arms. Decode-queue only, like every other field the decode reads.
     var readDeadlineSeconds = stillReadDeadlineSeconds
+    /// Any keyframe near the asked time will do (`FrameExtractor.keyframe`, Nuvio host patch).
+    var takesNearby = false
+    /// Why the last decode came back without a picture.
+    private(set) var whyNone = ""
+    var landedNearby: Bool { demuxer?.landedNearby ?? false }
 
     /// A still requested more than this many seconds past the demuxer's known duration is treated as
     /// out of range and clamped (see `clampSeekSeconds`). The grace absorbs rounding on a last-frame scrub.
@@ -706,7 +711,11 @@ final class FrameDecodeContext: @unchecked Sendable {
             previousReceivedPTS = resume.lastPTS
         } else {
             avcodec_flush_buffers(ctx)
-            demuxer.seek(to: (residentTarget == nil && !relativeToFirstFrame) ? seekSeconds : 0)
+            if takesNearby {
+                _ = demuxer.seekNearby(to: seekSeconds)
+            } else {
+                demuxer.seek(to: (residentTarget == nil && !relativeToFirstFrame) ? seekSeconds : 0)
+            }
         }
         // AE#711 follow-up: a target measured from the first frame decoded rather than on the stream's
         // axis, for a cache segment whose fMP4 tfdt may be absolute or zero-based (after a producer
@@ -719,6 +728,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         }
         let deadline = residentDeadline ?? ContinuousClock.now.advanced(by: residentBudget)
         var packetCount = 0
+        whyNone = ""
 
         var frame: UnsafeMutablePointer<AVFrame>? = av_frame_alloc()
         guard frame != nil else { return nil }
@@ -840,9 +850,11 @@ final class FrameDecodeContext: @unchecked Sendable {
                     do {
                         packetOrNil = try demuxer.readPacket()
                     } catch {
+                        whyNone = "reading failed after \(packetCount) packets: \(error)"
                         return nil
                     }
                     guard let read = packetOrNil else {
+                        whyNone = "end of file after \(packetCount) packets"
                         avcodec_send_packet(ctx, nil)
                         draining = true
                         continue

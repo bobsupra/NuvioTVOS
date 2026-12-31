@@ -3157,6 +3157,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private weak var openingSampler: SoundSampler?
     /// The fastest the playing file has come so far.
     private var openingLinkMbps = 0.0
+    private var creditsLinkMbps = 0.0
+    private var creditsLinkContext: PlaybackThumbnailSourceContext?
     /// When the current pause began; Aether releases its held source connection 5 s into one.
     private var previewPausedSince: Date?
     private var thumbnailSourceContext: PlaybackThumbnailSourceContext?
@@ -3927,12 +3929,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     /// from what is downloaded already (a Usenet stream's up to `loadedUntil`, in seconds), another remote
     /// one's over a connection of its own, never the one playback holds. Nil for a torrent, whose pieces come in the
     /// order they are played, and for HLS.
-    func makeOpeningSampler(loadedUntil: @escaping @MainActor () -> Double) async -> OpeningSampler? {
+    /// `forCredits`: as freely as the pictures of the credits are read, instead of which it is asked first.
+    func makeOpeningSampler(forCredits: Bool = false, loadedUntil: @escaping @MainActor () -> Double = { 0 }) async -> OpeningSampler? {
         guard !isAwaitingEngineLoad, let context = thumbnailSourceContext, !context.isLive, !context.isKnownHLS else { return nil }
         if context.playbackURL?.isFileURL == true {
             return SoundSampler { [weak self] in self?.engine.makeAudioSampler().map { ($0, nil, nil) } }
         }
-        if !OpeningSound.readsAhead(in: ProfileSettings.current), let url = context.playbackURL,
+        if !forCredits, !OpeningSound.readsAhead(in: ProfileSettings.current), let url = context.playbackURL,
            let cached = await PlaybackStreamCacheManager.shared.thumbnailSource(for: url) {
             guard thumbnailSourceContext == context, durationMs > 0 else { return nil }
             let bytesPerSecond = Double(cached.fileLength) / (Double(durationMs) / 1000)
@@ -3947,7 +3950,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                     && OpeningSamples.isCached(place, in: ranges, of: cached.fileLength, bytesPerSecond: bytesPerSecond)
             }
         }
-        guard let origin = await SeekPreviewLaneHost.origin(of: context), thumbnailSourceContext == context else { return nil }
+        guard let origin = await SeekPreviewLaneHost.origin(of: context), thumbnailSourceContext == context else {
+            // A torrent's credits are looked at like this too.
+            return forCredits ? SoundSampler { [weak self] in self?.engine.makeAudioSampler().map { ($0, nil, nil) } } : nil
+        }
         let transport = SeekPreviewRangeTransport(originURL: origin.url, headers: origin.headers)
         let isUsenet = UsenetStreamServer.isStreamURL(context.playbackURL)
         let sampler = SoundSampler(over: transport) { [weak self] in
@@ -3957,12 +3963,45 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             return self?.engine.makeAudioSampler(reader: reader).map { ($0, reader, nil) }
         } mayRead: { [weak self] place in
             guard let self, self.thumbnailSourceContext == context else { return false }
+            if forCredits { return self.mayReadCredits(of: context) }
             return (isUsenet && OpeningSamples.isLoaded(place, playing: self.engine.sourceTime, until: loadedUntil()))
                 || self.mayReadBesidePlayback(context)
         }
+        guard !forCredits else { return sampler }
         openingSampler = sampler
         openingLinkMbps = 0
         return sampler
+    }
+
+    /// With its buffer full playback reads no faster than it plays, which says nothing about the link.
+    func noteLinkForCredits() {
+        if creditsLinkContext != thumbnailSourceContext { (creditsLinkContext, creditsLinkMbps) = (thumbnailSourceContext, 0) }
+        creditsLinkMbps = max(creditsLinkMbps, engine.liveTelemetry?.networkThroughputMbps ?? 0)
+    }
+
+    /// The playing film's pictures for the search of its credits, over a connection like the seek previews' and by
+    /// their rule for reading beside playback. A file on this device has no such limits.
+    func makeCreditsStills(isSparing: Bool = true) async -> CreditsStills? {
+        guard let context = thumbnailSourceContext else { return nil }
+        guard let origin = await SeekPreviewLaneHost.origin(of: context), thumbnailSourceContext == context else {
+            return engine.makeFrameExtractor().map { CreditsStills(extractor: $0) }
+        }
+        let stills = CreditsStills(from: origin.url, headers: origin.headers, isSparing: isSparing)
+        stills.mayRead = { [weak self] in self?.mayReadCredits(of: context) ?? false }
+        return stills
+    }
+
+    private func mayReadCredits(of context: PlaybackThumbnailSourceContext) -> Bool {
+        guard thumbnailSourceContext == context else { return false }
+        return secondConnectionDecision(duringPlayback: true, linkMbps: creditsLinkMbps, forwardBufferSeconds: secondsLoadedAhead) == .allowed
+    }
+
+    private var secondsLoadedAhead: Double {
+        if let ahead = engine.liveTelemetry?.forwardBufferSeconds { return ahead }
+        let ahead = engine.bufferedPosition - engine.currentTime
+        guard ahead < 1, let bytes = engine.softwareBytesAhead else { return ahead }
+        // VC-1 doesn't tell how far it is loaded in seconds.
+        return Double(bytes) * 8 / (engine.sourceVideoBitrate > 0 ? Double(engine.sourceVideoBitrate) * 1.1 : 40_000_000)
     }
 
     /// The seek previews' rule for a second connection, with an option of its own.
