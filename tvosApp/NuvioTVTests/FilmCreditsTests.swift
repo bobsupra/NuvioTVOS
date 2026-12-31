@@ -320,6 +320,18 @@ final class FilmCreditsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(parts.first).start, 5764, accuracy: 4, "\(parts)")
     }
 
+    func testCardsWithTheJobAndTheNameInOneLineBelongToTheCredits() async throws {
+        let lines = [
+            "escrita y dirigida por ADA EXAMPLE", "dirección de fotografía BRUNO SAMPLE", "producida por CLEO MADEUP",
+            "sonido directo DOROTA INVENTED", "vestuario EMIL PRETEND", "montaje de FLORA FICTION",
+        ]
+        let parts = try await parts { time in
+            time < 5764 ? nil : .init(time: time, rows: 1, count: 1, top: 0.5, dark: 0.11, flat: 0.86, text: lines[Int((time - 5764) / 6) % 6])
+        }
+        XCTAssertEqual(parts.count, 1, "\(parts)")
+        XCTAssertEqual(try XCTUnwrap(parts.first).start, 5764, accuracy: 5)
+    }
+
     func testALineOfAPoemStillBelongsToTheFilm() async throws {
         // The second one is where a sentence over several pictures begins.
         for line in ["Leave the door open for us", "During the long winter,", "In 1994, she left her old home. / QUEEN"] {
@@ -791,6 +803,9 @@ final class FilmCreditsTests: XCTestCase {
         XCTAssertFalse(CreditsPicture.isLowerChannelLogo([]))
         XCTAssertFalse(CreditsPicture.isLowerChannelLogo([lower, CGRect(x: 0.4, y: 0.5, width: 0.2, height: 0.04)]), "a page of names has more")
         XCTAssertFalse(CreditsPicture.isLowerChannelLogo([lower, CGRect(x: 0.09, y: 0.7, width: 0.15, height: 0.05)]), "a job and a name below it")
+        // Two lines in small letters, the whole film long.
+        let remembered = [CGRect(x: 0.817, y: 0.825, width: 0.12, height: 0.028), CGRect(x: 0.779, y: 0.79, width: 0.16, height: 0.03)]
+        XCTAssertTrue(CreditsPicture.isLowerChannelLogo(remembered))
     }
 
     func testADarkSceneAroundTheCreditsIsntTheirs() async throws {

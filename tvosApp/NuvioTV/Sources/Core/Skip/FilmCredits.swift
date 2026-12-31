@@ -69,9 +69,10 @@ struct CreditsPicture: Equatable, Sendable {
     }
 
     /// Where the film has black bars the name stands lower, and only alone it is told from a card in the corner.
+    /// It may have a second line, such as whom the channel remembers that week.
     static func isLowerChannelLogo(_ places: [CGRect]) -> Bool {
         guard (1...2).contains(places.count), let first = places.first else { return false }
-        return places.allSatisfy { $0.midY > 0.78 && abs($0.midY - first.midY) < 0.03 && ($0.maxX < 0.26 || $0.minX > 0.74) }
+        return places.allSatisfy { $0.midY > 0.78 && abs($0.midY - first.midY) < 0.05 && ($0.maxX < 0.26 || $0.minX > 0.74) }
     }
 
     /// The limits in `FilmCredits` were found on numbers rounded like this.
@@ -366,7 +367,11 @@ enum FilmCredits {
         guard picture.count > 0, picture.rows <= mostRowsOfACard else { return nil }
         let pieces = picture.text.components(separatedBy: CreditsPicture.between)
         let (words, phrases) = creditWords(in: picture.text)
-        guard names != nil || phrases >= 1 || (words >= 1 && hasName(picture.text)) || isStacked(pieces, in: picture) else { return nil }
+        // "escrita y dirigida por ADA EXAMPLE" is one piece too. A sentence may end with one word like that: "... at ASU."
+        let isJob = words >= 1 && (hasName(picture.text) || pieces.contains {
+            isRoleAndName($0) && isInCapitals($0.split(separator: " ").suffix(2).joined()) && creditWords(in: $0).words > 0
+        })
+        guard names != nil || phrases >= 1 || isJob || isStacked(pieces, in: picture) else { return nil }
         // "PRODUCED BY ROB COWAN" is one piece.
         let long = pieces.map(withoutCreditWords).flatMap { $0.split { !$0.isLetter } }.filter { $0.count >= ($0.contains(where: isEastAsian) ? 2 : 4) }
         guard !long.isEmpty else { return [] }
