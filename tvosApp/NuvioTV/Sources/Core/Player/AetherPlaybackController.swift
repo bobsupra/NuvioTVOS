@@ -3254,7 +3254,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     /// Subtitle evaluation clock (Aether `sourceTime`).
     private(set) var sourceTimeSeconds: Double = 0
     /// AVPlayer loads this stream by itself, so whoever listens to its sound downloads it again.
-    private(set) var playsRemoteHLS = false
+    var playsRemoteHLS = false
 
     private(set) var subtitleCues: [SubtitleCue] = []
     
@@ -5607,9 +5607,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         sourceTimeSeconds = source.isFinite ? max(0, source) : 0
         let sampledPositionMs = Int64((max(0, current) * 1000).rounded())
         bufferedMs = Int64((max(0, buffered) * 1000).rounded())
-        if current.isFinite, current >= 0, engine.duration > 0 {
+        // A film whose file does not tell its length has a position all the same. An HLS playlist
+        // without one is a live channel, even when nothing in its catalog entry says so.
+        let isFilmWithoutLength = durationMs == 0 && !isLivePlayback && !playsRemoteHLS
+        if current.isFinite, current >= 0, engine.duration > 0 || isFilmWithoutLength {
             // Prevent teardown/suspension 0-clock sample from clobbering an established playback position
-            if sampledPositionMs > 0 || lastKnownPositionMs == 0 || engine.state == .seeking {
+            if sampledPositionMs > 0 || lastKnownPositionMs == 0 || (engine.state == .seeking && engine.duration > 0) {
                 lastKnownPositionMs = sampledPositionMs
                 positionMs = sampledPositionMs
                 hasCoherentTimeSample = true

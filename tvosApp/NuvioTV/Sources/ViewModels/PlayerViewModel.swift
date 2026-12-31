@@ -5090,6 +5090,10 @@ class PlayerViewModel: ObservableObject {
         let isReplacementSlate = !isStandalonePlaybackSession
             && !isLiveStream
             && loadedStreamLooksLikeReplacement(loadedDuration: replacementCandidateDuration)
+        // Some files do not tell their length, not even once their picture shows. A length already known stays.
+        let isInsideFile = latestTime.duration > 0
+            ? latestTime.current < latestTime.duration
+            : hasRenderedFirstFrame && playbackDuration <= 0
         if !isLiveStream,
            hasPresentedCurrentLoad,
            c.hasCoherentTimeSample,
@@ -5097,9 +5101,8 @@ class PlayerViewModel: ObservableObject {
            !c.isAtEndOfFile,
            !c.isPlayerEnded,
            !isReplacementSlate,
-           latestTime.duration > 0,
-           latestTime.current > 0,
-           latestTime.current < latestTime.duration {
+           isInsideFile,
+           latestTime.current > 0 {
             hasProducedMidFilePosition = true
             if !isPreSeekSettlingSample {
                 explicitSeekProgressCheckpoint = nil
@@ -5117,9 +5120,8 @@ class PlayerViewModel: ObservableObject {
            hasPresentedCurrentLoad,
            c.hasCoherentTimeSample,
            !isPreSeekSettlingSample,
-           latestTime.duration > 0,
-           latestTime.current >= 0,
-           latestTime.current < latestTime.duration {
+           isInsideFile,
+           latestTime.current >= 0 {
             // Neither the settings panel nor native menus (subtitles/audio) display coarse
             // playback time. While open, do not publish continuous time updates so view
             // re-evaluations do not trigger UIKit menu reloads or reset menu focus.
@@ -6108,7 +6110,7 @@ class PlayerViewModel: ObservableObject {
             loading: !presented || controller.isPlayerLoading || isSwitchingSource
                 || isReloadingStream || isFailingOver || isAwaitingStreamStart
                 || isScrubbing || isHoldingSeek || pendingSeekDelta != 0,
-            coherent: controller.hasCoherentTimeSample && controller.currentErrorMessage.isEmpty
+            coherent: controller.hasCoherentTimeSample && controller.durationMs > 0 && controller.currentErrorMessage.isEmpty
                 && !controller.isPlayerEnded && !isLiveStream,
             seeking: kind == .mpv && playerController.isSeekingForWatchParty,
             rendered: presented && hasRenderedFirstFrame,
