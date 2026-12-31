@@ -281,7 +281,7 @@ dialog .main,dialog .lone{height:50px;font-size:16px}
 <div id="toast" role="status"></div>
 <div id="dark"></div>
 <dialog id="notice" aria-labelledby="nt"><b id="nt"></b><p id="nr"></p><p>So the page now loads once from GitHub, which sees your IP address as any website does.</p><p id="nl"></p><p>This can't be turned on without the internet, everything else works without it.</p><p id="nx" role="alert"></p><button class="main" id="yes">Continue over the internet</button><button class="lone" id="no">Leave off</button></dialog>
-<dialog id="steps" aria-labelledby="st"><b id="st">Now save the remote</b><p>The iPhone allows notifications only for a page on the Home Screen.</p><ol><li>In Safari tap Share. Newer iPhones have it under •••.</li><li>Choose Add to Home Screen, then Add.</li><li>Open Nuvio Remote from the Home Screen and turn on what you want to hear about.</li></ol><p>If Add to Home Screen is missing, open this page in Safari first.</p><button class="lone" id="seen">Close</button></dialog>
+<dialog id="steps" aria-labelledby="st"><b id="st"></b><p id="sl"></p><ol id="so"></ol><p id="sr"></p><button class="lone" id="seen">Close</button></dialog>
 <script>
 'use strict';
 const $ = (s, o = document) => o.querySelector(s), $$ = (s, o = document) => [...o.querySelectorAll(s)], app = $('#app');
@@ -346,7 +346,7 @@ async function connect() {
   if (named) await where(); if (ready()) return;
   if (pc) pc.close();
   const p = pc = new RTCPeerConnection(), t = p.createDataChannel('talk', { negotiated: true, id: 0, ordered: false });
-  t.onopen = () => { tries = 0; met = false; newest = {}; wanted.clear(); heard = Date.now(); show(); if (tab('again') === '1') { if (has('text') && look !== 'A') writing = true; listen(); } say({ k: 'me', v: me, w: [isSecureContext ? 'https' : 'http', alone ? 'icon' : 'browser', pushes ? 'push' : 'none'].join(' ') }); if (page !== 'remote') ask(page); else if (opened) ask('info'); if (to.go === 'ear') { to.go = ''; if (has('text')) { if (look !== 'A') writing = true; render(); note(Ear ? 'Tap the microphone and speak.' : 'This browser doesn’t allow speech recognition. Use the microphone on the keyboard.', 8000); } } };
+  t.onopen = () => { tries = 0; met = false; newest = {}; wanted.clear(); heard = Date.now(); show(); if (tab('again') === '1') { if (has('text') && look !== 'A') writing = true; listen(); } say({ k: 'me', v: me, w: [isSecureContext ? 'https' : 'http', old && isSecureContext ? 'old icon' : alone ? 'icon' : 'browser', pushes ? 'push' : 'none'].join(' ') }); if (page !== 'remote') ask(page); else if (opened) ask('info'); if (to.go === 'ear') { to.go = ''; if (has('text')) { if (look !== 'A') writing = true; render(); note(Ear ? 'Tap the microphone and speak.' : 'This browser doesn’t allow speech recognition. Use the microphone on the keyboard.', 8000); } } };
   t.onclose = () => { if (pc === p) { show(); later(); } };
   t.onmessage = (e) => { met = true; seen = new Date(); heard = Date.now(); told(JSON.parse(e.data)); };
   p.onconnectionstatechange = () => { if (pc === p && ['failed', 'disconnected'].includes(p.connectionState)) { if (p.connectionState === 'failed') p.close(); show(); later(); } };
@@ -371,11 +371,13 @@ window.addEventListener('hashchange', () => location.reload());
 // ---- messages from the Apple TV: the browser gives an address at Apple's push server, the Apple TV sends there by itself
 let bell = null, push = null, asking = 0, due = false;
 const alone = navigator.standalone || matchMedia('(display-mode: standalone)').matches, pushes = isSecureContext && self.pushManager;
+// Saved from the Apple TV's own page: the page from the internet runs in it too, but an iPhone allows no notifications there.
+const old = alone && (!isSecureContext || to.in === 'icon'); let wish = '';
 if (pushes) pushes.getSubscription().then((v) => { push = v; }).catch(() => {});
 if (location.protocol === 'https:') document.head.append(Object.assign(document.createElement('link'), { rel: 'manifest', href: 'manifest.json' }));
 const bytes = (v) => btoa(String.fromCharCode(...new Uint8Array(v))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 async function ring(v) {
-  if (!isSecureContext) return web('bell'); if (!alone) return steps(); if (Date.now() - asking < 15000 || !bell) return;
+  if (old) return steps('old'); if (!isSecureContext) return web('bell'); if (!alone) return steps('save'); if (Date.now() - asking < 15000 || !bell) return;
   if (!ready()) return note('The remote isn’t connected to the Apple TV.', 5000);
   const was = bell.on || { downloads: false, episodes: false, names: true }, on = { ...was, [v]: !was[v] };
   if (!on.downloads && !on.episodes) { bell.on = null; say({ k: 'bell', me, v: {} }); return render(); }
@@ -387,25 +389,35 @@ async function ring(v) {
     push = push || await pushes.subscribe({ userVisibleOnly: true, applicationServerKey: bell.key });
     const { endpoint, keys } = push.toJSON(); bell.on = on; due = true;
     say({ k: 'bell', me, v: { endpoint, ...keys, ...on } });
-  } catch (e) { note(e.name === 'NotAllowedError' ? 'Notifications are denied. Allow them for Nuvio Remote in the iPhone’s Settings.' : 'Notifications couldn’t be turned on: ' + e.message, 7000); }
+  } catch (e) { if (e.name === 'NotAllowedError') { wish = v; steps('denied'); } else note('Notifications couldn’t be turned on: ' + e.message, 7000); }
   asking = 0; render();
 }
 // An iPhone lets only a page on the Home Screen show them, so this can't be done where the page was opened first.
-const steps = () => { if (!$('#steps').open) $('#steps').showModal(); };
+const AGAIN = 'On the Apple TV open Settings, Layout, Phone Remote, Open on Phone and scan the code.', STEPS = {
+  save: ['Now save the remote', 'The iPhone allows notifications only for a page on the Home Screen.', ['In Safari tap Share. Newer iPhones have it under •••.', 'Choose Add to Home Screen, then Add.', 'Open Nuvio Remote from the Home Screen and turn on what you want to hear about.'], 'If Add to Home Screen is missing, open this page in Safari first.'],
+  old: ['This icon can’t show notifications', 'It was saved from the Apple TV’s own page. The iPhone allows them only for the page from the internet.', ['Delete this icon from the Home Screen.', AGAIN, 'In Safari open Customize and tap Turn on notifications before you save the page.'], 'Everything else works from this icon as before.'],
+  denied: ['Allow notifications on the iPhone', 'The iPhone doesn’t allow them for the remote yet. A page can’t open that place by itself.', ['Open the iPhone’s Settings, then Notifications.', 'Choose Nuvio Remote and turn on Allow Notifications.', 'Come back here and tap the switch again.'], 'Nuvio Remote isn’t in the list? Delete its icon and save it again, the iPhone then asks anew. ' + AGAIN],
+};
+function steps(v) {
+  const [title, lead, list, rest] = STEPS[v]; $('#st').textContent = title; $('#sl').textContent = lead; $('#sr').textContent = rest;
+  $('#so').replaceChildren(...list.map((t) => Object.assign(document.createElement('li'), { textContent: t }))); if (!$('#steps').open) $('#steps').showModal();
+}
+// Back from the iPhone's Settings.
+document.addEventListener('visibilitychange', () => { if (document.hidden || !wish || !self.Notification || Notification.permission !== 'granted') return; const v = wish; wish = ''; $('#steps').close(); ring(v); });
 $('#seen').onclick = () => $('#steps').close();
 // What the Apple TV says about this phone, also right after a switch was tapped.
 function rung(v) {
   bell = v.key ? v : null; if (due && bell) { due = false; if (bell.on) { kept('bell', '1'); note('Notifications are on.', 4000); } else note('The Apple TV didn’t take it over. Try it again.', 7000); }
   if (page !== 'set') return false;
   // Come here for them: they are far down the list.
-  if (bell && to.go === 'bell') { to.go = ''; if (alone) { render(); const h = $('#bells'), l = $('[data-list]'); if (h && l) l.scrollTop = h.offsetTop - l.offsetTop - 12; } }
+  if (bell && to.go === 'bell') { to.go = ''; if (alone && !old) { render(); const h = $('#bells'), l = $('[data-list]'); if (h && l) l.scrollTop = h.offsetTop - l.offsetTop - 12; } }
   return true;
 }
 const bells = () => {
   if (!bell) return ''; const on = bell.on || {}, any = on.downloads || on.episodes, start = `<button type="button" class="lone" ${go('bell:downloads')}>Turn on notifications</button>`;
   const switches = () => `<div class="group">${sw('Downloads', !!on.downloads, 'bell:downloads', 'Saved, recorded, or something went wrong')}${sw('New episodes', !!on.episodes, 'bell:episodes', 'As soon as your add-ons have one')}${any ? sw('Show titles', on.names !== false, 'bell:names', 'Off: they don’t say what it is about') : ''}</div>`;
-  const [what, help] = pushes && alone ? [switches(), any ? 'The Apple TV sends them itself, sealed for this phone only. They arrive away from home, too. Hold a series in Nuvio to leave it out or to add one.' : 'A message on this phone, even when the remote is closed.']
-    : isSecureContext && alone ? ['', 'This needs an iPhone or iPad with iOS 18.4 or newer.']
+  const [what, help] = pushes && alone && !old ? [switches(), any ? 'The Apple TV sends them itself, sealed for this phone only. They arrive away from home, too. Hold a series in Nuvio to leave it out or to add one.' : 'A message on this phone, even when the remote is closed.']
+    : isSecureContext && alone && !old ? ['', 'This needs an iPhone or iPad with iOS 18.4 or newer.']
     : any ? ['', 'They are on for this phone. Change them in the remote on the Home Screen.'] : [start, 'When a download ends or a series has a new episode, even when the remote is closed.'];
   return `<h2 id="bells">Notifications</h2>${what}<p class="help">${help}</p>`;
 };
@@ -849,7 +861,7 @@ function web(v = 'gyro') {
 $('#no').onclick = () => $('#notice').close();
 $('#yes').onclick = async () => {
   $('#yes').disabled = true; $('#nx').textContent = '';
-  try { await fetch(WEB, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(6000) }); location.href = WEB + '#' + home() + '&go=' + why + '&m=' + mode; } catch { $('#nx').textContent = 'There is no internet right now, so this can’t be turned on. The remote keeps working.'; }
+  try { await fetch(WEB, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(6000) }); location.href = WEB + '#' + home() + '&go=' + why + '&m=' + mode + (alone ? '&in=icon' : ''); } catch { $('#nx').textContent = 'There is no internet right now, so this can’t be turned on. The remote keeps working.'; }
   $('#yes').disabled = false;
 };
 
@@ -944,7 +956,7 @@ $('#dark').addEventListener('click', () => { touched = Date.now(); document.body
 setInterval(() => { if (from || ear) touched = Date.now(); document.body.classList.toggle('dark', dim && ready() && Date.now() - touched > dimAt * 1000); stay(); }, 1000);
 
 WIDE.addEventListener('change', render); for (const x of ['resize', 'orientationchange', 'pageshow', 'scroll']) addEventListener(x, soon); if (self.visualViewport) for (const x of ['resize', 'scroll']) visualViewport.addEventListener(x, soon); addEventListener('focusout', () => { if (typing()) typed = Date.now(); setTimeout(settle, 750); }); setInterval(() => { if (!document.hidden) settle(); }, 1000);
-if (to.go === 'bell') { if (alone && !kept('bell')) page = 'set'; else if (!alone && isSecureContext) steps(); }
+if (to.go === 'bell' && isSecureContext) { if (old) steps('old'); else if (!alone) steps('save'); else if (!kept('bell')) page = 'set'; }
 stated = state(); render(); stand_(); connect(); move();
 </script>
 </body>
