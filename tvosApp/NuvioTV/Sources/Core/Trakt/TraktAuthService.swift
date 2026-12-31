@@ -702,9 +702,11 @@ enum TraktAuthStore {
     }
 
     /// Whether this profile's session is a copy of the primary profile's: each login has its own binding.
+    /// One older than the bindings has none, and is this profile's own whatever its Keychain item holds.
     static func holdsPrimaryLogin(in defaults: UserDefaults) -> Bool {
         let keychain = TraktKeychainStorage.shared
-        guard let binding = accountBindingID(in: defaults)
+        let isOlderThanBindings = accountBindingID(in: defaults) == nil && !(defaults.string(forKey: Key.accessToken) ?? "").isEmpty
+        guard !isOlderThanBindings, let binding = accountBindingID(in: defaults)
             ?? keychain.session(for: TraktConfig.profileScope(in: defaults))?.accountBindingID else { return false }
         return binding == keychain.session(for: "default")?.accountBindingID
     }

@@ -66,6 +66,20 @@ final class TraktPrimaryLoginIsolationTests: XCTestCase {
         XCTAssertTrue(TraktSettingsStore.watchProgressSourceChosenByUser(in: secondary))
     }
 
+    /// Logins had no binding before 3.4. The first profile's, saved since, is also in this profile's Keychain item.
+    func testALoginOlderThanTheBindingIsKept() async throws {
+        let primaryLogin = try XCTUnwrap(TraktKeychainStorage.shared.session(for: primaryID))
+        ProfileSettings.seedNewProfile(secondaryID)
+        signIn("own-token", in: secondary)
+        secondary.removeObject(forKey: "nuvio.tv.trakt.auth.accountBindingID")
+        TraktKeychainStorage.shared.saveSession(primaryLogin, for: secondaryID)
+
+        activate(secondaryID, isPrimary: false)
+        let tokens = await tokensSentByPlayback(in: secondary, profileID: secondaryID)
+
+        XCTAssertEqual(tokens, ["Bearer own-token"])
+    }
+
     private func activate(_ id: String, isPrimary: Bool) {
         ProfileSettings.setActiveProfile(id, isPrimary: isPrimary)
         WatchedStore.setActiveProfile(id)
