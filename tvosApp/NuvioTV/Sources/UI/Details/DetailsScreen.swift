@@ -17792,7 +17792,7 @@ struct TvStreamImportedBadgeRow: View {
 
                 // This fallback is selected only when the intrinsic row does
                 // not fit, avoiding unreliable preference-width comparisons.
-                overflowContent
+                overflowContent(width: geometry.size.width)
             }
             .frame(width: geometry.size.width, alignment: .leading)
             .compositingGroup()
@@ -17818,13 +17818,22 @@ struct TvStreamImportedBadgeRow: View {
     }
 
     /// Whether badges that do not fit scroll: never under the system's Reduce Motion,
-    /// where they stand still from their start, as a long title does (`MarqueeText`).
+    /// where they are shown a part at a time instead (`stillOffset`).
     static func scrollsOverflow(isScrolling: Bool, reduceMotion: Bool) -> Bool {
         isScrolling && !reduceMotion
     }
 
+    /// Reduce Motion: where a focused row's badges start, `elapsed` seconds in. They change at once,
+    /// every 4 s; the parts overlap by half, so that a badge cut by one edge is whole in the next part.
+    static func stillOffset(elapsed: Double, contentWidth: CGFloat, width: CGFloat) -> CGFloat {
+        let step = width / 2, hidden = contentWidth - width
+        guard hidden > 0, step > 0 else { return 0 }
+        let parts = Int((hidden / step).rounded(.up)) + 1
+        return min(CGFloat(Int(max(0, elapsed) / 4) % parts) * step, hidden)
+    }
+
     @ViewBuilder
-    private var overflowContent: some View {
+    private func overflowContent(width: CGFloat) -> some View {
         if Self.scrollsOverflow(isScrolling: isScrolling, reduceMotion: reduceMotion) {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                 let cycleWidth = max(contentWidth + 28, 1)
@@ -17838,6 +17847,12 @@ struct TvStreamImportedBadgeRow: View {
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 .offset(x: -offset)
+            }
+        } else if isScrolling {
+            TimelineView(.periodic(from: animationStart, by: 4)) { timeline in
+                badgeContent.offset(x: -Self.stillOffset(
+                    elapsed: timeline.date.timeIntervalSince(animationStart), contentWidth: contentWidth, width: width
+                ))
             }
         } else {
             badgeContent
