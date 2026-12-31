@@ -1981,7 +1981,7 @@ struct TraktProgressService {
         guard position.isFinite,
               duration.isFinite,
               position > 0,
-              duration > 0 else { return }
+              duration >= 0 else { return }
 
         let profileId = ContinueWatchingStore.activeProfileId
         let source = sourceOverride ?? TraktSettingsStore.watchProgressSource
@@ -1996,7 +1996,8 @@ struct TraktProgressService {
                 && WatchedStore.sameContent($0.item.meta, meta)
         }
 
-        let progressPercent = position / duration * 100
+        // Without a known length, 0: nothing says that the title is finished.
+        let progressPercent = duration > 0 ? position / duration * 100 : 0
         if progressPercent < completionPercent {
             let video = meta.videos?.first {
                 $0.season == season && $0.episode == episode
@@ -2100,7 +2101,7 @@ struct TraktProgressService {
         scrobbleSources: [TraktWatchProgressSource],
         notify: Bool = false
     ) {
-        guard position.isFinite, duration.isFinite, position > 0, duration > 0 else { return }
+        guard position.isFinite, duration.isFinite, position > 0, duration >= 0 else { return }
         let sources = TraktWatchProgressSource.allCases.filter {
             $0 != .nuvioSync && ($0 == primarySource || scrobbleSources.contains($0))
         }

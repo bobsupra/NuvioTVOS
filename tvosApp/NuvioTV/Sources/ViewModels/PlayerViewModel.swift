@@ -6783,9 +6783,8 @@ class PlayerViewModel: ObservableObject {
         let sourceDurationMs = durationMs
         screensaverDebugLog("[ScreensaverDebug][PlayerVM] playbackDidSuspend(pos=\(positionMs)ms, dur=\(durationMs)ms): currentTime=\(time.current), lastStable=\(lastStablePlaybackTime?.current ?? -1), clock=\(clock.position)")
         guard !didShutdown,
-              sourceDurationMs > 0,
               sourcePositionMs >= 0,
-              sourcePositionMs < sourceDurationMs else {
+              sourceDurationMs > 0 ? sourcePositionMs < sourceDurationMs : playsFilmWithoutLengthInMPV else {
             screensaverDebugLog("[ScreensaverDebug][PlayerVM] playbackDidSuspend dropped: shutdown=\(didShutdown), dur=\(sourceDurationMs), pos=\(sourcePositionMs)")
             return
         }
@@ -7061,6 +7060,12 @@ class PlayerViewModel: ObservableObject {
 
     private var playbackDuration: Double {
         clock.duration > 0 ? clock.duration : time.duration
+    }
+
+    /// The film goes on, but its file does not tell its length. Its position is kept without one, in MPV
+    /// only: AetherEngine never kept such a film, and it may be a live channel that nothing marks as one.
+    private var playsFilmWithoutLengthInMPV: Bool {
+        activeEngineKind == .mpv && playbackDuration <= 0 && hasProducedMidFilePosition
     }
 
     /// Computes velocity-aware scrub delta seconds from a pan movement increment.
@@ -11376,7 +11381,7 @@ class PlayerViewModel: ObservableObject {
         // rescan the ledger. Pausing, leaving the player and backgrounding the app each save at
         // once on their own (`saveProgress(force: true)`), and the end of a title is recorded
         // where it is detected, so the heartbeat only bounds what a crash or a power cut can lose.
-        let interval: TimeInterval = (usesTraktProgress || hasActiveScrobbleServices) && !didStartTraktScrobble
+        let interval: TimeInterval = (usesTraktProgress || hasActiveScrobbleServices) && !didStartTraktScrobble && time.duration > 0
             ? 1
             : Self.progressHeartbeatSeconds
         guard Date().timeIntervalSince(lastProgressSave) >= interval else { return }
@@ -11440,8 +11445,7 @@ class PlayerViewModel: ObservableObject {
               progressTime.current.isFinite,
               progressTime.duration.isFinite,
               progressTime.current > 0,
-              progressTime.duration > 0,
-              progressTime.current < progressTime.duration,
+              progressTime.duration > 0 ? progressTime.current < progressTime.duration : playsFilmWithoutLengthInMPV,
               isTrackablePlayback,
               !loadedStreamLooksLikeReplacement(),
               !didDetectReplacementStream,
@@ -11574,7 +11578,8 @@ class PlayerViewModel: ObservableObject {
                     duration: progressTime.duration,
                     season: season,
                     episode: episode,
-                    episodeId: currentEpisodeVideo?.id
+                    episodeId: currentEpisodeVideo?.id,
+                    allowUnknownDuration: true
                 )
             }
         }
@@ -11691,7 +11696,7 @@ class PlayerViewModel: ObservableObject {
         guard playbackTime.current.isFinite,
               playbackTime.duration.isFinite,
               playbackTime.current > 0,
-              playbackTime.duration > 0 else {
+              playbackTime.duration >= 0 else {
             return
         }
 
@@ -11723,6 +11728,8 @@ class PlayerViewModel: ObservableObject {
             scrobbleSources: activeSources,
             notify: force && primarySource != .nuvioSync
         )
+        // The services take a percentage, which only a known length gives.
+        guard playbackTime.duration > 0 else { return }
         // Note what's playing, so a session cut off by a kill or crash gets its pause on the next launch.
         if activeSources.contains(.trakt), action != .pause, action != .stop {
             TraktOpenPlaybackRecovery.update(

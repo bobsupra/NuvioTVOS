@@ -3184,11 +3184,19 @@ struct ContentView: View {
             )
         }
         guard !continueWatchingMovieStartsOver(
-            isWatched: WatchedStore.contains(meta: currentItem.meta),
+            isWatched: isWatched(currentItem.meta, progress: currentItem),
             position: currentItem.position,
             duration: currentItem.duration
         ) else { return nil }
         return currentItem.resumePosition
+    }
+
+    /// Progress without a length cannot show how far a movie is. Saved after the movie was marked
+    /// watched, it is a rewatch under way: the mark no longer counts.
+    static func isWatched(_ meta: NuvioMeta, progress: ContinueWatchingItem?) -> Bool {
+        guard WatchedStore.contains(meta: meta) else { return false }
+        guard let progress, progress.duration == 0, let watchedAt = WatchedStore.watchedAt(meta: meta) else { return true }
+        return watchedAt >= progress.lastWatchedAt
     }
 
     /// A movie already marked watched can be back in Continue Watching because
@@ -3223,7 +3231,7 @@ struct ContentView: View {
         }
         let item = ContinueWatchingStore.item(for: meta) ?? ContinueWatchingStore.item(for: meta.id)
         return detailsMovieResumePosition(
-            isWatched: WatchedStore.contains(meta: meta),
+            isWatched: isWatched(meta, progress: item),
             continueWatching: item.map { ($0.position, $0.duration, $0.resumePosition) },
             fallback: { ContinueWatchingStore.resumePosition(for: meta, season: nil, episode: nil) }
         )

@@ -20,19 +20,23 @@ final class MPVUnknownLengthTests: XCTestCase {
         return file.prefix(end ?? file.count)
     }
 
-    /// Plays `file` with mpv, for a title of ten minutes, until `condition` holds. As an action, nothing is
-    /// saved in the profile, and an expired link is not looked for.
-    private func play(_ file: Data, isLiveStream: Bool = false, isAction: Bool = false,
+    private static let tenMinutes = NuvioMeta(id: "tt-mpv-length", name: "Film", type: "movie", runtime: "10 min")
+
+    /// Plays `file` with mpv, for `title`, until `condition` holds. As an action, nothing is saved in the
+    /// profile, and an expired link is not looked for. `afterAether`: AetherEngine gave the file up to mpv.
+    private func play(_ file: Data, as title: NuvioMeta = tenMinutes, isLiveStream: Bool = false, isAction: Bool = false,
+                      afterAether: Bool = false,
                       until condition: @MainActor (MPVPlayerViewController, PlayerViewModel) -> Bool) async throws -> Bool {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("mpv-length-\(UUID().uuidString).mkv")
         try file.write(to: url)
-        let model = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(
-            engineSettingProvider: { "MPVKit" },
+        let coordinator = PlaybackSessionCoordinator(
+            engineSettingProvider: { afterAether ? "AetherEngine" : "MPVKit" },
             loadDispatcher: { _, _, _ in }
-        ))
-        model.load(url: url, meta: NuvioMeta(id: "tt-mpv-length-\(UUID().uuidString)", name: "Film", type: "movie", runtime: "10 min"),
-                   subtitle: "", resumeFrom: nil, isActionPlaybackSession: isAction)
-        let controller = MPVPlayerViewController()
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        model.load(url: url, meta: title, subtitle: "", resumeFrom: nil, isActionPlaybackSession: isAction)
+        if afterAether { coordinator.handoffToMPV(reason: "Test", resumeSeconds: 0) }
+        let controller = coordinator.mpvController
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = controller
         window.makeKeyAndVisible()
@@ -123,6 +127,96 @@ final class MPVUnknownLengthTests: XCTestCase {
                      UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
             NotificationCenter.default.post(name: name, object: nil)
         }
+    }
+
+    /// A film whose catalog entry has no runtime either, watched in a profile of its own.
+    private func filmInItsOwnProfile() -> NuvioMeta {
+        let profile = "mpv-length-\(UUID().uuidString)"
+        let previous = (settings: ProfileSettings.activeProfileID,
+                        isPrimary: ProfileSettings.isPrimaryProfileStore(ProfileSettings.current),
+                        watched: WatchedStore.activeProfileId, progress: ContinueWatchingStore.activeProfileId)
+        ProfileSettings.setActiveProfile(profile, isPrimary: false)
+        WatchedStore.setActiveProfile(profile)
+        ContinueWatchingStore.setActiveProfile(profile)
+        addTeardownBlock { @MainActor in
+            ContinueWatchingStore.eraseProfile(profile)
+            WatchedStore.eraseProfile(profile)
+            WatchedStore.setActiveProfile(previous.watched)
+            ContinueWatchingStore.setActiveProfile(previous.progress)
+            if let settings = previous.settings {
+                ProfileSettings.setActiveProfile(settings, isPrimary: previous.isPrimary)
+            } else {
+                ProfileSettings.clearActiveProfile()
+            }
+            UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profile)")
+        }
+        return NuvioMeta(id: "tt9900187", name: "Film", type: "movie")
+    }
+
+    /// Goes to 1:40 in `film`, then does `leave` once, and plays on until `condition` holds.
+    private func leave(_ film: NuvioMeta, afterAether: Bool = false,
+                       by leave: @MainActor (PlayerViewModel) -> Void,
+                       until condition: @MainActor () -> Bool = { true }) async throws -> Bool {
+        var step = 0
+        return try await play(Self.film(.none), as: film, afterAether: afterAether) { controller, model in
+            switch step {
+            case 0 where !controller.isPlayerLoading && controller.hasCoherentTimeSample: controller.seekToMs(100_000)
+            case 1 where !controller.isPlayerLoading && model.clock.position > 99: leave(model)
+            case 2: return condition()
+            default: return false
+            }
+            step += 1
+            return false
+        }
+    }
+
+    func testAFilmWithoutALengthIsKeptWhereItWasLeft() async throws {
+        for afterAether in [false, true] {
+            let film = filmInItsOwnProfile()
+            let left = try await leave(film, afterAether: afterAether) { $0.saveProgress(force: true) }
+            XCTAssertTrue(left, "after AetherEngine: \(afterAether)")
+
+            let kept = try XCTUnwrap(ContinueWatchingStore.item(for: film), "after AetherEngine: \(afterAether)")
+            XCTAssertEqual(kept.position, 100, accuracy: 10)
+            XCTAssertEqual(kept.duration, 0, "The length mpv has read is not the film's")
+            XCTAssertEqual(ContinueWatchingStore.resumePosition(for: film, season: nil, episode: nil), kept.position)
+            XCTAssertEqual(WatchProgressLedger.continueWatchingCandidates().map(\.contentId), [film.id])
+        }
+    }
+
+    func testLeavingTheAppKeepsTheFilmWhereItWasLeft() async throws {
+        let film = filmInItsOwnProfile()
+        let kept = try await leave(film, by: { _ in Self.leaveTheAppAndComeBack() }) {
+            ContinueWatchingStore.item(for: film).map { $0.position > 90 } ?? false
+        }
+        XCTAssertTrue(kept)
+    }
+
+    /// Trakt takes a percentage only, which cannot be told: the app keeps the position itself, for an hour.
+    func testTheFilmIsKeptWhenTraktHoldsTheProgress() async throws {
+        let film = filmInItsOwnProfile()
+        let store = ProfileSettings.current
+        let profile = ContinueWatchingStore.activeProfileId
+        let keychain = TraktKeychainStorage.shared
+        TraktKeychainStorage.shared = TraktKeychainStorage(keychain: InMemoryProviderCredentialKeychain())
+        addTeardownBlock { @MainActor in
+            TraktProgressService.forgetLocalPlaybackForCompletion(meta: film, profileId: profile, notify: false)
+            // The app keeps what it read in memory, whatever the Keychain.
+            TraktKeychainStorage.shared.removeSession(for: profile ?? "")
+            TraktKeychainStorage.shared.setClientID(nil, for: profile ?? "")
+            TraktKeychainStorage.shared = keychain
+        }
+        TraktConfig.setClientID("client-id", in: store)
+        TraktAuthStore.saveToken(
+            TraktTokenResponse(accessToken: "token", tokenType: "Bearer", expiresIn: 7_776_000, refreshToken: "refresh",
+                               createdAt: Int(Date().timeIntervalSince1970)),
+            clientID: "client-id", store: store
+        )
+        store.set(TraktWatchProgressSource.trakt.rawValue, forKey: SettingsKey.traktWatchProgressSource)
+
+        let left = try await leave(film) { $0.saveProgress(force: true, eventAction: .pause) }
+        XCTAssertTrue(left)
+        XCTAssertEqual(TraktProgressService.currentContinueWatchingItem(for: film)?.position ?? 0, 100, accuracy: 10)
     }
 
     func testAFilmWithALengthAndALiveStreamAreUnchanged() async throws {

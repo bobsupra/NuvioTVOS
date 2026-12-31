@@ -19,6 +19,28 @@ final class ContinueWatchingRewatchResumeTests: XCTestCase {
         XCTAssertTrue(ContentView.continueWatchingMovieStartsOver(isWatched: true, position: 600, duration: 0))
     }
 
+    /// A file that does not tell its length leaves a position only. Newer than the watched mark, it is a rewatch.
+    func testAWatchedMoviesProgressWithoutALengthIsARewatchOnlyWhenNewer() {
+        let previous = WatchedStore.activeProfileId
+        let profile = "rewatch-\(UUID().uuidString)"
+        WatchedStore.setActiveProfile(profile)
+        defer {
+            WatchedStore.eraseProfile(profile)
+            WatchedStore.setActiveProfile(previous)
+        }
+        let movie = NuvioMeta(id: "tt9900199", name: "Film", type: "movie")
+        func progress(_ duration: Double, savedIn seconds: TimeInterval) -> ContinueWatchingItem {
+            ContinueWatchingItem(meta: movie, streamUrl: "", position: 100, duration: duration,
+                                 lastWatchedAt: Date().addingTimeInterval(seconds), season: nil, episode: nil)
+        }
+        XCTAssertFalse(ContentView.isWatched(movie, progress: progress(0, savedIn: 60)))
+        XCTAssertTrue(WatchedStore.markWatched(movie))
+        XCTAssertFalse(ContentView.isWatched(movie, progress: progress(0, savedIn: 60)))
+        XCTAssertTrue(ContentView.isWatched(movie, progress: progress(0, savedIn: -60)))
+        XCTAssertTrue(ContentView.isWatched(movie, progress: progress(600, savedIn: 60)))
+        XCTAssertTrue(ContentView.isWatched(movie, progress: nil))
+    }
+
     // Details page (Resume button / source list) for a movie: same rule as the row above.
 
     func testDetailsResumesWatchedMovieRewatchInProgress() {
