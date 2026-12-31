@@ -1,0 +1,79 @@
+name: tvOS screenshots
+
+# Manual only: builds the app, launches it in the tvOS Simulator on the
+# Apple Silicon runner, and captures screenshots as artifacts. This is the
+# Linux-contributor path to before/after evidence: no local Mac needed.
+on:
+  workflow_dispatch:
+  pull_request:
+    # Only exercise this job when the job itself changes, so ordinary PRs
+    # are not slowed down by a simulator build.
+    paths:
+      - .github/workflows/tvos-screenshots.yml
+
+jobs:
+  screenshots:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Tuist
+        run: brew install tuist
+
+      - name: Generate Xcode project
+        run: tuist generate --path tvosApp --no-open
+
+      - name: Pick and boot a tvOS simulator
+        id: sim
+        run: |
+          simulator_id=$(xcrun simctl list devices available --json | ruby -rjson -e '
+            devices = JSON.parse(STDIN.read).fetch("devices").select { |runtime, _| runtime.include?(".tvOS-") }.values.flatten
+            abort "No available tvOS simulator. Install a runtime in Xcode." unless devices.any?
+            puts devices.find { |d| d["state"] == "Booted" }&.fetch("udid") || devices.first.fetch("udid")')
+          echo "id=$simulator_id" >> "$GITHUB_OUTPUT"
+          if ! xcrun simctl list devices booted --json | grep -q "$simulator_id"; then
+            xcrun simctl boot "$simulator_id"
+          fi
+          xcrun simctl bootstatus "$simulator_id" -b
+          xcrun simctl status_bar "$simulator_id" override --time 09:41 --batteryState discharging --batteryLevel 100
+
+      - name: Build for tvOS Simulator
+        run: |
+          xcodebuild -version | tee screenshots-environment.txt
+          xcodebuild -workspace tvosApp/NuvioTV.xcworkspace -scheme NuvioTV \
+            -configuration Debug -destination "id=${{ steps.sim.outputs.id }}" \
+            -derivedDataPath "$RUNNER_TEMP/NuvioTVScreenshotsDerivedData" \
+            build CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES \
+            | tee "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Install and launch
+        id: launch
+        run: |
+          app_path=$(find "$RUNNER_TEMP/NuvioTVScreenshotsDerivedData/Build/Products" -maxdepth 2 -name '*.app' -type d | head -1)
+          test -n "$app_path" || { echo "No .app found under derived data"; exit 1; }
+          bundle_id=$(plutil -extract CFBundleIdentifier raw "$app_path/Info.plist")
+          echo "bundle_id=$bundle_id" >> "$GITHUB_OUTPUT"
+          echo "app_path=$app_path" >> "$GITHUB_OUTPUT"
+          xcrun simctl install "${{ steps.sim.outputs.id }}" "$app_path"
+          xcrun simctl launch "${{ steps.sim.outputs.id }}" "$bundle_id"
+
+      - name: Capture screenshots
+        run: |
+          mkdir -p "$RUNNER_TEMP/tvos-screenshots"
+          sleep 20
+          xcrun simctl io "${{ steps.sim.outputs.id }}" screenshot "$RUNNER_TEMP/tvos-screenshots/01-launch.png"
+          sleep 15
+          xcrun simctl io "${{ steps.sim.outputs.id }}" screenshot "$RUNNER_TEMP/tvos-screenshots/02-settled.png"
+          cp screenshots-environment.txt "$RUNNER_TEMP/tvos-screenshots/" 2>/dev/null || true
+          ls -lh "$RUNNER_TEMP/tvos-screenshots/"
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tvos-screenshots
+          path: ${{ runner.temp }}/tvos-screenshots
+          if-no-files-found: ignore
