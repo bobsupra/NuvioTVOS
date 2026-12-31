@@ -99,6 +99,29 @@ final class AnimeListProfileSwitchTests: XCTestCase {
         try await wait { ListServicesStub.writes.count == 2 }
         XCTAssertEqual(ListServicesStub.writes, ["A POST graphql.anilist.co", "A PATCH api.myanimelist.net"])
     }
+
+    /// A is at episode 2 and B at 10: B marking episode 4 must not take its own list back to 4.
+    func testAniListProgressOfOneProfileIsNotUsedForTheNext() async throws {
+        logIn(aniList: true, mal: true)
+        let video = { NuvioVideo(id: "anilist:99999904:\($0)", title: "Episode", season: 1, episode: $0) }
+        let show = NuvioMeta(id: "anilist:99999904", name: "Show", type: "series")
+        AniListScrobbler.markEpisode(meta: show, video: video(3), watched: true)
+        // MyAnimeList comes after AniList is done.
+        try await wait { ListServicesStub.writes.contains("A PATCH api.myanimelist.net") }
+        ProfileSettings.setActiveProfile(b, isPrimary: false)
+        AniListScrobbler.markEpisode(meta: show, video: video(4), watched: true)
+        try await wait { ListServicesStub.writes.contains("B PATCH api.myanimelist.net") }
+        XCTAssertEqual(ListServicesStub.writes.filter { $0.hasSuffix("anilist.co") }, ["A POST graphql.anilist.co"])
+    }
+
+    func testAniListAnswerAfterASwitchIsKeptForTheProfileThatAsked() async {
+        logIn(aniList: true)
+        switchDuringTheFirstRequest()
+        await AniListAccount.refreshStates(ids: [99999904])
+        XCTAssertFalse(AniListAccount.hasAsked(99999904))
+        ProfileSettings.setActiveProfile(a, isPrimary: false)
+        XCTAssertEqual(AniListAccount.entry(for: 99999904)?.progress, 2)
+    }
 }
 
 private final class KitsuMemoryLoginStorage: KitsuLoginStorage {
@@ -156,6 +179,12 @@ private final class ListServicesStub: URLProtocol {
             return #"{"data":[{"id":"7","type":"libraryEntries","attributes":{"status":"current","progress":0}}]}"#
         default:
             if query.contains("idMal") { return #"{"data":{"Media":{"idMal":99999902}}}"# }
+            if query.contains("SaveMediaListEntry") {
+                return #"{"data":{"SaveMediaListEntry":{"id":1,"mediaId":99999904,"status":"CURRENT","progress":3}}}"#
+            }
+            if query.contains("mediaList("), query.contains("99999904") {
+                return #"{"data":{"Page":{"mediaList":[{"id":1,"mediaId":99999904,"status":"CURRENT","progress":\#(token == "A" ? 2 : 10)}]}}}"#
+            }
             return #"{"data":{"Page":{"mediaList":[],"media":[{"id":99999901,"format":"MOVIE","episodes":1}]}}}"#
         }
     }
