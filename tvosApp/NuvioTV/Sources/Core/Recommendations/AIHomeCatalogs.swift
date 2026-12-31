@@ -309,6 +309,8 @@ final class AIHomeCatalogStore: ObservableObject {
     /// A refresh asked for while a build was running (true when forced), run
     /// once it ends.
     private var pendingRefresh: Bool?
+    /// Replaced in tests: the simulator test host has no usable Keychain for the key.
+    var configuration: () -> SurpriseMeAIConfiguration = { .current() }
 
     struct SectionsSnapshotInput: Sendable {
         let cache: AIHomeCatalogCache?
@@ -320,7 +322,7 @@ final class AIHomeCatalogStore: ObservableObject {
     func sectionsSnapshotInput() -> SectionsSnapshotInput? {
         reloadIfProfileChanged()
         let kinds = AIHomeCatalogs.enabledKinds()
-        guard !kinds.isEmpty, SurpriseMeAIConfiguration.current().isUsable else { return nil }
+        guard !kinds.isEmpty, configuration().isUsable else { return nil }
         return SectionsSnapshotInput(cache: cache, kinds: kinds)
     }
 
@@ -346,7 +348,7 @@ final class AIHomeCatalogStore: ObservableObject {
             pendingRefresh = force || pendingRefresh == true
             return
         }
-        let configuration = SurpriseMeAIConfiguration.current()
+        let configuration = self.configuration()
         let kinds = AIHomeCatalogs.enabledKinds()
         guard configuration.isUsable, !kinds.isEmpty, TmdbDetailsService.isAvailableForSurpriseMe else { return }
         let history = Self.currentHistory()

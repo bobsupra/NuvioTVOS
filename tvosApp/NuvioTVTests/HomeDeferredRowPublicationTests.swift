@@ -66,6 +66,8 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
         session.invalidateAndCancel()
         FixtureURLProtocol.catalogs = FixtureURLProtocol.sixCatalogs
         let settings = ProfileSettings.current
+        await AIHomeCatalogStore.shared.clear()
+        await MainActor.run { AIHomeCatalogStore.shared.configuration = { .current() } }
         // Discovery records the add-on's rows for the profile.
         TVHomeCatalogOrder.clearOrder()
         HomeCatalogPayloadStore.removeAll(in: settings, profileID: profileID)
@@ -83,8 +85,7 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
     /// Home once launch is over, in a row layout: the first four rows are loaded, the launch
     /// placeholders are gone, and the other rows wait to be asked for.
     @MainActor
-    private func loadedHome() async -> TVHomeStore {
-        let store = TVHomeStore()
+    private func loadedHome(_ store: TVHomeStore = TVHomeStore()) async -> TVHomeStore {
         let key = TVHomeMainCatalogLoadKey(
             identity: TVHomeContentIdentity(profileId: profileID, catalogRevision: 0),
             catalogInputSignature: "", tmdbSettingsKey: "", isGridLayout: false
@@ -243,5 +244,53 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: manifestURL))
         let stored = await StremioManifestDataCache.shared.cachedDataEntry(for: url)
         XCTAssertNotNil(stored)
+    }
+
+    private let forYouRow = AIHomeCatalogKind.movies.sectionID
+    private let forYouRows = AIHomeCatalogCache(
+        rows: [.init(kind: .movies, items: [NuvioMeta(id: "tmdb:1", name: "Arrival", type: "movie", year: 2016)])],
+        builtAt: Date(), historyCount: 0, provider: SurpriseMeAIProvider.deepSeek.rawValue
+    )
+
+    @MainActor
+    private func turnOnForYouMovies() {
+        ProfileSettings.current.set(true, forKey: SettingsKey.aiCatalogMovies)
+        AIHomeCatalogStore.shared.configuration = { .init(provider: .deepSeek, apiKey: "test-key", model: "") }
+    }
+
+    /// The rows Home published during its load and a reload, each time it did.
+    @MainActor
+    private func rowsPublishedByTheLoad() async -> [[String]] {
+        let store = TVHomeStore()
+        var published: [[String]] = []
+        let watching = store.$sections.dropFirst().sink { published.append($0.map(\.id)) }
+        _ = await loadedHome(store)
+        _ = await loadedHome(store)
+        watching.cancel()
+        return published
+    }
+
+    /// The account's row order does not know the For You rows: they were last until every add-on
+    /// had answered, then came first and pushed the page down.
+    @MainActor
+    func testCachedForYouRowsAreOnTopFromTheFirstRowsOn() async {
+        turnOnForYouMovies()
+        AIHomeCatalogs.saveCache(forYouRows)
+        let account = ["com.rows_movie_one", "com.rows_movie_two"]
+        _ = HomeCatalogPayloadStore.write(try! JSONEncoder().encode(account), forKey: SettingsKey.homeCatalogSyncedOrder)
+        TVHomeCatalogOrder.writeSnapshotRows([.init(id: row("one"), title: "one"), .init(id: row("two"), title: "two")])
+
+        let published = await rowsPublishedByTheLoad()
+        XCTAssertTrue(published.first?.contains(row("one")) == true, "Rows on their way have their place")
+        XCTAssertEqual(published.map { $0.indices(of: forYouRow) }, published.map { _ in RangeSet(0..<1) })
+    }
+
+    /// Home kept a place for a For You row it had shown before, then took it away once loaded.
+    @MainActor
+    func testARowTheAINoLongerBuildsHasNoPlaceOnHome() async {
+        TVHomeCatalogOrder.writeSnapshotRows([.init(id: forYouRow, title: "For You"), .init(id: row("one"), title: "one")])
+        let published = await rowsPublishedByTheLoad()
+        XCTAssertFalse(published.isEmpty)
+        XCTAssertFalse(published.contains { $0.contains(forYouRow) })
     }
 }

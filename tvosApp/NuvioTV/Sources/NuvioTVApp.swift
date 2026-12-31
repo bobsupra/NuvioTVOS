@@ -18966,10 +18966,13 @@ enum TVHomeCatalogOrder {
     /// Home's row order: pinned collections above every other row, and each
     /// group in the saved order. Pinned collections follow the saved order
     /// among themselves, as in the desktop app, rather than the order of the
-    /// collections list.
+    /// collections list. The For You rows stay first: the saved order doesn't
+    /// know them, and put them last.
     static func applyKeepingPinnedCollectionsFirst(to sections: [TVHomeSection]) -> [TVHomeSection] {
         let isPinned: (TVHomeSection) -> Bool = { $0.isCollectionRow && $0.isPinnedCollection }
-        return apply(to: sections.filter(isPinned)) + apply(to: sections.filter { !isPinned($0) })
+        let forYou = sections.filter { AIHomeCatalogs.isSectionID($0.id) }
+        let others = sections.filter { !AIHomeCatalogs.isSectionID($0.id) }
+        return forYou + apply(to: others.filter(isPinned)) + apply(to: others.filter { !isPinned($0) })
     }
 
     /// One row as the Settings list needs it: what to call it, which add-on it
@@ -20667,6 +20670,7 @@ final class TVHomeStore: ObservableObject {
         let homeVisibility = TVHomeCatalogOrder.homeVisibilityContext()
         let previouslyLoadedCatalogSections = sections.filter {
             !$0.isCollectionRow && !$0.isPlexCollectionRow && !$0.isLoadingPlaceholder
+                && !AIHomeCatalogs.isSectionID($0.id)
                 && Self.isMainCatalogSectionFromEnabledSource($0, context: homeVisibility)
         }
         let isColdStart = previouslyLoadedCatalogSections.isEmpty
@@ -21759,6 +21763,7 @@ final class TVHomeStore: ObservableObject {
                   !row.id.hasPrefix(TVHomeSection.plexCollectionIdPrefix),
                   row.id != TVHomeSection.continueWatchingId,
                   row.id != TVHomeSection.upcomingId,
+                  !AIHomeCatalogs.isSectionID(row.id),
                   CinemetaCatalogRepository.isCinemetaEnabled
                     || !(row.settingsKey?.hasPrefix("\(CinemetaCatalogRepository.cinemetaAddonId)_") ?? false),
                   TVHomeCatalogOrder.isRowEnabled(row, context: visibility) else { return nil }
