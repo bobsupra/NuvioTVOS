@@ -20,6 +20,10 @@ final class TVHomeLazyRowsTests: XCTestCase {
             await settle(until: { model.focused == row && !model.isScrolling })
             XCTAssertEqual(model.focused, row, "Down to row \(row)")
         }
+        // The phase can read idle over half a second before tvOS stops the page, when the page's own
+        // scroll started first. The jump of Back does not take while tvOS's runs.
+        await settle(until: { model.offset == 1720 })
+        XCTAssertEqual(model.offset, 1720, "the page has stopped at the fourth row")
         XCTAssertFalse(model.built.contains(1), "the stack has taken the first row down")
 
         model.backs += 1
@@ -54,6 +58,8 @@ final class TVHomeLazyRowsTests: XCTestCase {
             model.focus = row
             await settle(until: { model.focused == row && !model.isScrolling })
         }
+        await settle(until: { model.offset == 1720 })
+        XCTAssertEqual(model.offset, 1720, "the page has stopped at the fourth row")
         XCTAssertFalse(model.built.contains(1), "the stack has taken the first row down")
 
         model.backTakesFocus = true
