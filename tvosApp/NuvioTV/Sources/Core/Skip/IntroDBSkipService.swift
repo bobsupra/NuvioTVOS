@@ -333,7 +333,7 @@ final class IntroDBSkipService: @unchecked Sendable {
         components.queryItems = queryItems
         guard let url = components.url else { return [] }
 
-        guard let intervals = await lookup(url, key: cacheKey, isMovie: isMovie).value, !Task.isCancelled else {
+        guard let intervals = await lookup(url, key: cacheKey, isMovie: isMovie), !Task.isCancelled else {
             // A failed request is transient; do not turn it into an
             // authoritative empty result. A same-season template is a safe
             // fallback only when the target duration is known.
@@ -350,18 +350,22 @@ final class IntroDBSkipService: @unchecked Sendable {
     }
 
     /// The player asks twice per episode and cancels its first caller, so the
-    /// request is shared and belongs to neither.
-    private func lookup(_ url: URL, key: String, isMovie: Bool) -> Task<[SkipInterval]?, Never> {
-        stateLock.withLock {
-            if let lookup = lookups[key] { return lookup }
+    /// request is shared and belongs to neither. If it fails, the caller that
+    /// joined it asks for itself: no other lookup of the episode follows.
+    private func lookup(_ url: URL, key: String, isMovie: Bool) async -> [SkipInterval]? {
+        let (lookup, isOwn) = stateLock.withLock {
+            if let lookup = lookups[key] { return (lookup, false) }
             let lookup = Task {
                 let intervals = await fetchIntervals(from: url, isMovie: isMovie)
                 if intervals == nil { stateLock.withLock { lookups[key] = nil } }
                 return intervals
             }
             lookups[key] = lookup
-            return lookup
+            return (lookup, true)
         }
+        if let intervals = await lookup.value { return intervals }
+        guard !isOwn, !Task.isCancelled else { return nil }
+        return await self.lookup(url, key: key, isMovie: isMovie)
     }
 
     /// Nil when the request failed.
@@ -478,7 +482,7 @@ final class IntroDBSkipService: @unchecked Sendable {
                 guard let prevURL = components.url else { continue }
                 let cacheKey = "\(imdbId):\(season):\(prev)"
                 group.addTask {
-                    (prev, await self.lookup(prevURL, key: cacheKey, isMovie: false).value)
+                    (prev, await self.lookup(prevURL, key: cacheKey, isMovie: false))
                 }
             }
             var collected: [(Int, [SkipInterval])] = []
@@ -704,6 +708,7 @@ final class AnimeSkipService: @unchecked Sendable {
 
     /// The player asks twice per episode and cancels its first caller, so a
     /// request is shared and belongs to neither. A cancelled caller starts none.
+    /// If the request fails, the caller that joined it asks for itself.
     private func answer<Answer>(
         of key: String,
         in lookups: ReferenceWritableKeyPath<AnimeSkipService, [String: Task<Answer?, Never>]>,
@@ -711,8 +716,8 @@ final class AnimeSkipService: @unchecked Sendable {
         request: @escaping () async -> Answer?
     ) async -> Answer? {
         guard !Task.isCancelled else { return nil }
-        let lookup = stateLock.withLock {
-            if let lookup = self[keyPath: lookups][key] { return lookup }
+        let (lookup, isOwn) = stateLock.withLock {
+            if let lookup = self[keyPath: lookups][key] { return (lookup, false) }
             if self[keyPath: lookups].count >= limit { self[keyPath: lookups].removeAll() }
             let lookup = Task {
                 let answer = await request()
@@ -720,9 +725,11 @@ final class AnimeSkipService: @unchecked Sendable {
                 return answer
             }
             self[keyPath: lookups][key] = lookup
-            return lookup
+            return (lookup, true)
         }
-        return await lookup.value
+        if let answer = await lookup.value { return answer }
+        guard !isOwn else { return nil }
+        return await answer(of: key, in: lookups, limit: limit, request: request)
     }
 
     private static func isPlainID(_ id: String) -> Bool {

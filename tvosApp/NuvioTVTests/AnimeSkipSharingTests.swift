@@ -72,6 +72,21 @@ final class AnimeSkipSharingTests: XCTestCase {
         XCTAssertEqual(HeldAnimeSkipAnswers.count(.episodes), 2)
     }
 
+    /// The first request hung and gave up: the second lookup of the episode is the last one.
+    func testTheSecondLookupAsksForItselfOnceASharedRequestFailed() async {
+        let first = await lookUp(1, shows: 1)
+        first.cancel()
+        let second = await lookUp(1, shows: 2)
+        await waitLonger(.shows, 1)
+        HeldAnimeSkipAnswers.failWaiting()
+        await waitLonger(.shows, 2)
+        HeldAnimeSkipAnswers.answer(.shows)
+        HeldAnimeSkipAnswers.answer(.episodes)
+        let start = await second.value
+        XCTAssertEqual(start, 10)
+        XCTAssertEqual(HeldAnimeSkipAnswers.count(.shows), 2)
+    }
+
     func testAFewShowsAreKept() async {
         HeldAnimeSkipAnswers.answer(.shows)
         HeldAnimeSkipAnswers.answer(.episodes)
@@ -87,6 +102,10 @@ final class AnimeSkipSharingTests: XCTestCase {
         }
         await waitForRequests(.shows, shows)
         return lookup
+    }
+
+    private func waitLonger(_ kind: HeldAnimeSkipAnswers.Kind, _ count: Int) async {
+        for _ in 0..<500 where HeldAnimeSkipAnswers.count(kind) < count { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     private func waitForRequests(_ kind: HeldAnimeSkipAnswers.Kind, _ count: Int) async {
@@ -118,6 +137,15 @@ private final class HeldAnimeSkipAnswers: URLProtocol {
             return waiting.filter { $0.kind == kind }
         }
         for (_, request) in held { request.answer(kind, status: status) }
+    }
+
+    /// Fails the requests waiting now; the next ones are held.
+    static func failWaiting() {
+        let held = lock.withLock {
+            defer { waiting = [] }
+            return waiting
+        }
+        for (kind, request) in held { request.answer(kind, status: 500) }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }

@@ -54,7 +54,22 @@ final class SkipLookupSharingTests: XCTestCase {
         XCTAssertEqual(start, 10)
     }
 
-    /// Nothing asks again for the episode: a slow answer must still give it its Skip button.
+    /// The first request hung and gave up: the second lookup of the episode is the last one, and
+    /// its failure left the episode without its skip button.
+    func testTheSecondLookupAsksForItselfOnceTheSharedRequestFailed() async {
+        let first = await lookUp(episode: 1, requests: 1)
+        first.cancel()
+        let second = await lookUp(episode: 1, requests: 2)
+        for _ in 0..<500 where HeldSkipAnswers.requests.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+        HeldSkipAnswers.failWaiting()
+        for _ in 0..<500 where HeldSkipAnswers.requests.count < 2 { try? await Task.sleep(for: .milliseconds(20)) }
+        HeldSkipAnswers.answerAll()
+        let start = await second.value
+        XCTAssertEqual(start, 10)
+        XCTAssertEqual(HeldSkipAnswers.requests.count, 2)
+    }
+
+    /// A slow answer must still give the episode its Skip button.
     func testASlowAnswerIsWaitedFor() async {
         let lookup = await lookUp(episode: 1, requests: 1)
         HeldSkipAnswers.answerAll()
@@ -93,6 +108,15 @@ private final class HeldSkipAnswers: URLProtocol {
             return waiting
         }
         for request in held { request.answer(status: status) }
+    }
+
+    /// Fails the requests waiting now; the next ones are held.
+    static func failWaiting() {
+        let held = lock.withLock {
+            defer { waiting = [] }
+            return waiting
+        }
+        for request in held { request.answer(status: 500) }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
