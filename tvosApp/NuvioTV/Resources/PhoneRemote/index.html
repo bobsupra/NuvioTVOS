@@ -1407,7 +1407,8 @@ const film_go = () => {
 /// sound coming on, which hold it up, two may make it exact, so that the sound fits the picture on the TV as well: within
 /// what is loaded a jump always takes the same time on a device (`soon_`). Later only what is off by a lot, and the more
 /// jumps a minute had, the more may be left.
-let offs_ = [], hops_ = [], fine_ = 2, soon_ = .4, exact_ = false;
+let offs_ = [], hops_ = [], fine_ = 2, soon_ = .4, exact_ = false, near_leap = false;
+const held_ = (at) => { const b = film.buffered; return [...Array(b.length).keys()].some((i) => b.start(i) <= at && b.end(i) > at + 4); };
 const film_loud = (d, t) => {
   if (film.playbackRate !== beat.r) film.playbackRate = beat.r;
   offs_ = offs_.filter((x) => t - x.t < 3600); offs_.push({ t, d }); hops_ = hops_.filter((x) => t - x < 60000);
@@ -1415,9 +1416,9 @@ const film_loud = (d, t) => {
   if (t - leapt < (leap ? 700 : 2500) || !leap && t - offs_[0].t < (fine_ ? 1500 : 2800)) return;
   if (exact_) { soon_ = Math.max(0, Math.min(1.5, soon_ - usual)); exact_ = false; }
   if (!leap && Math.abs(usual) < (fine_ ? .12 : .5 + .5 * Math.min(3, hops_.length))) { fine_ = 0; return; }
-  const to_ = where_(), b_ = film.buffered, held_ = [...Array(b_.length).keys()].some((i) => b_.start(i) <= to_ && b_.end(i) > to_ + 4);
+  const to_ = where_(), held = held_(to_);
   if (leap) fine_ = 2; else if (fine_) fine_--; else hops_.push(t);
-  exact_ = held_ && !leap; offs_ = []; leapt = t; film.currentTime = Math.max(0, to_ + (held_ ? soon_ : late_));
+  exact_ = held && !leap; offs_ = []; leapt = t; film.currentTime = Math.max(0, to_ + (held ? soon_ : late_));
 };
 const film_sync = () => {
   if (!film || !beat || film.readyState < 1) return; const run = now.plays && beat.r > 0, want = where_(), d = film.currentTime - want, t = performance.now();
@@ -1426,9 +1427,12 @@ const film_sync = () => {
   if (film.paused) fine_ = 2, film.play().catch(() => { film.muted = hush = true; film.play().catch(() => {}); if (stage_()) draw(); else if (shelf) low_(); });
   if (film.seeking || film.readyState < 3 || rolling_()) { offs_ = []; return; }
   if (!film.muted) return film_loud(d, t);
-  if (Math.abs(d) > (t - leapt > 6000 ? .6 : 1.5)) { if (t - leapt < (Math.abs(d) > 4 ? 700 : 2500)) return; if (leapt && t - leapt < 9000 && Math.abs(d) < 6) late_ = Math.max(0, Math.min(4, late_ + Math.max(-2, Math.min(2, -d)))); leapt = t; fine_ = 2; film.currentTime = Math.max(0, want + late_); return; }
+  // What is loaded already is shown at once, so that jump can be exact. Any other takes about as long as the one before it.
+  const far = Math.abs(d), held = held_(want), ago = t - leapt;
+  if (near_leap && ago > 900) { near_leap = false; if (far < 1.5) soon_ = Math.max(0, Math.min(1.5, soon_ - d)); }
+  if (far > (held ? .3 : ago > 6000 ? .6 : 1.5)) { if (ago < (held ? 1000 : far > 4 ? 700 : 2500)) return; if (!held && leapt && ago < 9000 && far < 6) late_ = Math.max(0, Math.min(4, late_ + Math.max(-2, Math.min(2, -d)))); leapt = t; fine_ = 2; near_leap = held; film.currentTime = Math.max(0, want + (held ? soon_ : late_)); return; }
   // Every change of the speed can be heard, so it has few steps, and one that was begun goes on until both are together.
-  const far = Math.abs(d), on = film.playbackRate !== beat.r && Math.sign(film.playbackRate - beat.r) === -Math.sign(d), step = far > .5 ? .1 : far > .2 ? .05 : far > .09 || on && far > .015 ? .02 : 0, r = beat.r * (1 - Math.sign(d) * step);
+  const on = film.playbackRate !== beat.r && Math.sign(film.playbackRate - beat.r) === -Math.sign(d), step = far > .5 ? .1 : far > .2 ? .05 : far > .09 || on && far > .015 ? .02 : 0, r = beat.r * (1 - Math.sign(d) * step);
   if (Math.abs(film.playbackRate - r) > .004) film.playbackRate = r;
 };
 // The television went away: what the phone still holds would play on, over controls that do nothing.
