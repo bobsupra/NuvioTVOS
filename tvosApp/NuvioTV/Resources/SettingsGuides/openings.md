@@ -223,6 +223,7 @@ Then:
 - **A recap helps other files of the same episode.** With sharing on, how it sounds is sent when you leave the episode, and Nuvio finds it by that in another release.
 - **With sharing on, it is sent at once**, and whoever plays the same file has it from the start. The Themeprint website lists it under **Marked by hand**. A time that was there before and was wrong is sent as one that doesn't fit.
 - **To take it back**, open **Mark by Hand** again and choose **Remove My Times**. What Nuvio found is used again, and the database forgets yours.
+- **A season without an opening?** Choose **This Season Has No Opening** there, and Nuvio stops offering to mark one in that season. With sharing on, it stops for everybody once two viewers have said so. Nothing else changes: when an opening turns up after all, Skip comes as always. **This Season Does Have an Opening** in the same place takes it back.
 - **Another viewer's mark is wrong?** **Doesn't Fit** works for it like for any other time.
 - It works in Nuvio's own player, AetherEngine, for videos longer than 5 minutes, not for live TV.
 
@@ -283,6 +284,7 @@ From then on just watch. Nuvio sends what the database doesn't have yet when an 
 | Where the opening, the ending and the recap are, and what told it | So the button is right for the others |
 | Where the closing credits are that the picture showed, or that there are none; for a movie also its number at IMDb and TMDB | So nobody else has to look for them |
 | The times you marked by hand, or that you took them back | So the others have them from the start |
+| That a season has no opening, if you said so | So the others aren't asked for one |
 | That a shared time doesn't fit, if you said so and no other was found | So the others stop getting it |
 | A time you said doesn't fit: the wrong start and end, what told it, where in the video you were and the player's engine. For credits found by the picture also the text Nuvio read in the pictures of the end | So the mistake can be made again and put right |
 | The fingerprint of an opening or ending the database doesn't have | So it's recognized in other releases and episodes |

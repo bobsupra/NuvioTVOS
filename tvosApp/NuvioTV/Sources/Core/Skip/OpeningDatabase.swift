@@ -116,6 +116,17 @@ struct SharedOpenings: Codable, Equatable, Sendable {
     var files: [File] = []
     var openings: [Learned] = []
     var recaps: [Recap]?
+    /// How many viewers say that a season has no opening, by its number. Only where none is known.
+    var without: [String: Int]?
+
+    /// One may be mistaken.
+    static let enoughToBelieve = 2
+
+    /// Whether to stop asking for an opening there, by what both ways of sharing brought.
+    static func isWithoutOpening(season: Int, in shared: [SharedOpenings]) -> Bool {
+        guard !shared.contains(where: { $0.files.contains { $0.season == season && $0.opening != nil } || $0.openings.contains { $0.season == season } }) else { return false }
+        return shared.reduce(0) { $0 + ($1.without?["\(season)"] ?? 0) } >= enoughToBelieve
+    }
 
     /// The same size and length is the same file, unless its sounds differ: some add-ons only say
     /// about how big a file is, so the same name and length will do as well. Without the size, the
@@ -287,6 +298,19 @@ actor OpeningDatabase {
         asking[name] = task
         defer { asking[name] = nil }
         return await task.value
+    }
+
+    /// What both ways of sharing know about a show, for what viewers set by hand and said about a season. While neither
+    /// has the season's opening, their answers are as young as those for its sounds, which are looked up at the same moment.
+    func both(_ show: String, season: Int?) async -> [(kind: SharedOpenings.Kind, shared: SharedOpenings)] {
+        var all: [(kind: SharedOpenings.Kind, shared: SharedOpenings)] = [], isKnown = season == nil
+        for kind in SharedOpenings.Kind.allCases {
+            let isEnough = isKnown
+            guard let one = await shared(show, by: kind, enough: { one in isEnough || season.map { !one.sounds(season: $0).isEmpty } ?? true }) else { continue }
+            if let season, !one.sounds(season: season).isEmpty { isKnown = true }
+            all.append((kind, one))
+        }
+        return all
     }
 
     /// A season's openings learned by viewers. Those without an account are asked only when the others have none.

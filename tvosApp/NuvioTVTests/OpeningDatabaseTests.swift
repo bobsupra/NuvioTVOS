@@ -791,6 +791,74 @@ final class OpeningDatabaseTests: XCTestCase {
         XCTAssertEqual(got.map(\.byHand), [one.byHand, back.byHand, one.byHand])
     }
 
+    // MARK: A season without an opening
+
+    func testASeasonWithoutAnOpeningIsSentAsOftenAsItChanges() async throws {
+        let inbox = Inbox(.accepted), share = OpeningShare(folder: folder, send: { await inbox.take($0) })
+        // Nothing about the file: it is about the season.
+        let one = OpeningContribution(app: "1", show: "mal-1", season: 1, episode: 1, ids: [:], title: "A", duration: 1440, without: ["opening"])
+        var back = one
+        back.without = []
+        XCTAssertFalse(one.isEmpty)
+        XCTAssertFalse(back.isEmpty)
+        XCTAssertNil(one.onlyOpening.without, "it doesn't wait for a third episode")
+        let said = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(back)) as? [String: Any])
+        XCTAssertEqual(said["without"] as? [String], [])
+        await share.add(one)
+        await share.add(back)
+        await share.add(one)
+        let got = await inbox.got
+        XCTAssertEqual(got.map(\.without), [["opening"], [], ["opening"]])
+    }
+
+    func testOneViewerIsNotEnoughToStopAskingForAnOpening() throws {
+        let read = { (json: String) in try JSONDecoder().decode(SharedOpenings.self, from: Data(json.utf8)) }
+        let one = try read(#"{"format":1,"files":[],"openings":[],"without":{"1":1}}"#), nobody = try read(#"{"format":1,"files":[],"openings":[]}"#)
+        XCTAssertFalse(SharedOpenings.isWithoutOpening(season: 1, in: [one, nobody]))
+        XCTAssertTrue(SharedOpenings.isWithoutOpening(season: 1, in: [one, one]), "one with an account and one without")
+        XCTAssertFalse(SharedOpenings.isWithoutOpening(season: 2, in: [one, one]))
+        let known = try read(#"{"format":1,"files":[{"season":1,"episode":4,"duration":1440,"opening":{"start":30,"end":120}}],"openings":[]}"#)
+        XCTAssertFalse(SharedOpenings.isWithoutOpening(season: 1, in: [one, one, known]), "somebody's episode has one")
+    }
+
+    /// The answers from before the others said so aren't good for a day, unless the season has its opening.
+    func testWhatOthersSaidSinceIsHeardTheNextTime() async throws {
+        let web = Site()
+        _ = await database(web).both("tt1", season: 1)
+        func age() throws {
+            for name in ["tt1", "tt1.anonymous"] {
+                let file = folder.appendingPathComponent("database/\(name).json").path
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -OpeningDatabase.maxAgeOfNothing - 5)], ofItemAtPath: file)
+            }
+        }
+        try age()
+        await web.put("/data/anonymous/tt1.json", Data(#"{"format":1,"files":[],"openings":[],"without":{"1":2}}"#.utf8))
+        let film = await database(web).both("tt1", season: nil)
+        XCTAssertFalse(SharedOpenings.isWithoutOpening(season: 1, in: film.map(\.shared)))
+        let show = await database(web).both("tt1", season: 1)
+        XCTAssertEqual(show.map(\.kind), [.accounts, .anonymous])
+        XCTAssertTrue(SharedOpenings.isWithoutOpening(season: 1, in: show.map(\.shared)))
+        var asked = await web.asked
+        XCTAssertEqual(asked.count, 4)
+
+        try age()
+        await web.put("/data/shared/tt1.json", try JSONEncoder().encode(SharedOpenings(openings: [.init(season: 1, sound: learned(1))])))
+        _ = await database(web).both("tt1", season: 1)
+        asked = await web.asked
+        XCTAssertEqual(asked.count, 5, "with an opening the other answer will do")
+    }
+
+    func testASeasonWithoutAnOpeningIsRemembered() throws {
+        let settings = try XCTUnwrap(UserDefaults(suiteName: #function))
+        settings.removePersistentDomain(forName: #function)
+        SeasonsWithoutOpening.set(true, for: "tt1:1", in: settings)
+        SeasonsWithoutOpening.set(true, for: "tt1:1", in: settings)
+        SeasonsWithoutOpening.set(true, for: "tt1:2", in: settings)
+        XCTAssertEqual(SeasonsWithoutOpening.load(from: settings), ["tt1:1", "tt1:2"])
+        SeasonsWithoutOpening.set(false, for: "tt1:1", in: settings)
+        XCTAssertEqual(SeasonsWithoutOpening.load(from: settings), ["tt1:2"])
+    }
+
     func testWhatOthersSetByHandIsReadWithItsScene() throws {
         let read = { (json: String) in try JSONDecoder().decode(SharedOpenings.File.self, from: Data(json.utf8)) }
         let episode = try read(#"{"season":1,"episode":2,"duration":1440,"opening":{"start":30,"end":120},"credits":{"rule":8,"parts":[{"start":1300,"end":1310},{"start":1340,"end":1440}]},"byHand":{"opening":1,"ending":2}}"#)

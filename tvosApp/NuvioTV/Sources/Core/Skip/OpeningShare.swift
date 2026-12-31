@@ -82,6 +82,8 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     /// What the viewer set by hand, by "opening", "ending" or a film's "credits": an ending with a scene in it has more
     /// parts. None take back what they said before.
     var byHand: [String: [HeardOpening]]?
+    /// ["opening"]: the viewer says this season has none, [] that it has one after all.
+    var without: [String]?
     /// With refused credits, what the rule saw in the film's pictures (`FilmCreditsPictures.summary`): the search
     /// can be run again on it by whoever looks into the mistake, without the film.
     var looks: String?
@@ -166,6 +168,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
         var one = self
         (one.opening, one.ending, one.recap, one.recapSound, one.learned, one.themes) = (nil, nil, nil, nil, nil, [])
         (one.wrong, one.credits, one.refusedCredits, one.refused, one.looks, one.byHand) = (nil, nil, nil, nil, nil, nil)
+        one.without = nil
         return one
     }
 
@@ -180,7 +183,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     var isEmpty: Bool {
         let isKnownFile = (size ?? 0) > 0 || nameHash != nil || tracks?.audio.isEmpty == false
         return !(isKnownFile && (opening != nil || ending != nil || recap != nil || wrong != nil || credits != nil || refused?.isEmpty == false || byHand?.isEmpty == false))
-            && learned == nil && recapSound == nil && themes.isEmpty
+            && learned == nil && recapSound == nil && themes.isEmpty && without == nil
     }
 
     private func creditsKey(_ credits: SharedCredits) -> String {
@@ -206,6 +209,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
             // Refused credits are there already, and can be taken back.
             + (refused ?? []).filter { refusedCredits == nil || $0.kind != "credits" }.map { "refused-\($0.kind)\(Int($0.start.rounded()))" }
             + (byHand ?? [:]).sorted { $0.key < $1.key }.map { kind, parts in "hand-\(kind)" + parts.map { "\(Int($0.start))-\(Int($0.end))" }.joined(separator: "+") }
+            + (without.map { ["without-" + $0.joined(separator: "+")] } ?? [])
             + themes.map(\.link.lastPathComponent).sorted()
         let text = "\(show):\(season):\(episode):\(size ?? 0):\(Int(duration)):" + what.joined(separator: ",")
         return SHA256.hash(data: Data(text.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
@@ -356,7 +360,7 @@ actor OpeningShare {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         // What the viewer set by hand, took back and set again is there again.
-        let new = contribution.parts.filter { $0.byHand != nil || !known.contains($0.key) }
+        let new = contribution.parts.filter { $0.byHand != nil || $0.without != nil || !known.contains($0.key) }
         guard !new.isEmpty else { return }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for part in new { try? encoder.encode(part).write(to: folder.appendingPathComponent(part.key + ".json"), options: .atomic) }

@@ -7,7 +7,7 @@ struct SkipMarkingView: View {
     @ObservedObject var pictures: MarkingPictures
     let onBack: () -> Void
 
-    private enum Focus: Hashable { case place, save, tryIt, change, remove, what(SkipMarking.What) }
+    private enum Focus: Hashable { case place, save, tryIt, change, remove, without, what(SkipMarking.What) }
     @FocusState private var focus: Focus?
     /// Left or right is held.
     @State private var hold: Task<Void, Never>?
@@ -82,9 +82,19 @@ struct SkipMarkingView: View {
                     icon: "film", .scene
                 )
             }
-            button(L10n.string("player_mark_remove", fallback: "Remove My Times"), icon: "trash", .remove) { viewModel.removeAllMarks() }
-                .opacity(viewModel.markedSkipIntervals.isEmpty ? 0 : 1)
-                .disabled(viewModel.markedSkipIntervals.isEmpty)
+            HStack(spacing: 24) {
+                if !made.isFilm, viewModel.canSayWithoutOpening {
+                    button(
+                        viewModel.isWithoutOpening ? L10n.string("player_mark_with_opening", fallback: "This Season Does Have an Opening")
+                            : L10n.string("player_mark_without_opening", fallback: "This Season Has No Opening"),
+                        icon: viewModel.isWithoutOpening ? "music.note" : "nosign", .without
+                    ) { viewModel.sayWithoutOpening() }
+                }
+                if !viewModel.markedSkipIntervals.isEmpty {
+                    button(L10n.string("player_mark_remove", fallback: "Remove My Times"), icon: "trash", .remove) { viewModel.removeAllMarks() }
+                }
+            }
+            .frame(minHeight: 72)
         }
         .foregroundColor(.white)
         .frame(maxWidth: .infinity)
