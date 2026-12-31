@@ -504,7 +504,7 @@ class SearchViewModel: ObservableObject {
 
     private func applyFilter() {
         let shown = selectedType == .all
-            ? order.arrange(allResults, for: displayedResultsQueryKey ?? "", shown: results)
+            ? order.arrange(allResults, for: displayedResultsQueryKey ?? "")
             : listedResults
         // Every field is compared, so an enriched title with the same id still shows.
         if results != shown { results = shown }
