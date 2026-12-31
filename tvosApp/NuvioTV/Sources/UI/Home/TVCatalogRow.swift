@@ -5,6 +5,7 @@
 //  Created for NuvioTVOS modularization.
 //
 
+import Combine
 import SwiftUI
 import Foundation
 #if os(tvOS)
@@ -2473,7 +2474,19 @@ enum TVHomeGridLayout: ScalablePosterMetrics {
 }
 
 struct TVHomeCatalogGridSection: View {
+    /// What Home's closures below read of Home as it was when they were made. The row keeps the
+    /// closures it was built with, so it is built again when one of these changes.
+    struct HomeInputs: Equatable {
+        let rowIndex: Int
+        let isActive: Bool
+        let isCovered: Bool
+        let isProfileFocusPending: Bool
+        let profileGateGeneration: UInt
+        let contentIdentity: TVHomeContentIdentity
+    }
+
     let section: TVHomeSection
+    let homeInputs: HomeInputs
     var customPosterScreen: CustomPosterScreen = .home
     let watchedTitleKeys: Set<String>
     let initialFocusCardKey: String?
@@ -2490,7 +2503,20 @@ struct TVHomeCatalogGridSection: View {
     var onRefreshCatalog: (() -> Void)? = nil
     let onSeeAllFocus: () -> Void
     let onSeeAll: () -> Void
+    /// Told of each redraw of a card, so that a test can count them.
+    var onCardRedraw: ((String) -> Void)? = nil
 
+    /// A title was added to the library or marked watched. A remote library is written a moment
+    /// after its notification.
+    private static let titleStateChanges = Publishers.MergeMany([
+        LibraryStore.changedNotification, WatchedStore.changedNotification,
+        TraktSettingsStore.libraryChangedNotification, TraktLibraryService.mutationNotification,
+        MdbListLibraryService.mutationNotification, WeTrakrLibraryService.mutationNotification
+    ].map { NotificationCenter.default.publisher(for: $0) })
+        .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
+    /// Raised by those changes: a card's long-press menu is built with the card, and goes on
+    /// showing what was true then.
+    @State private var titleStatesVersion = 0
     @AppStorage(SettingsKey.theme) private var theme = SettingsAccent.white.rawValue
     @AppStorage(SettingsKey.gridRows) private var storedGridRows = TVHomeGridLayout.defaultRows
     @AppStorage(SettingsKey.gridItemsPerRow) private var storedGridItemsPerRow = TVHomeGridLayout.defaultItemsPerRow
@@ -2557,7 +2583,8 @@ struct TVHomeCatalogGridSection: View {
             onFocus: { onFocus($0) },
             onBlur: onBlur,
             onLongPress: onLongPress.map { cb in { cb(item) } },
-            onRefreshCatalog: onRefreshCatalog
+            onRefreshCatalog: onRefreshCatalog,
+            onRedraw: onCardRedraw
         ) {
             onSelect(item)
         }
@@ -2581,6 +2608,7 @@ struct TVHomeCatalogGridSection: View {
     }
 
     var body: some View {
+        let _ = titleStatesVersion
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .center, spacing: 14) {
                 Text(section.title)
@@ -2649,6 +2677,33 @@ struct TVHomeCatalogGridSection: View {
         // Desktop and TV App: a row is a focus section, so Up finds the row above.
         .modifier(OptionalFocusSection(enabled: TVHomeLayout.showsOneRowPerCatalog(gridHomeLayout)))
         .defaultFocusIfAvailable(externalFocus, defaultFocusCardKey)
+        .onReceive(Self.titleStateChanges) { _ in
+            // Under Details or the player nothing shows, and the row is built again on the way back.
+            guard homeInputs.isActive, !homeInputs.isCovered else { return }
+            titleStatesVersion &+= 1
+        }
+    }
+}
+
+/// Every move redraws Home, whose focus state the cards share: without this, each move built
+/// every card on screen again, with its long-press menu.
+extension TVHomeCatalogGridSection: Equatable {
+    static func == (lhs: TVHomeCatalogGridSection, rhs: TVHomeCatalogGridSection) -> Bool {
+        lhs.homeInputs == rhs.homeInputs
+            && lhs.customPosterScreen == rhs.customPosterScreen
+            && lhs.initialFocusCardKey == rhs.initialFocusCardKey
+            && lhs.restrictFocusToCardKey == rhs.restrictFocusToCardKey
+            && lhs.retainFocusAppearanceForCardKey == rhs.retainFocusAppearanceForCardKey
+            && lhs.showAddonName == rhs.showAddonName
+            && lhs.section.id == rhs.section.id
+            && lhs.section.title == rhs.section.title
+            && lhs.section.addonName == rhs.section.addonName
+            // Where See All goes on from.
+            && lhs.section.nextSkip == rhs.section.nextSkip
+            && lhs.section.hasMore == rhs.section.hasMore
+            && lhs.section.pendingItems.count == rhs.section.pendingItems.count
+            // On a move both share one array, which compares at once.
+            && lhs.section.items == rhs.section.items
     }
 }
 

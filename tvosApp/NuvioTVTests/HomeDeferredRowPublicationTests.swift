@@ -12,6 +12,7 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
     private final class FixtureURLProtocol: URLProtocol, @unchecked Sendable {
         static let sixCatalogs = ["one", "two", "three", "four", "five", "none"].map { #"{"type":"movie","id":"\#($0)"}"# }
         nonisolated(unsafe) static var catalogs = sixCatalogs
+        nonisolated(unsafe) static var titlesPerRow = 1
 
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -25,7 +26,8 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
             } else if name == "none" {
                 body = #"{"metas":[]}"#
             } else {
-                body = #"{"metas":[{"id":"\#(name)-1","type":"movie","name":"\#(name)"}]}"#
+                let titles = (1...Self.titlesPerRow).map { #"{"id":"\#(name)-\#($0)","type":"movie","name":"\#(name)"}"# }
+                body = #"{"metas":[\#(titles.joined(separator: ","))]}"#
             }
             let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                            headerFields: ["Content-Type": "application/json"])!
@@ -65,6 +67,7 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
         CinemetaCatalogRepository.setNetworkSessionForTesting(nil)
         session.invalidateAndCancel()
         FixtureURLProtocol.catalogs = FixtureURLProtocol.sixCatalogs
+        FixtureURLProtocol.titlesPerRow = 1
         let settings = ProfileSettings.current
         await AIHomeCatalogStore.shared.clear()
         await MainActor.run { AIHomeCatalogStore.shared.configuration = { .current() } }
@@ -171,6 +174,100 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
             }
         }
         return try XCTUnwrap(nil, "The banner cannot take focus")
+    }
+
+    private final class FocusHost: UIHostingController<AnyView> {
+        var preferredItem: UIFocusEnvironment?
+        override var preferredFocusEnvironments: [UIFocusEnvironment] { preferredItem.map { [$0] } ?? super.preferredFocusEnvironments }
+    }
+
+    /// Home without its hero, so that its first rows are on screen, in a grid layout.
+    @MainActor
+    private func gridHome(layout: String, onGridCardRedraw: @escaping (String) -> Void) async throws -> UIWindow {
+        ProfileSettings.current.set(layout, forKey: SettingsKey.homeLayout)
+        ProfileSettings.current.set(false, forKey: SettingsKey.heroEnabled)
+        FixtureURLProtocol.titlesPerRow = 20
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = UIWindow(windowScene: try XCTUnwrap(scene))
+        let store = await loadedHome()
+        window.rootViewController = FocusHost(rootView: AnyView(TVHomeView(
+            store: store, repository: MockCatalogRepository(), isActive: true,
+            isFullScreenOverlayPresented: false, isDetailsOrPlayerOverlayPresented: false,
+            isVisibleCardMenuPresented: false, detailsDidDisappearGeneration: 0,
+            contentIdentity: TVHomeContentIdentity(profileId: profileID, catalogRevision: 0),
+            collectionsRevision: 0,
+            onNavigateToDetails: { _, _ in }, onPlayTitle: { _, _ in },
+            onOpenCollectionFolder: { _, _ in }, onResumePlayback: { _ in },
+            onGridCardRedraw: onGridCardRedraw
+        )
+        .environment(\.cardAppearance, CardAppearance())
+        .defaultAppStorage(ProfileSettings.current)))
+        window.makeKeyAndVisible()
+        return window
+    }
+
+    /// The posters on screen, in reading order.
+    @MainActor
+    private func cards(in window: UIWindow) -> [(item: UIFocusItem, frame: CGRect)] {
+        func items(in container: UIFocusItemContainer) -> [(item: UIFocusItem, frame: CGRect)] {
+            container.focusItems(in: CGRect(x: -10_000, y: -10_000, width: 20_000, height: 20_000)).flatMap {
+                [($0, container.coordinateSpace.convert($0.frame, to: window))] + ($0.focusItemContainer.map(items) ?? [])
+            }
+        }
+        return (window.rootViewController?.view.focusItemContainer.map(items) ?? [])
+            .filter { $0.item.canBecomeFocused && $0.frame.width < 300 && $0.frame.height > 300 }
+            .sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
+    }
+
+    @MainActor
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async throws {
+        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+        if !condition() { XCTFail(what); throw CancellationError() }
+    }
+
+    @MainActor
+    private func moveFocus(in window: UIWindow, to card: UIFocusItem) async throws {
+        let host = try XCTUnwrap(window.rootViewController as? FocusHost)
+        host.preferredItem = card
+        // Asked again until it holds: as it starts, Home puts focus back on its first card.
+        try await waitUntil("no focus on the card") {
+            if UIFocusSystem.focusSystem(for: window)?.focusedItem === card { return true }
+            host.setNeedsFocusUpdate()
+            return false
+        }
+    }
+
+    /// Home redraws on every move in these layouts, and every card on screen was built again
+    /// with it, long-press menu included.
+    @MainActor
+    func testAMoveRedrawsOnlyTheCardsWhoseFocusChanged() async throws {
+        for layout in ["Desktop", "Grid View"] {
+            var redrawn: [String] = []
+            let window = try await gridHome(layout: layout) { redrawn.append($0) }
+            defer { window.isHidden = true }
+            try await waitUntil("\(layout): no cards") { self.cards(in: window).count > 10 }
+            let cards = cards(in: window)
+            let first = cards[0], right = cards[1]
+            let below = try XCTUnwrap(cards.first { $0.frame.minY > first.frame.maxY })
+            // The rows under the focused one are still being built after the first moves.
+            for card in [first, right, below] {
+                try await moveFocus(in: window, to: card.item)
+                try await Task.sleep(for: .milliseconds(700))
+            }
+            var built = Set(redrawn), moved: Set<String> = []
+            for (move, card) in [("Up", first), ("Right", right), ("Left", first), ("Down", below)] {
+                redrawn = []
+                try await moveFocus(in: window, to: card.item)
+                // Until Home has settled on the card.
+                try await Task.sleep(for: .milliseconds(700))
+                // A row can still be built late, for the first time.
+                let again = built.intersection(redrawn)
+                XCTAssertLessThanOrEqual(again.count, 2, "\(layout), \(move): \(again)")
+                moved.formUnion(again)
+                built.formUnion(redrawn)
+            }
+            XCTAssertEqual(moved.count, 3, "\(layout): \(moved)")
+        }
     }
 
     /// A row that takes focus scrolls to the top of the rows: a banner among them left the screen.

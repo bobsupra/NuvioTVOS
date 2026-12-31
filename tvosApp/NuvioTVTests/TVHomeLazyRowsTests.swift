@@ -213,6 +213,10 @@ final class TVHomeLazyRowsTests: XCTestCase {
         var body: some View {
             TVHomeCatalogGridSection(
                 section: model.section,
+                homeInputs: .init(
+                    rowIndex: 0, isActive: true, isCovered: false, isProfileFocusPending: false,
+                    profileGateGeneration: 0, contentIdentity: .init(profileId: "", catalogRevision: 0)
+                ),
                 watchedTitleKeys: [],
                 initialFocusCardKey: nil,
                 externalFocus: $focused,
@@ -223,6 +227,7 @@ final class TVHomeLazyRowsTests: XCTestCase {
                 onSeeAllFocus: {},
                 onSeeAll: {}
             )
+            .equatable()
             .onChange(of: model.focus, initial: true) { _, card in focused = model.key(card) }
             // Home asks for focus on the first card four times, then lets any card take it.
             .task(id: model.backs) {

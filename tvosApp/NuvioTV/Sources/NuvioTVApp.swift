@@ -10070,6 +10070,8 @@ struct TVHomeView: View {
     var onOpenCalendarEntry: ((CalendarEntry) -> Void)? = nil
     /// Opens or plays a channel tapped from the pinned Live TV Home row.
     var onOpenLiveTVHomeChannel: ((String) -> Void)? = nil
+    /// Told of each redraw of a grid catalog's card, so that a test can count them.
+    var onGridCardRedraw: ((String) -> Void)? = nil
 
     @State private var observedHomeSettings: TVHomeSettingsSnapshot?
     @State private var homeSettingsReadThrough = TVHomeSettingsReadThrough()
@@ -12513,6 +12515,14 @@ struct TVHomeView: View {
         } else {
             TVHomeCatalogGridSection(
                 section: section,
+                homeInputs: .init(
+                    rowIndex: index,
+                    isActive: isActive,
+                    isCovered: isFullScreenOverlayPresented,
+                    isProfileFocusPending: isProfileFocusPending,
+                    profileGateGeneration: profileGateGeneration,
+                    contentIdentity: contentIdentity
+                ),
                 customPosterScreen: collectionHome == nil ? .home : .collections,
                 watchedTitleKeys: watchedTitleKeys,
                 initialFocusCardKey: initialFocusCardKey,
@@ -12558,8 +12568,10 @@ struct TVHomeView: View {
                     focusedSectionId = section.id
                     focusedCardID = cardKey
                 },
-                onSeeAll: { browsingSection = section }
+                onSeeAll: { browsingSection = section },
+                onCardRedraw: onGridCardRedraw
             )
+            .equatable()
             .padding(.bottom, TVHomeLayout.stripVerticalPadding)
             .environment(\.tvAppRowTitleOnArt, titleOnArt)
             .id(section.id)
