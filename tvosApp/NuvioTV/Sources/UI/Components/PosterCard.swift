@@ -5784,6 +5784,8 @@ struct TitleActionsMenuContent: View {
 
             animeFindButtons
 
+            episodeNoticesButton
+
             if let onPlayManually {
                 Button {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
@@ -5827,6 +5829,8 @@ struct TitleActionsMenuContent: View {
 
             animeFindButtons
 
+            episodeNoticesButton
+
             Button {
                 scheduleWatchedToggle(desiredIsWatched: !isItemWatched)
             } label: {
@@ -5865,6 +5869,24 @@ struct TitleActionsMenuContent: View {
                 } label: {
                     Label(L10n.string("action_add_to_library", fallback: "Add to library"), systemImage: "plus")
                 }
+            }
+        }
+    }
+
+    /// Whether the phones that ask for new episodes hear of this series.
+    @ViewBuilder
+    private var episodeNoticesButton: some View {
+        if EpisodeNoticeChoices.isOffered(for: meta) {
+            let isOn = EpisodeNoticeChoices.isOn(for: meta)
+            Button {
+                Task { await EpisodeNoticeChoices.set(!isOn, for: meta) }
+            } label: {
+                Label(
+                    isOn
+                        ? L10n.string("action_episode_notices_off", fallback: "Stop episode alerts")
+                        : L10n.string("action_episode_notices_on", fallback: "Get episode alerts"),
+                    systemImage: isOn ? "bell.slash" : "bell"
+                )
             }
         }
     }

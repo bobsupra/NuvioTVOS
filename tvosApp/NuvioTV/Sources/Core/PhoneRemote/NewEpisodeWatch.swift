@@ -11,8 +11,8 @@ enum NewEpisodeWatch {
     nonisolated static let identifier = "com.nuvio.tv.episodes"
     /// Not sooner than this after the last time: the add-ons would only say the same.
     private static let pause: TimeInterval = 30 * 60
-    /// Days an episode is waited for, and how many are asked for at a time.
-    nonisolated static let days = 4, most = 12
+    /// Days an episode is waited for, how many are looked at, and how many of those the add-ons are asked for at a time.
+    nonisolated static let days = 4, looked = 40, most = 12
     private static var isRegistered = false
     private static var running: Task<Void, Never>?
 
@@ -83,12 +83,14 @@ enum NewEpisodeWatch {
               let calendar = await calendar(), !Task.isCancelled else { return }
         let now = Date(), today = CalendarDay(date: now)
         var told = read(profile)
-        let due = due(calendar.days.flatMap(\.entries), today: today, now: now, told: told)
+        let due = await EpisodeNoticeChoices.wanted(
+            due(calendar.days.flatMap(\.entries), today: today, now: now, told: told), in: calendar, profile: profile
+        )
         let status = CalendarEntryStatusModel(availabilityDelay: .zero)
         status.updateWatched(for: due)
         await status.settle()
         guard !Task.isCancelled else { return }
-        let unseen = due.filter { status.watched[$0.id] != true }
+        let unseen = Array(due.filter { status.watched[$0.id] != true }.prefix(most))
         await withTaskCancellationHandler {
             status.checkAvailability(for: unseen, today: today, now: now)
             await status.settle()
@@ -136,7 +138,7 @@ enum NewEpisodeWatch {
             entry.kind == .series && entry.date >= first && told.episodes[entry.id] == nil
                 && CalendarEntryRules.checksAvailability(entry, today: today, now: now)
         }
-        return Array(new.sorted { ($0.date, $0.id) > ($1.date, $1.id) }.prefix(most))
+        return Array(new.sorted { ($0.date, $0.id) > ($1.date, $1.id) }.prefix(looked))
     }
 
     // MARK: Kept

@@ -175,6 +175,7 @@ enum CalendarManualFollowStore {
     nonisolated static func clear(profileID: String) {
         guard !profileID.isEmpty else { return }
         LargePayloadStore.remove(key: storageKey(profileID), directory: storageDirectory)
+        EpisodeNoticeChoices.clear(profileID: profileID)
     }
 
     nonisolated static func key(for item: CalendarItem) -> String {
@@ -234,7 +235,7 @@ enum CalendarManualFollowStore {
         return !left.isDisjoint(with: right)
     }
 
-    nonisolated private static func aliases(for item: CalendarItem) -> Set<String> {
+    nonisolated static func aliases(for item: CalendarItem) -> Set<String> {
         var result = Set<String>()
         if let tmdbID = item.tmdbId ?? tmdbID(from: item.id) { result.insert("tmdb:\(tmdbID)") }
         if let imdbID = NuvioMeta.canonicalImdbID(from: item.imdbId ?? item.id) { result.insert(imdbID) }

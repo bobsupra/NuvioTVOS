@@ -80,7 +80,28 @@ final class PhoneNoticesTests: XCTestCase {
             [old, told, new, out, later, tomorrow, film], today: today, now: now, told: .init(isStarted: true, episodes: [told.id: now])
         )
         XCTAssertEqual(due.map(\.id), [out.id, new.id])
-        let many = (1...30).map { episode($0, on: today.adding(days: -1)) }
-        XCTAssertEqual(NewEpisodeWatch.due(many, today: today, now: now, told: .init()).count, NewEpisodeWatch.most)
+        let many = (1...60).map { episode($0, on: today.adding(days: -1)) }
+        XCTAssertEqual(NewEpisodeWatch.due(many, today: today, now: now, told: .init()).count, NewEpisodeWatch.looked)
+    }
+
+    func testSeriesLeftOutAreNotAskedFor() async {
+        let profile = "PhoneNoticesTests", today = CalendarDay(date: Date())
+        defer { EpisodeNoticeChoices.clear(profileID: profile) }
+        func entry(_ id: String, _ tmdb: Int) -> CalendarEntry {
+            CalendarEntry(itemId: id, kind: .series, tmdbId: tmdb, title: id, date: today, releaseKind: .episode, seasonNumber: 1, episodeNumber: 1)
+        }
+        // One is known by its IMDb id, one by TMDB's, and of one only the calendar knows both.
+        let entries = [entry("tt0000001", 1), entry("tmdb:2", 2), entry("tmdb:3", 3), entry("tt0000004", 4)]
+        let calendar = CalendarResult(
+            firstDay: today, lastDay: today, days: [], skipped: [],
+            automaticFollowItems: ["series:3": CalendarItem(id: "tmdb:3", kind: .series, imdbId: "tt0000003", tmdbId: 3)]
+        )
+        let all = await EpisodeNoticeChoices.wanted(entries, in: calendar, profile: profile)
+        XCTAssertEqual(all.map(\.tmdbId), [1, 2, 3, 4])
+        EpisodeNoticeChoices.write(.init(quiet: [["tt0000001"], ["tt0000099", "tmdb:2"], ["tt0000003"]]), profile)
+        let left = await EpisodeNoticeChoices.wanted(entries, in: calendar, profile: profile)
+        XCTAssertEqual(left.map(\.tmdbId), [4])
+        EpisodeNoticeChoices.clear(profileID: profile)
+        XCTAssertEqual(EpisodeNoticeChoices.read(profile), .init())
     }
 }

@@ -215,6 +215,7 @@ final class PhoneRemote: ObservableObject {
         case "me":
             phone?.told["look"] = nil
             phone?.told["bell"] = nil
+            phoneLog.notice("page: \((message["w"] as? String ?? "").filter { $0.isLetter || $0 == " " }.prefix(24), privacy: .public)")
             say("bell", PhoneNotices.shared.state(of: value))
             guard let look = PhoneLooks.look(of: value) else { return say("look", [String: Any]()) }
             say("look", look)
@@ -222,6 +223,7 @@ final class PhoneRemote: ObservableObject {
         case "bell":
             guard let phone = message["me"] as? String else { return }
             if PhoneNotices.shared.keep(message["v"] as? [String: Any] ?? [:], of: phone, home: fragment ?? "") { PhoneNotices.shared.greet(phone) }
+            phoneLog.notice("bell: \(PhoneNotices.shared.phones.contains { $0.id == phone } ? "on" : "off", privacy: .public)")
             self.phone?.told["bell"] = nil
             say("bell", PhoneNotices.shared.state(of: phone))
         case "skip": video.skip(number("v"))
