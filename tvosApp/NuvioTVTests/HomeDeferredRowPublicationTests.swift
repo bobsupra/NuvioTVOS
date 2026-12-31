@@ -270,6 +270,66 @@ final class HomeDeferredRowPublicationTests: XCTestCase {
         }
     }
 
+    /// A card's menu is built with the card, which a move elsewhere no longer builds again.
+    @MainActor
+    func testTheMenuOfACardShowsAChangeMadeElsewhere() async throws {
+        let previousProfiles = (watched: WatchedStore.activeProfileId, library: LibraryStore.activeProfileId)
+        WatchedStore.setActiveProfile(profileID)
+        LibraryStore.setActiveProfile(profileID)
+        let title = NuvioMeta(id: "one-3", name: "one", type: "movie")
+        defer {
+            WatchedStore.eraseProfile(profileID)
+            LibraryStore.eraseProfile(profileID)
+            WatchedStore.setActiveProfile(previousProfiles.watched)
+            LibraryStore.setActiveProfile(previousProfiles.library)
+        }
+        var redraws = 0
+        let window = try await gridHome(layout: "Desktop") { _ in redraws += 1 }
+        defer { window.isHidden = true }
+        try await waitUntil("no cards") { self.cards(in: window).count > 10 }
+        let card = cards(in: window)[2]
+        try await moveFocus(in: window, to: card.item)
+        try await Task.sleep(for: .milliseconds(700))
+
+        func shows(_ entry: String) -> Bool { menuEntries(in: window, at: card.frame).contains(entry) }
+        let watched = L10n.string("details_mark_as_unwatched", fallback: "Mark as unwatched")
+        let inLibrary = L10n.string("action_remove", fallback: "Remove")
+        XCTAssertFalse(shows(watched) || shows(inLibrary))
+        LibraryStore.toggle(meta: title)
+        try await waitUntil("not shown in the library") { shows(inLibrary) }
+        WatchedStore.toggle(meta: title)
+        try await waitUntil("not shown as watched") { shows(watched) }
+        LibraryStore.toggle(meta: title)
+        try await waitUntil("still shown in the library") { !shows(inLibrary) }
+
+        // Trakt and Simkl, MDBList and WeTrakr tell of their own libraries.
+        for change in [TraktLibraryService.mutationNotification, MdbListLibraryService.mutationNotification, WeTrakrLibraryService.mutationNotification] {
+            // Each row waits on its own: the last one to be built again is not counted for this change.
+            try await Task.sleep(for: .milliseconds(500))
+            redraws = 0
+            NotificationCenter.default.post(name: change, object: nil)
+            try await waitUntil("\(change.rawValue): the menus are not built again") { redraws > 0 }
+        }
+    }
+
+    /// What a long press on `card` would show.
+    @MainActor
+    private func menuEntries(in window: UIWindow, at card: CGRect) -> [String] {
+        func interaction(in view: UIView) -> UIContextMenuInteraction? {
+            view.interactions.lazy.compactMap { $0 as? UIContextMenuInteraction }.first
+                ?? view.subviews.lazy.compactMap(interaction).first
+        }
+        func titles(_ menu: UIMenu) -> [String] { menu.children.flatMap { ($0 as? UIMenu).map(titles) ?? [$0.title] } }
+        typealias Provider = @convention(block) ([UIMenuElement]) -> UIMenu?
+        guard let interaction = interaction(in: window),
+              let configuration = interaction.delegate?.contextMenuInteraction(
+                  interaction, configurationForMenuAtLocation: CGPoint(x: card.midX, y: card.midY)
+              ),
+              configuration.responds(to: NSSelectorFromString("actionProvider")),
+              let provider = configuration.value(forKey: "actionProvider") else { return [] }
+        return unsafeBitCast(provider as AnyObject, to: Provider.self)([]).map(titles) ?? []
+    }
+
     /// A row that takes focus scrolls to the top of the rows: a banner among them left the screen.
     @MainActor
     func testTheSignInBannerIsOnScreenOutsideTheRows() async throws {
