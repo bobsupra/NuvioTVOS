@@ -1187,7 +1187,7 @@ struct TVGridHeroScrollTarget: ScrollTargetBehavior {
     /// change by themselves: a short one leaves room for the next.
     private static let tallestText: CGFloat = 288
     /// From the description to the first row without a banner: the hero's buttons, then the page's spacing.
-    private static let textToRows = TVAppHeroButtonLook.side + 34 + 58 + TVHomeGridLayout.sectionSpacing
+    static let textToRows = TVAppHeroButtonLook.side + 34 + 58 + TVHomeGridLayout.sectionSpacing
 
     func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
         guard target.anchor != TVHomeLazyRows.jumpAnchor, let text = heroText(), let rowsTop = rowsTop() else { return }

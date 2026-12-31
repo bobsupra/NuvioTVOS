@@ -204,14 +204,10 @@ final class TVHeroTrailerPreviewTests: XCTestCase {
 /// The slideshow waits on its slide while Home is scrolled past the hero.
 @MainActor
 final class TVHeroSlideshowCountdownTests: XCTestCase {
-    private let sections = ["row-1", "row-2"].map {
-        TVHomeSection(id: $0, title: $0, items: [NuvioMeta(id: "\($0)-item", name: $0, type: "movie")])
-    }
-
     /// Runs the countdown of a hero without focus as its task does, on a clock that only the
     /// countdown's own waits move, and counts what the dots are told and the slide changes.
     private func run(
-        seconds: Double, layout: String, holdsPage: Bool, focusedSectionID: String?,
+        seconds: Double, pageAt offset: CGFloat,
         model: TVHeroSliderProgressModel = TVHeroSliderProgressModel()
     ) async -> (publications: Int, slideChanges: Int) {
         var clock = 0.0, publications = 0, slideChanges = 0
@@ -221,9 +217,7 @@ final class TVHeroSlideshowCountdownTests: XCTestCase {
             published = model.countdownProgress
         }
         let isEligible = TVHeroSlideshowCountdown.isEligible(
-            isInView: TVHeroSlideshowCountdown.isHeroInView(
-                layout: layout, holdsPage: holdsPage, focusedSectionID: focusedSectionID, in: sections
-            ),
+            isInView: TVHeroSlideshowCountdown.isHeroInView(bottom: 830 - offset),
             isPlaybackAllowed: true, isSceneActive: true, itemCount: 5,
             trailersEnabled: true, isAnyFocused: false, isTrailerUnavailable: false
         )
@@ -241,24 +235,23 @@ final class TVHeroSlideshowCountdownTests: XCTestCase {
     }
 
     func testOutOfViewTheCountdownPublishesNothingAndTheSlideStays() async {
-        // Grid View: any focused card. TV App and Desktop: the second row and below.
-        for (layout, row) in [("Grid View", "row-1"), (TVAppHome.layout, "row-2"), ("Desktop", "row-2")] {
-            let counts = await run(seconds: 30, layout: layout, holdsPage: false, focusedSectionID: row)
-            XCTAssertEqual(counts.publications, 0, "\(layout): countdown publications in 30 s out of view")
-            XCTAssertEqual(counts.slideChanges, 0, "\(layout): slide changes in 30 s out of view")
+        // Where Down leaves the page: Poster Grid's first row at the top of the screen, Desktop's
+        // second row under a strip of the hero, and lower.
+        for offset in [884, 801, 2000] as [CGFloat] {
+            let counts = await run(seconds: 30, pageAt: offset)
+            XCTAssertEqual(counts.publications, 0, "page at \(offset): countdown publications in 30 s out of view")
+            XCTAssertEqual(counts.slideChanges, 0, "page at \(offset): slide changes in 30 s out of view")
         }
     }
 
     func testInViewWithoutFocusTheSlideshowRunsAsBefore() async {
-        // The sidebar opened from the hero; TV App and Desktop also show it above the first row.
-        for (layout, holdsPage, row) in [
-            ("Grid View", true, nil), (TVAppHome.layout, true, nil), ("Desktop", true, nil),
-            (TVAppHome.layout, false, "row-1"), ("Desktop", false, "row-1")
-        ] as [(String, Bool, String?)] {
-            let counts = await run(seconds: 30, layout: layout, holdsPage: holdsPage, focusedSectionID: row)
+        // The top of Home, the first row under the hero's logo (Back from a lower row), and the
+        // same with the largest cards.
+        for offset in [0, 326, 386] as [CGFloat] {
+            let counts = await run(seconds: 30, pageAt: offset)
             // 40 steps a slide, and the return to zero after the first two.
-            XCTAssertEqual(counts.publications, 122, layout)
-            XCTAssertEqual(counts.slideChanges, 3, layout)
+            XCTAssertEqual(counts.publications, 122, "page at \(offset)")
+            XCTAssertEqual(counts.slideChanges, 3, "page at \(offset)")
         }
     }
 
@@ -266,10 +259,10 @@ final class TVHeroSlideshowCountdownTests: XCTestCase {
         let model = TVHeroSliderProgressModel()
         // Scrolled past 6 s into a slide.
         model.setCountdownProgress(0.6)
-        _ = await run(seconds: 30, layout: "Grid View", holdsPage: false, focusedSectionID: "row-1", model: model)
+        _ = await run(seconds: 30, pageAt: 884, model: model)
         XCTAssertEqual(model.countdownProgress, 0)
 
-        let back = await run(seconds: 10, layout: "Grid View", holdsPage: true, focusedSectionID: nil, model: model)
+        let back = await run(seconds: 10, pageAt: 0, model: model)
         // The slide's whole 10 s, in 40 steps.
         XCTAssertEqual(back.publications, 40)
         XCTAssertEqual(back.slideChanges, 1)
