@@ -242,6 +242,24 @@ enum AniListMatcher {
     }
 }
 
+/// The profile the anime lists' logins and settings are read for: the active one, except in a
+/// write, which keeps the profile that watched when another is opened before it is sent.
+enum AnimeListProfile {
+    @TaskLocal private static var writing: String?
+
+    static var scope: String { writing ?? ProfileSettings.activeProfileScope }
+
+    static var settings: UserDefaults {
+        guard let writing else { return ProfileSettings.current }
+        return writing == "default" ? .standard : ProfileSettings.store(for: writing)
+    }
+
+    static func write(_ work: @escaping @Sendable () async -> Void) {
+        let profile = scope
+        Task.detached(priority: .utility) { await $writing.withValue(profile, operation: work) }
+    }
+}
+
 /// Writes what the viewer watched to their AniList list: AniList titles by their own ids, and
 /// (when turned on) anime from Cinemeta through `AniListMatcher`.
 enum AniListScrobbler {
@@ -318,7 +336,7 @@ enum AniListScrobbler {
     /// After an episode or film is watched to the end in the player.
     static func recordPlayback(meta: NuvioMeta, video: NuvioVideo?, season: Int?, episode: Int?) {
         guard AniListSettings.scrobbles || MALSettings.scrobbles else { return }
-        Task.detached(priority: .utility) {
+        AnimeListProfile.write {
             guard let target = await target(meta: meta, video: video, season: season, episode: episode) else {
                 if !AnimeSource.isAnimeTitleID(meta.id), AniListSettings.scrobblesCinemeta, meta.isAnime {
                     AniListDiagnostics.note(.account, "\(meta.name): not found on AniList, nothing written")
@@ -338,7 +356,7 @@ enum AniListScrobbler {
     /// counts episodes, so everything before is watched too).
     static func markEpisode(meta: NuvioMeta, video: NuvioVideo, watched: Bool) {
         guard AniListSettings.scrobbles || MALSettings.scrobbles else { return }
-        Task.detached(priority: .utility) {
+        AnimeListProfile.write {
             guard let target = await target(meta: meta, video: video, season: video.season, episode: video.episode) else { return }
             let action: AniListAccount.Action = watched
                 ? .watched(episode: target.episode, byPlaying: false)
@@ -360,7 +378,7 @@ enum AniListScrobbler {
     /// episode in that season.
     static func markSeason(meta: NuvioMeta, videos: [NuvioVideo], watched: Bool) {
         guard AniListSettings.scrobbles || MALSettings.scrobbles, !videos.isEmpty else { return }
-        Task.detached(priority: .utility) {
+        AnimeListProfile.write {
             // Per entry (a MyAnimeList title's by its MAL entry).
             var byEntry: [String: (target: Target, episodes: [Int])] = [:]
             for video in videos.sorted(by: { $0.episode < $1.episode }) {

@@ -39,7 +39,7 @@ enum MALAccount {
     static let tokenURL = URL(string: "https://myanimelist.net/v1/oauth2/token")!
     static let apiBase = URL(string: "https://api.myanimelist.net/v2")!
 
-    static var login: Login? { MALKeychain.login(for: ProfileSettings.activeProfileScope) }
+    static var login: Login? { MALKeychain.login(for: AnimeListProfile.scope) }
     static var isLoggedIn: Bool { MALSettings.isEnabled && login != nil }
 
     // MARK: Logging in
@@ -150,7 +150,7 @@ enum MALAccount {
     static func validToken(now: Date = Date()) async -> String? {
         // Captured before the refresh awaits: a profile switch meanwhile must not move this
         // profile's renewed login onto the next one.
-        let profileScope = ProfileSettings.activeProfileScope
+        let profileScope = AnimeListProfile.scope
         guard MALSettings.isEnabled, let login = MALKeychain.login(for: profileScope) else { return nil }
         if login.expiresAt.timeIntervalSince(now) > 300 { return login.accessToken }
         guard let renewed = try? await tokens([

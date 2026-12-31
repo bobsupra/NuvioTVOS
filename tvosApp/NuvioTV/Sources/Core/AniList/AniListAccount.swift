@@ -159,7 +159,7 @@ enum AniListAccount {
 
     static var storage: AniListTokenStorage = AniListKeychainTokenStorage()
 
-    static var login: Login? { storage.login(for: ProfileSettings.activeProfileScope) }
+    static var login: Login? { storage.login(for: AnimeListProfile.scope) }
 
     /// See AccountLoginGenerations: a late answer can't restore a removed login
     /// or replace a newer one.
