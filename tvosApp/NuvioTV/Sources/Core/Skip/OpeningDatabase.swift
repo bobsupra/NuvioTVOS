@@ -116,16 +116,19 @@ struct SharedOpenings: Codable, Equatable, Sendable {
     var files: [File] = []
     var openings: [Learned] = []
     var recaps: [Recap]?
-    /// How many viewers say that a season has no opening, by its number. Only where none is known.
+    /// How many viewers say that a season ("2") or an episode ("2:7") has no opening. Only where none is known.
     var without: [String: Int]?
 
     /// One may be mistaken.
     static let enoughToBelieve = 2
 
-    /// Whether to stop asking for an opening there, by what both ways of sharing brought.
-    static func isWithoutOpening(season: Int, in shared: [SharedOpenings]) -> Bool {
-        guard !shared.contains(where: { $0.files.contains { $0.season == season && $0.opening != nil } || $0.openings.contains { $0.season == season } }) else { return false }
-        return shared.reduce(0) { $0 + ($1.without?["\(season)"] ?? 0) } >= enoughToBelieve
+    /// Whether to stop asking for an opening there, by what both ways of sharing brought. The voices for the season and for
+    /// the episode aren't added up: one viewer can say both.
+    static func isWithoutOpening(season: Int, episode: Int, in shared: [SharedOpenings]) -> Bool {
+        let voices = { (place: String) in shared.reduce(0) { $0 + ($1.without?[place] ?? 0) } }
+        let withOpening = shared.flatMap(\.files).filter { $0.season == season && $0.opening != nil }
+        if withOpening.isEmpty, !shared.contains(where: { $0.openings.contains { $0.season == season } }), voices("\(season)") >= enoughToBelieve { return true }
+        return !withOpening.contains { $0.episode == episode } && voices("\(season):\(episode)") >= enoughToBelieve
     }
 
     /// The same size and length is the same file, unless its sounds differ: some add-ons only say

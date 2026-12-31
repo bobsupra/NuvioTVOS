@@ -120,15 +120,16 @@ enum SkipMarks {
     }
 }
 
-/// Seasons the viewer says have no opening. Nuvio only stops offering to mark one there: whatever finds openings goes on.
-enum SeasonsWithoutOpening {
-    private static let key = "nuvio.tv.skip.seasonsWithoutOpening", most = 1000
+/// Seasons and episodes the viewer says have no opening. Nuvio only stops offering to mark one there: whatever finds
+/// openings goes on.
+enum WithoutOpening {
+    private static let key = "nuvio.tv.skip.withoutOpening", most = 1000
 
     static func load(from defaults: UserDefaults = .standard) -> [String] { defaults.stringArray(forKey: key) ?? [] }
 
-    static func set(_ isWithout: Bool, for season: String, in defaults: UserDefaults = .standard) {
-        let others = load(from: defaults).filter { $0 != season }
-        defaults.set(Array((isWithout ? others + [season] : others).suffix(most)), forKey: key)
+    static func set(_ isWithout: Bool, for place: String, in defaults: UserDefaults = .standard) {
+        let others = load(from: defaults).filter { $0 != place }
+        defaults.set(Array((isWithout ? others + [place] : others).suffix(most)), forKey: key)
     }
 }
 
@@ -157,7 +158,9 @@ extension PlayerViewModel {
         guard file != marksFile else { return }
         forgetMarks()
         marksFile = file
-        isWithoutOpening = seasonOfOpening.map(SeasonsWithoutOpening.load().contains) ?? false
+        let without = WithoutOpening.load()
+        isSeasonWithoutOpening = placeOfOpening(ofSeason: true).map(without.contains) ?? false
+        isEpisodeWithoutOpening = placeOfOpening(ofSeason: false).map(without.contains) ?? false
         guard let file else { return }
         let kept = SkipMarks.load()
         markedSkipIntervals = kept[file] ?? []
@@ -209,7 +212,7 @@ extension PlayerViewModel {
                     let more = file?.marks(isFilm: isFilm, by: kind) ?? []
                     marks += more.filter { one in !marks.contains { $0.isSameSong(as: one) } }
                 }
-                isWithoutOpening = !isFilm && SharedOpenings.isWithoutOpening(season: place.season, in: both.map(\.shared))
+                isWithoutOpening = !isFilm && SharedOpenings.isWithoutOpening(season: place.season, episode: place.episode, in: both.map(\.shared))
             }
             guard !Task.isCancelled, let self else { return }
             (self.marksLookup, self.areMarksLookedUp, self.isWithoutOpeningByOthers) = (nil, true, isWithoutOpening)
@@ -294,7 +297,7 @@ extension PlayerViewModel {
     func lookWhatIsUnfound() {
         var all: [SkipMarking.What] = []
         if ProfileSettings.current.object(forKey: SettingsKey.offerMarking) as? Bool ?? true, canMark, isSkipLookupOver, areMarksLookedUp {
-            if !isMarkingFilm, !isWithoutOpening, !isWithoutOpeningByOthers, hasEpisodeWithOpening, times(of: .opening).isEmpty, SkipMarking.isOpeningNear(at: time.current, of: time.duration),
+            if !isMarkingFilm, !isSeasonWithoutOpening, !isEpisodeWithoutOpening, !isWithoutOpeningByOthers, hasEpisodeWithOpening, times(of: .opening).isEmpty, SkipMarking.isOpeningNear(at: time.current, of: time.duration),
                hasOpeningToCompare == false || time.current >= OpeningSound.listenSeconds { all.append(.opening) }
             if isCreditsSearchOver, times(of: .ending).isEmpty { all.append(.ending) }
         }
@@ -339,7 +342,8 @@ extension PlayerViewModel {
     func markDetail(of what: SkipMarking.What) -> String {
         let all = times(of: what)
         guard let first = all.first, let last = all.last else {
-            if what == .opening, isWithoutOpening { return L10n.string("player_mark_none_in_season", fallback: "None in this season") }
+            if what == .opening, isSeasonWithoutOpening { return L10n.string("player_mark_none_in_season", fallback: "None in this season") }
+            if what == .opening, isEpisodeWithoutOpening { return L10n.string("player_mark_none_in_episode", fallback: "None in this episode") }
             guard what == .scene else { return L10n.string("player_mark_not_found", fallback: "Not found") }
             return isMarkingFilm ? L10n.string("player_mark_credits_first", fallback: "Mark the credits first") : L10n.string("player_mark_ending_first", fallback: "Mark the ending first")
         }
@@ -505,7 +509,10 @@ extension PlayerViewModel {
         takenBackMarks.removeAll { $0.isSameSong(as: first) }
         marksFile.map { SkipMarks.save(markedSkipIntervals, for: $0) }
         // Then it has one after all.
-        if made.what == .opening, isWithoutOpening { setWithoutOpening(false) }
+        if made.what == .opening {
+            if isSeasonWithoutOpening { setWithoutOpening(false, ofSeason: true) }
+            if isEpisodeWithoutOpening { setWithoutOpening(false, ofSeason: false) }
+        }
         endMarking()
         let saved = shareMarks([markKind(of: first): all], refused: refused)
             ? L10n.string("player_mark_saved_shared", fallback: "Saved and shared") : L10n.string("tvos_settings_plugin_settings_saved", fallback: "Saved")
@@ -522,28 +529,35 @@ extension PlayerViewModel {
     }
 
     /// By Nuvio's own numbers.
-    private var seasonOfOpening: String? {
+    private func placeOfOpening(ofSeason: Bool) -> String? {
         guard let meta = activeMeta, let numbers = activeEpisodeNumbers else { return nil }
-        return "\(meta.id):\(numbers.season)"
+        return "\(meta.id):\(numbers.season)" + (ofSeason ? "" : ":\(numbers.episode)")
     }
 
-    /// Where no opening is known, the viewer can say that the season has none, or that it has one after all.
-    var canSayWithoutOpening: Bool { seasonOfOpening != nil && (isWithoutOpening || times(of: .opening).isEmpty) }
+    /// Where no opening is known, the viewer can say that the season or only this episode has none, or that it has one
+    /// after all. Of a season without any there is nothing to say about an episode.
+    func canSayWithoutOpening(ofSeason: Bool) -> Bool {
+        guard activeEpisodeNumbers != nil else { return false }
+        if ofSeason { return isSeasonWithoutOpening || times(of: .opening).isEmpty }
+        return !isSeasonWithoutOpening && (isEpisodeWithoutOpening || times(of: .opening).isEmpty)
+    }
 
-    func sayWithoutOpening() {
-        let isWithout = !isWithoutOpening
-        setWithoutOpening(isWithout)
+    func sayWithoutOpening(ofSeason: Bool) {
+        let isWithout = !(ofSeason ? isSeasonWithoutOpening : isEpisodeWithoutOpening)
+        setWithoutOpening(isWithout, ofSeason: ofSeason)
         endMarking()
         lookWhatIsUnfound()
-        showPlayerToast(isWithout ? L10n.string("player_mark_without_opening_saved", fallback: "Nuvio won’t offer to mark an opening in this season any more")
-            : L10n.string("tvos_settings_plugin_settings_saved", fallback: "Saved"), durationSeconds: 4)
+        let said = ofSeason ? L10n.string("player_mark_without_opening_saved", fallback: "Nuvio won’t offer to mark an opening in this season any more")
+            : L10n.string("player_mark_without_opening_episode_saved", fallback: "Nuvio won’t offer to mark an opening in this episode any more")
+        showPlayerToast(isWithout ? said : L10n.string("tvos_settings_plugin_settings_saved", fallback: "Saved"), durationSeconds: 4)
     }
 
-    /// With sharing on, the database hears it too. It has one voice of each viewer for a season, so every episode counts as the first.
-    private func setWithoutOpening(_ isWithout: Bool) {
-        guard let season = seasonOfOpening, let meta = activeMeta, let numbers = activeEpisodeNumbers else { return }
-        isWithoutOpening = isWithout
-        SeasonsWithoutOpening.set(isWithout, for: season)
+    /// With sharing on, the database hears it too. It has one voice of each viewer for a season, so every episode counts as the
+    /// first when it is about the season.
+    private func setWithoutOpening(_ isWithout: Bool, ofSeason: Bool) {
+        guard let said = placeOfOpening(ofSeason: ofSeason), let meta = activeMeta, let numbers = activeEpisodeNumbers else { return }
+        if ofSeason { isSeasonWithoutOpening = isWithout } else { isEpisodeWithoutOpening = isWithout }
+        WithoutOpening.set(isWithout, for: said)
         let profile = ProfileSettings.activeProfileScope, duration = time.duration, mayBeAnime = mayPlayAnime
         guard OpeningShare.isEnabled(in: ProfileSettings.current), OpeningShare.way(of: profile) != nil else { return }
         let ids = animeEpisodeIDs(season: numbers.season, episode: numbers.episode)
@@ -553,9 +567,11 @@ extension PlayerViewModel {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         Task.detached(priority: .utility) { [known] in
             guard let place = await Self.databasePlace(meta, numbers, anime: ids, mayBeAnime: mayBeAnime) else { return }
-            await OpeningShare.of(profile).add(OpeningContribution(
-                app: version, show: place.show, season: place.season, episode: 1, ids: known, title: meta.name, duration: duration, without: isWithout ? ["opening"] : []
-            ))
+            var said = OpeningContribution(
+                app: version, show: place.show, season: place.season, episode: ofSeason ? 1 : place.episode, ids: known, title: meta.name, duration: duration
+            )
+            if ofSeason { said.without = isWithout ? ["opening"] : [] } else { said.withoutEpisode = isWithout ? ["opening"] : [] }
+            await OpeningShare.of(profile).add(said)
         }
     }
 

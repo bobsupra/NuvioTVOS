@@ -870,8 +870,9 @@ class PlayerViewModel: ObservableObject {
     @Published var markingNote: String?
     var markingPictures: MarkingPictures?
     var markingTask: Task<Void, Never>?
-    /// The viewer says that this season has no opening, or enough others do: nothing is offered for it then.
-    @Published var isWithoutOpening = false
+    /// The viewer says that this season or episode has no opening, or enough others do: nothing is offered for it then.
+    @Published var isSeasonWithoutOpening = false
+    @Published var isEpisodeWithoutOpening = false
     var isWithoutOpeningByOthers = false
     /// What nobody knows, once nothing looks for it any more.
     @Published var unfound: [SkipMarking.What] = []

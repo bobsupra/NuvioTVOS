@@ -7,7 +7,7 @@ struct SkipMarkingView: View {
     @ObservedObject var pictures: MarkingPictures
     let onBack: () -> Void
 
-    private enum Focus: Hashable { case place, save, tryIt, change, remove, without, what(SkipMarking.What) }
+    private enum Focus: Hashable { case place, save, tryIt, change, remove, withoutInEpisode, withoutInSeason, what(SkipMarking.What) }
     @FocusState private var focus: Focus?
     /// Left or right is held.
     @State private var hold: Task<Void, Never>?
@@ -83,12 +83,19 @@ struct SkipMarkingView: View {
                 )
             }
             HStack(spacing: 24) {
-                if !made.isFilm, viewModel.canSayWithoutOpening {
+                if !made.isFilm, viewModel.canSayWithoutOpening(ofSeason: false) {
                     button(
-                        viewModel.isWithoutOpening ? L10n.string("player_mark_with_opening", fallback: "This Season Does Have an Opening")
+                        viewModel.isEpisodeWithoutOpening ? L10n.string("player_mark_with_opening_episode", fallback: "This Episode Does Have an Opening")
+                            : L10n.string("player_mark_without_opening_episode", fallback: "This Episode Has No Opening"),
+                        icon: viewModel.isEpisodeWithoutOpening ? "music.note" : "nosign", .withoutInEpisode
+                    ) { viewModel.sayWithoutOpening(ofSeason: false) }
+                }
+                if !made.isFilm, viewModel.canSayWithoutOpening(ofSeason: true) {
+                    button(
+                        viewModel.isSeasonWithoutOpening ? L10n.string("player_mark_with_opening", fallback: "This Season Does Have an Opening")
                             : L10n.string("player_mark_without_opening", fallback: "This Season Has No Opening"),
-                        icon: viewModel.isWithoutOpening ? "music.note" : "nosign", .without
-                    ) { viewModel.sayWithoutOpening() }
+                        icon: viewModel.isSeasonWithoutOpening ? "music.note" : "nosign", .withoutInSeason
+                    ) { viewModel.sayWithoutOpening(ofSeason: true) }
                 }
                 if !viewModel.markedSkipIntervals.isEmpty {
                     button(L10n.string("player_mark_remove", fallback: "Remove My Times"), icon: "trash", .remove) { viewModel.removeAllMarks() }
@@ -400,7 +407,7 @@ struct SkipMarkingView: View {
         return Button(action: action) {
             HStack(spacing: 14) {
                 Image(systemName: icon).font(.system(size: 24, weight: .bold))
-                Text(title).font(.system(size: 28, weight: .bold))
+                Text(title).font(.system(size: 28, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
             }
             .foregroundColor(isFocused ? .black : .white)
             .padding(.horizontal, 42)
