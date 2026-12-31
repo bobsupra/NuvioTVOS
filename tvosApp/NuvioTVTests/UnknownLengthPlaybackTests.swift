@@ -112,6 +112,32 @@ final class UnknownLengthPlaybackTests: XCTestCase {
         XCTAssertEqual(unknown.model.clock.position, 13.5)
     }
 
+    /// A source that cannot be sought is most often a live channel that nothing marks as one: when another
+    /// source or engine takes over, the time already watched must not be asked for.
+    func testAStreamThatCannotBeSoughtStartsAgainWithoutAPosition() throws {
+        var asked: [Double?] = []
+        let model = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { request, _, _ in asked.append(request.resumePositionSeconds) }
+        ))
+        model.load(url: URL(string: "https://example.test/stream")!, meta: film, subtitle: "", resumeFrom: nil,
+                   isActionPlaybackSession: true)
+        let controller = try XCTUnwrap(AetherPlaybackController())
+        defer {
+            model.shutdown()
+            controller.destroyPlayer()
+        }
+        controller.engine.isSourceSeekable = false
+        controller.engine.hasFirstFrameReadyForDisplay = true
+        controller.engine.state = .playing
+        controller.engine.playbackPhase = .playing
+        play(model, controller, at: 59.75)
+        play(model, controller, at: 60)
+
+        XCTAssertTrue(model.switchPlaybackEngine(to: .aether))
+        XCTAssertEqual(asked, [nil, nil])
+    }
+
     /// The position the engine still gives while it opens the file again is not that of a film without a length.
     func testALengthOnceKnownIsNotLost() throws {
         let (model, controller) = try makePlayer(film, duration: 300)

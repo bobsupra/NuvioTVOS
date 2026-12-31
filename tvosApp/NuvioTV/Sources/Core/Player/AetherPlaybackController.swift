@@ -5608,8 +5608,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let sampledPositionMs = Int64((max(0, current) * 1000).rounded())
         bufferedMs = Int64((max(0, buffered) * 1000).rounded())
         // A film whose file does not tell its length has a position all the same. An HLS playlist
-        // without one is a live channel, even when nothing in its catalog entry says so.
-        let isFilmWithoutLength = durationMs == 0 && !isLivePlayback && !playsRemoteHLS
+        // without one is a live channel, even when nothing in its catalog entry says so. So is, most
+        // often, a source that cannot seek: the time watched is not a place to ask it for again.
+        let isFilmWithoutLength = durationMs == 0 && !isLivePlayback && !playsRemoteHLS && engine.isSourceSeekable != false
         if current.isFinite, current >= 0, engine.duration > 0 || isFilmWithoutLength {
             // Prevent teardown/suspension 0-clock sample from clobbering an established playback position
             if sampledPositionMs > 0 || lastKnownPositionMs == 0 || (engine.state == .seeking && engine.duration > 0) {
