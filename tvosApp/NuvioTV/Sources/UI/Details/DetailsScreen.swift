@@ -7188,6 +7188,8 @@ struct TvDetailsContent: View {
                     return
                 }
                 stopBackgroundTrailer(manual: false)
+                // Fullscreen may find its player emptied already, and not know that its trailer ended.
+                if isFullscreenTrailerPresented { dismissFullscreenTrailer() }
             }
             // Opening the stream picker disables this content, and on the way
             // back tvOS re-places focus geometrically — which is how leaving an
