@@ -5200,8 +5200,10 @@ enum ContinueWatchingStore {
             }
 
             diskWrites.async {
+                // tvOS may have emptied Caches while the app was suspended.
+                let isFileGone = storageURL(for: key).map { !FileManager.default.fileExists(atPath: $0.path) } ?? false
                 let shouldProceed = cacheLock.withLock { () -> Bool in
-                    guard writeGeneration == generation, cachedKey == key, storedRow != storedItems else { return false }
+                    guard writeGeneration == generation, cachedKey == key, isFileGone || storedRow != storedItems else { return false }
                     // The file is about to change, so a save made meanwhile must not skip its own write.
                     storedRow = nil
                     return true
