@@ -5622,7 +5622,7 @@ class PlayerViewModel: ObservableObject {
         // independent failure later in the session.
         if status == .playing,
            !isLiveStream,
-           time.duration >= 60,
+           time.duration >= 60 || (playsFilmWithoutLengthInMPV && time.current >= 60),
            !didDetectReplacementStream {
             reloadAttempts = 0
             failedStreamURLs.removeAll()
