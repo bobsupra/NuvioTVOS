@@ -423,6 +423,7 @@ final class DownloadManager: ObservableObject {
         delivered.remove(identifier)
         // One can lead to another: a recording is put together, then sent to the NAS.
         for _ in 0..<4 { for check in checks.values { await check.value } }
+        await PhoneNotices.shared.settle()
     }
 
     fileprivate func eventsDelivered(_ identifier: String) {
@@ -750,6 +751,13 @@ final class DownloadManager: ObservableObject {
         show(problem == nil
             ? L10n.format("nas_sent", fallback: "Saved to %1$@: %2$@", nas?.title ?? "", items[index].meta.name)
             : L10n.format("nas_failed", fallback: "Not saved to %1$@: %2$@", nas?.title ?? "", items[index].meta.name))
+        tellPhones(items[index], problem == nil
+            ? L10n.format("phone_notice_on_nas", fallback: "Saved to %@.", nas?.title ?? "NAS")
+            : L10n.format("phone_notice_not_on_nas", fallback: "Couldn't be saved to %@. It is on the Apple TV.", nas?.title ?? "NAS"))
+    }
+
+    private func tellPhones(_ item: DownloadItem, _ what: String) {
+        PhoneNotices.shared.tell(.downloads, name: [item.meta.name, item.episode.map { "S\($0.season)E\($0.episode)" }].compactMap { $0 }.joined(separator: " "), what)
     }
 
     fileprivate func arrived(_ id: String, file: String, size: Int64) {
@@ -773,7 +781,14 @@ final class DownloadManager: ObservableObject {
         } else {
             show(L10n.format("downloads_finished", fallback: "Downloaded: %@", items[index].meta.name))
         }
-        if items[index].toNAS == true { send(id) }
+        // Of one that goes on to the NAS the phone hears when it is there.
+        if items[index].toNAS == true {
+            send(id)
+            if items.first(where: { $0.id == id })?.state != .done { return }
+        }
+        tellPhones(items[index], items[index].recording == nil
+            ? L10n.string("phone_notice_downloaded", fallback: "Downloaded to the Apple TV.")
+            : L10n.string("phone_notice_recorded", fallback: "Recorded."))
     }
 
     fileprivate func fail(_ id: String, _ problem: String, resumeData: Data?, task: Int? = nil) {
@@ -793,6 +808,9 @@ final class DownloadManager: ObservableObject {
         show(items[index].recording == nil
             ? L10n.format("downloads_failed", fallback: "Download failed: %@", items[index].meta.name)
             : L10n.format("recording_failed", fallback: "Not recorded: %@", items[index].meta.name))
+        tellPhones(items[index], items[index].recording == nil
+            ? L10n.string("phone_notice_not_downloaded", fallback: "The download failed.")
+            : L10n.string("phone_notice_not_recorded", fallback: "The recording failed."))
     }
 
     // MARK: Inside
@@ -933,6 +951,7 @@ final class DownloadManager: ObservableObject {
     func sleepsAgain() async {
         isWoken = false
         await stopWhatMayNotRun()?.value
+        await PhoneNotices.shared.settle()
     }
 
     private func mayRun(_ item: DownloadItem) -> Bool { item.mayRun(isInFront: isInFront, isWoken: isWoken) }

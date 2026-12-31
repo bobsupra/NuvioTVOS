@@ -35,6 +35,7 @@ struct NuvioTVApp: App {
         // Before launch finishes, as BGTaskScheduler requires.
         TopShelfBackgroundRefresh.register()
         SleepDownloads.register()
+        NewEpisodeWatch.register()
         // Takes over the downloads tvOS went on with, also when it starts Nuvio only for that.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil { _ = DownloadManager.shared }
         // A phone as the remote waits for its page from the start, also when tvOS starts Nuvio for a download.

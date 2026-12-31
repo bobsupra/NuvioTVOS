@@ -62,8 +62,12 @@ final class PhoneRemote: ObservableObject {
     /// Every phone has to scan the code again.
     func forget() {
         PhoneLink.forget()
+        PhoneNotices.shared.forget()
         restart()
     }
+
+    /// What a page needs in its address to find this Apple TV; nil without a network.
+    var fragment: String? { address?.firstIndex(of: "#").flatMap { address?[$0...].dropFirst() }.map(String.init) }
 
     private func restart() {
         stop()
@@ -210,9 +214,16 @@ final class PhoneRemote: ObservableObject {
             if value == "info" { say("info", video.details(similar: message["like"] as? Bool == true)) }
         case "me":
             phone?.told["look"] = nil
+            phone?.told["bell"] = nil
+            say("bell", PhoneNotices.shared.state(of: value))
             guard let look = PhoneLooks.look(of: value) else { return say("look", [String: Any]()) }
             say("look", look)
         case "look": if let phone = message["me"] as? String, let look = message["v"] as? [String: Any] { PhoneLooks.keep(look, of: phone) }
+        case "bell":
+            guard let phone = message["me"] as? String else { return }
+            if PhoneNotices.shared.keep(message["v"] as? [String: Any] ?? [:], of: phone, home: fragment ?? "") { PhoneNotices.shared.greet(phone) }
+            self.phone?.told["bell"] = nil
+            say("bell", PhoneNotices.shared.state(of: phone))
         case "skip": video.skip(number("v"))
         case "seek": video.seek(number("v"))
         case "next": video.next()
