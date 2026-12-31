@@ -76,25 +76,28 @@ final class TrailerButtonOnDetailsTests: XCTestCase {
         try await wait(for: "the trailer to play on") { player.rate > 0 }
     }
 
+    /// Opened by its TMDB id, a title takes its IMDb id once its full page loads, and its trailer is
+    /// looked for again. Here there is none, found without a request: a live title has no trailer.
+    func testTitleTakingAnotherIDInFullscreenSaysItHasNoTrailer() async throws {
+        _ = try await openFullscreenTrailer()
+        let page = try XCTUnwrap(window.rootViewController as? UIHostingController<AnyView>)
+
+        page.rootView = try details(NuvioMeta(id: "live:nuvio-tests-trailer-button", name: "Title", type: "movie"))
+
+        try await wait(for: "fullscreen to say so") { !elements("No trailer available", .staticText).isEmpty }
+    }
+
     /// Opens Details on a title whose trailer a Home card was playing, presses Trailer and returns the
     /// trailer's player. A test can press the Trailer button of the cast, not the one next to Play, and only
     /// with the focus on the cast. Details gives the focus half a second to get there, then puts it on Play:
     /// on a slow machine the page may have to be opened again.
     private func openFullscreenTrailer() async throws -> AVPlayer {
-        let person = TmdbPersonMetadata(name: "Person", role: nil, profileURL: nil, tmdbId: nil)
         let meta = NuvioMeta(id: "nuvio-tests-trailer-button", name: "Title", type: "movie")
         let trailer = TrailerPlaybackSource(videoUrl: try makeSilentAudioFile().absoluteString)
-        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
         for _ in 0..<10 {
             var isFocusSettled = false
             TrailerPlaybackHandoff.shared.recordHandoff(metaId: meta.id, time: 0, playbackSource: trailer)
-            window.rootViewController = UIHostingController(rootView: TvDetailsContent(
-                uiState: DetailsUiState(isLoading: false, meta: meta, people: [person]),
-                initialFocusTarget: DetailsFocusTarget(kind: .cast, itemID: person.id),
-                onFocusRequestFinished: { _ in isFocusSettled = true },
-                onPlayClick: {}, onEpisodeSelected: { _ in }, onWatchlistClick: {}, onWatchedClick: {},
-                onShareClick: {}, onTrailerClick: { _ in }, onBack: {}
-            ).defaultAppStorage(store))
+            window.rootViewController = UIHostingController(rootView: try details(meta) { isFocusSettled = true })
             window.makeKeyAndVisible()
             try await wait(for: "the background trailer and the focus") {
                 isFocusSettled && trailerPlayer(in: window)?.currentItem != nil && isEnabled("Trailer")
@@ -105,6 +108,19 @@ final class TrailerButtonOnDetailsTests: XCTestCase {
         return try XCTUnwrap(trailerPlayer(in: window))
     }
 
+    /// Details with the focus asked for on its cast.
+    private func details(_ meta: NuvioMeta, onFocusSettled: @escaping () -> Void = {}) throws -> AnyView {
+        let person = TmdbPersonMetadata(name: "Person", role: nil, profileURL: nil, tmdbId: nil)
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        return AnyView(TvDetailsContent(
+            uiState: DetailsUiState(isLoading: false, meta: meta, people: [person]),
+            initialFocusTarget: DetailsFocusTarget(kind: .cast, itemID: person.id),
+            onFocusRequestFinished: { _ in onFocusSettled() },
+            onPlayClick: {}, onEpisodeSelected: { _ in }, onWatchlistClick: {}, onWatchedClick: {},
+            onShareClick: {}, onTrailerClick: { _ in }, onBack: {}
+        ).defaultAppStorage(store))
+    }
+
     private func isEnabled(_ label: String) -> Bool {
         buttons(label).contains { !$0.accessibilityTraits.contains(.notEnabled) }
     }
@@ -113,10 +129,12 @@ final class TrailerButtonOnDetailsTests: XCTestCase {
         (view as? TrailerPlayerLayerView)?.playerLayer.player ?? view.subviews.lazy.compactMap(trailerPlayer).first
     }
 
-    private func buttons(_ label: String) -> [NSObject] {
+    private func buttons(_ label: String) -> [NSObject] { elements(label, .button) }
+
+    private func elements(_ label: String, _ trait: UIAccessibilityTraits) -> [NSObject] {
         func inside(_ parent: NSObject) -> [NSObject] {
             let isMatch = parent.isAccessibilityElement && parent.accessibilityLabel == label
-                && parent.accessibilityTraits.contains(.button)
+                && parent.accessibilityTraits.contains(trait)
             let children = (parent.accessibilityElements ?? []) + ((parent as? UIView)?.subviews ?? [])
             return (isMatch ? [parent] : []) + children.compactMap { $0 as? NSObject }.flatMap(inside)
         }
