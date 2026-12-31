@@ -3150,7 +3150,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private var didLogSoftwareThumbnailResult = false
     private var softwareFrameExtractorCleanupTask: Task<Void, Never>?
     private var softwareFrameExtractorCleanupGeneration: UInt64 = 0
-    private var currentDialogueMode: EnhanceDialogueMode = .off
+    private var currentDialogueMode: EnhanceDialogueMode = .remembered
     private var currentReduceLoud: Bool = false
     private let hybridThumbnailIndex = HybridSeekThumbnailIndex()
     private let seekPreviewLaneHost = SeekPreviewLaneHost()
@@ -6986,7 +6986,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         _ = dB
     }
 
-    private func currentAudioShaping(dialogue: EnhanceDialogueMode? = nil, reduceLoud: Bool? = nil) -> AudioShaping {
+    func currentAudioShaping(dialogue: EnhanceDialogueMode? = nil, reduceLoud: Bool? = nil) -> AudioShaping {
         let activeDialogue = dialogue ?? currentDialogueMode
         let activeReduceLoud = reduceLoud ?? currentReduceLoud
         let loudnessNormalizer = ProfileSettings.current.bool(forKey: SettingsKey.loudnessNormalizer)

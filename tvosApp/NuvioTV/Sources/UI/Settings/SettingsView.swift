@@ -1335,6 +1335,8 @@ enum SettingsKey {
     static let persistentAudioDelayMs = "nuvio.tv.settings.playback.persistentAudioDelayMs"
     static let audioDelayPerDeviceEnabled = "nuvio.tv.settings.playback.audioDelayPerDeviceEnabled"
     static let audioDelayPerDeviceMap = "nuvio.tv.settings.playback.audioDelayPerDeviceMap"
+    /// Enhance Dialogue level last picked in the player; it has no Settings row.
+    static let enhanceDialogueMode = "nuvio.tv.settings.playback.enhanceDialogueMode"
     static let sceneFeatureEnabled = "nuvio.tv.settings.playback.sceneFeatureEnabled"
 
     static let fastNavigation = "nuvio.tv.settings.advanced.fastNavigation"
@@ -1467,7 +1469,7 @@ enum SettingsKey {
         debridPrepareLinksCount, debridMaxResults, debridMaxPerResolution, debridMaxPerQuality, debridSizeRange,
         debridResultRules,
         mdbListHiddenLibraryLists,
-        audioDelayPersistEnabled, persistentAudioDelayMs, audioDelayPerDeviceEnabled, audioDelayPerDeviceMap,
+        audioDelayPersistEnabled, persistentAudioDelayMs, audioDelayPerDeviceEnabled, audioDelayPerDeviceMap, enhanceDialogueMode,
         sceneFeatureEnabled, sceneTabOrder, sceneTabDisabled,
         fastNavigation, smoothFocus, playbackDiagnostics, playbackDebug, focusHighlighter, showSkipSource,
         essentialModeEnabled, debridNameTemplate, debridDescriptionTemplate,
