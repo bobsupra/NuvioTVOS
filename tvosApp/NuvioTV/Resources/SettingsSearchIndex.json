@@ -6098,6 +6098,27 @@
    "category": "Playback",
    "group": "tvos_settings_smart_stream_selection",
    "groupText": "Smart Stream Selection",
+   "keywords": [
+    "promote",
+    "source order",
+    "keep order"
+   ],
+   "kind": "toggle",
+   "leaf": "pbStream",
+   "pages": [],
+   "quickToggle": true,
+   "section": "STREAM SELECTION",
+   "subtitle": "tvos_settings_promote_last_played_source_subtitle",
+   "subtitleText": "Starts the source list with the source you played last. When off, that source stays where your sort and add-on order put it, still marked Last played. On by default.",
+   "title": "tvos_settings_promote_last_played_source",
+   "titleText": "Move Last Played Source to Top",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.playback.promoteLastPlayedSource"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_smart_stream_selection",
+   "groupText": "Smart Stream Selection",
    "kind": "toggle",
    "leaf": "pbStream",
    "pages": [],

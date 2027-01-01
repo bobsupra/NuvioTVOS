@@ -108,6 +108,23 @@ final class SettingsSearchIndexTests: XCTestCase {
                        "Settings shows another default than the one Details plays with; after fixing it, \(Self.regenerate)")
     }
 
+    /// The Sources list moved the last-played source to the top before the switch existed:
+    /// untouched, it is on in Settings and in the list, and it is kept with the profile.
+    func testMoveLastPlayedSourceToTopIsOnUntilTurnedOff() throws {
+        let entry = try XCTUnwrap(bundledIndex().entries.first { $0.valueKey == SettingsKey.promoteLastPlayedSource },
+                                  "the switch isn't in the list: \(Self.regenerate)")
+        XCTAssertEqual(entry.valueDefault, .bool(true))
+        let details = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("NuvioTV/Sources/UI/Details/DetailsScreen.swift"), encoding: .utf8)
+        XCTAssertTrue(details.contains("@AppStorage(SettingsKey.promoteLastPlayedSource) private var promoteLastPlayedSource = true"),
+                      "the Sources list reads another default than the one Settings shows")
+        XCTAssertTrue(details.contains("excludedRowFocusID: pinnedLastPlayedRowFocusID"),
+                      "the Sources list leaves out a row that no card shows: with the switch off, the last-played source is gone")
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.promoteLastPlayedSource))
+    }
+
     func testTheRealListFindsASettingByItsEnglishName() throws {
         let results = SettingsSearchEngine.results(for: "ass ssa", in: try bundledIndex())
         XCTAssertEqual(results.first?.entry.titleText, "ASS/SSA Override")
