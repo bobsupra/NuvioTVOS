@@ -56,7 +56,7 @@ struct CreditsPicture: Equatable, Sendable {
             top: Self.hundredths(Double(pieces.map(\.place.midY).max() ?? 0)),
             dark: Self.hundredths(dark),
             flat: Self.hundredths(flat),
-            text: pieces.map(\.text).joined(separator: Self.between)
+            text: pieces.map { Self.withoutDots($0.text) }.joined(separator: Self.between)
         )
     }
 
@@ -65,6 +65,12 @@ struct CreditsPicture: Equatable, Sendable {
     }
 
     static let between = " / "
+
+    /// "Historian ADA EXAMPLE • Sergeant BEN SAMPLE" in one row are two.
+    private static func withoutDots(_ piece: String) -> String {
+        let parts = piece.components(separatedBy: " • ")
+        return parts.count > 1 && parts.allSatisfy { $0.split(separator: " ").count >= 2 } ? parts.joined(separator: between) : piece
+    }
 
     /// A recording from television has the channel's name in an upper corner all the time, and over a dark last
     /// scene it would look like the first card. A page of names has enough others.
@@ -159,6 +165,8 @@ enum FilmCredits {
     static let longScene: Double = 90
     /// Sentences on what became of everybody take no longer than this before the list.
     static let longWords: Double = 180
+    /// With a portrait of everybody they may.
+    static let longPortraits: Double = 240
     /// The last minute is looked at closely: a scene may come after the credits.
     static let lastPart: Double = 60
     static let lastStep: Double = 6
@@ -295,12 +303,25 @@ enum FilmCredits {
     private static func names(in picture: CreditsPicture) -> String? {
         let pieces = picture.text.components(separatedBy: CreditsPicture.between)
         // Low on black "Steven Bauer" alone is no subtitle.
+        if picture.top < subtitlesTop, let name = player(in: pieces) { return name }
         guard picture.rows <= 6, picture.top >= subtitlesTop || picture.rows > 3 || isInCapitals(picture.text) || (picture.dark >= 0.97 && pieces.allSatisfy(isName)) else { return nil }
         // "rachael carpani", the way some films write all of them.
         if pieces.count <= 2, picture.text.allSatisfy({ $0.isLowercase || $0 == " " || $0 == "/" }), let name = pieces.last?.capitalized, isName(name) { return name }
         let names = pieces.filter { isName($0) && (picture.dark >= 0.7 || !isMirrored($0)) }
         // Handwriting and names over a scene come with misread pieces.
         return names.count >= 2 || names.count * 2 >= pieces.count ? names.first : nil
+    }
+
+    /// The one who plays, in capitals, next to the one who is played: "Geppetto / ADA EXAMPLE". No subtitle looks like that.
+    private static func player(in pieces: [String]) -> String? {
+        guard pieces.count == 2 else { return nil }
+        let both = pieces.map { $0.trimmingCharacters(in: CharacterSet.letters.inverted) }
+        for (player, played) in [(both[1], both[0]), (both[0], both[1])] where isInCapitals(player) && isName(player) && !isInCapitals(played) {
+            let words = played.split(separator: " ")
+            if (1...4).contains(words.count), words.contains(where: { $0.count >= 3 && $0.first?.isUppercase == true }),
+               played.allSatisfy({ $0.isLetter || " .'’-".contains($0) }) { return player }
+        }
+        return nil
     }
 
     /// Latin and Cyrillic letters in one word: the writing on a glass door, seen from inside.
@@ -330,6 +351,8 @@ enum FilmCredits {
     private static func isName(_ piece: String) -> Bool {
         if piece.contains(where: isEastAsian) { return (2...8).contains(piece.count) && piece.allSatisfy { isEastAsian($0) || $0 == " " } }
         let words = piece.split(separator: " ")
+        // "JUST LIKE ADA PREDICTED."
+        if words.count == 4, piece.hasSuffix("."), words[3].count > 5 { return false }
         // "J. Somr" is one, "B SZW" on a box is not.
         return (2...4).contains(words.count) && words.count { $0.count >= 2 } >= 2 && words.allSatisfy { word in
             word.first?.isUppercase == true && word.allSatisfy { $0.isLetter || ".'’-,".contains($0) } && !inNoName.contains(word.lowercased().replacingOccurrences(of: "’", with: "'"))
@@ -350,8 +373,20 @@ enum FilmCredits {
         return words.count >= 6 && (isInCapitals(piece) || words.count(where: { $0.first?.isLowercase == true }) >= 4)
     }
 
+    /// Sentences on several rows with a word of credits in them: "became a successful / film producer with many hits. / He".
+    private static func isStory(_ text: String) -> Bool {
+        let rows = text.components(separatedBy: CreditsPicture.between)
+        let words = rows.flatMap { $0.split(separator: " ") }.filter { $0.contains(where: \.isLetter) }
+        guard (2...10).contains(rows.count), words.count >= 10, words.count * 2 >= rows.count * 7,
+              words.count(where: { $0.first?.isLowercase == true }) * 2 >= words.count,
+              text.hasSuffix(".") || words.dropLast().contains(where: { $0.count >= 4 && $0.hasSuffix(".") && $0.dropLast().allSatisfy(\.isLetter) }) else { return false }
+        // The small print at the end is no story.
+        return !text.localizedCaseInsensitiveContains("copyright") && creditWords(in: text).phrases == 0
+    }
+
     /// "The biggest star Wales ever produced." says none.
     private static func saysJobs(_ text: String) -> Bool {
+        if isStory(text) { return false }
         let (words, phrases) = creditWords(in: text)
         return phrases > 0 || (words > 0 && text.components(separatedBy: CreditsPicture.between).contains { !isSentence($0) && creditWords(in: $0).words > 0 })
     }
@@ -368,7 +403,7 @@ enum FilmCredits {
 
     /// The words of a card with a name or a job, over whatever it stands, without the ones all such cards share.
     private static func card(in picture: CreditsPicture, names: String?) -> Set<String>? {
-        guard picture.count > 0, picture.rows <= mostRowsOfACard else { return nil }
+        guard picture.count > 0, picture.rows <= mostRowsOfACard, !isStory(picture.text) else { return nil }
         let pieces = picture.text.components(separatedBy: CreditsPicture.between)
         let (words, phrases) = creditWords(in: picture.text)
         // "escrita y dirigida por ADA EXAMPLE" is one piece too. A sentence may end with one word like that: "... at ASU."
@@ -394,6 +429,7 @@ enum FilmCredits {
 
     /// Whether the text is sentences and not names: what became of everybody.
     private static func isProse(_ text: String) -> Bool {
+        if isStory(text) { return true }
         // "Mary C. McCormack as Myrna Foy" is two names, "Hitler committed suicide." in capitals isn't one.
         let pieces = text.replacingOccurrences(of: " as ", with: CreditsPicture.between, options: .caseInsensitive)
             .components(separatedBy: CreditsPicture.between)
@@ -631,8 +667,9 @@ enum FilmCredits {
             row.append(index)
         }
         var cards: ClosedRange<Int>?
+        let next = first < seen.count && seen[first].card != nil && seen[first].saysJobs ? first : nil
         for row in (rows + [row]).map({ withoutStrays($0, before: list, in: seen) }) {
-            guard let last = row.first, let first = row.last, isRow(row, in: seen) else {
+            guard let last = row.first, let first = row.last, isRow(row, next: next, in: seen) else {
                 if cards == nil { continue } else { break }
             }
             guard let later = cards else { cards = first...last; continue }
@@ -654,8 +691,11 @@ enum FilmCredits {
         return row
     }
 
-    /// Whether the pictures `row`, from the last to the first, show cards in a row.
-    private static func isRow(_ row: [Int], in seen: [Seen]) -> Bool {
+    /// Whether the pictures `row`, from the last to the first, show cards in a row. The card `next`, where the list
+    /// begins, is one of them when it follows closely and they say jobs, too.
+    private static func isRow(_ row: [Int], next: Int? = nil, in seen: [Seen]) -> Bool {
+        if let next, let last = row.first, seen[next].time - seen[last].time <= cardsApart,
+           row.contains(where: { seen[$0].saysJobs && seen[$0].card != nil }) { return isRow([next] + row, in: seen) }
         guard let last = row.first, let first = row.last, seen[first...last].count(where: \.isEastAsianSentence) < 2 else { return false }
         // Where it was looked at closely there are more pictures without a card.
         var others = 0, counted = -Double.infinity
@@ -766,6 +806,8 @@ enum FilmCredits {
         let card: Set<String>?
         /// Says who directed the film.
         let isDirector: Bool
+        /// "UN FILM DE ADA EXAMPLE" says it as well, but in some films only after the first cards.
+        let isFilmBy: Bool
         /// All its longer words, and whether they speak like credits.
         let words: Set<String>, saysJobs: Bool
         /// Sentences, or a photo with a lot written on it: not the first card.
@@ -817,6 +859,7 @@ enum FilmCredits {
             isFirm = saysJobs || names * 2 >= all.count || picture.dark >= 0.9 || weight > 1
             isStacked = card != nil && FilmCredits.isStacked(all, in: picture)
             let letters = picture.text.lowercased().filter(\.isLetter)
+            isFilmBy = card != nil && ["unfilmde", "unfilmdi", "afilmby", "einfilmvon"].contains { letters.hasPrefix($0) }
             // The older film it is based on had one too.
             isDirector = card != nil && !letters.contains("basedon") && (FilmCredits.holds(FilmCredits.director, in: Array(letters)) || (all.count <= 3 && FilmCredits.isNearlyDirectedBy(all[0])))
         }
@@ -945,7 +988,7 @@ enum FilmCredits {
     /// The director's own card shortly before the first of the parts is where they begin, whatever a scene around it shows.
     private static func withTheDirector(_ parts: [(first: Int, last: Int)], in seen: [Seen]) -> [(first: Int, last: Int)] {
         guard let first = parts.first, !seen[first.first].isDirector,
-              let director = seen[..<first.first].firstIndex(where: { $0.isDirector && $0.card != nil && seen[first.first].time - $0.time <= directorBefore }) else { return parts }
+              let director = seen[..<first.first].firstIndex(where: { ($0.isDirector || $0.isFilmBy) && $0.card != nil && seen[first.first].time - $0.time <= directorBefore }) else { return parts }
         // What stands between them without a word is left to be seen when it is long enough.
         let card = seen[..<first.first].lastIndex { $0.card != nil } ?? director
         return seen[first.first].time - seen[card].time < shortScene ? [(director, first.last)] + parts.dropFirst() : [(director, card)] + parts
@@ -1128,6 +1171,14 @@ enum FilmCredits {
         })
     }
 
+    /// Somebody's name alone, and right after it sentences on what became of them.
+    private static func isPortrait(_ index: Int, in part: ClosedRange<Int>, of seen: [Seen]) -> Bool {
+        let picture = seen[index]
+        return picture.card != nil && !picture.saysJobs && picture.pieces <= 2 && part.contains {
+            $0 > index && seen[$0].isProse && seen[$0].time - picture.time <= longestGap && isSame(seen[$0].words, picture.words)
+        }
+    }
+
     /// Whether the text is on somebody's shirt or on a wall: no card is there again after pictures without it.
     private static func comesBack(_ index: Int, in seen: [Seen]) -> Bool {
         let picture = seen[index]
@@ -1161,8 +1212,8 @@ enum FilmCredits {
         // Better a little late than over the end of the story: signs in the last scene and sentences aren't the first card.
         if seen[first].isDoubtful {
             // Nothing but sentences: the file ends before the credits.
-            guard let clear = part.first(where: { $0 > first && $0 <= last && seen[$0].pieces > 0 && !seen[$0].isDoubtful }) else { return nil }
-            if seen[clear].time - seen[first].time <= longWords { first = clear }
+            guard let clear = part.first(where: { $0 > first && $0 <= last && seen[$0].pieces > 0 && !seen[$0].isDoubtful && !isPortrait($0, in: part, of: seen) }) else { return nil }
+            if seen[clear].time - seen[first].time <= longPortraits { first = clear }
         }
         first = behindAPage(behindSentences(first, in: first...last, of: seen), in: first...last, of: seen)
         return first...(part.upperBound == seen.count - 1 ? part.upperBound : last)
