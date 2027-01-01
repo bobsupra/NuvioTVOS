@@ -307,6 +307,93 @@ extension PluginRuntimeTests {
         XCTAssertEqual((outside as? HTTPURLResponse)?.statusCode, 404)
     }
 
+    /// After a sleep: a server that is gone is started again, and an address found earlier plays
+    /// on the port it has then.
+    func testOnDeviceServerIsStartedAgainBeforeAStreamPlays() async throws {
+        let server = PluginLoopbackServer(token: "looptest\(Int.random(in: 1000...9999))")
+        defer { server.stop() }
+        await server.waitUntilReady()
+        let address = try XCTUnwrap(server.resolveURL(scraperID: "repo:p", payload: ["a": 1]))
+        var moved = try XCTUnwrap(URLComponents(string: address))
+        moved.port = 9
+        server.stop()
+        XCTAssertFalse(server.isReady)
+
+        async let first = server.playableURL(for: XCTUnwrap(moved.url))
+        async let second = server.playableURL(for: XCTUnwrap(moved.url))
+        let urls = try await [first, second]
+        XCTAssertTrue(server.isReady)
+        for url in urls {
+            XCTAssertEqual(url.port, server.baseURL.port)
+            XCTAssertEqual(url.path, moved.path)
+            XCTAssertEqual(url.query, moved.query)
+        }
+        // One that answers stays as it is.
+        let base = server.baseURL
+        await server.ensureAnswering()
+        XCTAssertEqual(server.baseURL, base)
+        let (_, health) = try await URLSession.shared.data(from: base.appendingPathComponent("stremio/health"))
+        XCTAssertEqual((health as? HTTPURLResponse)?.statusCode, 200)
+    }
+
+    /// The addresses already given out have the preferred port: it is waited for.
+    func testAServerWaitsForItsPort() async throws {
+        func start(_ core: PluginHTTPServerCore, port: UInt16?, tries: Int) async -> URL? {
+            await withCheckedContinuation { continuation in
+                let answered = NSLock()
+                nonisolated(unsafe) var done = false
+                core.start(preferredPort: port, host: "127.0.0.1", portTries: tries, onState: { state in
+                    guard case .ready(let url) = state else { return }
+                    answered.lock()
+                    defer { answered.unlock() }
+                    guard !done else { return }
+                    done = true
+                    continuation.resume(returning: url)
+                }, onActivity: {})
+            }
+        }
+        func core() -> PluginHTTPServerCore {
+            PluginHTTPServerCore(token: "porttest", idleTimeout: nil) { _ in .json(["ok": true]) }
+        }
+        let holder = core()
+        let holding = await start(holder, port: nil, tries: 0)
+        let port = try XCTUnwrap(holding?.port.flatMap(UInt16.init(exactly:)))
+        let hasty = core()
+        let elsewhere = await start(hasty, port: port, tries: 0)
+        XCTAssertNotEqual(elsewhere?.port, Int(port))
+        hasty.stop()
+
+        let patient = core()
+        defer { patient.stop() }
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            holder.stop()
+        }
+        let same = await start(patient, port: port, tries: 20)
+        XCTAssertEqual(same?.port, Int(port))
+    }
+
+    func testAPluginsLinkThatFailedIsAskedForAgain() async throws {
+        let address = try XCTUnwrap(PluginLoopbackServer.shared.resolveURL(
+            scraperID: "repo:\(UUID().uuidString)", payload: ["a": 1], filename: "Movie.mkv"))
+        let url = try XCTUnwrap(URL(string: address))
+        let payload = try XCTUnwrap(URLComponents(string: address)?.queryItems?.first?.value)
+        let key = PluginResolveCache.key(scraper: url.pathComponents[3], payload: payload)
+        await PluginResolveCache.shared.store("https://cdn.example.com/dead.mkv", for: key)
+        await PluginRoutes.forgetLink(behind: url)
+        let link = await PluginResolveCache.shared.url(for: key)
+        XCTAssertNil(link)
+
+        await PluginResolveCache.shared.fail("The file is gone.", for: key)
+        let reason = await PluginRoutes.failure(behind: url)
+        XCTAssertEqual(reason, "The file is gone.")
+        await PluginResolveCache.shared.store("https://cdn.example.com/new.mkv", for: key)
+        let cleared = await PluginRoutes.failure(behind: url)
+        XCTAssertNil(cleared)
+        await PluginRoutes.forgetLink(behind: url)
+        XCTAssertTrue(PlayerViewModel.failedSourceMessage(name: "Files", why: "The file is gone.").hasPrefix("Files: The file is gone. "))
+    }
+
     @MainActor
     func testWebAPIChangesNeedTheSetupPageHeader() async throws {
         typealias Request = PluginHTTPServerCore.Request

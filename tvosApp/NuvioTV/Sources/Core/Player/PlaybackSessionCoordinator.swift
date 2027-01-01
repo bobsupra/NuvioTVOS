@@ -903,6 +903,19 @@ final class PlaybackSessionCoordinator: ObservableObject {
             return
         }
 
+        if PluginLoopbackServer.isResolveURL(request.videoURL) {
+            Task { @MainActor [weak self] in
+                var request = request
+                request.videoURL = await PluginLoopbackServer.shared.playableURL(for: request.videoURL)
+                self?.prepareLoad(request, on: backend, generation: generation)
+            }
+        } else {
+            prepareLoad(request, on: backend, generation: generation)
+        }
+    }
+
+    private func prepareLoad(_ request: PlaybackLoadRequest, on backend: PlayerBackendKind, generation: UInt64) {
+        guard !userStopped, loadGeneration == generation else { return }
         let isDiskCacheEnabled = (ProfileSettings.current.object(forKey: SettingsKey.hybridDiskCacheEnabled) as? Bool) ?? false
 
         if Self.shouldUseHybridDiskCache(isEnabled: isDiskCacheEnabled, request: request) {

@@ -319,7 +319,7 @@ final class PluginStore: ObservableObject {
     func appBecameActive() async {
         ensureLoaded()
         if state.pluginsEnabled, state.scrapers.contains(where: { $0.enabled }) {
-            PluginLoopbackServer.shared.ensureRunning()
+            await PluginLoopbackServer.shared.ensureAnswering()
         }
         await updateRepositoriesIfDue()
     }

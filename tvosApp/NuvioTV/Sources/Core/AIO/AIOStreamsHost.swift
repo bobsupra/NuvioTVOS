@@ -1525,7 +1525,7 @@ final class AIOStreamsHost: ObservableObject {
         Self.setWaking(until: back.addingTimeInterval(Self.wakingSeconds))
         Task {
             // The plugins' server too, when AIOStreams gets plugins from it.
-            if !PluginAIOBridge.served().isEmpty { Task { await Self.checkPluginServer() } }
+            if !PluginAIOBridge.served().isEmpty { Task { await PluginLoopbackServer.shared.ensureAnswering() } }
             var answers = await Self.answers(timeout: 1)
             while !answers, Date().timeIntervalSince(back) < Self.wakingSeconds {
                 try? await Task.sleep(nanoseconds: 200_000_000)
@@ -1540,21 +1540,6 @@ final class AIOStreamsHost: ObservableObject {
             ))
             if answers, away > 60 { await warmUp(unlessSearchSince: back) }
         }
-    }
-
-    /// The plugins' server after a sleep: started again when it no longer answers
-    /// (tvOS may have taken its port away too).
-    private static func checkPluginServer() async {
-        let server = PluginLoopbackServer.shared
-        server.ensureRunning()
-        guard let url = URL(string: server.baseURL.absoluteString + "stremio/health") else { return }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 2
-        if let (_, response) = try? await URLSession.shared.data(for: request),
-           (response as? HTTPURLResponse)?.statusCode == 200 { return }
-        Self.note("back from the Home screen: the plugins' server listens again")
-        server.stop()
-        server.ensureRunning()
     }
 
     private nonisolated(unsafe) static var wakeFile: URL?

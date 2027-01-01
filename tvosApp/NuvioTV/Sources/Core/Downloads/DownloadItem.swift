@@ -295,7 +295,7 @@ enum DownloadLink {
 
     /// Only the beginning of the answer: a video would follow.
     private static func ask(_ request: URLRequest) async throws -> (status: Int, location: String?) {
-        if request.url?.port == PluginLoopbackServer.shared.baseURL.port { await PluginLoopbackServer.shared.waitUntilReady() }
+        if request.url?.port == PluginLoopbackServer.shared.baseURL.port { await PluginLoopbackServer.shared.ensureAnswering() }
         let (bytes, response) = try await URLSession.shared.bytes(for: request, delegate: StayHere())
         bytes.task.cancel()
         let http = response as? HTTPURLResponse
