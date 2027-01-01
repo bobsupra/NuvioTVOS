@@ -10526,8 +10526,8 @@ struct TVHomeView: View {
                                 requestLoadingFocus()
                             }
                         }
-                } else if let errorMessage, catalogErrorPlacement == .page {
-                    TVErrorView(message: errorMessage, onRetry: retryCatalogs)
+                } else if let message = emptyHomeError ?? (catalogErrorPlacement == .page ? errorMessage : nil) {
+                    TVErrorView(message: message, asksForFocus: emptyHomeError == nil, onRetry: retryCatalogs)
                 } else {
                     // Header Hero Meta block (static, outside the rows). Folder
                     // focus swaps poster meta for emoji + folder title (browse-style).
@@ -13266,6 +13266,7 @@ struct TVHomeView: View {
             && (store.sections.isEmpty || hasOnlyLoadingPlaceholders)
             && continueWatching.isEmpty
             && profileGateStartupFocusTarget == nil
+            && emptyHomeError == nil
     }
 
     private var catalogErrorPlacement: TVHomeCatalogErrorPlacement? {
@@ -13276,9 +13277,16 @@ struct TVHomeView: View {
         )
     }
 
+    /// Not for the rows of catalogs the viewer took off Home, nor in place of the Sign In banner.
+    private var emptyHomeError: String? {
+        guard showsAddonCatalogRows, !sessionNeedsReauthentication || isBannerDismissed else { return nil }
+        return store.emptyHomeError(rows: visibleSections, isGridLayout: isGridLayout)
+    }
+
     private func retryCatalogs() {
-        // With a collection row on Home, the store counts a failed load as done.
-        let forceReload = catalogErrorPlacement == .aboveRows
+        // With a collection row on Home, or rows that all failed after their add-on was read, the
+        // store counts a failed load as done.
+        let forceReload = catalogErrorPlacement == .aboveRows || emptyHomeError != nil
         homeReloadTask?.cancel()
         homeReloadTask = Task { @MainActor in
             await loadWithAutomaticRetry(for: contentIdentity, forceReload: forceReload)
@@ -20308,7 +20316,7 @@ final class TVHomeStore: ObservableObject {
     private enum DeferredCatalogPreparationResult: Sendable {
         case success(page: CatalogPage, section: TVHomeSection)
         case empty
-        case failure
+        case failure(Error)
     }
 
     struct MainHomePublicationResult: Sendable {
@@ -20371,6 +20379,8 @@ final class TVHomeStore: ObservableObject {
     private var deferredAddonRowOrder: [String] = []
     private var deferredReadyRowsByID: [String: TVHomeSection] = [:]
     private var deferredFailedIDs: Set<String> = []
+    /// Why the first row that failed did, for a Home that ends up with none (`emptyHomeError`).
+    @Published private var rowFailureMessage: String?
     private var deferredQueue: [String] = []
     private var queuedDeferredIDs: Set<String> = []
     private var initialDeferredIDs: Set<String> = []
@@ -20394,6 +20404,15 @@ final class TVHomeStore: ObservableObject {
 
     init(mainCatalogRepository: CinemetaCatalogRepository = CinemetaCatalogRepository()) {
         self.mainCatalogRepository = mainCatalogRepository
+        mainCatalogRepository.onHomeCatalogTimeout = { [weak self] error in
+            Task { @MainActor in
+                let generation = self?.mainCatalogRequestGeneration
+                // The next row may be about to answer: no error for an instant.
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, self.mainCatalogRequestGeneration == generation else { return }
+                self.noteRowFailure(error)
+            }
+        }
     }
 
     func isLoaded(for identity: TVHomeContentIdentity) -> Bool {
@@ -20402,6 +20421,24 @@ final class TVHomeStore: ObservableObject {
 
     /// True from the first attempt to the last, the waits between two attempts included.
     var isMainCatalogLoadRunning: Bool { activeMainCatalogTask != nil }
+
+    /// The error of a Home that shows nothing, where nothing could take focus. Default and
+    /// Compact ask for their rows once Home counts as loaded, and a row that fails only leaves
+    /// the page: the error comes after the last one, never over a row that can still load. The
+    /// grid layouts show no row before its titles, and their attempts can take minutes: the
+    /// error shows while they go on, until a row comes.
+    func emptyHomeError(rows: @autoclosure () -> [TVHomeSection], isGridLayout: Bool) -> String? {
+        guard let rowFailureMessage else { return nil }
+        let isEmpty = isGridLayout
+            ? rows().allSatisfy(\.isLoadingPlaceholder)
+            : rows().isEmpty && !isMainCatalogLoadRunning
+        return isEmpty ? rowFailureMessage : nil
+    }
+
+    @MainActor
+    private func noteRowFailure(_ error: Error) {
+        if rowFailureMessage == nil { rowFailureMessage = error.localizedDescription }
+    }
 
     func isLoading(for identity: TVHomeContentIdentity) -> Bool {
         loadingContentIdentity == identity || (mainCatalogIsLoading && activeMainCatalogKey?.identity == identity)
@@ -21083,7 +21120,7 @@ final class TVHomeStore: ObservableObject {
         let section = request.section
         guard isNetworkCatalogPosition(section),
               let contentType = section.contentType,
-              let catalogId = section.catalogId else { return .failure }
+              let catalogId = section.catalogId else { return .failure(URLError(.badURL)) }
         do {
             let page = try await repository.browseCatalog(
                 addonId: section.addonId,
@@ -21096,7 +21133,7 @@ final class TVHomeStore: ObservableObject {
             guard !page.items.isEmpty else {
                 return .empty
             }
-            guard isEligibleDeferredCatalogRow(section) else { return .failure }
+            guard isEligibleDeferredCatalogRow(section) else { return .failure(URLError(.badURL)) }
             let posterShape = section.posterShape ?? previousPosterShape
             let preparedSection = TVHomeSection(
                 id: section.id,
@@ -21115,7 +21152,7 @@ final class TVHomeStore: ObservableObject {
             )
             return .success(page: page, section: preparedSection)
         } catch {
-            return .failure
+            return .failure(error)
         }
     }
 
@@ -21161,6 +21198,7 @@ final class TVHomeStore: ObservableObject {
         case .empty, .failure:
             switch request.purpose {
             case .viewport:
+                if case .failure(let error) = result { noteRowFailure(error) }
                 failDeferredCatalogRow(request.section.id)
             case .automaticRefresh:
                 break
@@ -21440,6 +21478,7 @@ final class TVHomeStore: ObservableObject {
             deferredAddonRowOrder.removeAll()
             deferredReadyRowsByID.removeAll()
             deferredFailedIDs.removeAll()
+            rowFailureMessage = nil
             initialDeferredIDs.removeAll()
             deferredViewportWantedOrder.removeAll()
             deferredViewportWantedIDs.removeAll()
@@ -24249,6 +24288,8 @@ private struct TVLoadingView: View {
 
 private struct TVErrorView: View {
     let message: String
+    /// Off when the error can come long after Home did: the viewer may be in the sidebar.
+    let asksForFocus: Bool
     let onRetry: () -> Void
     @FocusState private var retryFocused: Bool
 
@@ -24272,7 +24313,7 @@ private struct TVErrorView: View {
         // stayed unreachable.
         .focusSection()
         .defaultFocusIfAvailable($retryFocused, enabled: true, priority: .userInitiated)
-        .onAppear { retryFocused = true }
+        .onAppear { if asksForFocus { retryFocused = true } }
     }
 }
 
