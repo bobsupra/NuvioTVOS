@@ -555,6 +555,9 @@ final class TVCAStripAlignmentTests: XCTestCase {
 
     @MainActor
     func testHostedRTLFolderAndLoadingRowsAlignWithTitle() async throws {
+        // The cards are found by their accessibility elements, which SwiftUI builds only for automation.
+        try setAutomation(true)
+        defer { try? setAutomation(false) }
         let folders: [TVCollectionFolderItem] = try (0..<6).map { i in
             let data = Data(#"{"id":"f\#(i)","title":"Folder \#(i)"}"#.utf8)
             let decoded = try JSONDecoder().decode(NuvioCollectionFolder.self, from: data)

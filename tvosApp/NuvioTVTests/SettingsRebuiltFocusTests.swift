@@ -155,17 +155,19 @@ final class SettingsRebuiltFocusTests: XCTestCase {
         XCTFail("timed out waiting for \(what)", line: line)
     }
 
-    /// SwiftUI describes its buttons, and lets them be pressed, only while automation is on.
-    private func setAutomation(_ isOn: Bool) throws {
-        let symbol = try XCTUnwrap(dlsym(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW), "_AXSSetAutomationEnabled"))
-        unsafeBitCast(symbol, to: (@convention(c) (Int32) -> Void).self)(isOn ? 1 : 0)
-    }
-
     private func element(_ label: String, in parent: NSObject) -> NSObject? {
         if parent.isAccessibilityElement, parent.accessibilityLabel?.hasPrefix(label) == true,
            parent.accessibilityTraits.contains(.button) { return parent }
         let children = (parent.accessibilityElements ?? []) + ((parent as? UIView)?.subviews ?? [])
         return children.lazy.compactMap { $0 as? NSObject }.compactMap { self.element(label, in: $0) }.first
+    }
+}
+
+extension XCTestCase {
+    /// SwiftUI describes its buttons, and lets them be pressed, only while automation is on.
+    func setAutomation(_ isOn: Bool) throws {
+        let symbol = try XCTUnwrap(dlsym(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW), "_AXSSetAutomationEnabled"))
+        unsafeBitCast(symbol, to: (@convention(c) (Int32) -> Void).self)(isOn ? 1 : 0)
     }
 }
 
