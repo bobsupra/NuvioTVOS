@@ -808,6 +808,27 @@ final class FilmCreditsTests: XCTestCase {
         XCTAssertTrue(CreditsPicture.isLowerChannelLogo(remembered))
     }
 
+    func testAChannelLogoIsLeftOutBesideSubtitles() {
+        // Two lines in the corner of a wide film, and what is said in the scene below them.
+        let logo: [(place: CGRect, text: String, confidence: Float)] = [
+            (CGRect(x: 0.831, y: 0.772, width: 0.1, height: 0.042), "CHANNEL HD", 1),
+            (CGRect(x: 0.831, y: 0.753, width: 0.056, height: 0.017), "PREMIERE", 1)
+        ]
+        let said: [(place: CGRect, text: String, confidence: Float)] = [
+            (CGRect(x: 0.336, y: 0.128, width: 0.331, height: 0.075), "What he did was wrong.", 1),
+            (CGRect(x: 0.304, y: 0.037, width: 0.405, height: 0.09), "He should be punished.", 1)
+        ]
+        func text(_ pieces: [(place: CGRect, text: String, confidence: Float)]) -> String {
+            CreditsPicture(time: 0, pieces: pieces, dark: 0.95, flat: 0.8).text
+        }
+        XCTAssertEqual(text(logo), "")
+        XCTAssertEqual(text([logo[1]]), "")
+        XCTAssertEqual(text(logo + said), text(said))
+        // A page of names keeps the ones in its corner.
+        let names = (0..<6).map { (place: CGRect(x: 0.4, y: 0.1 * Double($0) + 0.1, width: 0.2, height: 0.03), text: "Name \($0)", confidence: Float(1)) }
+        XCTAssertTrue(text(logo + names).contains("PREMIERE"))
+    }
+
     func testADarkSceneAroundTheCreditsIsntTheirs() async throws {
         // Darkness without a word between a scene and the first card, and again after the last one.
         let film = Film(6000, [(0, .scene), (5500, .black), (5540, .scroll), (5800, .black), (5840, .scene)])

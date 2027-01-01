@@ -44,7 +44,11 @@ struct CreditsPicture: Equatable, Sendable {
         var pieces = pieces.filter {
             $0.confidence > 0.25 && ($0.text.count > 2 || (dark >= 0.9 && $0.text.count == 2 && $0.text.allSatisfy(FilmCredits.isEastAsian))) && !Self.isChannelLogo($0.place)
         }
-        if Self.isLowerChannelLogo(pieces.map(\.place)) { pieces = [] }
+        // A line or two of subtitles may stand below it.
+        let corner = pieces.filter { Self.isLowerChannelLogo([$0.place]) }
+        if pieces.count <= 4, Self.isLowerChannelLogo(corner.map(\.place)) {
+            pieces.removeAll { Self.isLowerChannelLogo([$0.place]) }
+        }
         self.init(
             time: time,
             rows: Set(pieces.map { Int(($0.place.midY * 40).rounded()) }).count,
@@ -68,11 +72,11 @@ struct CreditsPicture: Equatable, Sendable {
         place.midY > 0.85 && (place.maxX < 0.25 || place.minX > 0.75)
     }
 
-    /// Where the film has black bars the name stands lower, and only alone it is told from a card in the corner.
-    /// It may have a second line, such as whom the channel remembers that week.
+    /// Where the film has black bars the name stands lower, and only with little else it is told from a card in the
+    /// corner. It may have a second line, such as "PREMIERE" or whom the channel remembers that week.
     static func isLowerChannelLogo(_ places: [CGRect]) -> Bool {
         guard (1...2).contains(places.count), let first = places.first else { return false }
-        return places.allSatisfy { $0.midY > 0.78 && abs($0.midY - first.midY) < 0.05 && ($0.maxX < 0.26 || $0.minX > 0.74) }
+        return places.allSatisfy { $0.midY > 0.75 && abs($0.midY - first.midY) < 0.05 && ($0.maxX < 0.26 || $0.minX > 0.74) }
     }
 
     /// The limits in `FilmCredits` were found on numbers rounded like this.
