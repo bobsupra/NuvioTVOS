@@ -634,9 +634,26 @@ final class OpeningDatabaseTests: XCTestCase {
         full.themes = [.init(kind: .opening, link: URL(string: link("OP1"))!, episodes: ["1-"], seconds: 90, signature: Data([1]))]
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(full)) as? [String: Any])
         XCTAssertEqual(Set(object.keys), [
-            "format", "app", "show", "season", "episode", "ids", "title", "size", "duration", "tracks", "nameHash", "audioLanguage",
+            "format", "app", "platform", "show", "season", "episode", "ids", "title", "size", "duration", "tracks", "nameHash", "audioLanguage",
             "opening", "ending", "wrong", "learned", "themes", "credits", "refusedCredits"
         ])
+    }
+
+    /// The database tells by it whose times and fingerprints are whose, and each part is sent on its own.
+    func testEveryPartSaysItComesFromAnAppleTV() throws {
+        var full = finding(learned: learned(2))
+        full.recapSound = learned(2)
+        full.themes = [.init(kind: .opening, link: URL(string: link("OP1"))!, episodes: ["1-"], seconds: 90, signature: Data([1]))]
+        let parts = full.parts + [full.onlyOpening]
+        XCTAssertEqual(parts.count, 4)
+        XCTAssertEqual(parts.map(\.platform), Array(repeating: "tvos", count: 4))
+
+        // What waits from before doesn't say it, and is sent all the same, once.
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(full)) as? [String: Any])
+        object["platform"] = nil
+        let old = try JSONDecoder().decode(OpeningContribution.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertNil(old.platform)
+        XCTAssertEqual(old.key, full.key)
     }
 
     private actor Inbox {

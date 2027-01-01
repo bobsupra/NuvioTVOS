@@ -50,6 +50,8 @@ struct OpeningContribution: Codable, Equatable, Sendable {
 
     var format = 1
     var app: String
+    /// What kind of device it comes from: Nuvio for Android shares into the same database. Nil only in what waits from before.
+    var platform: String? = "tvos"
     /// The database's file and the episode in it (`OpeningEpisode`).
     var show: String
     var season: Int
