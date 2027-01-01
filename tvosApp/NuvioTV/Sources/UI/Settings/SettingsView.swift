@@ -3191,6 +3191,8 @@ struct SettingsView: View {
     let onSwitchProfile: (() -> Void)?
     /// Opens the Watch Party screen. Nil when it cannot be opened.
     let onOpenWatchParty: (() -> Void)?
+    /// Only the rows of this page, which the phone draws.
+    var phonePlace: String?
 
     init(
         selectedCategory: Binding<SettingsCategory>,
@@ -3301,6 +3303,32 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        if let phonePlace { phonePage(phonePlace) } else { screen }
+    }
+
+    @ViewBuilder
+    private func phonePage(_ place: String) -> some View {
+        VStack {
+            if let sheet = PhoneSettings.Sheet(place: place) {
+                Group {
+                    switch sheet {
+                    case .tmdb: TmdbOptionsSheet(accentColor: accentColor)
+                    case .mdbList: MdbListOptionsSheet(accentColor: accentColor)
+                    case .anime: AnimeIntegrationsSheet(accentColor: accentColor)
+                    }
+                }
+                .environment(\.settingsSheetAsPage, true)
+            } else if let leaf = PhoneSettings.leaf(of: place) {
+                if !leaf.children.isEmpty { leafRows(leaf.children, lockToFirst: false) }
+                leafContent(leaf)
+            } else if let category = SettingsCategory(rawValue: place) {
+                leafRows(SettingsLeaf.classicPages(for: category, essentialMode: essentialModeEnabled), lockToFirst: false)
+                categoryContent(category)
+            }
+        }
+    }
+
+    private var screen: some View {
         ZStack {
             HStack(spacing: 0) {
                 // The search takes the whole screen while it is open: tvOS lays
@@ -3988,84 +4016,7 @@ struct SettingsView: View {
                             leafRows(leaf.children, lockToFirst: false)
                                 .modifier(SettingsSectionCard())
                         }
-                        // These pages are the managers themselves, as on desktop.
-                        if leaf == .coll {
-                            CollectionsSettingsSection(accentColor: accentColor, asPage: true)
-                        } else if leaf == .addons {
-                            AddonsSettingsSection(accentColor: accentColor, onSyncedAddonsChange: { _ in }, asPage: true)
-                        } else if leaf == .plugins {
-                            PluginsSettingsSection(accentColor: accentColor, asPage: true)
-                        } else if leaf == .aiostreams {
-                            AIOStreamsHostSheet(accentColor: accentColor)
-                                .environment(\.settingsSheetAsPage, true)
-                        } else if leaf == .surprise {
-                            SurpriseMeOptionsSheet(accentColor: accentColor)
-                                .environment(\.settingsSheetAsPage, true)
-                        } else if leaf == .homeCatalogs {
-                            // The page's scroll view follows a moved row, as the sheet's did.
-                            ScrollViewReader { pageProxy in
-                                HomeCatalogOrderSection(accentColor: accentColor, scrollProxy: pageProxy)
-                            }
-                        } else if leaf == .detailSections {
-                            DetailsSectionsOrderSection(accentColor: accentColor)
-                        } else if leaf == .trackingAddons {
-                            TrackingAddonsManageSheet(accentColor: accentColor)
-                                .environment(\.settingsSheetAsPage, true)
-                        } else if leaf == .aiSubtitles {
-                            AISubtitleOptionsSheet(accentColor: accentColor)
-                                .environment(\.settingsSheetAsPage, true)
-                        } else if leaf == .pluginsWeb {
-                            PluginWebSetupSheet(accentColor: accentColor)
-                                .environment(\.settingsSheetAsPage, true)
-                        }
-                        #if os(tvOS)
-                        if leaf == .diagHistory {
-                            PlaybackDiagnosticHistoryView(accentColor: accentColor)
-                                .environment(\.settingsSheetAsPage, true)
-                        }
-                        #endif
-                        ForEach(Array(leaf.sections(essentialMode: essentialModeEnabled).enumerated()), id: \.offset) { _, section in
-                            let sectionID = "\(leaf.rawValue)|\(section ?? "")"
-                            let isEmpty = emptySections.contains(sectionID) && leaf.children(in: section).isEmpty
-                            VStack(alignment: .leading, spacing: 14) {
-                                if let section, !isEmpty {
-                                    Text(L10n.string(SettingsLeaf.sectionKey(section), fallback: section))
-                                        .font(.appFont(size: 20, weight: .bold))
-                                        .textCase(.uppercase)
-                                        .kerning(1.2)
-                                        .foregroundColor(.white.opacity(0.56))
-                                        .padding(.leading, 6)
-                                }
-                                if section == nil {
-                                    ForEach(leaf.sources) { category in
-                                        categoryContent(category)
-                                    }
-                                } else {
-                                    let sectionChildren = leaf.children(in: section)
-                                    VStack(alignment: .leading, spacing: 0) {
-                                        if !sectionChildren.isEmpty, !leaf.listsChildrenLast {
-                                            leafRows(sectionChildren, lockToFirst: false)
-                                        }
-                                        ForEach(leaf.sources) { category in
-                                            categoryContent(category)
-                                        }
-                                        if !sectionChildren.isEmpty, leaf.listsChildrenLast {
-                                            leafRows(sectionChildren, lockToFirst: false)
-                                        }
-                                    }
-                                    .modifier(SettingsSectionCard(isHidden: isEmpty))
-                                    .transformPreference(SettingsSectionHasRowsKey.self) { $0 = $0 ?? false }
-                                    .onPreferenceChange(SettingsSectionHasRowsKey.self) { hasRows in
-                                        if hasRows == false {
-                                            emptySections.insert(sectionID)
-                                        } else {
-                                            emptySections.remove(sectionID)
-                                        }
-                                    }
-                                }
-                            }
-                            .environment(\.settingsPlace, SettingsPlace(leaf, section))
-                        }
+                        leafContent(leaf)
                     }
                     // A search's jump waits for the rows from here on.
                     .onAppear { pageShownForSearch(leaf) }
@@ -4140,6 +4091,90 @@ struct SettingsView: View {
         }
     }
 
+    /// The options of an open page.
+    @ViewBuilder
+    private func leafContent(_ leaf: SettingsLeaf) -> some View {
+        // These pages are the managers themselves, as on desktop.
+        if leaf == .coll {
+            CollectionsSettingsSection(accentColor: accentColor, asPage: true)
+        } else if leaf == .addons {
+            AddonsSettingsSection(accentColor: accentColor, onSyncedAddonsChange: { _ in }, asPage: true)
+        } else if leaf == .plugins {
+            PluginsSettingsSection(accentColor: accentColor, asPage: true)
+        } else if leaf == .aiostreams {
+            AIOStreamsHostSheet(accentColor: accentColor)
+                .environment(\.settingsSheetAsPage, true)
+        } else if leaf == .surprise {
+            SurpriseMeOptionsSheet(accentColor: accentColor)
+                .environment(\.settingsSheetAsPage, true)
+        } else if leaf == .homeCatalogs {
+            // The page's scroll view follows a moved row, as the sheet's did.
+            ScrollViewReader { pageProxy in
+                HomeCatalogOrderSection(accentColor: accentColor, scrollProxy: pageProxy)
+            }
+        } else if leaf == .detailSections {
+            DetailsSectionsOrderSection(accentColor: accentColor)
+        } else if leaf == .trackingAddons {
+            TrackingAddonsManageSheet(accentColor: accentColor)
+                .environment(\.settingsSheetAsPage, true)
+        } else if leaf == .aiSubtitles {
+            AISubtitleOptionsSheet(accentColor: accentColor)
+                .environment(\.settingsSheetAsPage, true)
+        } else if leaf == .pluginsWeb {
+            PluginWebSetupSheet(accentColor: accentColor)
+                .environment(\.settingsSheetAsPage, true)
+        }
+        #if os(tvOS)
+        if leaf == .diagHistory {
+            PlaybackDiagnosticHistoryView(accentColor: accentColor)
+                .environment(\.settingsSheetAsPage, true)
+        }
+        #endif
+        ForEach(Array(leaf.sections(essentialMode: essentialModeEnabled).enumerated()), id: \.offset) { _, section in
+            let sectionID = "\(leaf.rawValue)|\(section ?? "")"
+            let isEmpty = emptySections.contains(sectionID) && leaf.children(in: section).isEmpty
+            VStack(alignment: .leading, spacing: 14) {
+                if let section, !isEmpty {
+                    Text(L10n.string(SettingsLeaf.sectionKey(section), fallback: section))
+                        .font(.appFont(size: 20, weight: .bold))
+                        .textCase(.uppercase)
+                        .kerning(1.2)
+                        .foregroundColor(.white.opacity(0.56))
+                        .padding(.leading, 6)
+                }
+                if section == nil {
+                    ForEach(leaf.sources) { category in
+                        categoryContent(category)
+                    }
+                } else {
+                    let sectionChildren = leaf.children(in: section)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !sectionChildren.isEmpty, !leaf.listsChildrenLast {
+                            leafRows(sectionChildren, lockToFirst: false)
+                        }
+                        ForEach(leaf.sources) { category in
+                            categoryContent(category)
+                        }
+                        if !sectionChildren.isEmpty, leaf.listsChildrenLast {
+                            leafRows(sectionChildren, lockToFirst: false)
+                        }
+                    }
+                    .modifier(SettingsSectionCard(isHidden: isEmpty))
+                    .phoneSettingsGroup(L10n.string(SettingsLeaf.sectionKey(section ?? ""), fallback: section ?? ""))
+                    .transformPreference(SettingsSectionHasRowsKey.self) { $0 = $0 ?? false }
+                    .onPreferenceChange(SettingsSectionHasRowsKey.self) { hasRows in
+                        if hasRows == false {
+                            emptySections.insert(sectionID)
+                        } else {
+                            emptySections.remove(sectionID)
+                        }
+                    }
+                }
+            }
+            .environment(\.settingsPlace, SettingsPlace(leaf, section))
+        }
+    }
+
     /// A page is on screen: a search going to one of its categories waits for the rows from
     /// here on.
     private func pageShownForSearch(_ leaf: SettingsLeaf) {
@@ -4162,6 +4197,7 @@ struct SettingsView: View {
                 ) {
                     openLeaf(leaf)
                 }
+                .phoneSettingsPage(PhoneSettings.pagePrefix + leaf.rawValue)
                 .focused($focusedLeafRow, equals: leaf)
                 // Not while a page is closing: focus is on its way back to
                 // the row that opened it, which may not be the first.
@@ -4208,9 +4244,11 @@ struct SettingsView: View {
             WhatsNewSettingsView(
                 accentColor: accentColor,
                 onOpenSetting: { entry in
+                    if phonePlace != nil { PhoneRemote.shared.openSettings(PhoneSettings.place(of: entry) ?? "", entry.localizedTitle); return }
                     openSettingEntry(entry, returnsToResults: false)
                 },
                 onOpenCategory: { category in
+                    if phonePlace != nil { PhoneRemote.shared.openSettings(category.rawValue, ""); return }
                     if useDesktopSettingsLayout {
                         // To the group that holds the category, with its pages listed.
                         let group = SettingsPageGroup.containing(category)
@@ -4226,6 +4264,7 @@ struct SettingsView: View {
                 },
                 onDismiss: {
                     whatsNewDismissedVersion = WhatsNewSettings.currentVersion
+                    if phonePlace != nil { PhoneRemote.shared.openSettings("", ""); return }
                     if useDesktopSettingsLayout {
                         let group = SettingsPageGroup.you
                         groupSelection = group
@@ -5588,6 +5627,7 @@ private struct SettingsGroupPageRow: View {
         .focused($isFocused)
         .settingsSearchAnchor(title: title, focus: $isFocused)
         .focusEffectDisabledIfAvailable()
+        .phoneSetting { .init(kind: .page, title: title, subtitle: subtitle, value: value ?? "", symbol: iconName, asset: glyphImageName ?? imageName, isGlyph: glyphImageName != nil, act: { _ in action() }) }
     }
 }
 
@@ -5620,6 +5660,7 @@ private struct SettingsManagerSection<Content: View>: View {
                 }
             }
         }
+        .phoneSettingsGroup(L10n.string(SettingsLeaf.sectionKey(title), fallback: title))
     }
 }
 
@@ -5633,6 +5674,13 @@ private struct SettingsNoteRow: View {
     @Environment(\.settingsInCard) private var inCard
 
     var body: some View {
+        row.phoneSetting {
+            .init(kind: .note, title: title, subtitle: subtitle, value: value ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         if inCard {
             line
                 .overlay(alignment: .bottom) {
@@ -5701,6 +5749,7 @@ private struct SettingsOpenRow: View {
         .focusEffectDisabledIfAvailable()
         .entryLockable()
         .modifier(SettingsDisabledDimming())
+        .phoneSetting { .init(kind: .action, title: title, subtitle: subtitle, value: value, act: { _ in action() }) }
     }
 }
 
@@ -10249,6 +10298,25 @@ private struct PlayerBadgesSettingsGroup: View {
     }
 }
 
+/// Leads to the series of `PhoneEpisodesView`, while a phone asks for new episodes.
+private struct PhoneEpisodesRow: View {
+    let accentColor: Color
+
+    @ObservedObject private var notices = PhoneNotices.shared
+    @State private var isShown = false
+
+    var body: some View {
+        if EpisodeNoticeChoices.isOffered {
+            SettingsActionRow(
+                title: L10n.string("phone_episodes", fallback: "Episode Alerts"),
+                subtitle: L10n.string("phone_episodes_row_subtitle", fallback: "Which series your phone hears about when they have a new episode"),
+                value: "", accentColor: accentColor
+            ) { isShown = true }
+                .fullScreenCover(isPresented: $isShown) { PhoneEpisodesView(accentColor: accentColor) }
+        }
+    }
+}
+
 private struct LayoutDiscoverySettingsView: View {
     let accentColor: Color
     @Environment(\.settingsPlace) private var settingsPlace
@@ -10914,6 +10982,9 @@ private struct LayoutDiscoverySettingsView: View {
                         showingPhoneRemote = true
                     }
                     .settingsLeaf(.cd, section: "PHONE REMOTE")
+
+                    PhoneEpisodesRow(accentColor: accentColor)
+                        .settingsLeaf(.cd, section: "PHONE REMOTE")
 
                     SettingsActionRow(
                         title: L10n.string("phone_remote_forget", fallback: "Forget All Phones"),
@@ -12792,6 +12863,7 @@ private struct IntegrationSettingsView: View {
                 ) {
                     showingTmdbOptions = true
                 }
+                .phoneSettingsPage(PhoneSettings.Sheet.tmdb.place)
                 .settingsLeaf(.int, section: "INTEGRATIONS")
 
                 SettingsGroupPageRow(
@@ -12803,6 +12875,7 @@ private struct IntegrationSettingsView: View {
                 ) {
                     showingMdbListOptions = true
                 }
+                .phoneSettingsPage(PhoneSettings.Sheet.mdbList.place)
                 .settingsLeaf(.int, section: "INTEGRATIONS")
 
                 SettingsGroupPageRow(
@@ -12813,6 +12886,7 @@ private struct IntegrationSettingsView: View {
                 ) {
                     showingAniListOptions = true
                 }
+                .phoneSettingsPage(PhoneSettings.Sheet.anime.place)
                 .settingsLeaf(.int, section: "INTEGRATIONS")
             }
             .settingsPlaces([SettingsPlace(.int, "INTEGRATIONS")])
@@ -22280,6 +22354,7 @@ private struct PlayerButtonsSettingsSection: View {
                         move(index, up: false)
                     }
                 }
+                .phoneSetting { .init(kind: .toggle, title: button.title, subtitle: subtitle(for: button), isOn: isEnabled(button), canMoveUp: index > 0, canMoveDown: index < buttons.count - 1, act: { $0 == "flip" ? toggle(button) : move(index, up: $0 == "up") }) }
                 .id(button.id)
             }
 
@@ -22444,6 +22519,7 @@ private struct InSightSectionsSettingsSection: View {
                         move(index, up: false)
                     }
                 }
+                .phoneSetting { .init(kind: .toggle, title: title(for: tab), subtitle: subtitle(for: tab), isOn: isEnabled(tab), canMoveUp: index > 0, canMoveDown: index < tabs.count - 1, act: { $0 == "flip" ? toggle(tab) : move(index, up: $0 == "up") }) }
                 .id(tab.id)
             }
         }
@@ -22541,6 +22617,13 @@ private struct SubtitlePresetSettingsRow: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
+        row.phoneSetting {
+            .init(kind: .action, title: preset.name, subtitle: subtitleText, value: isActive ? L10n.string("settings_fusion_badge_url_active", fallback: "Active") : L10n.string("common_load", fallback: "Load"), symbol: "captions.bubble.fill")
+        }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         HStack(spacing: 14) {
             rowButton
 
@@ -23363,6 +23446,13 @@ private struct SubtitleColorRow: View {
     @FocusState private var focusedHex: String?
 
     var body: some View {
+        row.phoneSetting {
+            .init(kind: .colors, title: title, subtitle: subtitle, picked: colors.first { $0.caseInsensitiveCompare(selection) == .orderedSame } ?? "", options: colors.map { .init(id: $0, name: $0, color: $0) }, act: { selection = $0 })
+        }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         if inCard {
             // In a section card: a divider below, no plate of its own.
             line
@@ -30752,6 +30842,13 @@ private struct HomeCatalogOrderRow: View {
     private var isFocused: Bool { focus.wrappedValue == .row(rowID) }
 
     var body: some View {
+        row.phoneSetting {
+            .init(kind: canToggle ? .toggle : .note, title: title, subtitle: addonName ?? "", isOn: isEnabled, canMoveUp: canMoveUp, canMoveDown: canMoveDown, act: { $0 == "flip" ? onToggle() : onMove($0 == "up") })
+        }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         HStack(spacing: 14) {
             Button(action: onToggle) {
                 SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
@@ -30897,6 +30994,13 @@ private struct DetailsSectionOrderRow: View {
     private var isFocused: Bool { focus.wrappedValue == .section(section.id) }
 
     var body: some View {
+        row.phoneSetting {
+            .init(kind: .toggle, title: section.title, subtitle: section.subtitle, isOn: isEnabled, canMoveUp: canMoveUp, canMoveDown: canMoveDown, act: { $0 == "flip" ? onToggle() : onMove($0 == "up") })
+        }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         HStack(spacing: 14) {
             Button(action: onToggle) {
                 SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
@@ -31101,6 +31205,7 @@ private struct CollectionsSettingsSection: View {
                 .foregroundColor(.white.opacity(0.5))
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .phoneSetting { .init(kind: .note, title: L10n.string("tvos_settings_no_collections_yet_use_new_collection_or_9375fe6e", fallback: "No collections yet. Use New Collection, or Import a JSON backup.")) }
         } else {
             ForEach(Array(collections.enumerated()), id: \.offset) { index, collection in
                 CollectionSettingsRow(
@@ -31324,6 +31429,13 @@ private struct CollectionsGlassButton: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        button.phoneSetting {
+            .init(kind: .action, title: title, isEnabled: !disabled, symbol: systemImage)
+        }
+    }
+
+    @ViewBuilder
+    private var button: some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 if let systemImage { Image(systemName: systemImage) }
@@ -32525,6 +32637,13 @@ private struct CollectionSettingsRow: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
+        row.phoneSetting {
+            .init(kind: .action, title: name, subtitle: detail)
+        }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         HStack(spacing: 14) {
             Button(action: onEdit) {
                 SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
@@ -35026,9 +35145,12 @@ struct SettingsGroup<Content: View>: View {
     let subtitle: String
     @ViewBuilder let content: Content
     @Environment(\.settingsGroupChromeHidden) private var chromeHidden
+    @Environment(\.phoneSettings) private var isForPhone
 
     var body: some View {
-        if chromeHidden {
+        if isForPhone, !chromeHidden {
+            VStack { content }.phoneSettingsGroup(title, subtitle)
+        } else if chromeHidden {
             // Rows only. A sheet opened from a row must draw its own sections
             // in full, so the flag stops here.
             VStack(spacing: 0) {
@@ -35207,6 +35329,7 @@ struct SettingsToggleRow: View {
         // the cover lifts, also when the row's isEnabled does not change with it.
         .onChange(of: isEnvironmentEnabled, initial: true) { updateDisplay() }
         .onChange(of: isPageCovered) { updateDisplay() }
+        .phoneSetting { .init(kind: .toggle, title: title, subtitle: subtitle, isOn: isOn, isEnabled: canInteract, act: { _ in isOn.toggle() }) }
     }
 
     private func updateDisplay() {
@@ -35262,6 +35385,12 @@ struct SettingsOptionRow: View {
                 Button(optionLabel(option)) { selection = option }
             }
         }
+        .phoneSetting {
+            .init(
+                kind: .option, title: title, subtitle: subtitle, value: optionLabel(currentStored), picked: currentStored,
+                options: options.filter { !disabledOptions.contains($0) }.map { .init(id: $0, name: optionLabel($0)) }, act: { selection = $0 }
+            )
+        }
     }
 
     private var currentStored: String {
@@ -35314,6 +35443,12 @@ struct SettingsChoiceRow: View {
             ForEach(options, id: \.self) { option in
                 Button(displayLabel(for: option)) { selection = option }
             }
+        }
+        .phoneSetting {
+            .init(
+                kind: .option, title: title, subtitle: subtitle, value: displayLabel(for: currentStored), picked: currentStored,
+                options: options.map { .init(id: $0, name: displayLabel(for: $0)) }, act: { selection = $0 }
+            )
         }
     }
 
@@ -35374,6 +35509,13 @@ private struct SettingsStepperRow: View {
         .settingsSearchAnchor(title: title, focus: $isFocused)
         .focusEffectDisabledIfAvailable()
         .modifier(SettingsDisabledDimming())
+        .phoneSetting {
+            .init(
+                kind: .stepper, title: title, subtitle: subtitle, value: displayValue ?? "\(value)\(suffix)",
+                canMoveUp: value < range.upperBound, canMoveDown: value > range.lowerBound,
+                act: { value = min(range.upperBound, max(range.lowerBound, value + ($0 == "+" ? step : -step))) }
+            )
+        }
     }
 }
 
@@ -35421,6 +35563,7 @@ struct SettingsTextFieldRow: View {
         .focusEffectDisabledIfAvailable()
         .entryLockable()
         .modifier(SettingsDisabledDimming())
+        .phoneSetting { .init(kind: .text, title: title, subtitle: subtitle, value: text.isEmpty ? placeholder : isSecure ? "••••••" : text) }
     }
 }
 
@@ -35492,6 +35635,7 @@ struct SettingsNativeTextFieldRow: View {
         .entryLockable()
         .settingsSearchAnchor(title: title, focus: $isFocused)
         .modifier(SettingsDisabledDimming())
+        .phoneSetting { .init(kind: .text, title: title, subtitle: [subtitle, status ?? ""].filter { !$0.isEmpty }.joined(separator: " "), value: text.isEmpty ? placeholder : isSecure || hidesText ? "••••••" : text) }
     }
 
     private var displayText: String {
@@ -35685,6 +35829,7 @@ struct SettingsActionRow: View {
         .focusEffectDisabledIfAvailable()
         .entryLockable()
         .modifier(SettingsDisabledDimming())
+        .phoneSetting { .init(kind: .action, title: title, subtitle: subtitle, value: value, act: { _ in action() }) }
     }
 }
 
@@ -35697,6 +35842,13 @@ private struct SettingsInfoRow: View {
     @Environment(\.settingsInCard) private var inCard
 
     var body: some View {
+        row.phoneSetting {
+            .init(kind: .info, title: title, value: value)
+        }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         if inCard {
             // In a section card: a divider below, no plate of its own.
             line
@@ -35754,6 +35906,13 @@ private struct SettingsSwatchRow: View {
     @Environment(\.settingsInCard) private var inCard
 
     var body: some View {
+        row.phoneSetting {
+            .init(kind: .colors, title: title ?? "", subtitle: subtitle, picked: selection, options: swatches.map { .init(id: $0.id, name: $0.label, color: $0.color.phoneHex) }, act: { selection = $0 })
+        }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         if inCard, let title {
             VStack(alignment: .leading, spacing: 16) {
                 SettingsRowText(title: title, subtitle: subtitle)
@@ -35802,6 +35961,13 @@ struct SettingsAppIconRow: View {
     @FocusState private var focusedIcon: String?
 
     var body: some View {
+        row.phoneSetting {
+            .init(kind: .icons, title: title, subtitle: subtitle, picked: selection, options: NuvioAppIcon.allCases.map { .init(id: $0.rawValue, name: $0.label, asset: $0.previewImageName) }, act: { selection = $0 })
+        }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsRowText(title: title, subtitle: subtitle)
             HStack(spacing: 22) {
@@ -36016,6 +36182,13 @@ private struct SettingsRowText: View {
     var subtitleLineLimit: Int = 2
 
     var body: some View {
+        row.phoneSetting {
+            .init(kind: .action, title: title, subtitle: subtitle)
+        }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.appFont(size: 22, weight: .semibold))

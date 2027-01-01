@@ -776,7 +776,7 @@ struct LiveTargetDurationSeal {
 /// forward seek within forwardWaitWindow of cache.max = wait; anything else fires restartHandler.
 final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
 
-    private let cache: SegmentCache
+    let cache: SegmentCache
     /// Immutable for VOD; grows under stateLock for live (producer appends via appendLiveSegment).
     private var segments: [HLSVideoEngine.Segment]
     private let iFrameSourceLock = NSLock()
@@ -1874,6 +1874,18 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         guard let idx = Self.thumbnailSegmentIndex(atSeconds: seconds, segments: segs) else { return nil }
         guard let url = cache.peekURL(index: idx) else { return nil }
         return (idx, segs[idx].startSeconds, segs[idx].durationSeconds, url)
+    }
+
+    /// Where a second screen that joins at `seconds` begins. A session that started in the middle never makes the segment
+    /// before its first one, so somebody a moment too early would wait for nothing: they begin at the first one there is,
+    /// unless that is far off (a seek of the player, whose own requests bring what is needed).
+    func residentStart(near seconds: Double) -> Double {
+        stateLock.lock()
+        let segs = segments
+        stateLock.unlock()
+        guard let idx = Self.thumbnailSegmentIndex(atSeconds: seconds, segments: segs), cache.peekURL(index: idx) == nil,
+              let next = (idx + 1..<min(idx + 3, segs.count)).first(where: { cache.peekURL(index: $0) != nil }) else { return seconds }
+        return segs[next].startSeconds + 0.01
     }
 
     /// AE#441: the oldest position a rewind can actually land on and still play forward, in output

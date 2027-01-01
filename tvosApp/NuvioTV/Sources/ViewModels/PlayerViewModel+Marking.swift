@@ -24,10 +24,15 @@ struct SkipMarking: Equatable {
     let isFilm: Bool
     let duration: Double
     /// Where playback stood, and whether it ran.
-    let place: Double
-    let wasPlaying: Bool
+    var place: Double
+    var wasPlaying: Bool
     /// The time when the player's panel was opened: nearer to where the song began.
     let noticed: Double
+    /// Set on the phone, while the video goes on. The TV shows only what is tried.
+    var isOnPhone = false
+    /// Its end had come, so it waits.
+    var isVideoWaiting = false
+    var isOnTV: Bool { !isOnPhone || step == .trying }
     var what: What = .ending
     var step: Step = .choose
     var jump = 10
@@ -97,6 +102,16 @@ struct SkipMarking: Equatable {
     mutating func changeJump(isWider: Bool) {
         guard let index = Self.jumps.firstIndex(of: jump) else { return }
         jump = Self.jumps[min(max(0, index + (isWider ? -1 : 1)), Self.jumps.count - 1)]
+    }
+
+    /// To this very second.
+    mutating func move(to second: Int) {
+        move(by: second - (step == .end ? end ?? last + 1 : start))
+    }
+
+    /// The end of the video again, after another one was looked for.
+    mutating func endWithVideo() {
+        if step == .end, what == .ending { (end, usual) = (nil, nil) }
     }
 }
 
@@ -171,6 +186,7 @@ extension PlayerViewModel {
     }
 
     func forgetMarks() {
+        dropMarking()
         marksLookup?.cancel()
         (marksLookup, marksFile, areMarksLookedUp, takenBackMarks, isWithoutOpeningByOthers) = (nil, nil, false, [], false)
         if !markedSkipIntervals.isEmpty { markedSkipIntervals = [] }
@@ -357,21 +373,24 @@ extension PlayerViewModel {
     var canMarkScene: Bool { !times(of: .scene).isEmpty }
 
     /// From the player's options, or from the held Skip button with what that one skips.
-    func startMarking(_ what: SkipMarking.What = .ending) {
+    func startMarking(_ what: SkipMarking.What = .ending, onPhone: Bool = false) {
         guard canMark, let controller = aetherController else { return }
+        dropMarking()
         let wasPlaying = status == .playing
         // `time` stands still while the player's panel is open.
         var made = SkipMarking(isFilm: isMarkingFilm, duration: time.duration, place: clock.position, wasPlaying: wasPlaying, noticed: time.current)
         made.what = what
+        made.isOnPhone = onPhone
         made.start = min(Int(made.noticed), made.last)
-        if wasPlaying { pause() }
+        if wasPlaying, !onPhone { pause() }
         marking = made
-        showSettingsPanel = true
+        if !onPhone { showSettingsPanel = true }
         let pictures = MarkingPictures()
         markingPictures = pictures
         lookAtMark()
         Task { [weak self] in
-            guard let stills = await controller.makeCreditsStills(isSparing: false) else { return }
+            // Beside a video that goes on only where the link has enough to spare.
+            guard let stills = await controller.makeCreditsStills(isSparing: onPhone && wasPlaying && !controller.hasPlentyLoaded) else { return }
             guard self?.markingPictures === pictures else { return await stills.close() }
             pictures.use(stills)
         }
@@ -421,6 +440,12 @@ extension PlayerViewModel {
     /// So many jumps to the side.
     func moveMark(by jumps: Int) { changeMarking { $0.move(by: jumps * $0.jump) } }
 
+    func moveMark(to second: Int) { changeMarking { $0.move(to: second) } }
+
+    func setMarkingJump(_ jump: Int) { changeMarking { if SkipMarking.jumps.contains(jump) { $0.jump = jump } } }
+
+    func markToTheEnd() { changeMarking { $0.endWithVideo() } }
+
     func changeMarkingJump(isWider: Bool) { changeMarking { if $0.step == .start || $0.step == .end { $0.changeJump(isWider: isWider) } } }
 
     /// Sets what is shown. The jump stays as the viewer chose it: single seconds are chosen with down.
@@ -459,13 +484,20 @@ extension PlayerViewModel {
 
     /// Three seconds before it, the jump, and three seconds after it.
     func tryMark() {
-        guard let made = marking, made.step == .check else { return }
-        marking?.step = .trying
+        guard var made = marking, made.step == .check else { return }
+        if made.isOnPhone {
+            // The video went on meanwhile, and goes on from here once it was tried.
+            (made.place, made.wasPlaying) = (clock.position, status == .playing)
+            if sidePanel != nil { closeSidePanel() }
+            showSettingsPanel = true
+        }
+        made.step = .trying
+        marking = made
         markingTask = Task { [weak self] in
             await self?.playMark(made)
             guard let self, self.marking?.step == .trying else { return }
             self.markingNote = nil
-            if self.status == .playing { self.pause() }
+            if made.isOnPhone { self.goOn(after: made) } else if self.status == .playing { self.pause() }
             self.marking?.step = .check
         }
     }
@@ -518,7 +550,7 @@ extension PlayerViewModel {
             ? L10n.string("player_mark_saved_shared", fallback: "Saved and shared") : L10n.string("tvos_settings_plugin_settings_saved", fallback: "Saved")
         Task {
             let isLearned = switch made.what {
-            case .opening: await learnMarkedOpening(goingOnAt: made.place)
+            case .opening: await learnMarkedOpening(goingOnAt: made.isOnPhone ? clock.position : made.place)
             // No other episode has the same one.
             case .recap: false
             // Music that goes on after a scene would lead past that scene, so it teaches nothing.
@@ -607,14 +639,34 @@ extension PlayerViewModel {
 
     func endMarking() {
         guard let made = marking else { return }
+        dropMarking()
+        if made.isOnTV { goOn(after: made) } else if made.isVideoWaiting, status == .paused { play() }
+    }
+
+    /// Back to the video as it was.
+    private func goOn(after made: SkipMarking) {
+        showSettingsPanel = false
+        if abs(clock.position - made.place) > 1 { seek(to: made.place, exact: true) }
+        if made.wasPlaying { play() } else if status == .playing { pause() }
+        hideControls()
+    }
+
+    /// Its video is over, or it begins anew.
+    func dropMarking() {
+        guard let made = marking else { return }
+        if made.isOnTV { showSettingsPanel = false }
         markingTask?.cancel()
         (markingTask, markingNote, marking) = (nil, nil, nil)
         markingPictures?.close()
         markingPictures = nil
-        showSettingsPanel = false
-        if abs(clock.position - made.place) > 1 { seek(to: made.place, exact: true) }
-        if made.wasPlaying { play() }
-        hideControls()
+    }
+
+    /// The phone's viewer still looks for the end: the next episode would take the pictures away.
+    func waitForMarking() {
+        guard let made = marking, !made.isOnTV, status == .playing, time.duration - clock.position < 2.5 else { return }
+        marking?.isVideoWaiting = true
+        pause()
+        showPlayerToast(L10n.string("phone_marking_pauses", fallback: "Paused: a time is being marked on the phone"))
     }
 }
 

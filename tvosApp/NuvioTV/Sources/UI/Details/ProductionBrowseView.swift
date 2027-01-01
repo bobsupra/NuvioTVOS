@@ -505,15 +505,13 @@ struct PersonBrowseView: View {
         return list
     }
 
-    private var emptyStateMessage: String {
+    private var emptyStateMessage: String { Self.emptyText(for: person, named: displayName) }
+
+    static func emptyText(for person: TmdbPersonMetadata, named name: String) -> String {
         if person.credit == .director {
-            return L10n.format(
-                "details_no_directed_titles_found_for_person",
-                fallback: "No directed movies or series found for %@",
-                displayName
-            )
+            return L10n.format("details_no_directed_titles_found_for_person", fallback: "No directed movies or series found for %@", name)
         }
-        return L10n.format("details_no_titles_found_for_person", fallback: "No movies or series found for %@", displayName)
+        return L10n.format("details_no_titles_found_for_person", fallback: "No movies or series found for %@", name)
     }
 
     private var backdropURL: URL? {
@@ -763,7 +761,9 @@ struct PersonBrowseView: View {
         .frame(maxWidth: .infinity, minHeight: 390, alignment: .bottom)
     }
 
-    private var categoryLabel: String {
+    private var categoryLabel: String { Self.category(of: person) }
+
+    static func category(of person: TmdbPersonMetadata) -> String {
         AniListPeople.category(for: person)
             ?? person.displayRole
             ?? L10n.string("details_cast_and_crew", fallback: "Cast & Crew")

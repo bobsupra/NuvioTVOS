@@ -1194,7 +1194,7 @@ extension PlayerView {
     @ViewBuilder
     var settingsPanelLayer: some View {
         // Settings panel (subtitles / audio / speed), over the dimmed video.
-        if viewModel.marking != nil, let pictures = viewModel.markingPictures {
+        if viewModel.marking?.isOnTV == true, let pictures = viewModel.markingPictures {
             SkipMarkingView(viewModel: viewModel, pictures: pictures, onBack: handleRemoteBack)
                 .transition(.opacity)
                 .zIndex(60)

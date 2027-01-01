@@ -1,3 +1,4 @@
+import AetherEngine
 import XCTest
 @testable import NuvioTV
 
@@ -11,6 +12,12 @@ final class PhonePlayerTests: XCTestCase {
             XCTAssertEqual(parts.map { $0.0 & 2 == 2 }, parts.indices.map { $0 == 0 })
             XCTAssertEqual(parts.map { $0.0 & 1 == 1 }, parts.indices.map { $0 == parts.count - 1 })
         }
+    }
+
+    func testANewPageNeverShutsOutOneSomebodyIsAt() {
+        XCTAssertNil(PhoneLink.surplus([10, 11, 12], now: 100), "There is room for more")
+        XCTAssertNil(PhoneLink.surplus([98, 99, 97, 96, 99, 98, 97, 99], now: 100), "All of them are in use")
+        XCTAssertEqual(PhoneLink.surplus([98, 40, 97, 20, 99, 98, 97, 99], now: 100), 3, "The one silent the longest goes, wherever it stands")
     }
 
     func testNoAddressOfAStreamGoesToThePhone() throws {
@@ -31,6 +38,23 @@ final class PhonePlayerTests: XCTestCase {
         XCTAssertEqual(line["name"] as? String, "Add-on")
         XCTAssertEqual(line["lang"] as? String, "Czech")
         XCTAssertEqual(line["on"] as? Bool, true)
+    }
+
+    @MainActor
+    func testNoAddressOfADownloadGoesToThePhone() throws {
+        for state in [DownloadItem.State.downloading, .paused, .done, .failed, .removed, .sending, .planned] {
+            var item = DownloadItem(
+                id: "https://example.com/secret-key/film.mkv", key: "a", meta: NuvioMeta(id: "tt1", name: "Film", type: "movie"), episode: nil, episodes: [], subtitles: [], source: "Add-on",
+                filename: "Film.mkv", videoHash: nil, added: Date(), link: "https://example.com/secret-key/film.mkv", headers: ["Authorization": "secret-key"]
+            )
+            item.state = state
+            let row = PhoneDownloads.row(item), text = String(decoding: try JSONSerialization.data(withJSONObject: row), as: UTF8.self)
+            XCTAssertFalse(text.contains("secret-key") || text.contains("example.com"), text)
+            XCTAssertEqual(row["n"] as? String, "Film")
+            XCTAssertEqual(row["done"] as? Bool, state == .done ? true : nil)
+            XCTAssertEqual((row["ways"] as? [[String: Any]])?.last?["i"] as? String, state == .sending ? "keep" : "delete")
+            XCTAssertLessThan(text.utf8.count, 2_000)
+        }
     }
 
     func testTheOpeningAndTheEndingAreMarkedInTheColorsOfTheTV() throws {
@@ -82,7 +106,7 @@ final class PhonePlayerTests: XCTestCase {
         let video = PhonePlayer()
         var picked: [String?] = []
         XCTAssertNil(video.now)
-        video.choice = .init(id: UUID(), title: "Show · S1 E2", streams: streams, isLoading: true) { picked.append($0.name) }
+        video.choice = .init(id: UUID(), title: "Show · S1 E2", streams: streams, isLoading: true, pick: { picked.append($0.name) }, list: { nil }, isBehindVideo: false)
         XCTAssertEqual(video.now?["pick"] as? String, "Show · S1 E2")
         let told = video.sources(opened: true), lines = try XCTUnwrap(told["list"] as? [[String: Any]])
         XCTAssertEqual(lines.count, 3)
@@ -92,9 +116,36 @@ final class PhonePlayerTests: XCTestCase {
         video.play(source: mark)
         XCTAssertEqual(picked, ["Source 2 1080p"])
         // The list has changed meanwhile: what isn't in it any more isn't played.
-        video.choice = .init(id: UUID(), title: "Show · S1 E3", streams: [streams[0]], isLoading: false) { picked.append($0.name) }
+        video.choice = .init(id: UUID(), title: "Show · S1 E3", streams: [streams[0]], isLoading: false, pick: { picked.append($0.name) }, list: { nil }, isBehindVideo: false)
         video.play(source: mark)
         XCTAssertEqual(picked.count, 1)
+    }
+
+    func testATimeIsMarkedToTheVerySecond() {
+        var made = SkipMarking(isFilm: false, duration: 1440, place: 100, wasPlaying: true, noticed: 95)
+        XCTAssertTrue(made.isOnTV)
+        made.isOnPhone = true
+        XCTAssertFalse(made.isOnTV)
+        made.step = .start
+        made.move(to: 1290)
+        XCTAssertEqual(made.start, 1290)
+        made.move(to: -40)
+        XCTAssertEqual(made.start, 0)
+        made.move(to: 1290)
+        made.step = .end
+        // From the end of the video back, and there again.
+        XCTAssertNil(made.end)
+        made.move(to: 1380)
+        XCTAssertEqual(made.end, 1380)
+        made.endWithVideo()
+        XCTAssertNil(made.end)
+        made.move(to: 100)
+        XCTAssertEqual(made.end, 1290 + SkipMarking.shortest)
+        made.move(to: 5000)
+        XCTAssertNil(made.end)
+        // What is tried plays on the TV.
+        made.step = .trying
+        XCTAssertTrue(made.isOnTV)
     }
 
     func testALongListKeepsThePlayingOne() {
@@ -123,5 +174,68 @@ final class PhonePlayerTests: XCTestCase {
         for n in 10..<30 { PhoneLooks.keep(["look": "A"], of: "phone\(n)", in: store) }
         XCTAssertNil(PhoneLooks.look(of: "aaaaaa11", in: store))
         XCTAssertNotNil(PhoneLooks.look(of: "phone29", in: store))
+    }
+
+    func testTheSubtitlesOfThePageKeepTheirStyleAndPlace() throws {
+        func cue(_ body: SubtitleCue.Body, _ placement: SubtitleTextPlacement? = nil) -> SubtitleCue {
+            SubtitleCue(id: 1, startTime: 1, endTime: 2, body: body, placement: placement)
+        }
+        func line(_ cue: SubtitleCue, isStyled: Bool = false, strips: Bool = false, translated: String? = nil) -> [String: Any]? {
+            PhoneSubtitles.line(cue, isStyled: isStyled, strips: strips, translated: translated)
+        }
+        XCTAssertEqual(line(cue(.text("Hello")))?["t"] as? String, "Hello")
+        XCTAssertNil(line(cue(.text("  \n "))))
+        let slanted = cue(.richText([.init(text: "Red ", color: .init(r: 255, g: 0, b: 16)), .init(text: "one", color: nil, isItalic: true)]))
+        let runs = try XCTUnwrap(line(slanted)?["r"] as? [[Any]])
+        XCTAssertEqual(line(slanted)?["t"] as? String, "Red one")
+        XCTAssertEqual(runs.map { $0[2] as? String }, ["#ff0010", ""])
+        XCTAssertEqual(runs.map { $0[1] as? Int }, [0, 1])
+        // The runs belong to the words before the translation.
+        XCTAssertNil(line(slanted, translated: "Other words")?["r"])
+        XCTAssertEqual(line(slanted, translated: "Other words")?["t"] as? String, "Other words")
+        XCTAssertEqual(line(cue(.text("Up"), .init(alignment: 8, position: nil)))?["n"] as? Int, 8)
+        // ASS: plain words, their own place, no signs.
+        let styled = line(cue(.text("{\\an8\\i1}Up there")), isStyled: true)
+        XCTAssertEqual(styled?["t"] as? String, "Up there")
+        XCTAssertEqual(styled?["n"] as? Int, 8)
+        XCTAssertNil(line(cue(.text("{\\pos(200,200)}A sign")), isStyled: true))
+        XCTAssertNil(line(cue(.text("{\\p1}m 0 0 l 100 0{\\p0}")), isStyled: true))
+        XCTAssertNil(line(cue(.text("[DOOR CREAKS]")), strips: true))
+    }
+
+    func testTheSubtitlesAroundThePlaceStayTheSameForAWhile() {
+        let cues = (0..<1000).map { SubtitleCue(id: $0, startTime: Double($0), endTime: Double($0) + 0.9, body: .text("\($0)")) }
+        let now = PhoneSubtitles.around(cues, 301).map(\.id)
+        XCTAssertEqual(now, PhoneSubtitles.around(cues, 329).map(\.id))
+        XCTAssertNotEqual(now, PhoneSubtitles.around(cues, 331).map(\.id))
+        // Always a good while ahead, also just before the next part comes.
+        XCTAssertTrue(now.contains(301) && now.contains(329 + 90))
+        XCTAssertEqual(PhoneSubtitles.around((0..<5000).map { .init(id: $0, startTime: 1, endTime: 2, body: .text("a")) }, 1).count, 400)
+    }
+
+    func testTheLookOfTheSubtitlesIsANumberThePageCanUse() throws {
+        var style = SubtitleStyle()
+        style.textSize = 100
+        style.outlineEnabled = true
+        let look = PhoneSubtitles.look(style)
+        XCTAssertEqual(look["f"] as? Double, 55)
+        XCTAssertNotNil(look["e"])
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(look))
+    }
+
+    // MARK: - The menu
+
+    @MainActor
+    func testEverySettingOfTheSearchLeadsToAPageThePhoneHas() {
+        L10n.reload(languageTag: "en")
+        defer { L10n.reload(languageTag: nil) }
+        XCTAssertFalse(SettingsSearchIndex.shared.entries.isEmpty)
+        let lost = SettingsSearchIndex.shared.entries.filter { entry in
+            guard let place = PhoneSettings.place(of: entry) else { return true }
+            return PhoneSettings.leaf(of: place) == nil && SettingsCategory(rawValue: place) == nil
+        }
+        XCTAssertEqual(lost.map(\.localizedTitle), [])
+        XCTAssertFalse(PhoneSettings.found("phone remote").isEmpty)
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(PhoneSettings.found("subtitles")))
     }
 }

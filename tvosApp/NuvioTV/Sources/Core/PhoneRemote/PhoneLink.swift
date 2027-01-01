@@ -21,13 +21,14 @@ extension Data {
     }
 }
 
+/// The sum of every byte, worked out once: a page of pictures is thousands of packets.
+private let sums: [UInt32: [UInt32]] = Dictionary(uniqueKeysWithValues: [0x82F6_3B78, 0xEDB8_8320].map { poly in
+    (poly, (0..<256).map { byte in (0..<8).reduce(UInt32(byte)) { c, _ in c & 1 == 1 ? c >> 1 ^ poly : c >> 1 } })
+})
+
 private func crc(_ d: Data, _ poly: UInt32) -> UInt32 {
-    var c = ~UInt32(0)
-    for b in d {
-        c ^= UInt32(b)
-        for _ in 0..<8 { c = c & 1 == 1 ? c >> 1 ^ poly : c >> 1 }
-    }
-    return ~c
+    guard let table = sums[poly] else { return 0 }
+    return ~d.reduce(~UInt32(0)) { $0 >> 8 ^ table[Int(($0 ^ UInt32($1)) & 255)] }
 }
 
 /// Just enough SCTP (RFC 9260) for the one data channel the page opens itself. Apple's DTLS carries it;
@@ -37,12 +38,23 @@ final class PhoneChannel {
     private var theirs: UInt32 = 0, tsn: UInt32 = 1, open = false
     /// The last number up to which everything has come, and those that came ahead of it.
     private var cum: UInt32 = 0, ahead: Set<UInt32> = []
-    /// Sent and not confirmed yet, with how many times it was sent again.
-    private var waiting: [UInt32: (Data, Int)] = [:]
+    /// Sent and not confirmed yet, with how many times it was sent again and when it last was.
+    private var waiting: [UInt32: Sent] = [:]
+    private struct Sent {
+        let chunk: Data
+        var again = 0
+        var at = ProcessInfo.processInfo.systemUptime
+    }
+    /// Pictures that wait for their turn, so many parts of them may be on the way at once. Sent all together most of them would get lost,
+    /// and everything else would stand behind them.
+    private var pictures: [String] = [], room = 48
+    private static let least = 24, most = 320
     /// What this phone knows already.
     var told: [String: Data] = [:]
     /// The page has said the password in here. Its checks on the way are signed with it, but anybody who picked one up could send it again.
     var trusted = false
+    /// What its page shows, and when it last said anything: how many cards of the list of streams, the video, a page of Settings.
+    var rows: Int?, showsFilm = false, showsSettings = false, heard = ProcessInfo.processInfo.systemUptime
     var message: (Data) -> Void = { _ in }, closed: () -> Void = {}
 
     init(_ c: NWConnection) {
@@ -88,8 +100,17 @@ final class PhoneChannel {
         stride(from: 0, to: max(all.count, 1), by: size).map { (($0 == 0 ? 6 : 4) | ($0 + size >= all.count ? 1 : 0), Data(all.dropFirst($0).prefix(size))) }
     }
 
-    func say(_ text: String) {
+    func say(_ text: String, isPicture: Bool = false) {
         guard open else { return }
+        if isPicture {
+            pictures.append(text)
+            sendPictures()
+        } else {
+            send(text)
+        }
+    }
+
+    private func send(_ text: String) {
         for (flags, part) in Self.parts(Data(text.utf8)) {
             var b = Data()
             b.put32(tsn)
@@ -97,23 +118,57 @@ final class PhoneChannel {
             b.put16(0)
             b.put32(51)
             b += part
-            waiting[tsn] = (chunk(0, b, flags), 0)
-            send(waiting[tsn]!.0)
+            let sent = Sent(chunk: chunk(0, b, flags))
+            waiting[tsn] = sent
+            send(sent.chunk)
             tsn &+= 1
         }
     }
 
+    private func sendPictures() {
+        while waiting.count < room, !pictures.isEmpty { send(pictures.removeFirst()) }
+    }
+
+    /// So many parts wait for the phone's word that they came.
+    var unconfirmed: Int { waiting.count }
+
     func again() {
-        for (k, v) in waiting {
-            if v.1 > 8 {
-                waiting[k] = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        let late = waiting.filter { now - $0.value.at > 0.35 }.sorted { Int32(bitPattern: $0.key &- $1.key) < 0 }
+        if !late.isEmpty { room = max(Self.least, room / 2) }
+        for (key, sent) in late.prefix(room) {
+            if sent.again > 8 {
+                waiting[key] = nil
                 // It hasn't come, so the phone doesn't know it.
                 told = [:]
             } else {
-                waiting[k]!.1 += 1
-                send(v.0)
+                repeated(key, now)
             }
         }
+        sendPictures()
+    }
+
+    private func repeated(_ key: UInt32, _ now: TimeInterval) {
+        guard var sent = waiting[key] else { return }
+        sent.again += 1
+        sent.at = now
+        waiting[key] = sent
+        send(sent.chunk)
+    }
+
+    /// What the phone has. It names what came after a hole too, so the hole is sent again at once.
+    private func confirmed(to last: UInt32, _ gaps: [ClosedRange<Int>]) {
+        let before = waiting.count, end = gaps.map(\.upperBound).max() ?? 0, now = ProcessInfo.processInfo.systemUptime
+        var holes: [UInt32] = []
+        waiting = waiting.filter { key, sent in
+            let past = Int(Int32(bitPattern: key &- last))
+            guard past > 0, !gaps.contains(where: { $0.contains(past) }) else { return false }
+            if past + 3 <= end, now - sent.at > 0.06 { holes.append(key) }
+            return true
+        }
+        if holes.isEmpty { room = min(Self.most, room + before - waiting.count) } else { room = max(Self.least, room * 3 / 4) }
+        for key in holes.prefix(room) { repeated(key, now) }
+        sendPictures()
     }
 
     private func packet(_ p: Data) {
@@ -147,10 +202,7 @@ final class PhoneChannel {
             case 3 where b.count >= 12:  // SACK
                 let to = b.u32(0)
                 let gaps = (0..<min(b.u16(8), (b.count - 12) / 4)).map { b.u16(12 + $0 * 4)...max(b.u16(12 + $0 * 4), b.u16(14 + $0 * 4)) }
-                waiting = waiting.filter {
-                    let past = Int(Int32(bitPattern: $0.key &- to))
-                    return past > 0 && !gaps.contains { $0.contains(past) }
-                }
+                confirmed(to: to, gaps)
             case 0 where b.count > 12:  // DATA
                 ack = true
                 let k = b.u32(0)
@@ -191,7 +243,7 @@ final class PhoneLink {
     private let s: Int32
     private var source: DispatchSourceRead?, dtls: NWListener?, timer: Timer?
     private var inside: [String: NWConnection] = [:], known: [String: Date] = [:]
-    /// The newest last. A page that went away says nothing, so the oldest go when there are too many.
+    /// The newest last. A page that went away says nothing, see `surplus`.
     private var channels: [PhoneChannel] = []
 
     init() throws {
@@ -226,9 +278,10 @@ final class PhoneLink {
                 c.cancel()
                 return
             }
+            if let gone = Self.surplus(channels.map(\.heard), now: ProcessInfo.processInfo.systemUptime) { channels.remove(at: gone).c.cancel() }
+            guard channels.count < 24 else { return c.cancel() }
             let n = PhoneChannel(c)
             channels.append(n)
-            if channels.count > 4 { channels.removeFirst().c.cancel() }
             made(n)
         }
         dtls!.stateUpdateHandler = { [weak self] in if case .failed(let e) = $0 { self?.failed(e) } }
@@ -276,6 +329,19 @@ final class PhoneLink {
     /// Every phone has to scan the code again.
     static func forget() {
         for key in ["name", "password"] { UserDefaults.standard.removeObject(forKey: "nuvio.tv.phoneRemote.\(key)") }
+    }
+
+    /// Which connection makes room for a new one once there are many: the one that is silent the longest. A page somebody is at says
+    /// something every two seconds and stays. Shut out, it would come back at once and shut out the next one, and so on without end.
+    static func surplus(_ heard: [TimeInterval], now: TimeInterval) -> Int? {
+        guard heard.count > 7, let last = heard.min(), now - last > 5 else { return nil }
+        return heard.firstIndex(of: last)
+    }
+
+    /// The pages somebody has open: such a page asks every two seconds.
+    var open: [PhoneChannel] {
+        let now = ProcessInfo.processInfo.systemUptime
+        return channels.filter { $0.trusted && now - $0.heard < 5 }
     }
 
     /// Sends once more what the phones haven't confirmed.

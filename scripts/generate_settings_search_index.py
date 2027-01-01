@@ -20,7 +20,7 @@ What it reads, from the source alone:
 - the grouped Settings page (`SettingsLeaf`) and section the row is placed on, from the
   `.settingsLeaf` tag on the row or the `.settingsPlaces` tag on its group, from
   `SettingsPageOnly(leaf:)` on a view drawn on one page only, or from the page that draws the
-  row's view whole (`if leaf == .addons` in `SettingsView.groupedPane`). A row on a page
+  row's view whole (`if leaf == .addons` in `SettingsView.leafContent` or `.groupedPane`). A row on a page
   Settings opens takes the page and section of what opens that page;
 - the settings of an editor opened for one item (a server, a collection; `EDITORS` below):
   a search lands on the row that adds one (or on the list) and says to open one.
@@ -126,6 +126,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "settings_top_navigation": ["tabs", "tab bar", "menu"],
     "phone_remote": ["remote control", "iphone", "android", "telefon", "ovladač"],
     "phone_remote_qr": ["qr", "iphone", "android", "connect", "telefon"],
+    "phone_episodes": ["notification", "notifications", "new episode", "iphone", "ipad", "calendar", "upozornění"],
     "phone_remote_forget": ["reset", "disconnect", "remove phone", "new code", "telefon"],
     "nav_downloads": ["offline", "downloading", "download to", "save to", "record tv", "dvr", "pvr", "webdav", "free space", "stahování", "stažené", "nahrávání", "nahrávky"],
     "settings_nuvio_rail": ["rail", "dock", "navigation"],
@@ -548,17 +549,17 @@ def innermost(structs: dict[str, Struct], pos: int) -> Struct | None:
 
 def whole_page_views(masked: str, structs: dict[str, Struct]) -> list[tuple[int, int, str]]:
     """Pages grouped Settings fills with one view drawn whole, as `if leaf == .addons {
-    AddonsSettingsSection(...) }` in `SettingsView.groupedPane`: (start, end, page) of each
+    AddonsSettingsSection(...) }` in `SettingsView.leafContent` or `.groupedPane`: (start, end, page) of each
     branch."""
     view = structs.get("SettingsView")
-    pane = view and re.compile(r'\bvar groupedPane: some View \{').search(masked, *view.body)
-    if not pane:
+    if not view:
         return []
-    lo, hi = pane.end() - 1, match_close(masked, pane.end() - 1)
     branches = []
-    for m in re.compile(r'\bif leaf == \.([A-Za-z0-9_]+)\s*\{').finditer(masked, lo, hi):
-        brace = m.end() - 1
-        branches.append((brace, match_close(masked, brace), m.group(1)))
+    for pane in re.compile(r'\b(?:var groupedPane: some View|func leafContent\(_ leaf: SettingsLeaf\) -> some View) \{').finditer(masked, *view.body):
+        lo, hi = pane.end() - 1, match_close(masked, pane.end() - 1)
+        for m in re.compile(r'\bif leaf == \.([A-Za-z0-9_]+)\s*\{').finditer(masked, lo, hi):
+            brace = m.end() - 1
+            branches.append((brace, match_close(masked, brace), m.group(1)))
     return branches
 
 

@@ -1031,7 +1031,7 @@ class PlayerViewModel: ObservableObject {
     private var scrubTimeoutTask: Task<Void, Never>?
     private let suppliedScrubThumbnailProvider: (any ScrubThumbnailProviding)?
     private let suppliedSceneCoordinator: SceneCoordinator?
-    private var scrubThumbnailProvider: (any ScrubThumbnailProviding)? {
+    var scrubThumbnailProvider: (any ScrubThumbnailProviding)? {
         if let supplied = suppliedScrubThumbnailProvider { return supplied }
         switch sessionCoordinator.activeBackend {
         case .aether:
@@ -3212,6 +3212,7 @@ class PlayerViewModel: ObservableObject {
               time.duration >= 60,
               !postPlayState.isVisible,
               !showSettingsPanel,
+              marking == nil,
               !showScenePanel,
               !isSceneDetailVisible,
               sidePanel == nil else {
@@ -3291,6 +3292,7 @@ class PlayerViewModel: ObservableObject {
     private var shouldPresentNextEpisodeCard: Bool {
         guard !postPlayState.isVisible,
               !showSettingsPanel,
+              marking == nil,
               !showScenePanel,
               !isSceneDetailVisible,
               sidePanel == nil,
@@ -3633,8 +3635,8 @@ class PlayerViewModel: ObservableObject {
     }
 
     /// The same from the menu of the Skip button: what that button skips, whoever told it.
-    func refuseActiveInterval() {
-        guard let interval = activeSkipInterval else { return }
+    func refuseActiveInterval(_ other: SkipInterval? = nil) {
+        guard let interval = other ?? activeSkipInterval else { return }
         isSkipMenuOpen = false
         if interval.provider == SkipMarking.provider { return removeMark(like: interval) }
         if interval.provider == FilmCredits.provider { refuseCredits() } else { refuse(interval) }
@@ -3669,6 +3671,7 @@ class PlayerViewModel: ObservableObject {
               !isScrubbing,
               !isHoldingSeek,
               !OpeningSound.isGuess(interval),
+              marking == nil,
               !watchedIntervalIds.contains(interval.id) else {
             return false
         }
@@ -5644,6 +5647,7 @@ class PlayerViewModel: ObservableObject {
             updateSkipIntervalState()
             lookUpMarks()
             lookWhatIsUnfound()
+            waitForMarking()
             let isCoherentCompletionSample = isTrackablePlayback
                 && c.hasCoherentTimeSample
                 && !isPreSeekSettlingSample
@@ -5728,7 +5732,7 @@ class PlayerViewModel: ObservableObject {
 
         if !isStandalonePlaybackSession && !isLiveStream && watchPartyPlayerBridge == nil {
             let postPlayEnabled = ProfileSettings.current.object(forKey: SettingsKey.postPlayRecommendationsEnabled) as? Bool ?? true
-            let hasBlockingOverlay = showSettingsPanel || showScenePanel || isSceneDetailVisible || sidePanel != nil || isScrubbing || showPauseOverlay
+            let hasBlockingOverlay = showSettingsPanel || marking != nil || showScenePanel || isSceneDetailVisible || sidePanel != nil || isScrubbing || showPauseOverlay
             // What the picture told can be a little early, and this covers the video.
             let endingInterval = effectiveSkipIntervals.first { $0.isEnding && $0.provider != FilmCredits.provider }
             let postCredits = endingInterval?.followingPostCreditsScene(intervals: effectiveSkipIntervals, duration: time.duration)
@@ -6422,6 +6426,7 @@ class PlayerViewModel: ObservableObject {
         detachWatchPartyPlayerBridge()
         cancelPendingAdvanceResolution()
         didShutdown = true
+        dropMarking()
         resetOpeningSound()
         resetFilmCredits()
         resetAudioSync()

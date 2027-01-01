@@ -209,10 +209,12 @@ struct PlayerView: View {
             .onAppear {
                 refreshNextEpisodeSpoilerEligibility()
                 PhoneRemote.shared.video.player = viewModel
+                PhoneRemote.shared.video.isOnScreen = true
                 // CloudStream extensions make room for the video (CS3Bridge).
                 CS3Runtime.shared.releaseMemoryForPlayback()
             }
             .onDisappear {
+                PhoneRemote.shared.video.isOnScreen = false
                 // Stream searches stopped for the video run again.
                 CS3Runtime.shared.playbackEnded()
             }

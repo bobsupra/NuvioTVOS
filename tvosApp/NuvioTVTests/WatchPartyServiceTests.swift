@@ -370,6 +370,78 @@ final class WatchPartyServiceTests: XCTestCase {
     }
 
     /// The server names a host, then tells the room's members to ask for the new state.
+    func testThePhoneShowsARoomJoinsItAndLeavesIt() async throws {
+        let env = environment(), remote = Remote(), channel = Channel()
+        remote.media = WatchPartyMedia(type: "movie", metaID: "tt1", metaType: "movie", title: "First")
+        let service = service(remote, channel: channel, sleep: { _ in }, environment: { env }), owner = WatchPartyAppOwner(service: service, contextChanges: Empty().eraseToAnyPublisher())
+        var exits = 0, sources: [String] = []
+        let phone = PhoneParty()
+        phone.doors = .init(
+            owner: owner, canUseAccount: true, isChoosing: false, chooseSource: { sources.append($0.title) }, chooseSharedSource: { _ in }, returnToPlayer: { false },
+            cancelSelection: {}, openProfile: {}, roomExited: { _ in exits += 1 }, detailsMedia: nil
+        )
+        defer { service.invalidateContext() }
+        func page() -> [String: Any] {
+            var told: [String: Any] = [:]
+            phone.tell({ _, value in told = value as? [String: Any] ?? [:] }) { ["i": $0.metaID, "n": $0.title] }
+            XCTAssertTrue(JSONSerialization.isValidJSONObject(told))
+            return told
+        }
+        func part(_ key: String, _ inner: String) -> Any? { (page()[key] as? [String: Any])?[inner] }
+        func ways() -> [String] { (part("room", "ways") as? [[String: Any]] ?? []).compactMap { $0["i"] as? String } }
+
+        XCTAssertNotNil(page()["make"])
+        XCTAssertFalse(phone.act("preview", "abc"))
+        XCTAssertTrue(remote.calls.isEmpty, "a code has six characters")
+        XCTAssertFalse(phone.act("preview", "abc 234"))
+        await waitUntil { part("join", "pre") != nil }
+        XCTAssertEqual((part("join", "pre") as? [String: Any])?["n"] as? String, "First")
+        await waitUntil { page()["busy"] == nil }
+
+        XCTAssertFalse(phone.act("join", ""))
+        await waitUntil { service.session?.party != nil && page()["busy"] == nil }
+        XCTAssertEqual(remote.joinedCode, "ABC234")
+        XCTAssertEqual(part("room", "code") as? String, "ABC234")
+        XCTAssertEqual(ways(), ["source", "invite", "leave", "end"])
+        XCTAssertTrue(phone.act("source", ""), "the television opens the sources")
+        phone.onTV("source")
+        XCTAssertEqual(sources, ["First"])
+
+        // The host goes on to something else: no source before that is confirmed.
+        remote.media = WatchPartyMedia(type: "movie", metaID: "tt2", metaType: "movie", title: "Second")
+        await reconcile(try XCTUnwrap(service.session), over: channel, host: "me", in: remote)
+        XCTAssertNotNil(part("room", "warn"))
+        XCTAssertEqual(ways().first, "confirm")
+        phone.onTV("source")
+        XCTAssertEqual(sources, ["First"])
+        XCTAssertFalse(phone.act("confirm", ""))
+        XCTAssertEqual(ways().first, "source")
+
+        XCTAssertFalse(phone.act("leave", ""))
+        await waitUntil { exits == 1 && page()["busy"] == nil }
+        XCTAssertEqual(exits, 1)
+        XCTAssertNotNil(page()["join"])
+        XCTAssertEqual(remote.calls.filter { $0 == "leave" }.count, 1)
+    }
+
+    func testThePhoneStartsARoomForAFilmAndForOneEpisode() async throws {
+        let env = environment(), remote = Remote(), service = service(remote, environment: { env })
+        let owner = WatchPartyAppOwner(service: service, contextChanges: Empty().eraseToAnyPublisher()), phone = PhoneParty()
+        phone.doors = .init(
+            owner: owner, canUseAccount: true, isChoosing: false, chooseSource: { _ in }, chooseSharedSource: { _ in }, returnToPlayer: { false },
+            cancelSelection: {}, openProfile: {}, roomExited: { _ in }, detailsMedia: nil
+        )
+        defer { service.invalidateContext() }
+        phone.create(NuvioMeta(id: "tt5", name: "Show", type: "series"), nil)
+        XCTAssertNotNil(owner.message, "a series needs an episode")
+        XCTAssertTrue(remote.calls.isEmpty)
+        phone.create(NuvioMeta(id: "tt1", name: "Film", type: "movie"), nil)
+        await waitUntil { service.session?.party != nil }
+        XCTAssertEqual(Array(remote.calls.prefix(2)), ["enabled", "create"])
+        phone.create(NuvioMeta(id: "tt1", name: "Film", type: "movie"), nil)
+        XCTAssertEqual(remote.calls.filter { $0 == "create" }.count, 1, "one room at a time")
+    }
+
     private func reconcile(_ room: WatchPartySession, over channel: Channel, host: String, in remote: Remote) async {
         remote.hostMemberID = host
         channel.receive?(.message(name: "control", payload: Data()))

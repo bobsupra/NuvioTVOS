@@ -62,8 +62,12 @@ final class PhoneRemote: ObservableObject {
     /// Every phone has to scan the code again.
     func forget() {
         PhoneLink.forget()
+        PhoneNotices.shared.forget()
         restart()
     }
+
+    /// What a page needs in its address to find this Apple TV; nil without a network.
+    var fragment: String? { address?.firstIndex(of: "#").flatMap { address?[$0...].dropFirst() }.map(String.init) }
 
     private func restart() {
         stop()
@@ -166,11 +170,13 @@ final class PhoneRemote: ObservableObject {
     private func lost() {
         guard isConnected else { return }
         phoneLog.notice("phone gone")
+        PhoneMenu.shared.leaveStreams()
         isConnected = false
         phone = nil
         resending?.invalidate()
         resending = nil
         PhonePointer.shared.hide()
+        video.marking.phoneLeft()
     }
 
     // MARK: From the phone
@@ -186,10 +192,11 @@ final class PhoneRemote: ObservableObject {
             channel.trusted = true
         }
         joined(channel)
+        channel.heard = ProcessInfo.processInfo.systemUptime
         let value = message["v"] as? String ?? ""
         /// JSON has numbers that are too large for a time or a place on the screen.
         func number(_ key: String) -> Double { min(max(message[key] as? Double ?? 0, -1e6), 1e6) }
-        if ["key", "skip", "seek", "next", "jump", "ep", "src", "sub", "load", "text"].contains(kind) { tellSoon() }
+        if ["key", "skip", "seek", "next", "jump", "ep", "src", "sub", "load", "text", "strm", "stop", "mark", "quick", "stay"].contains(kind) { tellSoon() }
         switch kind {
         case "key":
             if value != "click" { PhonePointer.shared.hide() }
@@ -205,21 +212,93 @@ final class PhoneRemote: ObservableObject {
             tell()
             // The add-ons answer one after another.
             if value == "sources" { say("srcs", video.sources(opened: false)) }
+            channel.rows = message["rows"] as? Int
+            // Another phone may have the list open.
+            if !showsStreams { PhoneMenu.shared.leaveStreams() }
+            tellStreams()
             if value == "subs" { say("subs", video.subtitles()) }
             if value == "get" { say("files", PhoneDownloads.list) }
+            if value == "follow" { say("follow", followed) }
+            channel.showsFilm = message["film"] as? Bool == true
+            if channel.showsFilm { showFilm() }
+            let menu = message["m"] as? String
+            channel.showsSettings = menu == "settings" && message["c"] != nil
+            if !link.open.contains(where: \.showsSettings) { PhoneSettings.shared.show(nil) }
+            if let menu { tellMenu(menu, category: message["c"] as? String) }
             if value == "info" { say("info", video.details(similar: message["like"] as? Bool == true)) }
         case "me":
+            video.menu.act("shut", on: "")
             phone?.told["look"] = nil
+            phone?.told["bell"] = nil
+            phone?.told["whole"] = nil
+            phoneLog.notice("page: \((message["w"] as? String ?? "").filter { $0.isLetter || $0 == " " }.prefix(24), privacy: .public)")
+            // The page from the internet serves older versions too, which have no menu.
+            say("whole", 1)
+            say("bell", PhoneNotices.shared.state(of: value))
             guard let look = PhoneLooks.look(of: value) else { return say("look", [String: Any]()) }
             say("look", look)
         case "look": if let phone = message["me"] as? String, let look = message["v"] as? [String: Any] { PhoneLooks.keep(look, of: phone) }
+        case "bell":
+            guard let phone = message["me"] as? String else { return }
+            if PhoneNotices.shared.keep(message["v"] as? [String: Any] ?? [:], of: phone, home: fragment ?? "") { PhoneNotices.shared.greet(phone) }
+            phoneLog.notice("bell: \(PhoneNotices.shared.phones.contains { $0.id == phone } ? "on" : "off", privacy: .public)")
+            self.phone?.told["bell"] = nil
+            say("bell", PhoneNotices.shared.state(of: phone))
+        case "follow":
+            guard PhoneRemote.shared.isOn else { return }
+            let items = EpisodeNoticeChoices.all().filter { value == "*" || $0.id == value }.map(\.item)
+            Task { await EpisodeNoticeChoices.set(message["on"] as? Bool == true, for: items) }
         case "skip": video.skip(number("v"))
         case "seek": video.seek(number("v"))
         case "next": video.next()
         case "jump": video.jump()
+        case "mark": video.marking.act(value, on: message["i"] as? String ?? "", Int(number("s")))
+        case "stop": video.stop()
+        case "stay": video.stay()
+        case "quick": video.menu.act(value, on: message["i"] as? String ?? "")
         case "ep": video.play(season: message["s"] as? Int ?? 0, episode: message["e"] as? Int ?? 0)
         case "src": video.play(source: value)
+        case "strm":
+            guard let list = video.choice?.list() else { return }
+            if let no = PhoneStreams.shared.act(value, on: message["i"] as? String ?? "", item: message["with"] as? String ?? "", list: list) { refuse(no) }
+        case "open" where PhoneMenu.shared.knows(value): PhoneMenu.shared.open(value, plays: message["play"] as? Bool == true)
         case "open": video.open(title: value)
+        case "parts": if let season = message["s"] as? Int { PhoneMenu.shared.season(season) { PhoneRemote.shared.say($0, $1) } }
+        case "turn": PhoneMenu.shared.turn(value) { PhoneRemote.shared.say($0, $1) }
+        case "streams":
+            phone?.told["srcs"] = nil
+            forgetStreams()
+            PhoneMenu.shared.streams(value, season: message["s"] as? Int, episode: message["e"] as? Int)
+        case "film":
+            channel.showsFilm = true
+            showFilm()
+        case "peek": video.peek(at: number("v")) { PhoneRemote.shared.say("peek", $0) }
+        case "menu": tellMenu(value, category: message["c"] as? String)
+        case "find": PhoneMenu.shared.find(value) { PhoneRemote.shared.say($0, $1) }
+        case "page":
+            phone?.told["page"] = nil
+            phone?.told["parts"] = nil
+            PhoneMenu.shared.show(value, anew: message["new"] as? Bool == true) { PhoneRemote.shared.say($0, $1) }
+        case "who":
+            phone?.told["person"] = nil
+            PhoneMenu.shared.person(value) { PhoneRemote.shared.say($0, $1) }
+        case "hold":
+            phone?.told["held"] = nil
+            PhoneMenu.shared.hold(value, on: message["i"] as? String ?? "") { PhoneRemote.shared.say($0, $1) }
+        case "held": PhoneMenu.shared.act(value, on: message["i"] as? String ?? "", page: message["of"] as? String ?? "")
+        case "top": PhoneMenu.shared.top(value) { PhoneRemote.shared.say($0, $1) }
+        case "pick": PhoneMenu.shared.pick(message["i"] as? String ?? "", value) { PhoneRemote.shared.say($0, $1) }
+        case "cal": PhoneMenu.shared.calendar(value, message["i"] as? String ?? "") { PhoneRemote.shared.say($0, $1) }
+        case "unfind": PhoneMenu.shared.forgetSearches { PhoneRemote.shared.say($0, $1) }
+        case "place": PhoneMenu.shared.open(place: value, message["i"] as? String ?? "")
+        case "set":
+            guard let entry = PhoneSettings.shared.act(value, on: message["i"] as? String ?? "") else { return refuse(L10n.string("phone_only_on_tv", fallback: "This one can be changed only on the Apple TV.")) }
+            if let entry { PhoneMenu.shared.open(entry); say("no", L10n.string("phone_opened_on_tv", fallback: "Opened on the Apple TV")) }
+        case "seekset": say("setsf", ["q": value, "l": PhoneSettings.found(value)] as [String: Any])
+        case "pics":
+            let marks = message["v"] as? [String] ?? []
+            PhoneMenu.shared.pictures(marks) { [weak channel] in PhoneRemote.shared.say("poster", $0, to: channel) }
+            PhoneStreams.shared.pictures(marks) { [weak channel] in PhoneRemote.shared.say("poster", $0, to: channel) }
         case "posters": video.posters(message["v"] as? [String] ?? []) { [weak channel] in PhoneRemote.shared.say("poster", ["id": $0, "src": $1], to: channel) }
         case "sub":
             video.show(subtitle: value)
@@ -228,12 +307,16 @@ final class PhoneRemote: ObservableObject {
         case "list":
             phone?.told["eps"] = nil
             phone?.told["srcs"] = nil
+            forgetStreams()
             phone?.told["subs"] = nil
             phone?.told["files"] = nil
             phone?.told["info"] = nil
             switch value {
             case "info": say("info", video.details(similar: message["like"] as? Bool == true))
             case "get": say("files", PhoneDownloads.list)
+            case "follow":
+                phone?.told["follow"] = nil
+                say("follow", followed)
             case "sources": say("srcs", video.sources(opened: true))
             case "subs": say("subs", video.subtitles())
             default: say("eps", video.episodes(season: message["s"] as? Int))
@@ -242,7 +325,21 @@ final class PhoneRemote: ObservableObject {
         case "load":
             if let no = PhoneDownloads.act(value, on: message["id"] as? String ?? "", playing: video.address) { refuse(no) }
             phone?.told["files"] = nil
-            say("files", PhoneDownloads.list)
+            if message["m"] as? String == "downloads" { tellMenu("downloads", category: nil) } else { say("files", PhoneDownloads.list) }
+        case "loads":
+            if value == "play" { PhoneMenu.shared.open(place: "download", message["i"] as? String ?? "") } else { PhoneDownloads.set(value, message["i"] as? String ?? "") }
+            tellMenu("downloads", category: nil)
+        case "party":
+            if value == "make" {
+                PhoneMenu.shared.host(message["i"] as? String ?? "", season: message["s"] as? Int, episode: message["e"] as? Int)
+            } else if PhoneParty.shared.act(value, message["i"] as? String ?? "") {
+                if value == "source" {
+                    phone?.told["srcs"] = nil
+                    forgetStreams()
+                }
+                PhoneMenu.shared.open(place: "party", value)
+            }
+            tellParty()
         case "got":
             let running = Set((DownloadManager.shared.active + DownloadManager.shared.paused).map(\.id))
             gotten.formIntersection(running)
@@ -309,7 +406,7 @@ final class PhoneRemote: ObservableObject {
     func tell() {
         guard let phone else { return }
         video.keepPicture { PhoneRemote.shared.tell() }
-        for (key, value) in [("now", now), ("at", video.position ?? 0), ("buf", video.buffered), ("art", video.picture), ("marks", video.marks), ("get", downloads), ("field", asks)] as [(String, Any)] { say(key, value) }
+        for (key, value) in [("now", now), ("at", video.position ?? 0), ("buf", video.buffered), ("art", video.picture), ("marks", video.marks), ("get", downloads), ("field", asks), ("mark", video.marking.state)] as [(String, Any)] { say(key, value) }
         // An answer even when there is no news: the page takes silence for an Apple TV that sleeps.
         phone.say("{}")
     }
@@ -319,18 +416,121 @@ final class PhoneRemote: ObservableObject {
         phone.told[key] = data
         count += 1
         // Numbered: what got lost is sent again and may come after something newer.
-        phone.say("{\"n\":\(count)," + String(decoding: data.dropFirst(), as: UTF8.self))
+        phone.say("{\"n\":\(count)," + String(decoding: data.dropFirst(), as: UTF8.self), isPicture: key == "poster" || key.hasPrefix("cue:"))
     }
 
     /// The page sees soon what came of its command, and not only when it asks next.
     private func tellSoon() {
+        if beating != nil { tellFilm() }
         soon?.cancel()
         soon = Task {
             for wait in [0.3, 0.9] {
                 try? await Task.sleep(for: .seconds(wait))
                 guard !Task.isCancelled else { return }
                 tell()
+                if beating != nil { tellFilm() }
             }
+        }
+    }
+
+    private var filmAsked = ContinuousClock.now - .seconds(60)
+    private var beating: Task<Void, Never>?
+    private var ending: Task<Void, Never>?
+
+    /// Whether a phone has the list of streams open; nothing is put together for it otherwise.
+    var showsStreams: Bool { link?.open.contains { $0.rows != nil } == true }
+
+    /// The list of streams on the TV, at once when anything in it changes.
+    func tellStreams() {
+        guard showsStreams, let list = video.choice?.list() else { return }
+        for phone in link?.open ?? [] {
+            guard let rows = phone.rows else { continue }
+            PhoneStreams.shared.tell(list, wanted: rows) { say($0, $1, to: phone) }
+        }
+    }
+
+    private func forgetStreams() {
+        guard let phone else { return }
+        for key in phone.told.keys where key.hasPrefix("str") { phone.told[key] = nil }
+    }
+
+    /// The video itself, which the page plays along: where it gets it from, and every second where the television is in it.
+    private func showFilm() {
+        filmAsked = .now
+        ending?.cancel()
+        tellFilm()
+        guard beating == nil else { return }
+        beating = Task {
+            while !Task.isCancelled, ContinuousClock.now - filmAsked < .seconds(5) {
+                try? await Task.sleep(for: .seconds(1))
+                tellFilm()
+            }
+            beating = nil
+            // Nothing is sent now. Kept for a moment, so that whoever comes back to it doesn't wait until it is opened again.
+            ending = Task {
+                for _ in 0..<30 where video.keepsFilm {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled else { return }
+                }
+                video.endFilm()
+            }
+        }
+    }
+
+    private func tellFilm() {
+        let phones = link?.open.filter(\.showsFilm) ?? []
+        guard !phones.isEmpty else { return }
+        let film = video.film()
+        for phone in phones {
+            let before = phone.told["film"]
+            say("film", film.at, to: phone)
+            // The page forgets the place in the last video, so the first of the next one is told even when it is the same.
+            if phone.told["film"] != before { (phone.told["beat"], phone.told["cues"]) = (nil, nil) }
+            if let beat = film.beat { say("beat", beat, to: phone) }
+            guard let lines = film.lines else { continue }
+            say("cues", lines, to: phone)
+            for key in phone.told.keys where key.hasPrefix("cue:") && film.pictures[String(key.dropFirst(4))] == nil { phone.told[key] = nil }
+            for (mark, picture) in film.pictures where !picture.isEmpty { say("cue:" + mark, picture, to: phone) }
+        }
+    }
+
+    /// The page of Settings that the phone has open, at once when anything on it changes.
+    func tellSettings() {
+        guard phone != nil else { return }
+        PhoneSettings.shared.tell { say($0, $1) }
+    }
+
+    /// Another page of Settings, on the phone.
+    func openSettings(_ place: String, _ title: String) {
+        phone?.told["setto"] = nil
+        say("setto", ["c": place, "n": title])
+    }
+
+    /// The player's menu that the phone has open, at once when anything in it changes.
+    func tellPlayerMenu() { say("quick", video.menu.state) }
+
+    /// The times being marked by hand, at once when they change.
+    func tellMarking() { say("mark", video.marking.state) }
+
+    func tellMarking(picture: [String: Any]) { say("still", picture) }
+
+    /// Whether another picture may go: about two are on their way.
+    var hasRoom: Bool { (phone?.unconfirmed ?? .max) < 60 }
+
+    /// What the TV says about something done on the phone.
+    func tell(_ words: String) { refuse(words) }
+
+    func tellParty() { PhoneMenu.shared.party { PhoneRemote.shared.say($0, $1) } }
+
+    private func tellMenu(_ page: String, category: String?) {
+        PhoneMenu.shared.tell(page, category: category) { PhoneRemote.shared.say($0, $1) }
+    }
+
+    private var followed: [[String: Any]] {
+        EpisodeNoticeChoices.all().map { one in
+            var row: [String: Any] = ["i": one.id, "n": String(one.name.prefix(80)), "o": one.isOn]
+            if let next = one.next { row["d"] = next.iso }
+            return row
         }
     }
 

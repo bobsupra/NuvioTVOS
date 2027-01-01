@@ -395,6 +395,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// fetch/restart race could 404 the item into a host reload). nil/0 keeps baseIndex 0.
     // Public so aetherctl's serve --start-position can repro the anchored resume path (#99).
     public var initialStartSeconds: Double?
+    /// See `HLSLocalServer.secondScreenDrives`. Set before `start()`.
+    var secondScreenDrives = false
     /// Resolved in start() from `initialStartSeconds` once the segment plan exists.
     private(set) var initialProducerBaseIndex: Int = 0
     /// #941: the segment the running pump opened at, so a restart can tell whether it continues that
@@ -1444,6 +1446,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let tb = sourceVideoTbSeconds
         guard tb > 0 else { return [] }
         return segmentPlan.map { Double($0.startPts) * tb }
+    }
+
+    /// What the plan takes off the source's time. For a session without a player of its own, whose segments nobody places, so
+    /// that `playlistShiftSeconds` stays 0 even for a source that doesn't begin at 0.
+    var planShiftSeconds: Double {
+        restartLock.lock()
+        defer { restartLock.unlock() }
+        return segmentPlan.first.map { Double($0.startPts) * sourceVideoTbSeconds - $0.startSeconds } ?? 0
     }
 
     /// An audio hole the video lost too, reported by the installed producer on its item axis, which
@@ -3867,6 +3877,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         )
 
         let srv = HLSLocalServer(provider: prov)
+        srv.secondScreenDrives = secondScreenDrives
+        srv.onSecondScreenJoins = { [weak self] in self?.releaseSupersededAuthoritativeRestart() }
         try srv.start()
         restartLock.lock()
         let serverInstallAllowed = !stopRequested && sessionEpoch == prepareEpoch
@@ -4397,6 +4409,12 @@ hasIFrameRendition: Bool = false,
     /// The loopback server's media (single-variant) playlist URL, for the reactive master->media
     /// fallback (#98). Nil before the server starts.
     public var mediaPlaylistURL: URL? { server?.mediaPlaylistURL }
+
+    /// Where another screen reads this session (`AetherEngine.secondScreen`).
+    var secondScreenAddress: (port: UInt16, token: String)? {
+        guard let server, server.isServing, case let port = server.currentPort(), port != 0 else { return nil }
+        return (port, server.pathToken)
+    }
 
     /// The loopback server's master playlist URL, for the #35 cold-DV-master readiness gate that
     /// reloads the same master with a fresh asset while the DV/HDCP link warms. Nil before start.
