@@ -16,7 +16,7 @@ import ImageIO
 /// Watching) uses at most `backgroundPerMinute` of the slots, steps aside while the viewer
 /// waits, and waits longer for a slot instead of failing.
 actor AniListClient {
-    static let shared = AniListClient(dropsAnswersFromOtherBuilds: true)
+    static var shared = AniListClient(dropsAnswersFromOtherBuilds: true)
 
     enum ClientError: Error {
         case rateLimited

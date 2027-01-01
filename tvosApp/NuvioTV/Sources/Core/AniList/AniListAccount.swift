@@ -159,7 +159,7 @@ enum AniListAccount {
 
     static var storage: AniListTokenStorage = AniListKeychainTokenStorage()
 
-    static var login: Login? { storage.login(for: ProfileSettings.activeProfileScope) }
+    static var login: Login? { storage.login(for: AnimeListProfile.scope) }
 
     /// See AccountLoginGenerations: a late answer can't restore a removed login
     /// or replace a newer one.
@@ -303,74 +303,77 @@ enum AniListAccount {
     }
 
     private static let lock = NSLock()
-    private static var entries: [Int: AniListListEntry] = [:]
-    private static var mediaStates: [Int: MediaState] = [:]
-    /// Anime whose entry AniList was asked for (an anime missing from `entries` is not on a list).
-    private static var asked: Set<Int> = []
+    private struct States {
+        var entries: [Int: AniListListEntry] = [:]
+        var media: [Int: MediaState] = [:]
+        /// Anime whose entry AniList was asked for (an anime missing from `entries` is not on a list).
+        var asked: Set<Int> = []
+    }
+    /// By profile: one viewer's progress must not decide what is written to another's list.
+    private static var states: [String: States] = [:]
 
     static func entry(for mediaID: Int) -> AniListListEntry? {
         lock.lock()
         defer { lock.unlock() }
-        return entries[mediaID]
+        return states[AnimeListProfile.scope]?.entries[mediaID]
     }
 
     static func mediaState(for mediaID: Int) -> MediaState? {
         lock.lock()
         defer { lock.unlock() }
-        return mediaStates[mediaID]
+        return states[AnimeListProfile.scope]?.media[mediaID]
     }
 
     static func hasAsked(_ mediaID: Int) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return asked.contains(mediaID)
+        return states[AnimeListProfile.scope]?.asked.contains(mediaID) ?? false
     }
 
     static func clearStates() {
         lock.lock()
         defer { lock.unlock() }
-        entries = [:]
-        mediaStates = [:]
-        asked = []
+        states = [:]
     }
 
-    static func store(entries newEntries: [AniListListEntry], media: [AniListMedia], asked askedIDs: [Int]) {
+    static func store(entries newEntries: [AniListListEntry], media: [AniListMedia], asked askedIDs: [Int], for profile: String) {
         lock.lock()
         defer { lock.unlock() }
+        var known = states[profile] ?? States()
         for id in askedIDs where !newEntries.contains(where: { $0.mediaId == id }) {
-            entries[id] = nil
+            known.entries[id] = nil
         }
         for entry in newEntries {
-            entries[entry.mediaId] = entry
+            known.entries[entry.mediaId] = entry
         }
         for item in media {
-            mediaStates[item.id] = MediaState(episodes: item.episodes, isFavourite: item.isFavourite ?? false)
+            known.media[item.id] = MediaState(episodes: item.episodes, isFavourite: item.isFavourite ?? false)
         }
-        asked.formUnion(askedIDs)
+        known.asked.formUnion(askedIDs)
+        states[profile] = known
     }
 
-    private static func store(saved entry: AniListListEntry) {
+    private static func store(saved entry: AniListListEntry, for profile: String) {
         lock.lock()
         defer { lock.unlock() }
         var merged = entry
-        if merged.media == nil { merged.media = entries[entry.mediaId]?.media }
-        entries[entry.mediaId] = merged
-        asked.insert(entry.mediaId)
+        if merged.media == nil { merged.media = states[profile]?.entries[entry.mediaId]?.media }
+        states[profile, default: States()].entries[entry.mediaId] = merged
+        states[profile, default: States()].asked.insert(entry.mediaId)
     }
 
-    private static func storeRemoved(_ mediaID: Int) {
+    private static func storeRemoved(_ mediaID: Int, for profile: String) {
         lock.lock()
         defer { lock.unlock() }
-        entries[mediaID] = nil
-        asked.insert(mediaID)
+        states[profile, default: States()].entries[mediaID] = nil
+        states[profile, default: States()].asked.insert(mediaID)
     }
 
-    private static func storeFavourite(_ mediaID: Int, _ isFavourite: Bool) {
+    private static func storeFavourite(_ mediaID: Int, _ isFavourite: Bool, for profile: String) {
         lock.lock()
         defer { lock.unlock() }
-        var state = mediaStates[mediaID] ?? MediaState(episodes: nil, isFavourite: false)
-        state.isFavourite = isFavourite
-        mediaStates[mediaID] = state
+        let unknown = MediaState(episodes: nil, isFavourite: false)
+        states[profile, default: States()].media[mediaID, default: unknown].isFavourite = isFavourite
     }
 
     /// The AniList entries a title is made of: its tabs, from its episodes' ids, or the film itself.
@@ -389,6 +392,8 @@ enum AniListAccount {
     /// Asks AniList for the viewer's entries of these anime (one request, two when some aren't
     /// on a list yet and their episode counts are needed).
     static func refreshStates(ids: [Int]) async {
+        // Captured before AniList is asked: another profile may be open when it answers.
+        let profile = AnimeListProfile.scope
         guard isLoggedIn, let login, !ids.isEmpty else { return }
         let ids = Array(ids.prefix(50))
         let variables: [String: Any?] = ["userId": login.viewerID, "ids": ids, "perPage": ids.count]
@@ -411,7 +416,7 @@ enum AniListAccount {
            let page = try? decoder.decode(AniListPageResponse.self, from: answer.data).data?.Page?.media {
             media += page
         }
-        store(entries: list, media: media, asked: ids)
+        store(entries: list, media: media, asked: ids, for: profile)
         changed()
     }
 
@@ -424,7 +429,7 @@ enum AniListAccount {
     static func watchedEpisodeKeys(meta: NuvioMeta) -> Set<String> {
         guard isLoggedIn, AniListMetaBuilder.isAniListID(meta.id), let videos = meta.videos else { return [] }
         lock.lock()
-        let known = entries
+        let known = states[AnimeListProfile.scope]?.entries ?? [:]
         lock.unlock()
         var keys = Set<String>()
         for video in videos {
@@ -541,6 +546,7 @@ enum AniListAccount {
 
     @discardableResult
     static func save(_ change: Change, entryID: Int, reason: String) async -> Bool {
+        let profile = AnimeListProfile.scope
         guard isLoggedIn, let login else { return false }
         var variables: [String: Any?] = [
             "mediaId": entryID,
@@ -555,7 +561,7 @@ enum AniListAccount {
         do {
             let answer = try await AniListClient.shared.answer(AniListQueries.saveEntry, variables: variables, ttl: 0, token: login.token, saves: false)
             if let saved = try decoder.decode(AniListSavedEntryResponse.self, from: answer.data).data?.SaveMediaListEntry {
-                store(saved: saved)
+                store(saved: saved, for: profile)
                 AniListDiagnostics.note(.account, "\(reason): \(describe(saved))")
                 succeeded = true
             }
@@ -587,10 +593,11 @@ enum AniListAccount {
     }
 
     static func remove(entryID: Int) async {
+        let profile = AnimeListProfile.scope
         guard isLoggedIn, let login, let entry = entry(for: entryID) else { return }
         do {
             _ = try await AniListClient.shared.answer(AniListQueries.deleteEntry, variables: ["id": entry.id], ttl: 0, token: login.token, saves: false)
-            storeRemoved(entryID)
+            storeRemoved(entryID, for: profile)
             AniListDiagnostics.note(.account, "Removed from your list")
         } catch {
             AniListDiagnostics.note(.account, "Couldn't remove from your list: \(AniListDiagnostics.describe(error))")
@@ -600,11 +607,12 @@ enum AniListAccount {
     }
 
     static func toggleFavourite(entryID: Int) async {
+        let profile = AnimeListProfile.scope
         guard isLoggedIn, let login else { return }
         let was = mediaState(for: entryID)?.isFavourite ?? false
         do {
             _ = try await AniListClient.shared.answer(AniListQueries.toggleFavourite, variables: ["animeId": entryID], ttl: 0, token: login.token, saves: false)
-            storeFavourite(entryID, !was)
+            storeFavourite(entryID, !was, for: profile)
             AniListDiagnostics.note(.account, was ? "Removed from favourites" : "Added to favourites")
         } catch {
             AniListDiagnostics.note(.account, "Couldn't change favourites: \(AniListDiagnostics.describe(error))")
@@ -663,6 +671,7 @@ enum AniListAccount {
     /// The viewer's entries by row id, last changed first. Kept five minutes, and dropped
     /// whenever Nuvio changes the list.
     static func listEntries() async -> [String: [AniListListEntry]]? {
+        let profile = AnimeListProfile.scope
         guard isLoggedIn, let login else { return nil }
         let rows = listRows
         var byRow: [String: [AniListListEntry]] = [:]
@@ -675,7 +684,7 @@ enum AniListAccount {
             return byRow.isEmpty ? nil : byRow
         }
         let all = lists.filter { $0.isCustomList != true }.flatMap { $0.entries ?? [] }
-        store(entries: all, media: all.compactMap(\.media), asked: [])
+        store(entries: all, media: all.compactMap(\.media), asked: [], for: profile)
         for row in rows where !row.statuses.isEmpty {
             let source: [AniListListEntry]
             if row.id.hasPrefix(AniListCatalogs.customListPrefix) {

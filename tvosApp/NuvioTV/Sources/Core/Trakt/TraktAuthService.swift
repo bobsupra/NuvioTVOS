@@ -18,7 +18,8 @@ struct TraktStoredSession: Codable, Equatable {
 /// Durable Keychain storage for Trakt tokens and credentials.
 /// Survived sideload and in-place updates when container UserDefaults suites are lost.
 final class TraktKeychainStorage {
-    static let shared = TraktKeychainStorage()
+    /// Replaced by tests: the simulator test host has no usable Keychain.
+    static var shared = TraktKeychainStorage()
     private static let service = "com.nuvio.tv.trakt.auth"
     private static let lock = NSLock()
     private static var stringCache: [String: String] = [:]
@@ -176,15 +177,12 @@ enum TraktConfig {
         return active.isEmpty ? "default" : active
     }
 
+    /// The primary profile's login is filed under several ids. Without an account `1` can be
+    /// another viewer's profile, which must neither read that login nor have its own replaced.
     static func candidateScopes(for scope: String) -> [String] {
-        if scope == "1" || scope == "default" || scope == "guest" {
-            var scopes = [scope]
-            for fallback in ["1", "default", "guest"] where !scopes.contains(fallback) {
-                scopes.append(fallback)
-            }
-            return scopes
-        }
-        return [scope]
+        let primaryScopes = ["1", "default", "guest"]
+        guard primaryScopes.contains(scope), !ProfileSettings.isSecondaryProfile(scope) else { return [scope] }
+        return [scope] + primaryScopes.filter { $0 != scope && !ProfileSettings.isSecondaryProfile($0) }
     }
 
     static func redirectURI(in store: UserDefaults) -> String {
@@ -240,7 +238,7 @@ enum TraktConfig {
         if ProfileSettings.isPrimaryProfileStore(store) || store == .standard {
             UserDefaults.standard.set(selected, forKey: SettingsKey.traktRedirectURI)
             if scope != "default" { TraktKeychainStorage.shared.setRedirectURI(selected, for: "default") }
-            if scope != "1" { TraktKeychainStorage.shared.setRedirectURI(selected, for: "1") }
+            if scope != "1", !ProfileSettings.isSecondaryProfile("1") { TraktKeychainStorage.shared.setRedirectURI(selected, for: "1") }
         }
         return selected
     }
@@ -323,7 +321,7 @@ enum TraktConfig {
                 UserDefaults.standard.set(trimmed, forKey: SettingsKey.traktClientID)
             }
             if scope != "default" { TraktKeychainStorage.shared.setClientID(trimmed.isEmpty ? nil : trimmed, for: "default") }
-            if scope != "1" { TraktKeychainStorage.shared.setClientID(trimmed.isEmpty ? nil : trimmed, for: "1") }
+            if scope != "1", !ProfileSettings.isSecondaryProfile("1") { TraktKeychainStorage.shared.setClientID(trimmed.isEmpty ? nil : trimmed, for: "1") }
         }
     }
 
@@ -343,7 +341,7 @@ enum TraktConfig {
                 UserDefaults.standard.set(trimmed, forKey: SettingsKey.traktClientSecret)
             }
             if scope != "default" { TraktKeychainStorage.shared.setClientSecret(trimmed.isEmpty ? nil : trimmed, for: "default") }
-            if scope != "1" { TraktKeychainStorage.shared.setClientSecret(trimmed.isEmpty ? nil : trimmed, for: "1") }
+            if scope != "1", !ProfileSettings.isSecondaryProfile("1") { TraktKeychainStorage.shared.setClientSecret(trimmed.isEmpty ? nil : trimmed, for: "1") }
         }
     }
 
@@ -619,7 +617,7 @@ enum TraktAuthStore {
             TraktKeychainStorage.shared.removeSession(for: scope)
             if ProfileSettings.isPrimaryProfileStore(defaults) || defaults == .standard {
                 if scope != "default" { TraktKeychainStorage.shared.removeSession(for: "default") }
-                if scope != "1" { TraktKeychainStorage.shared.removeSession(for: "1") }
+                if scope != "1", !ProfileSettings.isSecondaryProfile("1") { TraktKeychainStorage.shared.removeSession(for: "1") }
             }
         }
         defaults.set(response.deviceCode, forKey: Key.deviceCode)
@@ -669,7 +667,7 @@ enum TraktAuthStore {
         TraktKeychainStorage.shared.saveSession(session, for: scope)
         if ProfileSettings.isPrimaryProfileStore(defaults) || defaults == .standard {
             if scope != "default" { TraktKeychainStorage.shared.saveSession(session, for: "default") }
-            if scope != "1" { TraktKeychainStorage.shared.saveSession(session, for: "1") }
+            if scope != "1", !ProfileSettings.isSecondaryProfile("1") { TraktKeychainStorage.shared.saveSession(session, for: "1") }
         }
 
         if isNewLogin {
@@ -694,13 +692,23 @@ enum TraktAuthStore {
             TraktKeychainStorage.shared.saveSession(session, for: scope)
             if ProfileSettings.isPrimaryProfileStore(defaults) || defaults == .standard {
                 if scope != "default" { TraktKeychainStorage.shared.saveSession(session, for: "default") }
-                if scope != "1" { TraktKeychainStorage.shared.saveSession(session, for: "1") }
+                if scope != "1", !ProfileSettings.isSecondaryProfile("1") { TraktKeychainStorage.shared.saveSession(session, for: "1") }
             }
         }
     }
 
     static func accountBindingID(in defaults: UserDefaults) -> String? {
         defaults.string(forKey: Key.accountBindingID)
+    }
+
+    /// Whether this profile's session is a copy of the primary profile's: each login has its own binding.
+    /// One older than the bindings has none, and is this profile's own whatever its Keychain item holds.
+    static func holdsPrimaryLogin(in defaults: UserDefaults) -> Bool {
+        let keychain = TraktKeychainStorage.shared
+        let isOlderThanBindings = accountBindingID(in: defaults) == nil && !(defaults.string(forKey: Key.accessToken) ?? "").isEmpty
+        guard !isOlderThanBindings, let binding = accountBindingID(in: defaults)
+            ?? keychain.session(for: TraktConfig.profileScope(in: defaults))?.accountBindingID else { return false }
+        return binding == keychain.session(for: "default")?.accountBindingID
     }
 
     static func updatePollInterval(
@@ -744,7 +752,7 @@ enum TraktAuthStore {
         TraktKeychainStorage.shared.removeSession(for: scope)
         if ProfileSettings.isPrimaryProfileStore(defaults) || defaults == .standard {
             if scope != "default" { TraktKeychainStorage.shared.removeSession(for: "default") }
-            if scope != "1" { TraktKeychainStorage.shared.removeSession(for: "1") }
+            if scope != "1", !ProfileSettings.isSecondaryProfile("1") { TraktKeychainStorage.shared.removeSession(for: "1") }
         }
         RemoteLibraryStore.clear(source: .trakt, profileId: ProfileSettings.activeProfileID)
         TraktRatingsService.invalidateCache()
@@ -1975,7 +1983,7 @@ struct TraktProgressService {
         guard position.isFinite,
               duration.isFinite,
               position > 0,
-              duration > 0 else { return }
+              duration >= 0 else { return }
 
         let profileId = ContinueWatchingStore.activeProfileId
         let source = sourceOverride ?? TraktSettingsStore.watchProgressSource
@@ -1990,7 +1998,8 @@ struct TraktProgressService {
                 && WatchedStore.sameContent($0.item.meta, meta)
         }
 
-        let progressPercent = position / duration * 100
+        // Without a known length, 0: nothing says that the title is finished.
+        let progressPercent = duration > 0 ? position / duration * 100 : 0
         if progressPercent < completionPercent {
             let video = meta.videos?.first {
                 $0.season == season && $0.episode == episode
@@ -2094,7 +2103,7 @@ struct TraktProgressService {
         scrobbleSources: [TraktWatchProgressSource],
         notify: Bool = false
     ) {
-        guard position.isFinite, duration.isFinite, position > 0, duration > 0 else { return }
+        guard position.isFinite, duration.isFinite, position > 0, duration >= 0 else { return }
         let sources = TraktWatchProgressSource.allCases.filter {
             $0 != .nuvioSync && ($0 == primarySource || scrobbleSources.contains($0))
         }

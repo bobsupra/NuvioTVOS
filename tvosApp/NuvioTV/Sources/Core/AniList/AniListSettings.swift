@@ -52,7 +52,7 @@ enum AniListSettings {
         store.bool(forKey: SettingsKey.aniListEnabled)
     }
 
-    static var isEnabled: Bool { isEnabled(in: ProfileSettings.current) }
+    static var isEnabled: Bool { isEnabled(in: AnimeListProfile.settings) }
 
     static var titleLanguage: TitleLanguage {
         TitleLanguage(rawValue: ProfileSettings.current.string(forKey: SettingsKey.aniListTitleLanguage) ?? "") ?? .romaji
@@ -206,7 +206,7 @@ enum AniListSettings {
         NotificationCenter.default.post(name: TVHomeCatalogOrder.snapshotChangedNotification, object: nil)
     }
 
-    private static func bool(_ key: String, default value: Bool, in store: UserDefaults = ProfileSettings.current) -> Bool {
+    private static func bool(_ key: String, default value: Bool, in store: UserDefaults = AnimeListProfile.settings) -> Bool {
         store.object(forKey: key) == nil ? value : store.bool(forKey: key)
     }
 }

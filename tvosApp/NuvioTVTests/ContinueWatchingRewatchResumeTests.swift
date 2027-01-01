@@ -19,6 +19,52 @@ final class ContinueWatchingRewatchResumeTests: XCTestCase {
         XCTAssertTrue(ContentView.continueWatchingMovieStartsOver(isWatched: true, position: 600, duration: 0))
     }
 
+    /// Another player's return and the phone can leave a position without a length at the end of a movie, newer
+    /// than its watched mark. It must not open on the end credits, from its card or from Details.
+    func testAWatchedMovieFinishedElsewhereStartsOver() throws {
+        let decision = ExternalPlaybackCallbackDecision.resolve(
+            report: nil, positionOnlySeconds: 7_100, startPosition: nil, completionFraction: 0.9,
+            selectedSource: .nuvioSync, scrobbleSources: [], shouldSaveNuvioSync: true
+        )
+        XCTAssertEqual(decision.outcome, .progress)
+        XCTAssertNil(decision.duration)
+
+        let movie = NuvioMeta(id: "tt9900199", name: "Film", type: "movie")
+        for isFromThePhone in [false, true] {
+            try inItsOwnProfile {
+                XCTAssertTrue(WatchedStore.markWatched(movie))
+                if isFromThePhone {
+                    WatchProgressLedger.mergeRemote([WatchProgressRecord(
+                        progressKey: movie.id, contentId: movie.id, contentType: "movie", videoId: movie.id,
+                        season: nil, episode: nil, position: 7_100, duration: 0, lastWatchedAt: Date().addingTimeInterval(60)
+                    )])
+                } else {
+                    ContinueWatchingStore.save(meta: movie, streamUrl: "https://example.test/film.mkv",
+                                               position: try XCTUnwrap(decision.position), duration: 0, allowUnknownDuration: true)
+                }
+                let row = try XCTUnwrap(WatchProgressLedger.continueWatchingCandidates().first, "phone: \(isFromThePhone)")
+                let card = ContinueWatchingItem(meta: movie, streamUrl: "", position: row.position, duration: row.duration,
+                                                lastWatchedAt: row.lastWatchedAt, season: nil, episode: nil)
+                XCTAssertNil(ContentView.resumePosition(for: card), "phone: \(isFromThePhone)")
+                XCTAssertNil(ContentView.resumePosition(for: movie, episode: nil), "phone: \(isFromThePhone)")
+            }
+        }
+    }
+
+    private func inItsOwnProfile(_ work: () throws -> Void) rethrows {
+        let profile = "rewatch-\(UUID().uuidString)"
+        let previous = (watched: WatchedStore.activeProfileId, progress: ContinueWatchingStore.activeProfileId)
+        WatchedStore.setActiveProfile(profile)
+        ContinueWatchingStore.setActiveProfile(profile)
+        defer {
+            ContinueWatchingStore.eraseProfile(profile)
+            WatchedStore.eraseProfile(profile)
+            WatchedStore.setActiveProfile(previous.watched)
+            ContinueWatchingStore.setActiveProfile(previous.progress)
+        }
+        try work()
+    }
+
     // Details page (Resume button / source list) for a movie: same rule as the row above.
 
     func testDetailsResumesWatchedMovieRewatchInProgress() {

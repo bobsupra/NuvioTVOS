@@ -715,7 +715,9 @@ final class PlaybackSessionCoordinator: ObservableObject {
     func refreshHandoffState() {
         guard isHandoffInProgress else { return }
         let engine = activeEngine
-        guard !engine.isPlayerLoading, engine.durationMs > 0 else { return }
+        // MPV gives no length for a file that does not tell its own.
+        guard !engine.isPlayerLoading,
+              engine.durationMs > 0 || (activeBackend == .mpv && engine.hasCoherentTimeSample) else { return }
         let position = Double(engine.positionMs) / 1_000
         if let target = handoffTargetSeconds, target > 1,
            abs(position - target) > 12 {

@@ -28,7 +28,7 @@ enum MALSettings {
         bool(SettingsKey.malEnabled, default: false, in: store)
     }
 
-    static var isEnabled: Bool { isEnabled(in: ProfileSettings.current) }
+    static var isEnabled: Bool { isEnabled(in: AnimeListProfile.settings) }
 
     /// The Client ID of the viewer's own MAL API client (myanimelist.net/apiconfig, type "other").
     static var clientID: String {
@@ -108,7 +108,7 @@ enum MALSettings {
         MALAccount.isLoggedIn && bool(SettingsKey.malDetailsButton, default: true)
     }
 
-    private static func bool(_ key: String, default value: Bool, in store: UserDefaults = ProfileSettings.current) -> Bool {
+    private static func bool(_ key: String, default value: Bool, in store: UserDefaults = AnimeListProfile.settings) -> Bool {
         store.object(forKey: key) == nil ? value : store.bool(forKey: key)
     }
 }

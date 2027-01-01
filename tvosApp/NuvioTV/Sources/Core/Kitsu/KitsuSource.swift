@@ -16,7 +16,7 @@ extension SettingsKey {
 /// Settings → Anime Integrations → Kitsu: Kitsu's catalogs, search and titles (`kitsu:ID`), built
 /// by the AniList engine from Kitsu's data, and the viewer's Kitsu account.
 enum KitsuSettings {
-    static var isEnabled: Bool { isEnabled(in: ProfileSettings.current) }
+    static var isEnabled: Bool { isEnabled(in: AnimeListProfile.settings) }
 
     static func isEnabled(in store: UserDefaults) -> Bool {
         store.bool(forKey: SettingsKey.kitsuEnabled)
@@ -40,7 +40,7 @@ enum KitsuSettings {
     }
 
     private static func flag(_ key: String) -> Bool {
-        let store = ProfileSettings.current
+        let store = AnimeListProfile.settings
         return store.object(forKey: key) == nil || store.bool(forKey: key)
     }
 }

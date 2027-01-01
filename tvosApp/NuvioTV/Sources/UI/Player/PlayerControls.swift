@@ -2954,7 +2954,6 @@ private struct SeekPreviewTimelineCard: View {
     @ObservedObject var ticks: PlaybackClock
     let isScrubbing: Bool
     var isHoldingSeek: Bool = false
-    private var pendingSeekDelta: Double { clock.pendingSeekDelta }
     let image: CGImage?
     var isStale: Bool = false
     var naturalSize: CGSize = CGSize(width: 16, height: 9)
@@ -2966,13 +2965,12 @@ private struct SeekPreviewTimelineCard: View {
         if isScrubbing {
             return clock.scrubTarget ?? clock.position
         }
-        return min(max(clock.position + pendingSeekDelta, 0), max(clock.duration, 0))
+        return clock.targetPosition
     }
 
     var body: some View {
         GeometryReader { geo in
-            let duration = max(clock.duration, 0.001)
-            let fraction = CGFloat(min(max(target / duration, 0), 1))
+            let fraction = clock.fraction(at: target)
             let width = min(CGFloat(480), max(CGFloat(1), geo.size.width - 32))
             let cardSize = AppCardStyle.seekCardSize(
                 for: naturalSize,
@@ -3002,6 +3000,21 @@ extension PlaybackClock {
     /// that never ticks while they stay mounted at zero opacity.
     func ticks(controlsVisible: Bool) -> PlaybackClock {
         controlsVisible ? self : .stopped
+    }
+
+    /// Where the seek under way would land. Without a known length, no end stops it.
+    var targetPosition: Double {
+        min(max(position + pendingSeekDelta, 0), duration > 0 ? duration : .infinity)
+    }
+
+    /// The share of the film before `seconds`, 0 while its length is not known.
+    func fraction(at seconds: Double) -> CGFloat {
+        duration > 0 ? CGFloat(min(max(seconds / duration, 0), 1)) : 0
+    }
+
+    /// The time left after `seconds`, nil while the length is not known.
+    func remaining(at seconds: Double) -> Double? {
+        duration > 0 ? max(0, duration - seconds) : nil
     }
 }
 
@@ -3333,12 +3346,11 @@ private struct PlayerTimelineBar: View {
         if isScrubbing {
             return clock.scrubTarget ?? clock.position
         }
-        let position = clock.position + pendingSeekDelta
-        return min(max(position, 0), max(clock.duration, 0))
+        return clock.targetPosition
     }
 
     private var progress: CGFloat {
-        CGFloat(min(max(targetPosition / duration, 0), 1))
+        clock.fraction(at: targetPosition)
     }
 
     var body: some View {
@@ -3349,7 +3361,7 @@ private struct PlayerTimelineBar: View {
                 let trackHeight: CGFloat = 10
                 let h: CGFloat = (isTimelineFocused || isSeekingOrScrubbing) ? trackHeight + 2 : trackHeight
                 let needleHeight: CGFloat = 22
-                let originalProgress = CGFloat(min(max(clock.position / duration, 0), 1))
+                let originalProgress = clock.fraction(at: clock.position)
                 let originalX = min(max(w * originalProgress, 0), w)
                 let bottomOfTrack = geo.size.height / 2 + h / 2
                 // No chapter marks when that is off in Settings → Player Interface.
@@ -3453,7 +3465,7 @@ private struct PlayerTimelineBar: View {
                         name.count > 32 ? String(name.prefix(31)) + "…" : name
                     }
                     let elapsed = PlayerTime.formatted(time: targetPosition) + (chapter.map { " · " + $0 } ?? "")
-                    let remaining = "-" + PlayerTime.formatted(time: max(0, duration - targetPosition))
+                    let remaining = clock.remaining(at: targetPosition).map { "-" + PlayerTime.formatted(time: $0) } ?? ""
                     let elapsedHalfWidth = CGFloat(elapsed.count) * 6.5
                     let remainingWidth = CGFloat(remaining.count) * 13
                     let elapsedX = min(

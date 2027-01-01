@@ -3155,7 +3155,7 @@ struct ContentView: View {
         return (sorted, current)
     }
 
-    private static func resumePosition(for item: ContinueWatchingItem) -> Double? {
+    static func resumePosition(for item: ContinueWatchingItem) -> Double? {
         let currentItem: ContinueWatchingItem
         if RemoteTrackingState.isProgressSourceAuthenticated,
            let latest = TraktProgressService.currentContinueWatchingItem(for: item.meta) {
@@ -3200,7 +3200,7 @@ struct ContentView: View {
         return position / duration >= WatchProgressLedger.completionFraction
     }
 
-    private static func resumePosition(for meta: NuvioMeta, episode: NuvioVideo?) -> Double? {
+    static func resumePosition(for meta: NuvioMeta, episode: NuvioVideo?) -> Double? {
         if RemoteTrackingState.isProgressSourceAuthenticated {
             guard let item = TraktProgressService.currentContinueWatchingItem(for: meta),
                   !item.isUpNextEntry else { return nil }

@@ -261,6 +261,61 @@ final class ReplacementStreamDetectionTests: XCTestCase {
         XCTAssertTrue(capturedExclusions.contains(slateURL.absoluteString))
     }
 
+    /// MPV gives no length for a film whose file does not tell it. The film has played all the same, so its
+    /// next failure is a new one: it must not end on the error screen after the third of the evening.
+    @MainActor
+    func testAFilmThatPlayedGetsAllItsAttemptsBackAtTheNextFailure() async throws {
+        // A clip that stands for an expired link may not tell its length either: it gives nothing back.
+        for (durationMs, positionMs, isClip): (Int64, Int64, Bool) in [
+            (150_000, 70_000, false), (0, 70_000, false), (0, 5_000, true)
+        ] {
+            let film = NuvioMeta(id: "tt-failover-\(UUID().uuidString)", name: "Film", type: "movie")
+            let model = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(
+                engineSettingProvider: { "MPVKit" }, loadDispatcher: { _, _, _ in }
+            ))
+            defer {
+                model.cancelStartupBenchmark()
+                model.shutdown()
+                ContinueWatchingStore.remove(metaId: film.id)
+            }
+            var reloads = 0
+            model.reloadCurrentStream = { _, _ in
+                reloads += 1
+                return PreparedNextStream(
+                    url: URL(string: "https://cdn.example.test/film-\(reloads).mkv")!, subtitleLine: "", subtitles: []
+                )
+            }
+            model.load(url: URL(string: "https://cdn.example.test/film-0.mkv")!,
+                       meta: film, subtitle: "", resumeFrom: nil)
+
+            let attempts = ProfileSettings.current.object(forKey: SettingsKey.sourceFallbackMaxSources) as? Int ?? 3
+            for failure in 1...attempts + 1 {
+                let engine = ReplacementDetectionTestEngine()
+                engine.isPlayerPlaying = true
+                engine.isTransportPlaying = true
+                engine.hasFirstFrameReadyForDisplay = true
+                engine.hasCoherentTimeSample = true
+                engine.durationMs = durationMs
+                for step: Int64 in [0, 1_000] {
+                    engine.positionMs = positionMs + step
+                    model.pollForTesting(using: engine)
+                }
+                engine.currentErrorMessage = "The connection was lost"
+                model.pollForTesting(using: engine)
+                if isClip, failure > attempts {
+                    guard case .error = model.status else { return XCTFail("Still trying: \(model.status)") }
+                    XCTAssertEqual(reloads, attempts)
+                    break
+                }
+                for _ in 0..<500 where reloads < failure || model.isSwitchingSource || model.isReloadingStream {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertEqual(reloads, failure, "length \(durationMs)")
+                if reloads < failure { break }
+            }
+        }
+    }
+
     @MainActor
     func testReplacementSlateIsDetectedDuringStartupBeforeFirstFrameRenders() async throws {
         let coordinator = PlaybackSessionCoordinator(

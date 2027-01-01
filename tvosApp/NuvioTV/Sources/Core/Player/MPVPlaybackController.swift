@@ -10,6 +10,7 @@ import QuartzCore
 import Combine
 import AetherEngine
 import Darwin
+import os
 
 struct MPVHTTPHeaderOptions: Equatable {
     let userAgent: String
@@ -174,14 +175,16 @@ enum MPVPlaybackLifecyclePolicy {
     /// well before the end. Live streams are excluded: a timestamp reset (such as
     /// an MPEG-TS clock wrap) looks like the same jump, but a live stream cannot
     /// seek back, and MPV continues playing by itself after the reset.
+    /// MPV still gives the old time just after a seek is asked for: where it was asked to go counts too.
     static func isImplausibleEndJump(
         positionMs: Int64,
         previousPositionMs: Int64?,
+        requestedPositionMs: Int64? = nil,
         referenceDurationMs: Int64,
         isLiveStream: Bool
     ) -> Bool {
         guard !isLiveStream else { return false }
-        let previousMs = previousPositionMs ?? positionMs
+        let previousMs = max(previousPositionMs ?? positionMs, requestedPositionMs ?? 0)
         return referenceDurationMs >= 60_000
             && positionMs >= referenceDurationMs - 5_000
             && previousMs < referenceDurationMs * 85 / 100
@@ -1333,6 +1336,16 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         firstFrameReadiness.isReady && !isPlayerLoading
     }
     var durationMs: Int64 = 0
+    /// The playlist entry, when its file does not tell its length. mpv's `duration` is then how far it
+    /// has read: not the film's length until it has read all of it.
+    private let entryWithoutLength = OSAllocatedUnfairLock<Int64?>(initialState: nil)
+    private var entryReadToItsEnd: Int64?
+    /// What was known of the length when the same file had to be opened again.
+    private var lengthBeforeReloadMs: Int64 = 0
+    private var lengthIsEstimate: Bool {
+        guard let entry = entryWithoutLength.withLock({ $0 }) else { return false }
+        return entry != entryReadToItsEnd && lastSubmittedLoadRequest?.isLiveStream != true
+    }
     var positionMs: Int64 = 0
     var bufferedMs: Int64 = 0
     var currentSpeed: Float = 1.0
@@ -1364,6 +1377,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
     /// Independent of the UI-facing position, which MPV can overwrite with the
     /// final frame just before tvOS delivers didEnterBackground.
     private var lastVerifiedPositionMs: Int64?
+    private var lastRequestedPositionMs: Int64?
     private var lastVerifiedDurationMs: Int64?
     private var lastVerifiedWasPlaying = false
     private var foregroundRestoreTargetMs: Int64?
@@ -1613,6 +1627,8 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         // Available for text tracks even when `sub-visibility` is off, which
         // lets the host overlay replace MPV's renderer without losing cues.
         mpv_observe_property(mpv, 0, "sub-text", MPV_FORMAT_STRING)
+        // mpv waits there for `mpv_hook_continue`: see MPV_EVENT_HOOK.
+        checkError(mpv_hook_add(mpv, 0, "on_preloaded", 0), context: "on_preloaded")
 
         mpv_set_wakeup_callback(mpv, { ctx in
             let vc = unsafeBitCast(ctx, to: MPVPlayerViewController.self)
@@ -1659,7 +1675,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
 
         let sampledDurationMs = milliseconds(from: readDoubleProperty("duration")) ?? durationMs
         let sampledPositionMs = milliseconds(from: readDoubleProperty("time-pos")) ?? positionMs
-        let verifiedPositionMs = lastVerifiedPositionMs ?? positionMs
+        let verifiedPositionMs = max(lastVerifiedPositionMs ?? positionMs, lastRequestedPositionMs ?? 0)
         let verifiedDurationMs = lastVerifiedDurationMs ?? durationMs
         let referenceDurationMs = max(sampledDurationMs, verifiedDurationMs)
 
@@ -1689,7 +1705,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         pausePlayback()
         setStringProperty("vid", "no")
         publishLifecycleSnapshot()
-        onPlaybackSuspended?(safePositionMs, lifecycleDurationMs ?? 0)
+        onPlaybackSuspended?(safePositionMs, lengthIsEstimate ? lengthBeforeReloadMs : lifecycleDurationMs ?? 0)
     }
 
     private func restorePlaybackFromBackgroundOrInactive() {
@@ -1792,7 +1808,9 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         postWakePlayVerifyWorkItem = nil
         clearPlaybackError()
         screensaverDebugLog("[ScreensaverDebug][MPVController] reloadLastSubmittedRequest: targetMs=\(String(describing: targetMs)), autoplay=\(request.autoplay)")
+        let lengthMs = max(durationMs, lengthBeforeReloadMs)
         load(request)
+        lengthBeforeReloadMs = lengthMs
     }
 
     @objc private func appWillResignActive() {
@@ -1891,7 +1909,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
 #endif
 
     private func publishLifecycleSnapshot() {
-        if let duration = lifecycleDurationMs, duration > 0 {
+        if let duration = lifecycleDurationMs, duration > 0, !lengthIsEstimate {
             durationMs = duration
         }
         if let position = lifecyclePositionMs {
@@ -1971,6 +1989,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
 
     func load(_ request: PlaybackLoadRequest) {
         lastSubmittedLoadRequest = request
+        lengthBeforeReloadMs = 0
         resignedActiveAt = nil
         wasPausedAtResign = false
         sawMediaServicesReset = false
@@ -2061,6 +2080,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         lifecyclePositionMs = nil
         lifecycleDurationMs = nil
         lastVerifiedPositionMs = nil
+        lastRequestedPositionMs = nil
         lastVerifiedDurationMs = nil
         lastVerifiedWasPlaying = false
         foregroundRestoreTargetMs = nil
@@ -2296,6 +2316,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
     private func rememberExplicitSeek(to requestedMs: Int64) {
         let upperBound = durationMs > 0 ? max(durationMs - 1, 0) : Int64.max
         lastVerifiedPositionMs = min(max(requestedMs, 0), upperBound)
+        lastRequestedPositionMs = lastVerifiedPositionMs
         if durationMs > 0 {
             lastVerifiedDurationMs = durationMs
         }
@@ -2308,7 +2329,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
 
     #if os(tvOS) || os(iOS)
     private func updateMPVNowPlayingInfo() {
-        guard durationMs > 0 else { return }
+        guard durationMs > 0 || (lengthIsEstimate && hasCoherentTimeSample) else { return }
         var info = [String: Any]()
         if let title = currentMediaTitle, !title.isEmpty {
             info[MPMediaItemPropertyTitle] = title
@@ -2321,7 +2342,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         }
         info[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.video.rawValue
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(positionMs) / 1000.0
-        info[MPMediaItemPropertyPlaybackDuration] = Double(durationMs) / 1000.0
+        if durationMs > 0 { info[MPMediaItemPropertyPlaybackDuration] = Double(durationMs) / 1000.0 }
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlayerPlaying ? Double(currentSpeed) : 0.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -2991,6 +3012,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         postWakePlayVerifyWorkItem?.cancel()
         postWakePlayVerifyWorkItem = nil
         loadfileOpenWitness.reset()
+        entryReadToItsEnd = nil
         chapters = []
         chapterListKey = ""
         firstFrameReadiness.reset()
@@ -3157,6 +3179,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             let implausibleEndJump = MPVPlaybackLifecyclePolicy.isImplausibleEndJump(
                 positionMs: positionMs,
                 previousPositionMs: previousPositionMs,
+                requestedPositionMs: lastRequestedPositionMs,
                 referenceDurationMs: referenceDurationMs,
                 isLiveStream: lastSubmittedLoadRequest?.isLiveStream == true
             )
@@ -3180,7 +3203,11 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
                 lastVerifiedDurationMs = durationMs
                 lastVerifiedWasPlaying = !paused && !idle
             }
-            self.durationMs = durationMs
+            // The entry first: the end that is read next is then never that of the file before it.
+            if let entry = entryWithoutLength.withLock({ $0 }), entry != entryReadToItsEnd, hasLoadedAll {
+                entryReadToItsEnd = entry
+            }
+            self.durationMs = lengthIsEstimate ? lengthBeforeReloadMs : durationMs
             self.positionMs = max(positionMs, 0)
             self.bufferedMs = MPVBufferedPosition.endMs(positionMs: positionMs, cacheEndMs: cacheEndMs)
         }
@@ -4409,6 +4436,13 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
 #if NUVIO_MPV_MEMORY_WATCHDOG && os(tvOS)
                     self.memoryWatchdog.record(event: "start_file")
 #endif
+                case MPV_EVENT_HOOK:
+                    // The file is open and nothing of it is read yet: a length is the file's own.
+                    let entry = self.getDouble("duration") > 0 ? nil : self.eventPlaylistEntryID
+                    self.entryWithoutLength.withLock { $0 = entry }
+                    if let hook = eventPtr.pointee.data {
+                        mpv_hook_continue(mpv, UnsafePointer<mpv_event_hook>(OpaquePointer(hook)).pointee.id)
+                    }
                 case MPV_EVENT_FILE_LOADED:
                     let frameToken = self.firstFrameReadiness.token
                     let entryID = self.eventPlaylistEntryID
@@ -4875,7 +4909,16 @@ extension MPVPlayerViewController: MPVSoundRecorder {
         readOptionalFlagProperty("seeking") == false ? readDoubleProperty("demuxer-cache-time") : nil
     }
 
-    var hasLoadedAll: Bool { readOptionalFlagProperty("demuxer-cache-state/eof") == true }
+    /// mpv gives this property whole only: a path to its `eof` field is never available.
+    var hasLoadedAll: Bool {
+        var state = mpv_node()
+        guard mpv != nil, mpv_get_property(mpv, "demuxer-cache-state", MPV_FORMAT_NODE, &state) >= 0 else { return false }
+        defer { mpv_free_node_contents(&state) }
+        guard state.format == MPV_FORMAT_NODE_MAP, let fields = state.u.list?.pointee else { return false }
+        return (0..<Int(fields.num)).contains { index in
+            fields.keys[index].map { String(cString: $0) } == "eof" && fields.values[index].u.flag != 0
+        }
+    }
     var playedUntil: Double { Double(positionMs) / 1000 }
     var fileSize: Int64? { readOptionalInt64Property("file-size").flatMap { $0 > 0 ? $0 : nil } }
     var playsHLS: Bool { readOptionalStringProperty("file-format")?.contains("hls") == true }

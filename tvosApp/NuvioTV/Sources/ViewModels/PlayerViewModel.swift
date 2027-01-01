@@ -808,6 +808,8 @@ class PlayerViewModel: ObservableObject {
     private var didApplySavedAudioSelection = false
     var didApplySavedSubtitleSelection = false
     private var didApplyAudioPreference = false
+    /// The track list last searched for a preferred language, so a poll does not search it again.
+    private var audioTracksSearchedForPreference: [AudioTrack] = []
     var didApplySubtitlePreference = false
     /// Progressive subtitle fetches may improve an automatic match, but must
     /// never replace a subtitle (including Off) explicitly chosen in the panel.
@@ -2321,6 +2323,7 @@ class PlayerViewModel: ObservableObject {
         self.didApplySavedAudioSelection = effectiveSelection?.audio == nil
         self.didApplySavedSubtitleSelection = effectiveSelection?.subtitle == nil
         self.didApplyAudioPreference = false
+        self.audioTracksSearchedForPreference = []
         self.didApplySubtitlePreference = false
         self.hasExplicitSubtitleSelection = false
         self.sceneSessionID = UUID()
@@ -5087,6 +5090,10 @@ class PlayerViewModel: ObservableObject {
         let isReplacementSlate = !isStandalonePlaybackSession
             && !isLiveStream
             && loadedStreamLooksLikeReplacement(loadedDuration: replacementCandidateDuration)
+        // Some files do not tell their length, not even once their picture shows. A length already known stays.
+        let isInsideFile = latestTime.duration > 0
+            ? latestTime.current < latestTime.duration
+            : hasRenderedFirstFrame && playbackDuration <= 0
         if !isLiveStream,
            hasPresentedCurrentLoad,
            c.hasCoherentTimeSample,
@@ -5094,9 +5101,8 @@ class PlayerViewModel: ObservableObject {
            !c.isAtEndOfFile,
            !c.isPlayerEnded,
            !isReplacementSlate,
-           latestTime.duration > 0,
-           latestTime.current > 0,
-           latestTime.current < latestTime.duration {
+           isInsideFile,
+           latestTime.current > 0 {
             hasProducedMidFilePosition = true
             if !isPreSeekSettlingSample {
                 explicitSeekProgressCheckpoint = nil
@@ -5114,9 +5120,8 @@ class PlayerViewModel: ObservableObject {
            hasPresentedCurrentLoad,
            c.hasCoherentTimeSample,
            !isPreSeekSettlingSample,
-           latestTime.duration > 0,
-           latestTime.current >= 0,
-           latestTime.current < latestTime.duration {
+           isInsideFile,
+           latestTime.current >= 0 {
             // Neither the settings panel nor native menus (subtitles/audio) display coarse
             // playback time. While open, do not publish continuous time updates so view
             // re-evaluations do not trigger UIKit menu reloads or reset menu focus.
@@ -5617,7 +5622,7 @@ class PlayerViewModel: ObservableObject {
         // independent failure later in the session.
         if status == .playing,
            !isLiveStream,
-           time.duration >= 60,
+           time.duration >= 60 || (playsFilmWithoutLengthInMPV && time.current >= 60),
            !didDetectReplacementStream {
             reloadAttempts = 0
             failedStreamURLs.removeAll()
@@ -5888,7 +5893,7 @@ class PlayerViewModel: ObservableObject {
               controller.hasCoherentTimeSample, !controller.isPlayerLoading,
               controller.currentErrorMessage.isEmpty, sessionCoordinator.lastLoadError == nil,
               status == .playing || status == .paused,
-              controller.positionMs >= 0, controller.durationMs > 0,
+              controller.positionMs >= 0, watchPartyLengthMs(of: controller) > 0,
               controller.currentSpeed.isFinite, (0.25...4).contains(controller.currentSpeed) else {
             throw WatchPartyRoomCreationError.playbackNotReady
         }
@@ -5898,7 +5903,8 @@ class PlayerViewModel: ObservableObject {
               rate.isFinite, (0.25...4).contains(rate) else {
             throw WatchPartyRoomCreationError.playbackNotReady
         }
-        let positionMs = Int64((min(positionSeconds, Double(controller.durationMs) / 1_000) * 1_000).rounded())
+        let lengthMs = watchPartyLengthMs(of: controller)
+        let positionMs = Int64((min(positionSeconds, Double(lengthMs) / 1_000) * 1_000).rounded())
 
         var media = canonicalMedia
         media.videoID = currentEpisodeVideo?.id
@@ -5912,7 +5918,7 @@ class PlayerViewModel: ObservableObject {
         return WatchPartyRoomCreationSnapshot(
             media: media,
             paused: status == .paused,
-            positionMs: min(positionMs, controller.durationMs),
+            positionMs: min(positionMs, lengthMs),
             rate: rate,
             stamp: stamp,
             sourceURL: sourceURL,
@@ -6090,22 +6096,29 @@ class PlayerViewModel: ObservableObject {
         PictureInPictureManager.shared.refreshController(for: sessionCoordinator)
     }
 
+    /// The length that a room's seeks stay inside. No end stops them in a film that plays in MPV without
+    /// telling its length.
+    private func watchPartyLengthMs(of controller: PlaybackEngineControlling) -> Int64 {
+        activeEngineKind == .mpv && controller.durationMs == 0 ? .max : controller.durationMs
+    }
+
     /// Read current engine properties and UI admission flags without starting another
     /// poll or issuing playback commands. The binding validates the exact stamp.
     private func watchPartySampleForCurrentState() -> WatchPartyPlayerSample? {
         guard !didShutdown, let stamp = watchPartyPlayerStamp() else { return nil }
         let controller = engine
         let kind = activeEngineKind
+        let lengthMs = watchPartyLengthMs(of: controller)
         let presented = currentLoadPresentationIsConfirmed(
             engineKind: kind, generation: sessionCoordinator.loadGeneration
         )
         return WatchPartyPlayerSample(
-            stamp: stamp, positionMs: controller.positionMs, durationMs: controller.durationMs,
+            stamp: stamp, positionMs: controller.positionMs, durationMs: lengthMs,
             rate: controller.currentSpeed, paused: !controller.isTransportPlaying,
             loading: !presented || controller.isPlayerLoading || isSwitchingSource
                 || isReloadingStream || isFailingOver || isAwaitingStreamStart
                 || isScrubbing || isHoldingSeek || pendingSeekDelta != 0,
-            coherent: controller.hasCoherentTimeSample && controller.currentErrorMessage.isEmpty
+            coherent: controller.hasCoherentTimeSample && lengthMs > 0 && controller.currentErrorMessage.isEmpty
                 && !controller.isPlayerEnded && !isLiveStream,
             seeking: kind == .mpv && playerController.isSeekingForWatchParty,
             rendered: presented && hasRenderedFirstFrame,
@@ -6209,7 +6222,7 @@ class PlayerViewModel: ObservableObject {
         switch intent {
         case .seek, .seekAndPlay:
             recordCommittedSeek(to: Double(sample.positionMs) / 1000, previous: time.current,
-                                duration: Double(sample.durationMs) / 1000)
+                                duration: Double(engine.durationMs) / 1000)
         default: break
         }
         // UI effects happen after admission/completion, never through play()/pause() again.
@@ -6778,9 +6791,8 @@ class PlayerViewModel: ObservableObject {
         let sourceDurationMs = durationMs
         screensaverDebugLog("[ScreensaverDebug][PlayerVM] playbackDidSuspend(pos=\(positionMs)ms, dur=\(durationMs)ms): currentTime=\(time.current), lastStable=\(lastStablePlaybackTime?.current ?? -1), clock=\(clock.position)")
         guard !didShutdown,
-              sourceDurationMs > 0,
               sourcePositionMs >= 0,
-              sourcePositionMs < sourceDurationMs else {
+              sourceDurationMs > 0 ? sourcePositionMs < sourceDurationMs : playsFilmWithoutLengthInMPV else {
             screensaverDebugLog("[ScreensaverDebug][PlayerVM] playbackDidSuspend dropped: shutdown=\(didShutdown), dur=\(sourceDurationMs), pos=\(sourcePositionMs)")
             return
         }
@@ -7056,6 +7068,12 @@ class PlayerViewModel: ObservableObject {
 
     private var playbackDuration: Double {
         clock.duration > 0 ? clock.duration : time.duration
+    }
+
+    /// The film goes on, but its file does not tell its length. Its position is kept without one, in MPV
+    /// only: AetherEngine never kept such a film, and it may be a live channel that nothing marks as one.
+    private var playsFilmWithoutLengthInMPV: Bool {
+        activeEngineKind == .mpv && playbackDuration <= 0 && hasProducedMidFilePosition
     }
 
     /// Computes velocity-aware scrub delta seconds from a pan movement increment.
@@ -9281,31 +9299,60 @@ class PlayerViewModel: ObservableObject {
     }
 
     private func applyAudioPreferenceIfNeeded() {
-        guard !didApplyAudioPreference, !didApplySavedAudioSelection, pendingTrackSelection?.audio == nil else { return }
+        guard !didApplyAudioPreference, pendingTrackSelection?.audio == nil else { return }
+        // Secondary audio is the viewer's choice, and so is going back from it.
+        guard !externalAudioState.isActive, !externalAudioState.isBusy else {
+            didApplyAudioPreference = true
+            return
+        }
+        // No track is selected until the engine has made its own pick.
+        guard audioTracks != audioTracksSearchedForPreference,
+              let playing = audioTracks.first(where: { $0.isSelected }) else { return }
+        audioTracksSearchedForPreference = audioTracks
         let languages = preferredAudioLanguageCodes()
         guard !languages.isEmpty else {
             didApplyAudioPreference = true
             return
         }
         // The first language with a track wins: the preferred one, then the
-        // secondary one. Within a language, the best-ranked track wins.
+        // secondary one. Within a language, the best-ranked track wins, and
+        // the engine's pick wins a tie: it knows commentary and Atmos tracks.
+        // It also stays when nothing tells its language: it is then likely the film's own
+        // sound. No track named as a commentary or an audio description replaces it.
+        guard Self.audioTrackHasKnownLanguage(playing) else { return }
         let match = languages.lazy.compactMap { language in
             self.audioTracks
                 .enumerated()
                 .compactMap({ offset, track -> (offset: Int, rank: Int, track: AudioTrack)? in
-                    guard let rank = Self.audioTrackMatchRank(track, matches: language) else { return nil }
-                    return (offset, rank, track)
+                    guard track.id == playing.id || !Self.isNamedAsCommentaryOrDescription(track),
+                          Self.audioTagAllows(track, language: language),
+                          let rank = Self.audioTrackMatchRank(track, matches: language) else { return nil }
+                    return (track.id == playing.id ? -1 : offset, rank, track)
                 })
                 .min(by: { ($0.rank, $0.offset) < ($1.rank, $1.offset) })?
                 .track
         }.first
-        guard let matchingTrack = match else { return }
+        // A right pick is not final: on a remote HLS stream, AVPlayer can leave it for the
+        // Apple TV's language a moment later, even after the first frame.
+        guard let matchingTrack = match, matchingTrack.id != playing.id else { return }
         didApplyAudioPreference = true
-        let wasDifferent = audioTracks.first(where: { $0.isSelected })?.id != matchingTrack.id
         selectAudio(matchingTrack, persist: false)
-        if wasDifferent {
+        if !hasExplicitSubtitleSelection {
             didApplySubtitlePreference = false
         }
+    }
+
+    /// A title counts only when the tag names no other language: "Audio en Español" tagged `spa` is not English.
+    private static func audioTagAllows(_ track: AudioTrack, language: String) -> Bool {
+        SubtitleLanguagePreferences.matches(track.language, target: language)
+            || SubtitleLanguagePreferences.detectedTrackLanguage(from: [track.language]) == nil
+    }
+
+    /// In the languages that share these roots: "Commentary", "Kommentar", "Audiodescription", "AD".
+    private static func isNamedAsCommentaryOrDescription(_ track: AudioTrack) -> Bool {
+        track.name.range(
+            of: #"[ck]om+ent|des[ck]r[iy]|\b(ad|dvs)\b"#, options: [.regularExpression, .caseInsensitive]
+        ) != nil
     }
 
     static func automaticSubtitlePolicy(
@@ -11343,7 +11390,7 @@ class PlayerViewModel: ObservableObject {
         // rescan the ledger. Pausing, leaving the player and backgrounding the app each save at
         // once on their own (`saveProgress(force: true)`), and the end of a title is recorded
         // where it is detected, so the heartbeat only bounds what a crash or a power cut can lose.
-        let interval: TimeInterval = (usesTraktProgress || hasActiveScrobbleServices) && !didStartTraktScrobble
+        let interval: TimeInterval = (usesTraktProgress || hasActiveScrobbleServices) && !didStartTraktScrobble && time.duration > 0
             ? 1
             : Self.progressHeartbeatSeconds
         guard Date().timeIntervalSince(lastProgressSave) >= interval else { return }
@@ -11407,8 +11454,9 @@ class PlayerViewModel: ObservableObject {
               progressTime.current.isFinite,
               progressTime.duration.isFinite,
               progressTime.current > 0,
-              progressTime.duration > 0,
-              progressTime.current < progressTime.duration,
+              progressTime.duration > 0 ? progressTime.current < progressTime.duration : playsFilmWithoutLengthInMPV,
+              // A watched movie starts over from progress without a length: a card would say Resume for nothing.
+              progressTime.duration > 0 || activeMeta.isSeries || !WatchedStore.contains(meta: activeMeta),
               isTrackablePlayback,
               !loadedStreamLooksLikeReplacement(),
               !didDetectReplacementStream,
@@ -11541,7 +11589,8 @@ class PlayerViewModel: ObservableObject {
                     duration: progressTime.duration,
                     season: season,
                     episode: episode,
-                    episodeId: currentEpisodeVideo?.id
+                    episodeId: currentEpisodeVideo?.id,
+                    allowUnknownDuration: true
                 )
             }
         }
@@ -11658,7 +11707,7 @@ class PlayerViewModel: ObservableObject {
         guard playbackTime.current.isFinite,
               playbackTime.duration.isFinite,
               playbackTime.current > 0,
-              playbackTime.duration > 0 else {
+              playbackTime.duration >= 0 else {
             return
         }
 
@@ -11690,6 +11739,8 @@ class PlayerViewModel: ObservableObject {
             scrobbleSources: activeSources,
             notify: force && primarySource != .nuvioSync
         )
+        // The services take a percentage, which only a known length gives.
+        guard playbackTime.duration > 0 else { return }
         // Note what's playing, so a session cut off by a kill or crash gets its pause on the next launch.
         if activeSources.contains(.trakt), action != .pause, action != .stop {
             TraktOpenPlaybackRecovery.update(
