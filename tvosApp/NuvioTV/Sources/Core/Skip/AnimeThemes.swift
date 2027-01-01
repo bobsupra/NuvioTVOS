@@ -49,7 +49,7 @@ struct AnimeTheme: Codable, Equatable, Sendable {
 actor AnimeThemes {
     static let shared = AnimeThemes()
 
-    static let endpoint = URL(string: "https://rs.animethemes.moe/graphql")!
+    static let endpoint = URL(string: "https://graphql.animethemes.moe/")!
     /// A season's second opening is listed a few days after it first plays.
     static let maxAge: TimeInterval = 7 * 24 * 3600
     static let retryAfter: TimeInterval = 12 * 3600
