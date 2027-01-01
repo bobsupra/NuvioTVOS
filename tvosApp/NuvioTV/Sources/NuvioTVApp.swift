@@ -10070,6 +10070,8 @@ struct TVHomeView: View {
     var onOpenCalendarEntry: ((CalendarEntry) -> Void)? = nil
     /// Opens or plays a channel tapped from the pinned Live TV Home row.
     var onOpenLiveTVHomeChannel: ((String) -> Void)? = nil
+    /// Told of each redraw of a grid catalog's card, so that a test can count them.
+    var onGridCardRedraw: ((String) -> Void)? = nil
 
     @State private var observedHomeSettings: TVHomeSettingsSnapshot?
     @State private var homeSettingsReadThrough = TVHomeSettingsReadThrough()
@@ -11433,6 +11435,7 @@ struct TVHomeView: View {
         .onChange(of: isFullScreenOverlayPresented) { oldVal, isPresented in
             if isPresented {
                 hasReceivedNativeHomeFocusSinceLaunch = true
+                if AIHomeCatalogStore.shared.hasBuiltRows { applyAIHomeSections(addingBuiltRows: true) }
             }
             if oldVal && !isPresented && isActive {
                 handleMainHomePublication()
@@ -11453,6 +11456,7 @@ struct TVHomeView: View {
         .onChange(of: isActive) { oldVal, active in
             if !active {
                 hasReceivedNativeHomeFocusSinceLaunch = true
+                if AIHomeCatalogStore.shared.hasBuiltRows { applyAIHomeSections(addingBuiltRows: true) }
             }
             if !oldVal && active && !isFullScreenOverlayPresented {
                 handleMainHomePublication()
@@ -11493,9 +11497,10 @@ struct TVHomeView: View {
             _ = schedulePendingManualCatalogRefresh()
         }
         .onReceive(AIHomeCatalogStore.shared.$revision.dropFirst()) { _ in
-            applyAIHomeSections()
+            applyAIHomeSections(addingBuiltRows: !isActive || isFullScreenOverlayPresented || store.sections.isEmpty)
         }
         .task {
+            applyAIHomeSections(addingBuiltRows: true)
             if isActive, collectionHome == nil { AIHomeCatalogStore.shared.refreshIfNeeded() }
         }
         .task(id: "\(ambientModeEnabled):\(store.sectionsRevision)") {
@@ -12510,6 +12515,14 @@ struct TVHomeView: View {
         } else {
             TVHomeCatalogGridSection(
                 section: section,
+                homeInputs: .init(
+                    rowIndex: index,
+                    isActive: isActive,
+                    isCovered: isFullScreenOverlayPresented,
+                    isProfileFocusPending: isProfileFocusPending,
+                    profileGateGeneration: profileGateGeneration,
+                    contentIdentity: contentIdentity
+                ),
                 customPosterScreen: collectionHome == nil ? .home : .collections,
                 watchedTitleKeys: watchedTitleKeys,
                 initialFocusCardKey: initialFocusCardKey,
@@ -12555,8 +12568,10 @@ struct TVHomeView: View {
                     focusedSectionId = section.id
                     focusedCardID = cardKey
                 },
-                onSeeAll: { browsingSection = section }
+                onSeeAll: { browsingSection = section },
+                onCardRedraw: onGridCardRedraw
             )
+            .equatable()
             .padding(.bottom, TVHomeLayout.stripVerticalPadding)
             .environment(\.tvAppRowTitleOnArt, titleOnArt)
             .id(section.id)
@@ -14057,9 +14072,9 @@ struct TVHomeView: View {
     /// and SwiftUI's animated scroll ends while nothing else is scrolling. A row that a quick
     /// second Down focused while SwiftUI stopped the focus engine's scroll comes into view.
     /// With focus outside the rows (the sidebar, a card restore pending on the hero), it waits
-    /// for the next stop.
+    /// for the next stop. After Back's jump, only while its row still has focus.
     private func settleGridPageScroll(_ proxy: ScrollViewProxy, phase: ScrollPhase) {
-        guard phase == .idle, gridPageScrollNeedsSettle else { return }
+        guard phase == .idle, gridPageScrollNeedsSettle || focusWork.lazyRows.jumpedTo != nil else { return }
         // TV App uses native UIKit vertical scrolling, and multi-row grids are not settled.
         guard TVHomeLayout.showsOneRowPerCatalog(homeLayout),
               !TVAppHome.usesSystemVerticalScroll(homeLayout) else {
@@ -14077,7 +14092,10 @@ struct TVHomeView: View {
         } else {
             return
         }
+        let settles = gridPageScrollNeedsSettle || target == focusWork.lazyRows.jumpedTo
         gridPageScrollNeedsSettle = false
+        focusWork.lazyRows.jumpedTo = nil
+        guard settles else { return }
         TVHomeDebugTrace.log("home.gridPageScroll settle id=\(target)")
         var transaction = Transaction()
         transaction.disablesAnimations = true
@@ -15817,10 +15835,13 @@ struct TVHomeView: View {
     }
 
     /// Puts the current For You rows at the top of the rows already on Home,
-    /// without reloading the catalogs.
+    /// without reloading the catalogs. Rows just built would push the page down under the
+    /// viewer, so `addingBuiltRows` is for when Home is out of sight or opening.
     @MainActor
-    private func applyAIHomeSections() {
-        guard collectionHome == nil, !store.sections.isEmpty else { return }
+    private func applyAIHomeSections(addingBuiltRows: Bool) {
+        guard collectionHome == nil else { return }
+        if addingBuiltRows { AIHomeCatalogStore.shared.showBuiltRows() }
+        guard !store.sections.isEmpty else { return }
         let ai = AIHomeCatalogStore.shared.sections()
         let rest = store.sections.filter { !AIHomeCatalogs.isSectionID($0.id) }
         let updated = ai + rest
@@ -18966,10 +18987,13 @@ enum TVHomeCatalogOrder {
     /// Home's row order: pinned collections above every other row, and each
     /// group in the saved order. Pinned collections follow the saved order
     /// among themselves, as in the desktop app, rather than the order of the
-    /// collections list.
+    /// collections list. The For You rows stay first: the saved order doesn't
+    /// know them, and put them last.
     static func applyKeepingPinnedCollectionsFirst(to sections: [TVHomeSection]) -> [TVHomeSection] {
         let isPinned: (TVHomeSection) -> Bool = { $0.isCollectionRow && $0.isPinnedCollection }
-        return apply(to: sections.filter(isPinned)) + apply(to: sections.filter { !isPinned($0) })
+        let forYou = sections.filter { AIHomeCatalogs.isSectionID($0.id) }
+        let others = sections.filter { !AIHomeCatalogs.isSectionID($0.id) }
+        return forYou + apply(to: others.filter(isPinned)) + apply(to: others.filter { !isPinned($0) })
     }
 
     /// One row as the Settings list needs it: what to call it, which add-on it
@@ -20667,6 +20691,7 @@ final class TVHomeStore: ObservableObject {
         let homeVisibility = TVHomeCatalogOrder.homeVisibilityContext()
         let previouslyLoadedCatalogSections = sections.filter {
             !$0.isCollectionRow && !$0.isPlexCollectionRow && !$0.isLoadingPlaceholder
+                && !AIHomeCatalogs.isSectionID($0.id)
                 && Self.isMainCatalogSectionFromEnabledSource($0, context: homeVisibility)
         }
         let isColdStart = previouslyLoadedCatalogSections.isEmpty
@@ -21759,6 +21784,7 @@ final class TVHomeStore: ObservableObject {
                   !row.id.hasPrefix(TVHomeSection.plexCollectionIdPrefix),
                   row.id != TVHomeSection.continueWatchingId,
                   row.id != TVHomeSection.upcomingId,
+                  !AIHomeCatalogs.isSectionID(row.id),
                   CinemetaCatalogRepository.isCinemetaEnabled
                     || !(row.settingsKey?.hasPrefix("\(CinemetaCatalogRepository.cinemetaAddonId)_") ?? false),
                   TVHomeCatalogOrder.isRowEnabled(row, context: visibility) else { return nil }
@@ -22782,7 +22808,7 @@ enum TVHeroSlideshowCountdown {
     }
 }
 
-private struct AppleTvPageSlider: View {
+struct AppleTvPageSlider: View {
     let totalCount: Int
     let selectedIndex: Int
     var isFocused: Bool = false
@@ -22798,8 +22824,6 @@ private struct AppleTvPageSlider: View {
 
     var body: some View {
         let trackWidth: CGFloat = isFocused ? 46 : 40
-        let clampedProgress = CGFloat(min(max(progress, 0), 1))
-        let fillWidth = 14 + (trackWidth - 14) * clampedProgress
 
         HStack(spacing: 10) {
             ForEach(0..<totalCount, id: \.self) { dotIndex in
@@ -22810,9 +22834,9 @@ private struct AppleTvPageSlider: View {
                             .fill(Color.white.opacity(0.28))
                             .frame(width: trackWidth, height: 8)
 
-                        Capsule()
-                            .fill(Color.white)
-                            .frame(width: fillWidth, height: 8)
+                        AppleTvPageSliderThumb(progress: progress, trackWidth: trackWidth)
+                            .frame(width: trackWidth, height: 8)
+                            .flipsForRightToLeftLayoutDirection(true)
                     }
                     .transition(.opacity)
                 } else {
@@ -22831,7 +22855,6 @@ private struct AppleTvPageSlider: View {
         .shadow(color: .black.opacity(0.45), radius: 10, y: 5)
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: selectedIndex)
         .animation(.easeOut(duration: 0.15), value: isFocused)
-        .animation(.linear(duration: 0.25), value: progress)
     }
 
     private func dotSize(for dotIndex: Int) -> CGFloat {
@@ -22852,6 +22875,35 @@ private struct AppleTvPageSlider: View {
             return 0.40
         }
         return 0.55
+    }
+}
+
+/// The active dot's thumb, moved by Core Animation from one progress tick to the next. A SwiftUI
+/// animation here, started again four times a second, kept Home drawing on the main thread at
+/// every frame for as long as the hero was in view.
+private struct AppleTvPageSliderThumb: UIViewRepresentable {
+    let progress: Double
+    let trackWidth: CGFloat
+
+    private var frame: CGRect {
+        CGRect(x: 0, y: 0, width: 14 + (trackWidth - 14) * CGFloat(min(max(progress, 0), 1)), height: 8)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let thumb = UIView(frame: frame)
+        thumb.backgroundColor = .white
+        thumb.layer.cornerRadius = 4
+        let view = UIView()
+        view.addSubview(thumb)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let frame = frame
+        guard let thumb = view.subviews.first, thumb.frame != frame else { return }
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveLinear, .beginFromCurrentState]) {
+            thumb.frame = frame
+        }
     }
 }
 

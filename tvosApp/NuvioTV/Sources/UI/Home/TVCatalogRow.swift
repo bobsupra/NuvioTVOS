@@ -5,6 +5,7 @@
 //  Created for NuvioTVOS modularization.
 //
 
+import Combine
 import SwiftUI
 import Foundation
 #if os(tvOS)
@@ -1345,10 +1346,14 @@ final class TVRowScrollIndexBox {
     var index: Int?
 }
 
-/// The rows a grid layout's lazy stack holds at the moment. It takes down those far above the
-/// screen. Not observed: only a press of Back reads it.
+/// The rows a grid layout's lazy stack holds at the moment, or the cards one of its rows holds. It
+/// takes down those far off the screen. Not observed: only a press of Back reads it, and the page
+/// when it stops.
 final class TVHomeLazyRows {
     fileprivate var built: Set<String> = []
+    /// The row a page jumped to, until it stops. SwiftUI can set the jump's offset again after the
+    /// first step of tvOS's scroll for focus; that scroll is relative, and ends 10 pt low.
+    var jumpedTo: String?
 
     /// `.top` for a page, but known to `TVGridHeroScrollTarget`, which leaves the jump alone. SwiftUI
     /// sets the jump's offset again without that rule once the row is built, then with it, while
@@ -1360,19 +1365,24 @@ final class TVHomeLazyRows {
     /// taken it down; false when it is there to scroll to. SwiftUI's animated scroll goes by an
     /// estimate of where such a row is, and ended below it: the row was never built, the card
     /// Back asked focus for did not exist, and tvOS gave focus to a card of the second row.
+    /// The same goes for a row's first card, on Desktop and Poster Grid's See All, once focus is far
+    /// along the row. `scrollView`: that row's, which tvOS may still be scrolling for focus; its
+    /// scroll would take the jump back.
     @MainActor
-    func jump(to id: String, using proxy: ScrollViewProxy) -> Bool {
+    func jump(to id: String, using proxy: ScrollViewProxy, stopping scrollView: UIScrollView? = nil) -> Bool {
         guard !built.contains(id) else { return false }
+        if let scrollView { scrollView.setContentOffset(scrollView.contentOffset, animated: false) }
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             proxy.scrollTo(id, anchor: Self.jumpAnchor)
         }
+        jumpedTo = id
         return true
     }
 }
 
-/// Records row `id` in `rows` while the lazy stack holds it.
+/// Records row, or card, `id` in `rows` while the lazy stack holds it.
 struct TVHomeLazyRowPresence: ViewModifier {
     let id: String
     let rows: TVHomeLazyRows
@@ -2469,7 +2479,19 @@ enum TVHomeGridLayout: ScalablePosterMetrics {
 }
 
 struct TVHomeCatalogGridSection: View {
+    /// What Home's closures below read of Home as it was when they were made. The row keeps the
+    /// closures it was built with, so it is built again when one of these changes.
+    struct HomeInputs: Equatable {
+        let rowIndex: Int
+        let isActive: Bool
+        let isCovered: Bool
+        let isProfileFocusPending: Bool
+        let profileGateGeneration: UInt
+        let contentIdentity: TVHomeContentIdentity
+    }
+
     let section: TVHomeSection
+    let homeInputs: HomeInputs
     var customPosterScreen: CustomPosterScreen = .home
     let watchedTitleKeys: Set<String>
     let initialFocusCardKey: String?
@@ -2486,7 +2508,20 @@ struct TVHomeCatalogGridSection: View {
     var onRefreshCatalog: (() -> Void)? = nil
     let onSeeAllFocus: () -> Void
     let onSeeAll: () -> Void
+    /// Told of each redraw of a card, so that a test can count them.
+    var onCardRedraw: ((String) -> Void)? = nil
 
+    /// A title was added to the library or marked watched. A remote library is written a moment
+    /// after its notification.
+    private static let titleStateChanges = Publishers.MergeMany([
+        LibraryStore.changedNotification, WatchedStore.changedNotification,
+        TraktSettingsStore.libraryChangedNotification, TraktLibraryService.mutationNotification,
+        MdbListLibraryService.mutationNotification, WeTrakrLibraryService.mutationNotification
+    ].map { NotificationCenter.default.publisher(for: $0) })
+        .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
+    /// Raised by those changes: a card's long-press menu is built with the card, and goes on
+    /// showing what was true then.
+    @State private var titleStatesVersion = 0
     @AppStorage(SettingsKey.theme) private var theme = SettingsAccent.white.rawValue
     @AppStorage(SettingsKey.gridRows) private var storedGridRows = TVHomeGridLayout.defaultRows
     @AppStorage(SettingsKey.gridItemsPerRow) private var storedGridItemsPerRow = TVHomeGridLayout.defaultItemsPerRow
@@ -2494,6 +2529,9 @@ struct TVHomeCatalogGridSection: View {
     private var gridRows: Int { TVHomeLayout.effectiveGridRows(storedGridRows, layout: gridHomeLayout) }
     private var gridItemsPerRow: Int { TVHomeLayout.effectiveGridItemsPerRow(storedGridItemsPerRow, layout: gridHomeLayout) }
     @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
+    /// The cards the row's lazy grid holds.
+    @State private var lazyCards = TVHomeLazyRows()
+    @State private var scrollBox = TVScrollViewBox()
     @Environment(\.cardAppearance) private var cardAppearance
     @Environment(\.tvAppLightPage) private var tvAppLightPage
     @Environment(\.tvAppRowTitleOnArt) private var titleOnArt
@@ -2550,11 +2588,13 @@ struct TVHomeCatalogGridSection: View {
             onFocus: { onFocus($0) },
             onBlur: onBlur,
             onLongPress: onLongPress.map { cb in { cb(item) } },
-            onRefreshCatalog: onRefreshCatalog
+            onRefreshCatalog: onRefreshCatalog,
+            onRedraw: onCardRedraw
         ) {
             onSelect(item)
         }
         .disabled(restrictFocusToCardKey != nil && restrictFocusToCardKey != cardKey)
+        .modifier(TVHomeLazyRowPresence(id: cardKey, rows: lazyCards))
         .id(cardKey)
     }
 
@@ -2573,6 +2613,7 @@ struct TVHomeCatalogGridSection: View {
     }
 
     var body: some View {
+        let _ = titleStatesVersion
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .center, spacing: 14) {
                 Text(section.title)
@@ -2593,6 +2634,11 @@ struct TVHomeCatalogGridSection: View {
                             spacing: itemSpacing
                         ) {
                             ForEach(previewItems, id: \.homeTitleIdentity) { posterCard(for: $0) }
+                        }
+                        .background {
+                            TVScrollViewFinder(box: scrollBox)
+                                .frame(width: 1, height: 1)
+                                .allowsHitTesting(false)
                         }
                     } else {
                         LazyVGrid(
@@ -2623,6 +2669,12 @@ struct TVHomeCatalogGridSection: View {
                 .scrollClipDisabledIfAvailable()
                 .onAppear { restoreHorizontalFocus(using: proxy) }
                 .onChange(of: initialFocusCardKey) { _, _ in restoreHorizontalFocus(using: proxy) }
+                // Back from far along the row: the lazy grid has taken the first card down, and
+                // Home asks for focus on it. A card still there is left to tvOS's own scroll.
+                .onChange(of: restrictFocusToCardKey) { _, key in
+                    guard showsAllItems, let key, key.hasPrefix("\(section.id)\u{1}") else { return }
+                    _ = lazyCards.jump(to: key, using: proxy, stopping: scrollBox.scrollView)
+                }
             }
         }
         // TV App's row starts at the safe area's edge, as the Apple TV app's does.
@@ -2630,6 +2682,33 @@ struct TVHomeCatalogGridSection: View {
         // Desktop and TV App: a row is a focus section, so Up finds the row above.
         .modifier(OptionalFocusSection(enabled: TVHomeLayout.showsOneRowPerCatalog(gridHomeLayout)))
         .defaultFocusIfAvailable(externalFocus, defaultFocusCardKey)
+        .onReceive(Self.titleStateChanges) { _ in
+            // Under Details or the player nothing shows, and the row is built again on the way back.
+            guard homeInputs.isActive, !homeInputs.isCovered else { return }
+            titleStatesVersion &+= 1
+        }
+    }
+}
+
+/// Every move redraws Home, whose focus state the cards share: without this, each move built
+/// every card on screen again, with its long-press menu.
+extension TVHomeCatalogGridSection: Equatable {
+    static func == (lhs: TVHomeCatalogGridSection, rhs: TVHomeCatalogGridSection) -> Bool {
+        lhs.homeInputs == rhs.homeInputs
+            && lhs.customPosterScreen == rhs.customPosterScreen
+            && lhs.initialFocusCardKey == rhs.initialFocusCardKey
+            && lhs.restrictFocusToCardKey == rhs.restrictFocusToCardKey
+            && lhs.retainFocusAppearanceForCardKey == rhs.retainFocusAppearanceForCardKey
+            && lhs.showAddonName == rhs.showAddonName
+            && lhs.section.id == rhs.section.id
+            && lhs.section.title == rhs.section.title
+            && lhs.section.addonName == rhs.section.addonName
+            // Where See All goes on from.
+            && lhs.section.nextSkip == rhs.section.nextSkip
+            && lhs.section.hasMore == rhs.section.hasMore
+            && lhs.section.pendingItems.count == rhs.section.pendingItems.count
+            // On a move both share one array, which compares at once.
+            && lhs.section.items == rhs.section.items
     }
 }
 
