@@ -5903,6 +5903,9 @@ struct TvDetailsContent: View {
         }
         if !isBackgroundTrailerAllowed() {
             stopBackgroundTrailer(manual: false)
+        } else if isTrailerPlaying {
+            // Paused in fullscreen, it would stay behind Details as a still picture.
+            trailerPlayerHolder.play()
         }
         DispatchQueue.main.async { updateTrailerParkingForScroll() }
         DispatchQueue.main.async {
@@ -7232,6 +7235,8 @@ struct TvDetailsContent: View {
                     return
                 }
                 stopBackgroundTrailer(manual: false)
+                // Fullscreen may find its player emptied already, and not know that its trailer ended.
+                if isFullscreenTrailerPresented { dismissFullscreenTrailer() }
             }
             // Opening the stream picker disables this content, and on the way
             // back tvOS re-places focus geometrically — which is how leaving an
@@ -8282,7 +8287,7 @@ private struct TvDetailsScrollTransitionShadow: View {
     }
 }
 
-private struct TvDetailsBackdrop: View {
+struct TvDetailsBackdrop: View {
     let meta: NuvioMeta
     var blurRadius: CGFloat = 0
     var player: AVPlayer? = nil
@@ -8378,6 +8383,7 @@ private struct TvDetailsBackdrop: View {
                 TrailerPlayerSurface(
                     player: player,
                     currentItem: currentItem,
+                    sharesPlayer: true,
                     onLayerAvailable: onTrailerLayerAvailable
                 ) {
                     onTrailerReadyForDisplay?()
@@ -11600,6 +11606,7 @@ struct AVPlayerFullscreenOverlay: View {
                     TrailerPlayerSurface(
                         player: player,
                         videoGravity: .resizeAspect,
+                        sharesPlayer: true,
                         onLayerAvailable: { layer in
                             guard AVPictureInPictureController.isPictureInPictureSupported(),
                                   pipController?.playerLayer !== layer else { return }
