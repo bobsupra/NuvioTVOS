@@ -260,6 +260,11 @@ enum EnhanceDialogueMode: String, CaseIterable, Identifiable {
     case enhance
     case boost
 
+    /// The level the profile last picked in the player.
+    static var remembered: EnhanceDialogueMode {
+        ProfileSettings.current.string(forKey: SettingsKey.enhanceDialogueMode).flatMap(Self.init) ?? .off
+    }
+
     var id: String { rawValue }
 
     var title: String {

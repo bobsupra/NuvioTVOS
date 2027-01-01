@@ -500,8 +500,8 @@ class PlayerViewModel: ObservableObject {
     /// PCM amplification in whole dB (0…10), applied as mpv software volume.
     /// Per-session, not persisted.
     @Published var audioAmplificationDb: Int = 0
-    /// Active Dialogue Enhancement mode (Off / Enhance / Boost).
-    @Published var enhanceDialogueMode: EnhanceDialogueMode = .off
+    /// Active Dialogue Enhancement mode (Off / Enhance / Boost). Starts at the level the profile last picked.
+    @Published var enhanceDialogueMode: EnhanceDialogueMode = .remembered
     /// Active Reduce Loud Sounds toggle state.
     @Published var isReduceLoudSoundsActive: Bool = false
     /// Whether the active playback route can apply dialogue/loudness processing.
@@ -8562,6 +8562,7 @@ class PlayerViewModel: ObservableObject {
     func setEnhanceDialogueMode(_ mode: EnhanceDialogueMode) {
         guard engine.supportsAudioProcessing else { return }
         enhanceDialogueMode = mode
+        ProfileSettings.current.set(mode.rawValue, forKey: SettingsKey.enhanceDialogueMode)
         engine.setAudioProcessing(dialogue: enhanceDialogueMode, reduceLoud: isReduceLoudSoundsActive)
     }
 
