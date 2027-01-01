@@ -88,19 +88,33 @@ header .bare:first-child{margin-left:-10px}header .bare:last-child{margin-right:
 .pad{position:relative;width:min(100cqw,100cqh,560px);aspect-ratio:1;border-radius:50%;border:var(--edge);background:var(--key);touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;font-size:calc(min(100cqw,100cqh,560px)*.075);font-weight:700}
 .side>*{--s:max(44px,min(var(--c),(100cqh - 12px)/3))}.side .round{width:var(--s);height:var(--s)}
 .side .pad{width:min(100cqw - 2*var(--s) - 16px,100cqh,560px);font-size:calc(min(100cqw - 2*var(--s) - 16px,100cqh,560px)*.075)}
-.pad>button{position:absolute;border-radius:99px;display:grid;place-items:center}
-.pad>button svg{width:auto;height:min(38%,38px)}
-.pad [data-k=up],.pad [data-k=dn]{width:44%;height:28%}.pad [data-k=le],.pad [data-k=ri]{width:28%;height:44%}.pad [data-k=le] svg,.pad [data-k=ri] svg{height:min(24%,38px)}
-.pad>button:active{background:rgba(255,255,255,.14)}
-.pad [data-k=up]{left:28%;top:1%}.pad [data-k=dn]{left:28%;bottom:1%}.pad [data-k=le]{left:1%;top:28%}.pad [data-k=ri]{right:1%;top:28%}
-.pad .ok{border-radius:50%;left:31%;top:31%;width:38%;height:38%;background:#fff;color:#000}
-.pad .ok:active{background:#cfcfcf}
-.ring{background:#1b1b1d}
-.ring .ok{left:21%;top:21%;width:58%;height:58%;border:1px solid rgba(255,255,255,.1);background:linear-gradient(160deg,#3a3a3d,#242426)}
-.ring .ok:active{background:#4a4a4c}
-.ring [data-k=up],.ring [data-k=dn]{height:21%}.ring [data-k=le],.ring [data-k=ri]{width:21%}
-.ring [data-k=up]{top:0}.ring [data-k=dn]{bottom:0}.ring [data-k=le]{left:0}.ring [data-k=ri]{right:0}
-.ring>button i{width:7px;height:7px;border-radius:4px;background:rgba(255,255,255,.72)}
+/* What is seen is the disc; the buttons over it are clear and stay put, so a press that tips the disc never slips off its button. */
+@property --way{syntax:'<angle>';inherits:true;initial-value:180deg}
+.keyed_{border:0;background:none;transition:--way 0s .09s}
+.keyed_>button{position:absolute;inset:0;width:100%;height:100%;border-radius:50%}
+.keyed_>[data-k=up]{clip-path:polygon(50% 50%,0 0,100% 0)}.keyed_>[data-k=ri]{clip-path:polygon(50% 50%,100% 0,100% 100%)}.keyed_>[data-k=dn]{clip-path:polygon(50% 50%,100% 100%,0 100%)}.keyed_>[data-k=le]{clip-path:polygon(50% 50%,0 100%,0 0)}
+.keyed_>.ok{inset:auto;left:31%;top:31%;width:38%;height:38%}.keyed_.ring_>.ok{left:21.5%;top:21.5%;width:57%;height:57%}
+.disc_{position:absolute;inset:0;border-radius:50%;border:var(--edge);background:var(--key);pointer-events:none;transition:transform .08s}
+.disc_::after{content:"";position:absolute;inset:-1px;border-radius:50%;opacity:0;transition:opacity .09s;background:linear-gradient(var(--way),rgba(0,0,0,.38),rgba(0,0,0,.08) 34%,transparent 50%)}
+.disc_>*,.keyed_>b{position:absolute;display:grid;place-items:center;font-style:normal;pointer-events:none}
+.disc_ svg{width:auto;height:min(38%,38px)}.disc_>.le_ svg,.disc_>.ri_ svg{height:min(24%,38px)}
+.disc_>.up_,.disc_>.dn_{width:44%;height:28%;left:28%}.disc_>.le_,.disc_>.ri_{width:28%;height:44%;top:28%}
+.disc_>.up_{top:1%}.disc_>.dn_{bottom:1%}.disc_>.le_{left:1%}.disc_>.ri_{right:1%}
+.keyed_>b{left:31%;top:31%;width:38%;height:38%;border-radius:50%;background:#fff;color:#000;transition:transform .08s}
+/* Classic and Buttons: the clickpad of the Siri Remote, its shades taken from a picture of it. The ring is a hollow: lit at its upper edge and below the middle. */
+.ring_>.disc_{border:0;background:radial-gradient(closest-side,transparent 95.5%,rgba(255,255,255,.1) calc(100% - 1.5px),#0d0d0d),linear-gradient(#444446,#18181a)}
+.ring_>.disc_::before{content:"";position:absolute;inset:0;border-radius:50%;background:linear-gradient(#1a1a1b 21%,#373739 79%);-webkit-mask:radial-gradient(closest-side,#000 57%,transparent);mask:radial-gradient(closest-side,#000 57%,transparent)}
+.ring_>b{left:21.5%;top:21.5%;width:57%;height:57%;background:radial-gradient(closest-side,transparent calc(100% - .15em),#09090a calc(100% - .09em),#09090a calc(100% - .05em),transparent),linear-gradient(#18181a,#3e3e40)}
+.ring_ .disc_>i{width:.3em;height:.3em;border-radius:50%;background:#f2f2f2}
+.ring_ .disc_>.up_,.ring_ .disc_>.dn_{left:calc(50% - .15em)}.ring_ .disc_>.le_,.ring_ .disc_>.ri_{top:calc(50% - .15em)}
+.ring_ .disc_>.up_{top:4.5%}.ring_ .disc_>.dn_{bottom:4.5%}.ring_ .disc_>.le_{left:4.5%}.ring_ .disc_>.ri_{right:4.5%}
+/* The pressed side of the ring goes in, as on the real one, and the middle stays. A swipe doesn't press. */
+.keyed_:has(>button:active){transition:none}
+.keyed_:has(>[data-k=up]:active){--way:180deg;--tip:rotateX(3.5deg)}.keyed_:has(>[data-k=dn]:active){--way:0deg;--tip:rotateX(-3.5deg)}.keyed_:has(>[data-k=le]:active){--way:90deg;--tip:rotateY(-3.5deg)}.keyed_:has(>[data-k=ri]:active){--way:270deg;--tip:rotateY(3.5deg)}
+.keyed_:not(.swept_):has(>button:not(.ok):active)>.disc_{transform:perspective(46em) var(--tip);transition:transform .03s}
+.keyed_:not(.swept_):has(>button:not(.ok):active)>.disc_::after{opacity:1;transition:none}
+.keyed_:not(.swept_):has(>.ok:active)>b{transform:scale(.98);filter:brightness(.86)}
+.keyed_>button:not(.ok):focus-visible{outline:0}.keyed_:has(>[data-k=up]:focus-visible) .up_,.keyed_:has(>[data-k=dn]:focus-visible) .dn_,.keyed_:has(>[data-k=le]:focus-visible) .le_,.keyed_:has(>[data-k=ri]:focus-visible) .ri_{outline:3px solid #fff;outline-offset:3px;border-radius:99px}
 .dash{position:absolute;inset:16%;border:2px dashed rgba(255,255,255,.22);border-radius:50%;pointer-events:none}
 .ball{position:absolute;left:31%;top:31%;width:38%;height:38%;border-radius:50%;background:rgba(255,255,255,.14);display:grid;place-items:center;font-size:.88em;pointer-events:none}
 .held .ball{background:#fff;color:#000}
@@ -384,7 +398,7 @@ dialog .main,dialog .lone{height:50px;font-size:16px}
 .lookA:not(.wide) .pad{width:min(76cqw,100cqh,440px);font-size:calc(min(76cqw,100cqh,440px)*.082)}
 .lookA:not(.wide) .keys{gap:12px}.lookA:not(.wide) .keys button{height:clamp(60px,9.6vh,88px)}.lookA:not(.wide) .keys button>svg{width:34px;height:34px}
 .lookA:not(.wide) .keys .extra{position:absolute;top:0;left:0;width:clamp(50px,15vw,66px);height:clamp(50px,15vw,66px)}.lookA:not(.wide) .keys .pp~.extra{left:auto;right:0}
-.lookA:not(.wide) .keys .pp svg{width:44px;height:44px}.lookA:not(.wide) .pad [data-k=up] svg,.lookA:not(.wide) .pad [data-k=dn] svg{height:50%}.lookA:not(.wide) .pad [data-k=le] svg,.lookA:not(.wide) .pad [data-k=ri] svg{height:32%}
+.lookA:not(.wide) .keys .pp svg{width:44px;height:44px}
 .openA:not(.wide) .keys{display:none}
 }
 @media (max-width:519px) and (min-aspect-ratio:5/9) and (max-height:600px){
@@ -647,7 +661,7 @@ let side = 'icons', little = true;
 let alike = true, shape = 'A', tint = 'in', opened = false, more = false, info = null, chosen = null, posters = {}, wanted = new Set(), marks = [];
 let shelf = '', look = 'A', off = new Set(), page = 'remote', writing = false, wants = null;
 let now = {}, art = '', eps = null, srcs = null, subs = null, lang = '', gets = [], season = null, quality = 'All', at0 = 0, since = 0;
-let mode = to.m === 'point' ? 'point' : 'keys', gyro = isSecureContext && to.go === 'gyro', haptics = true, awake = true, dim = true, dimAt = 20, pace = 4;
+let mode = to.m === 'point' ? 'point' : 'keys', gyro = isSecureContext && to.go === 'gyro', haptics = true, clicks_ = false, awake = true, dim = true, dimAt = 20, pace = 4;
 const DIMS = [5, 10, 20, 30, 60, 120, 300, 600], long = (t) => t < 60 ? t + ' s' : t / 60 + ' min';
 const Voice = !isSecureContext || self.SpeechRecognition || self.webkitSpeechRecognition, Ear = isSecureContext && Voice, has = (p) => !off.has(p), WIDE = matchMedia('(orientation:landscape) and (max-height:1100px) and (min-width:520px)');
 
@@ -718,7 +732,7 @@ const must = () => gyro && !sensor && (answer || !asks);
 const hint = () => `<p class="hint${must() ? ' must' : ''}">${hintText()}</p>`;
 function hintText() {
   const by = touch ? 'your finger' : 'the mouse', it = look === 'C' ? 'surface' : 'circle';
-  if (!gyro) return mode === 'point' ? `Drag with ${by}, the pointer on the TV follows. A short tap clicks.` : look === 'C' ? 'Swipe to move, tap for OK, hold for the menu' : touch ? 'Tap an arrow or swipe across the circle.' : 'Click an arrow, swipe, or use the arrow keys and Enter.';
+  if (!gyro) return mode === 'point' ? `Drag with ${by}, the pointer on the TV follows. A short tap clicks.` : look === 'C' ? 'Swipe to move, tap for OK, hold for the menu' : touch ? `Tap ${look === 'D' ? 'an arrow' : 'the edge'} or swipe across the circle.` : `Click ${look === 'D' ? 'an arrow' : 'the edge'}, swipe, or use the arrow keys and Enter.`;
   if (sensor) return mode === 'point' ? `Hold the ${it} and point the phone at the TV. A short tap clicks.` : `Hold the ${it} and tilt the phone where you want to go. A short tap is OK.`;
   return answer || (asks ? 'Tap Allow motion first. Until then only your finger moves it.' : touch ? 'The phone hasn’t sent any motion yet.' : `A computer has no gyroscope. Hold the ${it} and drag with ${by}, it does the same.`);
 }
@@ -726,8 +740,8 @@ const holding = () => gyro || mode === 'point';
 function pad() {
   if (look === 'C') return `<div class="surface${gyro ? ' gyro' : ''}" data-pad role="group" aria-label="Touch surface"><span class="glow"></span></div>`;
   if (holding()) return `<div class="pad${gyro ? ' gyro' : ''}" data-pad role="group" aria-label="${mode === 'point' ? 'Moves the pointer' : 'Tilts'}"><span class="dash"></span><span class="ball">${gyro ? 'Hold' : 'Drag'}</span></div>`;
-  const ring = look === 'B', a = (l, v) => b(l, ring ? '<i></i>' : svg(D[v], 30), k(v), '');
-  return `<div class="pad${ring ? ' ring' : ''}" data-pad role="group" aria-label="Arrows">${a('Up', 'up')}${a('Down', 'dn')}${a('Left', 'le')}${a('Right', 'ri')}<button type="button" class="ok" aria-label="OK" ${k('ok')}>${ring ? '' : 'OK'}</button></div>`;
+  const ring = look !== 'D', a = (l, v) => b(l, '', k(v), '');
+  return `<div class="pad keyed_${ring ? ' ring_' : ''}" data-pad role="group" aria-label="Arrows"><span class="disc_" aria-hidden="true">${['up', 'dn', 'le', 'ri'].map((v) => `<i class="${v}_">${ring ? '' : svg(D[v], 30)}</i>`).join('')}</span><b aria-hidden="true">${ring ? '' : 'OK'}</b>${a('Up', 'up')}${a('Down', 'dn')}${a('Left', 'le')}${a('Right', 'ri')}<button type="button" class="ok" aria-label="OK" ${k('ok')}></button></div>`;
 }
 const at = (pos, x) => x ? x.replace('class="', `class="at ${pos} `) : '';
 const flag = (l, icon, on, act) => `<button type="button" class="round${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="${l}" ${go(act)}>${icon}</button>`;
@@ -824,7 +838,7 @@ const follows = () => {
   return `<header><h1>Episode alerts</h1><button type="button" class="main" ${go('page:set')}>Done</button></header><div class="list grow" data-list style="gap:12px">${!follow ? soft('Asking the Apple TV…') : !follow.length ? soft('No series in the calendar yet. What you watch gets there by itself.')
     : `<div class="group">${sw('All series', follow.every((f) => f.o), 'follow:*', follow.filter((f) => f.o).length + ' of ' + follow.length + ' on')}</div>${some('New episodes ahead', follow.filter((f) => f.d))}${some('Other series', follow.filter((f) => !f.d))}`}</div>`;
 };
-const customize = () => `<header><h1>Customize</h1><button type="button" class="main" ${go('page:remote')}>Done</button></header><div class="list grow" data-list style="gap:12px"><a class="item link" href="https://bobsupra.github.io/NuvioTVOS/#/g/phone-remote" target="_blank" rel="noopener noreferrer"><div><strong>Set up this phone</strong><span class="soft">Home Screen, microphone, gyroscope, and what to do when something doesn’t work</span></div>${svg(D.ri, 20)}</a><h2>Look</h2><div class="looks">${LOOKS.map(([v, n]) => `<button type="button" aria-pressed="${v === look}" ${go('look:' + v)}>${mini(v)}${n}</button>`).join('')}</div>${broad.matches ? `<h2>Sidebar of the menu</h2>${picks('pills', SIDES, side, 'side')}${soft('Only in this remote. The sidebar on the Apple TV has its own setting.')}` : ''}<h2>Small player in the menu</h2><div class="group">${sw('Show what is playing', little, 'little', 'A small player over the other pages. Playing is in the ' + (broad.matches ? 'sidebar' : 'bar') + ' either way')}</div><h2>On the remote</h2><div class="group">${PARTS.map(([v, n]) => sw(n, has(v), 'part:' + v, { jump: 'While there is something to skip', get: 'While something is downloading' }[v])).join('')}</div>${has('now') ? `<h2>Tap the title for details</h2>${picks('pills', CARDS, shape, 'shape')}${shape ? `<div class="group">${sw('More like this', alike, 'alike', 'Similar titles under the details, one tap opens them on the TV')}</div>` : ''}` : ''}<h2>Opening and ending</h2>${picks('pills', LINES, tint, 'tint')}<div class="sample" aria-hidden="true">${rail(tint ? [{ a: 6, z: 14, t: 'OP', c: '#F2C94C' }, { a: 87, z: 95, t: 'ED', c: '#56CCF2' }] : [], 100, 'value="50" max="100" tabindex="-1" style="--p:50%"')}</div>${soft('In the colors of Nuvio, when it knows the times.')}<h2>Phone</h2><div class="group">${sw('Haptic feedback', haptics, 'haptics')}${phone ? sw('Lock rotation', upright, 'upright', 'The remote stays upright when you turn the phone') : ''}${navigator.wakeLock ? sw('Keep the screen on', awake, 'awake', 'While the Apple TV is connected') : ''}${sw('Dim the screen', dim, 'dim', 'When you don’t touch it, a tap wakes it')}${dim ? `<div class="speed"><span>Dim after</span><button type="button" aria-label="Sooner" ${go('dimmer:-1')} ${dimAt === DIMS[0] ? 'disabled' : ''}>−</button><output>${long(dimAt)}</output><button type="button" aria-label="Later" ${go('dimmer:1')} ${dimAt === DIMS[DIMS.length - 1] ? 'disabled' : ''}>+</button></div>` : ''}${has('gyro') ? `<div class="speed"><span>Gyroscope speed</span><button type="button" aria-label="Slower" ${go('pace:-1')} ${pace <= 1 ? 'disabled' : ''}>−</button><output>${pace}</output><button type="button" aria-label="Faster" ${go('pace:1')} ${pace >= 7 ? 'disabled' : ''}>+</button></div>` : ''}</div><h2>Settings code</h2><p class="help">All of the choices above but ${broad.matches ? 'the sidebar and ' : ''}the small player in eight characters. Enter the code in the remote on another phone and it takes them over.</p><div class="code"><b class="num">${code()}</b><button type="button" class="lone" ${go('copy')}>Copy</button></div><input id="code" type="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="Settings code from another remote" placeholder="Enter a code">${bells()}${has('get') ? `<h2>Downloads</h2><button type="button" class="lone" ${go('page:get')}>Show all downloads</button><p class="help">When the Apple TV sleeps, the remote shows how far the downloads were. ${location.protocol === 'https:' ? 'This page came from the internet, so it opens even then.' : 'To open the remote then, it needs the page from the internet: a sleeping Apple TV can’t send its own.'}</p>${location.protocol === 'https:' ? '' : `<button type="button" class="lone" ${go('web:get')}>Use the page from the internet</button>`}` : ''}<h2>Dictation</h2><p class="help">Tap the text field, then the microphone on the phone’s keyboard, and say a command or a title, such as “play The Godfather” or “skip intro”. The phone writes it down, only the text goes to the Apple TV.</p><p class="help">${!to.a ? 'Open this page with the QR code on the Apple TV, it holds the address and the key.' : location.protocol === 'https:' ? 'This page came from the internet, for the gyroscope and the microphone. Commands go straight to the Apple TV. If the browser asks about the local network, allow it.' : 'This page came from the Apple TV and needs no internet. The Apple TV remembers how you set it up here.'}</p></div>`;
+const customize = () => `<header><h1>Customize</h1><button type="button" class="main" ${go('page:remote')}>Done</button></header><div class="list grow" data-list style="gap:12px"><a class="item link" href="https://bobsupra.github.io/NuvioTVOS/#/g/phone-remote" target="_blank" rel="noopener noreferrer"><div><strong>Set up this phone</strong><span class="soft">Home Screen, microphone, gyroscope, and what to do when something doesn’t work</span></div>${svg(D.ri, 20)}</a><h2>Look</h2><div class="looks">${LOOKS.map(([v, n]) => `<button type="button" aria-pressed="${v === look}" ${go('look:' + v)}>${mini(v)}${n}</button>`).join('')}</div>${broad.matches ? `<h2>Sidebar of the menu</h2>${picks('pills', SIDES, side, 'side')}${soft('Only in this remote. The sidebar on the Apple TV has its own setting.')}` : ''}<h2>Small player in the menu</h2><div class="group">${sw('Show what is playing', little, 'little', 'A small player over the other pages. Playing is in the ' + (broad.matches ? 'sidebar' : 'bar') + ' either way')}</div><h2>On the remote</h2><div class="group">${PARTS.map(([v, n]) => sw(n, has(v), 'part:' + v, { jump: 'While there is something to skip', get: 'While something is downloading' }[v])).join('')}</div>${has('now') ? `<h2>Tap the title for details</h2>${picks('pills', CARDS, shape, 'shape')}${shape ? `<div class="group">${sw('More like this', alike, 'alike', 'Similar titles under the details, one tap opens them on the TV')}</div>` : ''}` : ''}<h2>Opening and ending</h2>${picks('pills', LINES, tint, 'tint')}<div class="sample" aria-hidden="true">${rail(tint ? [{ a: 6, z: 14, t: 'OP', c: '#F2C94C' }, { a: 87, z: 95, t: 'ED', c: '#56CCF2' }] : [], 100, 'value="50" max="100" tabindex="-1" style="--p:50%"')}</div>${soft('In the colors of Nuvio, when it knows the times.')}<h2>Phone</h2><div class="group">${sw('Haptic feedback', haptics, 'haptics')}${window.AudioContext ? sw('Click sound', clicks_, 'clicks', 'A quiet click with each press of the circle, Back, Play and Home') : ''}${phone ? sw('Lock rotation', upright, 'upright', 'The remote stays upright when you turn the phone') : ''}${navigator.wakeLock ? sw('Keep the screen on', awake, 'awake', 'While the Apple TV is connected') : ''}${sw('Dim the screen', dim, 'dim', 'When you don’t touch it, a tap wakes it')}${dim ? `<div class="speed"><span>Dim after</span><button type="button" aria-label="Sooner" ${go('dimmer:-1')} ${dimAt === DIMS[0] ? 'disabled' : ''}>−</button><output>${long(dimAt)}</output><button type="button" aria-label="Later" ${go('dimmer:1')} ${dimAt === DIMS[DIMS.length - 1] ? 'disabled' : ''}>+</button></div>` : ''}${has('gyro') ? `<div class="speed"><span>Gyroscope speed</span><button type="button" aria-label="Slower" ${go('pace:-1')} ${pace <= 1 ? 'disabled' : ''}>−</button><output>${pace}</output><button type="button" aria-label="Faster" ${go('pace:1')} ${pace >= 7 ? 'disabled' : ''}>+</button></div>` : ''}</div><h2>Settings code</h2><p class="help">All of the choices above but ${broad.matches ? 'the sidebar and ' : ''}the small player and the click sound in eight characters. Enter the code in the remote on another phone and it takes them over.</p><div class="code"><b class="num">${code()}</b><button type="button" class="lone" ${go('copy')}>Copy</button></div><input id="code" type="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="Settings code from another remote" placeholder="Enter a code">${bells()}${has('get') ? `<h2>Downloads</h2><button type="button" class="lone" ${go('page:get')}>Show all downloads</button><p class="help">When the Apple TV sleeps, the remote shows how far the downloads were. ${location.protocol === 'https:' ? 'This page came from the internet, so it opens even then.' : 'To open the remote then, it needs the page from the internet: a sleeping Apple TV can’t send its own.'}</p>${location.protocol === 'https:' ? '' : `<button type="button" class="lone" ${go('web:get')}>Use the page from the internet</button>`}` : ''}<h2>Dictation</h2><p class="help">Tap the text field, then the microphone on the phone’s keyboard, and say a command or a title, such as “play The Godfather” or “skip intro”. The phone writes it down, only the text goes to the Apple TV.</p><p class="help">${!to.a ? 'Open this page with the QR code on the Apple TV, it holds the address and the key.' : location.protocol === 'https:' ? 'This page came from the internet, for the gyroscope and the microphone. Commands go straight to the Apple TV. If the browser asks about the local network, allow it.' : 'This page came from the Apple TV and needs no internet. The Apple TV remembers how you set it up here.'}</p></div>`;
 
 let dirty = false, drawn = '';
 const typing = () => ['text', 'code'].includes((document.activeElement || {}).id), news = () => { if (typing()) { dirty = true; live(); } else render(); };
@@ -962,12 +976,12 @@ setInterval(() => { if (now.plays && !document.hidden) live(); }, 1000);
 const ask = (v, s) => { if (v === 'episodes') say({ k: 'list', v, s: s ?? undefined }); else if (v === 'sources' || v === 'subs' || v === 'get' || v === 'follow' || v === 'info') say({ k: 'list', v, like: alike }); };
 
 // ---- how this phone wants its remote: the Apple TV keeps it, the browser too, so that it is right at once
-const outfit = () => ({ look, off: [...off], card: shape, like: alike, line: tint, haptics, awake, upright, dim, dimAt, pace, side, little });
+const outfit = () => ({ look, off: [...off], card: shape, like: alike, line: tint, haptics, clicks: clicks_, awake, upright, dim, dimAt, pace, side, little });
 function wear(o) {
   if (LOOKS.some((l) => l[0] === o.look)) look = o.look;
   if (typeof o.like === 'boolean') alike = o.like;
   if (Array.isArray(o.off)) off = new Set(o.off.filter((v) => PARTS.some((p) => p[0] === v)));
-  if (typeof o.haptics === 'boolean') haptics = o.haptics; if (typeof o.awake === 'boolean') awake = o.awake; if (typeof o.upright === 'boolean') upright = o.upright; if (typeof o.dim === 'boolean') dim = o.dim; if (DIMS.includes(o.dimAt)) dimAt = o.dimAt;
+  if (typeof o.haptics === 'boolean') haptics = o.haptics; if (typeof o.clicks === 'boolean') clicks_ = o.clicks; if (typeof o.awake === 'boolean') awake = o.awake; if (typeof o.upright === 'boolean') upright = o.upright; if (typeof o.dim === 'boolean') dim = o.dim; if (DIMS.includes(o.dimAt)) dimAt = o.dimAt;
   if (CARDS.some((c) => c[0] === o.card)) shape = o.card; if (LINES.some((l) => l[0] === o.line)) tint = o.line;
   if (o.pace >= 1 && o.pace <= 7) pace = Math.round(o.pace); if (SIDES.some((x) => x[0] === o.side)) side = o.side; if (typeof o.little === 'boolean') little = o.little;
 }
@@ -1012,8 +1026,16 @@ app.addEventListener('pointerdown', () => { if (!brief && !ear) note(''); }); //
 
 // ---- buttons
 const ticks = !navigator.vibrate && 'switch' in HTMLInputElement.prototype, flip = document.createElement('label'); flip.style.cssText = 'position:fixed;left:-99px;opacity:0'; flip.setAttribute('aria-hidden', 'true'); flip.innerHTML = '<input type="checkbox" switch tabindex="-1">'; document.body.append(flip);
+/// The click is made here, in two hundredths of a second: nothing is loaded and the television sounds no different.
+/// It comes with the press. A swipe has none at its start, and no press has two.
+let tone_ = null, tock_ = null, due_ = true, clack_at = 0;
+const clack_ = () => {
+  clearTimeout(clack_at); if (!clicks_ || !due_ || !window.AudioContext) return; if (!tone_) { tone_ = new AudioContext({ latencyHint: 'interactive' }); const r = tone_.sampleRate, n = Math.round(r * .02), d = (tock_ = tone_.createBuffer(1, n, r)).getChannelData(0); for (let i = 0; i < n; i++) { const t = i / r; d[i] = Math.min(1, t * 8000) * (1 - i / n) * (.3 * (Math.random() * 2 - 1) * Math.exp(-t * 1400) + .34 * Math.sin(t * 13200) * Math.exp(-t * 700) + .3 * Math.sin(t * 2300) * Math.exp(-t * 260)); } }
+  const play = () => { const x = tone_.createBufferSource(); x.buffer = tock_; x.connect(tone_.destination); x.start(); }; due_ = false; if (tone_.state === 'running') play(); else tone_.resume().then(play, () => {});
+};
+document.addEventListener('visibilitychange', () => { if (document.hidden && tone_) tone_.suspend(); });
 const buzz = (ms = 30, x) => { if (!haptics) return; if (navigator.vibrate) navigator.vibrate(ms); else if (!ticks || swiped || x && !$('.tick', x)) flip.click(); };
-const key = (v, long) => { say({ k: 'key', v, long: !!long }); if (v === 'play' && now.title) { stand(place()); now.plays = !now.plays; live(); } buzz(long ? 60 : 30); };
+const key = (v, long) => { say({ k: 'key', v, long: !!long }); if (v === 'play' && now.title) { stand(place()); now.plays = !now.plays; live(); } clack_(); due_ = true; buzz(long ? 60 : 30); };
 const DO = {
   page(v) { if (v === 'remote' && trip_) { DO.back_to(); return; } sure = ''; if (page === 'get' && gets.some((g) => ['done', 'failed'].includes(g.state)) && ready()) { say({ k: 'got' }); gets = gets.filter((g) => !['done', 'failed'].includes(g.state)); } page = page === v ? 'remote' : v; if (page === 'episodes') season = now.s ?? season; writing = false; ask(page); render(); },
   look(v) { look = v; share(); render(); }, part(v) { if (!off.delete(v)) off.add(v); share(); render(); },
@@ -1030,7 +1052,7 @@ const DO = {
   lang(i) { lang = [...new Set(subs.list.map((s) => s.lang))][i]; render(); },
   season(v) { season = +v; ask('episodes', season); render(); }, quality(v) { quality = v; render(); },
   write(how) { shut_ = writing && opened_ && wants && !('secret' in wants) ? wants.hint : null; opened_ = false; tip = ''; sent_ = false; if (how === 'ear' && !Ear && look === 'D') return DO.ear(); writing = !writing; if (!writing && ear) stopEar(); render(); if (writing) { if (how === 'ear' && Ear) DO.ear(); else $('#text').focus(); } },
-  ear() { if (!Ear) return web('ear'); if (ear) stopEar(); else listen(); }, haptics() { haptics = !haptics; share(); render(); }, awake() { awake = !awake; share(); render(); stay(); }, side(v) { side = v; share(); render(); }, upright() { upright = !upright; share(); render(); stand_(); }, alike() { alike = !alike; info = null; share(); render(); }, shape(v) { shape = v; opened = false; share(); render(); }, tint(v) { tint = v; share(); render(); },
+  ear() { if (!Ear) return web('ear'); if (ear) stopEar(); else listen(); }, haptics() { haptics = !haptics; share(); render(); }, clicks() { clicks_ = !clicks_; share(); render(); due_ = true; clack_(); }, awake() { awake = !awake; share(); render(); stay(); }, side(v) { side = v; share(); render(); }, upright() { upright = !upright; share(); render(); stand_(); }, alike() { alike = !alike; info = null; share(); render(); }, shape(v) { shape = v; opened = false; share(); render(); }, tint(v) { tint = v; share(); render(); },
   pick(v) { chosen = (info && info.like || []).find((x) => x.id === v) || null; render(); }, unpick() { chosen = null; render(); }, show(v) { const x = chosen; say({ k: 'open', v }); chosen = null; opened = false; render(); if (x) note('Opening ' + x.name + '…'); },
   async copy() { const t = code(); try { await navigator.clipboard.writeText(t); } catch { const x = Object.assign(document.createElement('textarea'), { value: t, readOnly: true }); x.style.cssText = 'position:fixed;left:-99px'; document.body.append(x); x.select(); const done = document.execCommand('copy'); x.remove(); if (!done) return note('Hold your finger on the code to copy it.'); } note('Copied: ' + t); },
   fold() { opened = false; render(); }, more() { more = !more; render(); }, dim() { dim = !dim; share(); render(); }, dimmer(v) { dimAt = DIMS[Math.min(DIMS.length - 1, Math.max(0, DIMS.indexOf(dimAt) + +v))]; share(); render(); }, pace(v) { pace = Math.min(7, Math.max(1, pace + +v)); share(); render(); },
@@ -1748,9 +1770,9 @@ function fling(e) {
 }
 addEventListener('pointerdown', halt, true); addEventListener('keydown', halt, true);
 app.addEventListener('pointerdown', (e) => {
-  const x = e.target.closest('[data-k]'); if (!x) return; clearTimeout(held); swiped = false;
-  const v = x.dataset.k, again = () => { swiped = true; from = null; key(v); held = setTimeout(again, 150); };
-  if (['up', 'dn', 'le', 'ri'].includes(v)) held = setTimeout(again, 420); else if (v === 'ok') held = setTimeout(() => { swiped = true; from = null; key(v, true); }, 550);
+  const x = e.target.closest('[data-k]'); due_ = true; if (!x) return; clearTimeout(held); swiped = false; clearTimeout(clack_at); if (tone_ && tone_.state === 'running') clack_at = setTimeout(clack_, 45);
+  const v = x.dataset.k, again = () => { swiped = true; from = null; due_ = true; key(v); held = setTimeout(again, 150); };
+  if (['up', 'dn', 'le', 'ri'].includes(v)) held = setTimeout(again, 420); else if (v === 'ok') held = setTimeout(() => { swiped = true; from = null; due_ = true; key(v, true); }, 550);
 });
 for (const n of ['pointerup', 'pointercancel']) addEventListener(n, () => { clearTimeout(held); if (swiped) setTimeout(() => { swiped = false; }, 60); });
 function lean(x, y, far) {
@@ -1780,13 +1802,13 @@ for (const n of ['touchmove', 'gesturestart']) addEventListener(n, (e) => { if (
 function hold(p) {
   const whole = look === 'C', glow = $('.glow', p), shine = (e) => { if (!glow) return; const c = box(p); glow.style.transform = `translate(${spot(e)[0] - c.x}px,${spot(e)[1] - c.y}px)`; };
   p.addEventListener('pointerdown', (e) => {
-    if (from && gyro && e.pointerId !== finger) return; finger = e.pointerId; document.documentElement.classList.toggle('busy', gyro); from = spot(e); trail = [[e.timeStamp, ...from]]; if (!whole && !holding()) { moved = false; return; }
+    if (from && gyro && e.pointerId !== finger) return; finger = e.pointerId; document.documentElement.classList.toggle('busy', gyro); from = spot(e); trail = [[e.timeStamp, ...from]]; if (!whole && !holding()) { moved = false; p.classList.remove('swept_'); return; }
     swiped = moved = false; last = begun = 0; way2 = [0, 0]; zero = turn; try { p.setPointerCapture(e.pointerId); } catch {} p.classList.add('held'); shine(e); if ($('.ball')) $('.ball').textContent = '';
     if (whole && !holding()) { clearTimeout(held); held = setTimeout(() => { if (from && !moved) { moved = true; key('ok', true); } }, 550); }
   });
   p.addEventListener('pointermove', (e) => {
     if (!from || e.pointerId !== finger) return; shine(e); const x = spot(e)[0] - from[0], y = spot(e)[1] - from[1], m = Math.hypot(x, y);
-    if (!holding()) { trail.push([e.timeStamp, ...spot(e)]); if (trail.length > 40) trail.shift(); if (m > 14) clearTimeout(held); if (m > 58) { swiped = moved = true; from = spot(e); key(way(x, y)); } return; }
+    if (!holding()) { trail.push([e.timeStamp, ...spot(e)]); if (trail.length > 40) trail.shift(); if (m > 14) { clearTimeout(held); clearTimeout(clack_at); p.classList.add('swept_'); } if (m > 58) { swiped = moved = true; from = spot(e); key(way(x, y)); } return; }
     if (gyro && sensor) return; const r = Math.min(p.clientWidth, 340) * 0.3;
     if (mode === 'point') { from = spot(e); begun += m; if (begun > 8) moved = true; const gain = 2.2 + Math.min(3, m * 0.25); glide(x * gain, y * gain); const c = box(p); ball(Math.max(-1, Math.min(1, (spot(e)[0] - c.x) / c.width * 2 - 1)), Math.max(-1, Math.min(1, (spot(e)[1] - c.y) / c.height * 2 - 1))); }
     else lean(x / r, y / r, m / r);
