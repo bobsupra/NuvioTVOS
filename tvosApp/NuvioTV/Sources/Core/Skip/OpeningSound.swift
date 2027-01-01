@@ -632,6 +632,8 @@ struct OpeningMatcher {
     /// The same sound in both episodes is over: a part of an opening nobody knows yet, or all of it.
     private mutating func join(_ run: Run) {
         let isInherited = episodes[run.episode].isInherited == true
+        // A scene both play before it, with another one in between, is no part of an opening that is known.
+        if isInherited, let opening = episodes[run.episode].opening, run.last - run.shift <= opening.start { return }
         guard isInherited || !episodes[run.episode].isCertain, run.telling.map({ tellings[$0].isProven }) != true,
               isInherited || !run.isFirstHeard || run.first <= Self.lateStart,
               // Most windows in between have to agree, not just a few.

@@ -343,6 +343,10 @@ final class OpeningSoundTests: XCTestCase {
         matcher = OpeningMatcher(episodes: [inherited()])
         let recap = findings(&matcher, to: 400, parts: [(180...194, 110), (198...259, 100)])
         XCTAssertTrue(recap.allSatisfy { $0.opening == HeardOpening(start: 200, end: 260) })
+        // Nor does it keep the longer end from being heard.
+        matcher = OpeningMatcher(episodes: [inherited()])
+        let longer = findings(&matcher, to: 400, parts: [(158...194, 95), (198...289, 100)])
+        XCTAssertEqual(longer.last?.opening, HeardOpening(start: 200, end: 290))
     }
 
     func testAnotherSeasonsOpeningIsHeardAsFarAsItGoesHere() throws {
