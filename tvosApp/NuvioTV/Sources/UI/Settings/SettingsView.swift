@@ -27366,6 +27366,22 @@ private struct TrackingAddonsSettingsGroup: View {
     }
 }
 
+/// The Add-ons page of Settings, for a screen outside Settings: the source picker opens it
+/// when no add-on beyond the built-in ones is on.
+struct AddonsSettingsCover: View {
+    @AppStorage(SettingsKey.theme) private var theme = SettingsAccent.white.rawValue
+
+    var body: some View {
+        SettingsFeatureSettingsSheet(
+            title: L10n.string("tvos_settings_add_ons", fallback: "Add-ons"),
+            subtitle: L10n.string("tvos_settings_stremio_compatible_catalogs_streams_and__cd03738a", fallback: "Stremio-compatible catalogs, streams, and subtitles")
+        ) {
+            AddonsSettingsSection(accentColor: SettingsAccent.color(for: theme))
+        }
+        .modifier(ClearPresentationBackgroundIfAvailable())
+    }
+}
+
 struct AddonsSettingsSection: View {
     let accentColor: Color
     var onSyncedAddonsChange: (([SyncedAddon]) -> Void)? = nil
