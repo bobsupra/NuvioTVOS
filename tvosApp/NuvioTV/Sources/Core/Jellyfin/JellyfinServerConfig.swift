@@ -139,6 +139,15 @@ struct JellyfinServerConfig: Codable, Identifiable, Equatable {
         URL(string: baseURLString)
     }
 
+    /// This server with the sync state of `here`, this Apple TV's own copy. Without one, it has not
+    /// synced here. With no library picked, the date stays: it says they were unpicked.
+    func keepingSyncState(of here: JellyfinServerConfig?) -> JellyfinServerConfig {
+        var kept = self
+        kept.lastSyncDate = here?.lastSyncDate ?? (selectedLibraryIDs.isEmpty ? lastSyncDate : nil)
+        kept.lastSyncTitleCount = here?.lastSyncTitleCount
+        return kept
+    }
+
     /// Label shown alongside the host in a server row ("API Key", "raul", …).
     var authSummary: String {
         switch authKind {

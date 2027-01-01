@@ -1062,14 +1062,18 @@ enum SettingsKey {
     static let cinemetaDisabled = "nuvio.tv.settings.integrations.cinemetaDisabled"
     static let deletedLocalAddons = "nuvio.tv.settings.integrations.deletedLocalAddons"
     /// JSON server configurations and cached indexes for local media sources.
-    /// Authentication secrets remain in Keychain.
+    /// Authentication secrets remain in Keychain. The `...ServersHere` keys hold each list as this
+    /// Apple TV last saved it: what it has synced is read there, whoever saved the shared list last.
     static let smbServers = "nuvio.tv.settings.integrations.smbServers"
+    static let smbServersHere = "nuvio.tv.settings.integrations.smbServersHere"
     static let smbLibraryIndex = "nuvio.tv.settings.integrations.smbLibraryIndex"
     static let smbLocalRowEnabled = "nuvio.tv.settings.integrations.smbLocalRowEnabled"
     static let jellyfinServers = "nuvio.tv.settings.integrations.jellyfinServers"
+    static let jellyfinServersHere = "nuvio.tv.settings.integrations.jellyfinServersHere"
     static let jellyfinLibraryIndex = "nuvio.tv.settings.integrations.jellyfinLibraryIndex"
     static let jellyfinLocalRowEnabled = "nuvio.tv.settings.integrations.jellyfinLocalRowEnabled"
     static let plexServers = "nuvio.tv.settings.integrations.plexServers"
+    static let plexServersHere = "nuvio.tv.settings.integrations.plexServersHere"
     static let plexRemovedServerIDs = "nuvio.tv.settings.integrations.plexRemovedServerIDs"
     static let plexAccountName = "nuvio.tv.settings.integrations.plexAccountName"
     static let plexLocalRowEnabled = "nuvio.tv.settings.integrations.plexLocalRowEnabled"
@@ -1373,6 +1377,7 @@ enum SettingsKey {
         // How Back leaves the app belongs to this Apple TV. The other apps
         // have no such setting.
         doubleBackToExit,
+        smbServersHere, jellyfinServersHere, plexServersHere,
         aniListClientID, malClientID, animeSkipClientID,
         generatedSubtitlesModelQuality
     ])
@@ -1435,9 +1440,9 @@ enum SettingsKey {
         streamAddonManifestURL, streamAddonManifestURLs,
         streamAddonManifestStates,
         cinemetaDisabled, deletedLocalAddons,
-        smbServers, smbLibraryIndex, smbLocalRowEnabled,
-        jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
-        plexServers, plexRemovedServerIDs, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
+        smbServers, smbServersHere, smbLibraryIndex, smbLocalRowEnabled,
+        jellyfinServers, jellyfinServersHere, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
+        plexServers, plexServersHere, plexRemovedServerIDs, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
         playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, upscaleLineArtMode, upscaleLineArtSize, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, hdmiBitstreamDTSHDHighBitRate, hdmiBitstreamDecodeDTSX, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, externalPlayerScope, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, promoteLastPlayedSource, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,

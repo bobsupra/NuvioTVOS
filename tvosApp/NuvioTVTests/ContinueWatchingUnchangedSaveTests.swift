@@ -55,6 +55,20 @@ final class ContinueWatchingUnchangedSaveTests: XCTestCase {
         expect(writes: 0, announcements: 0)
     }
 
+    /// The file is in Caches, which tvOS may empty while the app is suspended.
+    func testTheSameRowIsWrittenAgainOnceItsFileIsGone() throws {
+        let folder = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
+            .appendingPathComponent("Nuvio", isDirectory: true)
+        let name = Data("nuvio.tv.continueWatching.items.\(profileId)".utf8).base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "=", with: "")
+        let file = try XCTUnwrap(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }.first { $0.lastPathComponent == "\(name).json" })
+        try FileManager.default.removeItem(at: file)
+        saveTheSameRowTenTimes()
+        expect(writes: 1, announcements: 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testADifferentRowIsWrittenAndAnnouncedOnce() {
         ContinueWatchingStore.remove(metaId: movie.id, retainingLedger: true)
         expect(writes: 1, announcements: 1)

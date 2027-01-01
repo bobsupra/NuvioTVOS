@@ -30,6 +30,8 @@ final class TopShelfDuringPlaybackTests: XCTestCase {
             ProfileSettings.clearActiveProfile()
             if let id = settings.0 { ProfileSettings.setActiveProfile(id, isPrimary: settings.1) }
         }
+        // Another class can leave a feed owed.
+        ContinueWatchingStore.writeOwedTopShelfFeed()
         ProfileSettings.setActiveProfile(profileId, isPrimary: false)
         ProfileSettings.current.set(
             TraktWatchProgressSource.nuvioSync.rawValue, forKey: SettingsKey.traktWatchProgressSource)
@@ -99,6 +101,31 @@ final class TopShelfDuringPlaybackTests: XCTestCase {
         await expectFeed(at: 600, writes: 1)
         await periodicSave(at: 610)
         await expectFeed(at: 610, writes: 2)
+    }
+
+    /// tvOS can end the app during a film, and nothing writes the feed then.
+    func testAFilmThatIsNeverPausedWritesTheFeedEveryFiveMinutes() async {
+        let uptime = ContinueWatchingStore.uptime
+        defer { ContinueWatchingStore.uptime = uptime }
+        var now: TimeInterval = 1_000
+        ContinueWatchingStore.uptime = { now }
+
+        await periodicSave(at: 600)
+        now += 299
+        await periodicSave(at: 890)
+        XCTAssertEqual(feedWrites.withLock { $0 }, 0)
+        now += 1
+        await periodicSave(at: 900)
+        await expectFeed(at: 900, writes: 1)
+
+        now += 10
+        await periodicSave(at: 910)
+        now += 299
+        await periodicSave(at: 1_200)
+        XCTAssertEqual(feedWrites.withLock { $0 }, 1)
+        now += 1
+        await periodicSave(at: 1_210)
+        await expectFeed(at: 1_210, writes: 2)
     }
 
     private func periodicSave(at position: Double) async {

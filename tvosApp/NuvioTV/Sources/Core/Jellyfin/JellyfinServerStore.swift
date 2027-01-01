@@ -12,11 +12,12 @@ final class JellyfinServerStore: ObservableObject {
     @Published private(set) var servers: [JellyfinServerConfig] = []
 
     private init() {
-        servers = Self.load()
+        reload()
     }
 
     /// Re-reads from the active profile's store. Call after a profile switch.
     func reload() {
+        ProfileSettings.keepOwnServers(from: SettingsKey.jellyfinServers, under: SettingsKey.jellyfinServersHere)
         servers = Self.load()
     }
 
@@ -54,12 +55,15 @@ final class JellyfinServerStore: ObservableObject {
         self.servers = servers
         guard let data = try? JSONEncoder().encode(servers) else { return }
         ProfileSettings.current.set(data, forKey: SettingsKey.jellyfinServers)
+        ProfileSettings.current.set(data, forKey: SettingsKey.jellyfinServersHere)
         NotificationCenter.default.post(name: Self.changedNotification, object: nil)
     }
 
     private static func load() -> [JellyfinServerConfig] {
         guard let data = ProfileSettings.current.data(forKey: SettingsKey.jellyfinServers),
               let servers = try? JSONDecoder().decode([JellyfinServerConfig].self, from: data) else { return [] }
-        return servers
+        guard let dataHere = ProfileSettings.current.data(forKey: SettingsKey.jellyfinServersHere),
+              let here = try? JSONDecoder().decode([JellyfinServerConfig].self, from: dataHere) else { return servers }
+        return servers.map { server in server.keepingSyncState(of: here.first { $0.id == server.id }) }
     }
 }

@@ -13,12 +13,13 @@ final class SMBServerStore: ObservableObject {
     @Published private(set) var servers: [SMBServerConfig] = []
 
     private init() {
-        servers = Self.load()
+        reload()
     }
 
     /// Re-reads from the active profile's store. Call after a profile switch,
     /// same as `TraktSettingsViewModel.reload()` and friends.
     func reload() {
+        ProfileSettings.keepOwnServers(from: SettingsKey.smbServers, under: SettingsKey.smbServersHere)
         servers = Self.load()
     }
 
@@ -54,12 +55,15 @@ final class SMBServerStore: ObservableObject {
         self.servers = servers
         guard let data = try? JSONEncoder().encode(servers) else { return }
         ProfileSettings.current.set(data, forKey: SettingsKey.smbServers)
+        ProfileSettings.current.set(data, forKey: SettingsKey.smbServersHere)
         NotificationCenter.default.post(name: Self.changedNotification, object: nil)
     }
 
     private static func load() -> [SMBServerConfig] {
         guard let data = ProfileSettings.current.data(forKey: SettingsKey.smbServers),
               let servers = try? JSONDecoder().decode([SMBServerConfig].self, from: data) else { return [] }
-        return servers
+        guard let dataHere = ProfileSettings.current.data(forKey: SettingsKey.smbServersHere),
+              let here = try? JSONDecoder().decode([SMBServerConfig].self, from: dataHere) else { return servers }
+        return servers.map { server in server.keepingScanState(of: here.first { $0.id == server.id }) }
     }
 }

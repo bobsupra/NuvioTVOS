@@ -78,9 +78,11 @@ private actor RealDebridAvailabilityCache {
 
 struct LocalDebridService: Sendable {
     private let session: URLSession
+    let patience: DebridPatience
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = .shared, patience: DebridPatience = .cacheCheck) {
         self.session = session
+        self.patience = patience
     }
 
     /// Queries the given debrid provider to determine which of the provided
@@ -123,7 +125,6 @@ struct LocalDebridService: Sendable {
         guard let url = URL(string: "https://api.torbox.app/v1/api/torrents/checkcached?format=object") else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 8
         request.setValue("Bearer \(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
@@ -132,7 +133,7 @@ struct LocalDebridService: Sendable {
         request.httpBody = httpBody
 
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await patience.data(for: request, session: session)
             guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else { return nil }
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let success = json["success"] as? Bool, success,
@@ -182,14 +183,13 @@ struct LocalDebridService: Sendable {
                 continue
             }
             var request = URLRequest(url: url)
-            request.timeoutInterval = 8
             request.setValue(
                 "Bearer \(apiKey.trimmingCharacters(in: .whitespacesAndNewlines))",
                 forHTTPHeaderField: "Authorization"
             )
 
             do {
-                let (data, response) = try await session.data(for: request)
+                let (data, response) = try await patience.data(for: request, session: session)
                 guard let http = response as? HTTPURLResponse else { continue }
                 if http.statusCode == 429 {
                     print("[LocalDebridService] Real-Debrid instantAvailability returned 429 (rate limited)")
@@ -258,10 +258,9 @@ struct LocalDebridService: Sendable {
         components?.queryItems = queryItems
         guard let url = components?.url else { return nil }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 8
 
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await patience.data(for: request, session: session)
             guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else { return nil }
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let status = json["status"] as? String, status == "success",

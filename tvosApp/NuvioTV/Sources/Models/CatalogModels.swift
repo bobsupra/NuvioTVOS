@@ -2647,6 +2647,8 @@ struct AddonStreamGroup: Identifiable, Sendable {
 enum StreamsEmptyStateReason: Equatable {
     case noAddonsConfigured
     case noCompatibleAddons
+    /// No add-on that answered takes the title, and these (display names) could not be asked.
+    case addonsUnreachable([String])
     case noStreamsFound
 }
 
@@ -4272,8 +4274,12 @@ enum ContinueWatchingStore {
         diskWrites.sync {}
     }
 
-    /// True while the Top Shelf's feed lacks what the player's periodic saves recorded. Main thread only.
-    private static var owesTopShelfFeed = false
+    /// Since when the Top Shelf's feed lacks what the player's periodic saves recorded. Main thread only.
+    private static var owesTopShelfFeedSince: TimeInterval?
+    /// tvOS can end the app during a film, and nothing writes the feed then: a periodic save writes
+    /// one that has waited this long.
+    private static let topShelfFeedMaxDelay: TimeInterval = 300
+    static var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     private static func invalidateCache(ifStillAt generation: UInt64? = nil) {
         cacheLock.withLock {
@@ -5177,6 +5183,7 @@ enum ContinueWatchingStore {
             let persistStarted = TVHomeDebugTrace.now()
             // The Top Shelf is not on screen while the player saves its position: see `ProgressAnnouncements`.
             let holdsTopShelfFeed = ProgressAnnouncements.areHeld
+                && owesTopShelfFeedSince.map { uptime() - $0 < topShelfFeedMaxDelay } ?? true
             let storedItems = Array(items.prefix(maxItems))
             let key = storageKey
             let kept = storedItems
@@ -5195,8 +5202,10 @@ enum ContinueWatchingStore {
             }
 
             diskWrites.async {
+                // tvOS may have emptied Caches while the app was suspended.
+                let isFileGone = storageURL(for: key).map { !FileManager.default.fileExists(atPath: $0.path) } ?? false
                 let shouldProceed = cacheLock.withLock { () -> Bool in
-                    guard writeGeneration == generation, cachedKey == key, storedRow != storedItems else { return false }
+                    guard writeGeneration == generation, cachedKey == key, isFileGone || storedRow != storedItems else { return false }
                     // The file is about to change, so a save made meanwhile must not skip its own write.
                     storedRow = nil
                     return true
@@ -5259,10 +5268,10 @@ enum ContinueWatchingStore {
             }
 
             if holdsTopShelfFeed {
-                owesTopShelfFeed = true
+                owesTopShelfFeedSince = owesTopShelfFeedSince ?? uptime()
             } else if !isUnchanged, Thread.isMainThread {
                 // This save writes the feed itself.
-                owesTopShelfFeed = false
+                owesTopShelfFeedSince = nil
             }
 
             if !isUnchanged, !ProgressAnnouncements.holds(changedNotification) {
@@ -5285,8 +5294,8 @@ enum ContinueWatchingStore {
 
     /// Writes the feed the periodic saves left behind, unless a later save did.
     static func writeOwedTopShelfFeed() {
-        guard owesTopShelfFeed else { return }
-        owesTopShelfFeed = false
+        guard owesTopShelfFeedSince != nil else { return }
+        owesTopShelfFeedSince = nil
         writeTopShelfFeed()
     }
 
@@ -14401,6 +14410,13 @@ enum ProfileSettings {
     ]
 
     private static var profileLocalTraktKeys: Set<String> { profileLocalIntegrationKeys }
+
+    /// The first time, takes the server list stored under `key` for this Apple TV's own: until then
+    /// nothing says which part of it was synced here, and a settings sync may replace it next.
+    static func keepOwnServers(from key: String, under ownKey: String) {
+        guard current.data(forKey: ownKey) == nil else { return }
+        current.set(current.data(forKey: key) ?? Data("[]".utf8), forKey: ownKey)
+    }
 
     static func notifySettingsChanged() {
         if Thread.isMainThread {

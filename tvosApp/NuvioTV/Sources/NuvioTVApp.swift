@@ -10065,6 +10065,8 @@ struct TVHomeView: View {
     /// notice a title deleted on another device.
     var onRequestAccountRefresh: (Bool) -> Void = { _ in }
     var onRequestReauth: () -> Void = {}
+    /// What the hero's dots are told, for a test to read.
+    var heroSliderProgress: TVHeroSliderProgressModel? = nil
     /// Opens a card of the Today row on its episode.
     var onOpenCalendarEntry: ((CalendarEntry) -> Void)? = nil
     /// Opens or plays a channel tapped from the pinned Live TV Home row.
@@ -11881,11 +11883,7 @@ struct TVHomeView: View {
                             backdropBleed: heroBleed,
                             parallax: homeLayout == "Desktop",
                             holdsPage: gridHeroHoldsPage,
-                            isInView: isTVApp
-                                ? (gridHeroHoldsPage || !tvAppIsBeyondFirstRow)
-                                : TVHeroSlideshowCountdown.isHeroInView(
-                                    layout: homeLayout, holdsPage: gridHeroHoldsPage, focusedSectionID: focusedSectionId, in: sections
-                                ),
+                            isInView: isTVApp ? (gridHeroHoldsPage || !tvAppIsBeyondFirstRow) : nil,
                             sectionIDs: sections.map(\.id),
                             shouldAllowUpwardEntry: {
                                 // Desktop has the same hero above one row per catalog.
@@ -11944,7 +11942,8 @@ struct TVHomeView: View {
                                     TVHomeDebugTrace.log("home.profileGate.nativeGridHeroFocus isFocused=\(didNativeFocusGridHero)")
                                     reportProfileGateReadiness()
                                 }
-                            }
+                            },
+                            sliderProgressModel: heroSliderProgress ?? TVHeroSliderProgressModel()
                         ) { selectedMeta in
                             navigateToDetailsFromHome(id: selectedMeta.id, type: selectedMeta.type, fromGridHero: true)
                         }
@@ -22800,12 +22799,11 @@ enum TVHeroTrailerPreviewTiming {
 
 /// The hero slideshow's countdown to its next slide: when it runs, and its loop.
 enum TVHeroSlideshowCountdown {
-    /// The hero stays mounted while Home is scrolled past it. Grid View brings a focused
-    /// card's catalog to the top of the screen; TV App and Desktop keep the hero showing
-    /// above their first row.
-    static func isHeroInView(layout: String, holdsPage: Bool, focusedSectionID: String?, in sections: [TVHomeSection]) -> Bool {
-        holdsPage || (TVHomeLayout.showsOneRowPerCatalog(layout)
-            && TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: focusedSectionID, in: sections))
+    /// The hero stays mounted while Home is scrolled past it. Where the page has stopped tells,
+    /// not what has focus: with a card focused, the hero can be gone or fill half the screen.
+    /// `bottom` is the hero's, on screen. Past its text, only a strip with the dots can be left.
+    static func isHeroInView(bottom: CGFloat) -> Bool {
+        bottom > TVGridHeroScrollTarget.textToRows - TVHomeGridLayout.sectionSpacing
     }
 
     static func isEligible(
@@ -22970,8 +22968,9 @@ private struct TVGridHeroSlideshowView: View {
     /// Home changes it with the animation of the page scroll it goes with, so the art's edge
     /// and the dots move with the page.
     var holdsPage: Bool = true
-    /// False once Home is scrolled past the hero: the slideshow then waits on its slide.
-    var isInView: Bool = true
+    /// False once Home is scrolled past the hero: the slideshow then waits on its slide. TV App
+    /// tells it; nil in the other layouts, where the hero looks for itself.
+    var isInView: Bool?
     var sectionIDs: [String] = []
     var shouldAllowUpwardEntry: () -> Bool = { true }
     var onTextFrameChange: ((CGRect) -> Void)? = nil
@@ -23008,7 +23007,8 @@ private struct TVGridHeroSlideshowView: View {
     @State private var finishedTrailerPreviewIdentity: String?
     @State private var unavailableTrailerPreviewIdentity: String?
     @State private var readyTrailerPreviewIdentity: String?
-    @State private var sliderProgressModel = TVHeroSliderProgressModel()
+    @State var sliderProgressModel = TVHeroSliderProgressModel()
+    @State private var isOnScreen = true
     @State private var nativeFocusTracker = GridHeroNativeFocusTracker()
     @State private var resolvedSeriesMetadata: NuvioMeta?
     @State private var resolvedSeriesMetadataIdentity: String?
@@ -23065,7 +23065,7 @@ private struct TVGridHeroSlideshowView: View {
 
     private var isFallbackCountdownEligible: Bool {
         TVHeroSlideshowCountdown.isEligible(
-            isInView: isInView, isPlaybackAllowed: isPlaybackAllowed, isSceneActive: scenePhase == .active,
+            isInView: isInView ?? isOnScreen, isPlaybackAllowed: isPlaybackAllowed, isSceneActive: scenePhase == .active,
             itemCount: items.count, trailersEnabled: trailersEnabled, isAnyFocused: isAnyFocused,
             isTrailerUnavailable: unavailableTrailerPreviewIdentity == currentTrailerPreviewIdentity
         )
@@ -23298,6 +23298,11 @@ private struct TVGridHeroSlideshowView: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: 830)
+        .onGeometryChange(for: Bool.self) { [isInView] hero in
+            isInView != nil || TVHeroSlideshowCountdown.isHeroInView(bottom: hero.frame(in: .named(TVGridHeroParallax.scrollSpace)).maxY)
+        } action: {
+            isOnScreen = $0
+        }
         .background(alignment: .top) {
             if let activeItem {
                 artLayer(activeItem)

@@ -78,4 +78,12 @@ struct SMBServerConfig: Codable, Identifiable, Equatable {
         guard let port else { return host }
         return "\(host):\(port)"
     }
+
+    /// This server with the scan state of `here`, this Apple TV's own copy.
+    func keepingScanState(of here: SMBServerConfig?) -> SMBServerConfig {
+        var kept = self
+        kept.lastScanDate = here?.lastScanDate
+        kept.lastScanTitleCount = here?.lastScanTitleCount
+        return kept
+    }
 }
