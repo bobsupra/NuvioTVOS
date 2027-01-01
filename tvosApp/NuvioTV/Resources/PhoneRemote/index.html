@@ -505,8 +505,10 @@ const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 // Everything the page needs to find the Apple TV is after the # in its address, and so is this phone's own mark: a page
 // saved on the Home Screen doesn't see what the same page kept in Safari, but its address it has.
 const to = Object.fromEntries(new URLSearchParams(location.hash.slice(1))), kept = (n, v) => { try { if (v === undefined) return localStorage[n]; localStorage[n] = v; } catch {} };
+const lately_ = () => { try { return location.protocol === 'http:' && JSON.parse(kept('last') || 'null') || null; } catch { return null; } };
+if (!to.a && lately_()) { Object.assign(to, lately_()); history.replaceState(history.state, '', '#' + new URLSearchParams(to)); }
 const me = [to.i, kept('me')].find((v) => v && /^[a-z0-9]{6,16}$/.test(v)) || Array.from(crypto.getRandomValues(new Uint8Array(8)), (v) => (v % 36).toString(36)).join('');
-kept('me', me); if (to.a && to.i !== me) { const p = new URLSearchParams(location.hash.slice(1)); p.set('i', me); history.replaceState(null, '', '#' + p); }
+kept('me', me); if (to.a && to.i !== me) { const p = new URLSearchParams(location.hash.slice(1)); p.set('i', me); history.replaceState(history.state, '', '#' + p); }
 const WEB = 'https://david325345.github.io/nuvio-openings/remote/', home = () => ['a', 'p', 'u', 'k', 'f'].map((n) => n + '=' + to[n]).join('&') + '&i=' + me;
 let pc, talk, seen = null, heard = 0, tries = 0, began = 0;
 // The router may give the Apple TV another address, its own name in the home network stays. A page from the Apple TV moves
@@ -538,7 +540,7 @@ async function connect() {
   const p = pc = new RTCPeerConnection(), t = p.createDataChannel('talk', { negotiated: true, id: 0, ordered: false });
   t.onopen = () => { tries = 0; met = false; newest = {}; quick_l = []; wanted.clear(); asked_for.clear(); if (shelf) { want(); looked(menu); } heard = Date.now(); show(); if (tab('again') === '1') { if (has('text') && look !== 'A') writing = true; listen(); } say({ k: 'me', v: me, w: [isSecureContext ? 'https' : 'http', old && isSecureContext ? 'old icon' : alone ? 'icon' : 'browser', pushes ? 'push' : 'none'].join(' ') }); if (page !== 'remote') ask(page); else if (opened) ask('info'); if (to.go === 'ear') { to.go = ''; if (has('text')) { if (look !== 'A') writing = true; render(); note(Ear ? 'Tap the microphone and speak.' : 'This browser doesn’t allow speech recognition. Use the microphone on the keyboard.', 8000); } } };
   t.onclose = () => { if (pc === p) { show(); later(); } };
-  t.onmessage = (e) => { met = true; seen = new Date(); heard = Date.now(); told(JSON.parse(e.data)); };
+  t.onmessage = (e) => { if (!met && local) { const { a, p, u, k, f } = to; kept('last', JSON.stringify({ a, p, u, k, f })); try { sessionStorage.anew = 0; } catch {} } met = true; seen = new Date(); heard = Date.now(); told(JSON.parse(e.data)); };
   p.onconnectionstatechange = () => { if (pc === p && ['failed', 'disconnected'].includes(p.connectionState)) { if (p.connectionState === 'failed') p.close(); show(); later(); } };
   talk = t;
   await p.setLocalDescription();
@@ -549,10 +551,19 @@ async function connect() {
 let wait;
 const later = () => { clearTimeout(wait); wait = setTimeout(connect, Math.min(3000, 700 * ++tries)); };
 // The Apple TV has to answer: one that slept or started again would otherwise look connected for a while.
-let asked = 0;
+let asked = 0, since_ = Date.now();
+/// A new connection doesn't help: with what worked last, or else the page once more. Not without the Apple TV, and not for ever.
+async function anew_() {
+  since_ = Date.now(); if (!local || typing()) return;
+  try { await fetch('/where', { cache: 'no-store', signal: AbortSignal.timeout(2000) }); } catch { return; }
+  if (ready() || document.hidden) return; const l = lately_();
+  if (l && ['u', 'k', 'f'].some((n) => l[n] !== to[n])) { history.replaceState(history.state, '', '#' + new URLSearchParams({ ...l, i: me })); location.reload(); return; }
+  try { const n = +sessionStorage.anew || 0; if (n > 1) return; sessionStorage.anew = n + 1; } catch { return; } location.reload();
+}
 const hello_ = () => say({ k: 'hi', v: shelf === 'streams' ? '' : opened ? 'info' : page, like: alike, ...(lists_() ? { rows: rows_ } : {}), ...(filming_() ? { film: true } : {}), ...(asks_() ? { m: shelf, c: cat || undefined } : {}) });
 setInterval(() => {
-  if (document.hidden) return; if (!ready()) { if (Date.now() - began > 12000) connect(); return; } const now = Date.now(), silent = asked > heard;
+  if (document.hidden) { since_ = Date.now(); return; } if (!ready()) { if (Date.now() - since_ > 15000) anew_(); else if (Date.now() - began > 12000) connect(); return; }
+  const now = since_ = Date.now(), silent = asked > heard;
   if (silent && now - asked > 5000) { asked = 0; pc.close(); show(); tries = 0; connect(); return; }
   if (!silent) asked = now; hello_();
   // The television dropped the list, for example while this page slept.
@@ -560,10 +571,15 @@ setInterval(() => {
 }, 2000);
 document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (ready()) { asked = Date.now() - 2500; heard = Math.min(heard, asked - 1); hello_(); } else { tries = 0; connect(); } });
 window.addEventListener('hashchange', () => location.reload());
-// Safari's Back brings a page as it was left, with a connection that is over and doesn't say so. Where a new one doesn't help, a
-// page loaded again does.
-addEventListener('pageshow', (e) => { if (!e.persisted) return; const p = pc; pc = null; if (p) p.close(); tries = 0; show(); connect();
-  if (local) setTimeout(async () => { if (ready() || document.hidden) return; try { await fetch('/where', { cache: 'no-store', signal: AbortSignal.timeout(2000) }); location.reload(); } catch {} }, 5000); });
+// Safari may bring a page back as it was left, with a connection that is over and doesn't say so.
+addEventListener('pageshow', (e) => { if (!e.persisted) return; const p = pc; pc = null; if (p) p.close(); tries = 0; since_ = Date.now() - 9000; show(); connect(); });
+// The browser's Back is a step back in here, and not the way out: away from this page the connection ends. Each tap leaves one more
+// step to go back to, because Safari passes over those a page makes without one.
+let trail_n = history.state && history.state.deep || 0;
+addEventListener('pointerup', () => { if (trail_n < 8) try { history.pushState({ deep: trail_n + 1 }, ''); trail_n++; } catch {} }, true);
+addEventListener('popstate', (e) => {
+  const at = e.state && e.state.deep || 0, on = at > trail_n; trail_n = at; if (!on && !step_back_()) note('There is nothing to go back to.', 3000);
+});
 
 // ---- messages from the Apple TV: the browser gives an address at Apple's push server, the Apple TV sends there by itself
 let bell = null, push = null, asking = 0, due = false, follow = null;
@@ -1165,6 +1181,15 @@ const title_ = () => { const bar = (back, act, more = '') => `<div class="nav_${
   if (['title', 'streams', 'person'].includes(shelf)) return bar(true); if (cat && !broad.matches) return bar(true, 'uncat', '<h1></h1>');
   if (['search', 'calendar'].includes(shelf) || shelf === 'settings' && broad.matches || shelf === 'party' && party_ && party_.room) return bar(false);
   return bar(false, '', `<h1>${esc(shelf === 'library' ? books ? books.t : 'Library' : HALLS.find((x) => x[0] === shelf)[1])}</h1>`); };
+/// One step back, as the page's own button does it. False where there is none.
+const step_back_ = () => {
+  const d = $('dialog[open]'); if (d) { d.close(); return true; }
+  if (sheet_) { const no = $('.veil_ [data-do="reply:no"]', menu); if (no) no.click(); else DO.shut(); return true; }
+  if (!shelf) { if (opened) DO.fold(); else if (page !== 'remote') DO.page('remote'); else return false; return true; }
+  if (shelf === 'now') { if (mk.p) DO.mk_(mk.p === 'choose' ? 'close' : 'back'); else if (quick_ || panel_) DO.q_('shut'); else DO.away(); return true; }
+  if (['title', 'streams', 'person', 'whole'].includes(shelf)) { DO.out(); return true; }
+  if (cats_.length || cat && !broad.matches) { DO.uncat(); return true; } DO.shelf(shelf === 'home' ? '' : 'home'); return true;
+};
 /// What plays, small, on every other page of the menu.
 const what_plays = () => now.title + '|' + (now.line || '');
 /// Put away for this video; the next one brings it back.
@@ -1796,7 +1821,9 @@ setInterval(() => { if (from || ear || shelf) touched = Date.now(); document.bod
 WIDE.addEventListener('change', render); for (const x of ['resize', 'orientationchange', 'pageshow', 'scroll']) addEventListener(x, soon); if (self.visualViewport) for (const x of ['resize', 'scroll']) visualViewport.addEventListener(x, soon); addEventListener('focusout', () => { if (typing()) typed = Date.now(); setTimeout(settle, 750); }); setInterval(() => { if (!document.hidden) settle(); }, 1000);
 if (to.go === 'get') { to.go = ''; page = 'get'; }
 if (to.go === 'bell' && isSecureContext) { if (old) steps('old'); else if (!alone) steps('save'); else if (!kept('bell')) page = 'set'; }
-if (to.go === 'menu') { to.go = ''; shelf = 'home'; draw(true); }
+addEventListener('pagehide', () => { try { sessionStorage.menu = shelf ? '1' : ''; } catch {} });
+const reopens_ = () => { try { return able && sessionStorage.menu === '1' && ['reload', 'back_forward'].includes(performance.getEntriesByType('navigation')[0].type); } catch { return false; } };
+if (to.go === 'menu' || reopens_()) { if (to.go === 'menu') to.go = ''; shelf = 'home'; draw(true); }
 stated = state(); render(); stand_(); connect(); move();
 </script>
 </body>
