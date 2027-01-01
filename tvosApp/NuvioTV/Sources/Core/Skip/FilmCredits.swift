@@ -158,6 +158,7 @@ enum FilmCredits {
     static let directorBefore: Double = 120
     /// So many pictures of a long list on black are the credits, however long the film goes on after them.
     static let surelyLists = 3
+    static let fewestPiecesOfAList = 6
     static let storyAfterAList: Double = 480
     static let storyAfterCards: Double = 240
     /// Looked at so closely before it counts as one, unless it is longer than `longScene`.
@@ -234,10 +235,11 @@ enum FilmCredits {
             + #"|un film d[ei]|ein film von|ecrit par|scritto da|escrit[oa] por|realis(ation|e par)|scenario|montage|musique|decors|avec"#
             + #"|direccion|dirigida por|guion|fotografia|montaje|musica|vestuario|sonido|produccion|producida por|reparto"#
             + #"|regia|sceneggiatura|montaggio|musiche|costumi|scenografia|prodotto da|organizzatore generale|suono"#
+            + #"|aiuto regista|segretaria di edizione|ufficio stampa|truccat(ore|rice)|parrucchier[aei]|fonico|arredatore"#
             // Swedish, Danish, Norwegian, Dutch, Portuguese, Hungarian, Turkish, Russian.
             + #"|manuskript|manus (& regi|och|av|og)|filmfotograf|klipp(are|ning)?|regiss.r|producent|kompositor(er)?|skadespelare|medvirkende|kostymdesigner|produktionsdesigner|scenograf"#
             + #"|regisseur|muziek|geluid|direcao|roteiro|elenco|montagem|figurinos?|rendezo|forgatokonyv|szereplok|vago|zene|yonetmen|senaryo|kurgu|yapimci|oyuncular"#
-            + #"|режиссер|сценари(и|ист)|продюсеры?|композитор|в ролях|монтаж|художник|оператор)\b"#,
+            + #"|режиссер|сценари(и|ист)|продюсеры?|композитор|в ролях|монтаж|художник|оператор|музыка|звукорежиссер)\b"#,
         options: .caseInsensitive
     )
 
@@ -247,7 +249,7 @@ enum FilmCredits {
         "directedby", "writtenby", "producedby", "screenplayby", "storyby", "musicby", "editedby", "castingby", "afilmby",
         "directorofphotography", "productiondesign", "executiveproducer", "costumedesign", "artdirect", "cinematography",
         "filmeditor", "composedby", "makeupartist", "setdecorat", "stuntcoordinat", "assistantdirector", "lineproducer", "coproducer", "digitalproducer",
-        "productionmanager", "visualeffects",
+        "productionmanager", "visualeffects", "inorderofappearance",
         // Chinese in both scripts, and Japanese.
         "導演", "导演", "監製", "监制", "編劇", "编剧", "攝影", "摄影", "剪接", "剪輯", "剪辑", "配樂", "配乐", "武術指導", "武术指导", "美術指導", "美术指导",
         "監督", "脚本", "撮影", "編集", "音楽", "録音", "助監督", "制作進行",
@@ -256,6 +258,11 @@ enum FilmCredits {
     ].map { Array($0) }
 
     private static let director = Array("directedby")
+    /// The same in other languages, alone above the name. A longer row may be the assistant's.
+    private static let directors: Set<String> = [
+        "regia", "regiadi", "direttoda", "realisepar", "realisation", "miseenscene", "dirigidapor", "dirigidopor", "direccion", "direcao",
+        "rezyseria", "rezie", "reziser", "regie", "regi", "regissor", "regissør", "instruktør", "режиссер", "режиссерпостановщик",
+    ]
 
     /// The longer phrases may have one letter read wrong ("Dirccted by" in fancy lettering).
     private static func holds(_ phrase: [Character], in letters: [Character]) -> Bool {
@@ -304,12 +311,22 @@ enum FilmCredits {
         let pieces = picture.text.components(separatedBy: CreditsPicture.between)
         // Low on black "Steven Bauer" alone is no subtitle.
         if picture.top < subtitlesTop, let name = player(in: pieces) { return name }
+        if let name = smallName(in: picture, pieces) { return name }
         guard picture.rows <= 6, picture.top >= subtitlesTop || picture.rows > 3 || isInCapitals(picture.text) || (picture.dark >= 0.97 && pieces.allSatisfy(isName)) else { return nil }
         // "rachael carpani", the way some films write all of them.
         if pieces.count <= 2, picture.text.allSatisfy({ $0.isLowercase || $0 == " " || $0 == "/" }), let name = pieces.last?.capitalized, isName(name) { return name }
         let names = pieces.filter { isName($0) && (picture.dark >= 0.7 || !isMirrored($0)) }
         // Handwriting and names over a scene come with misread pieces.
         return names.count >= 2 || names.count * 2 >= pieces.count ? names.first : nil
+    }
+
+    /// "ada example / beatrice": whole lists in small letters, or one such name low on black.
+    private static func smallName(in picture: CreditsPicture, _ pieces: [String]) -> String? {
+        guard picture.rows <= mostRowsOfACard, !picture.text.contains(where: \.isUppercase),
+              pieces.allSatisfy({ $0.allSatisfy { $0.isLetter || " .'’-".contains($0) } && $0.split(separator: " ").count <= 3 }) else { return nil }
+        let names = pieces.map(\.capitalized).filter(isName)
+        guard (picture.dark >= 0.97 && pieces.count <= 2) || (picture.dark >= 0.7 && pieces.count >= 2 && names.count * 2 >= pieces.count) else { return nil }
+        return names.first
     }
 
     /// The one who plays, in capitals, next to the one who is played: "Geppetto / ADA EXAMPLE". No subtitle looks like that.
@@ -373,20 +390,28 @@ enum FilmCredits {
         return words.count >= 6 && (isInCapitals(piece) || words.count(where: { $0.first?.isLowercase == true }) >= 4)
     }
 
+    /// In capitals only these tell a sentence from names.
+    private static let inSentences: Set<String> = [
+        "the", "a", "an", "and", "to", "in", "on", "at", "of", "for", "from", "with", "as", "he", "his", "she", "her", "they", "their", "who", "that",
+        "was", "were", "is", "are", "been", "has", "had", "have", "not", "until", "after", "where", "when",
+    ]
+
     /// Sentences on several rows with a word of credits in them: "became a successful / film producer with many hits. / He".
-    private static func isStory(_ text: String) -> Bool {
+    /// Names over a bright picture may have such sentences in capitals between them.
+    private static func isStory(_ text: String, dark: Double) -> Bool {
         let rows = text.components(separatedBy: CreditsPicture.between)
         let words = rows.flatMap { $0.split(separator: " ") }.filter { $0.contains(where: \.isLetter) }
         guard (2...10).contains(rows.count), words.count >= 10, words.count * 2 >= rows.count * 7,
-              words.count(where: { $0.first?.isLowercase == true }) * 2 >= words.count,
+              words.count(where: { $0.first?.isLowercase == true }) * 2 >= words.count
+              || dark >= 0.85 && words.count(where: { inSentences.contains($0.lowercased()) }) * 4 >= words.count,
               text.hasSuffix(".") || words.dropLast().contains(where: { $0.count >= 4 && $0.hasSuffix(".") && $0.dropLast().allSatisfy(\.isLetter) }) else { return false }
         // The small print at the end is no story.
         return !text.localizedCaseInsensitiveContains("copyright") && creditWords(in: text).phrases == 0
     }
 
     /// "The biggest star Wales ever produced." says none.
-    private static func saysJobs(_ text: String) -> Bool {
-        if isStory(text) { return false }
+    private static func saysJobs(_ text: String, dark: Double) -> Bool {
+        if isStory(text, dark: dark) { return false }
         let (words, phrases) = creditWords(in: text)
         return phrases > 0 || (words > 0 && text.components(separatedBy: CreditsPicture.between).contains { !isSentence($0) && creditWords(in: $0).words > 0 })
     }
@@ -403,7 +428,7 @@ enum FilmCredits {
 
     /// The words of a card with a name or a job, over whatever it stands, without the ones all such cards share.
     private static func card(in picture: CreditsPicture, names: String?) -> Set<String>? {
-        guard picture.count > 0, picture.rows <= mostRowsOfACard, !isStory(picture.text) else { return nil }
+        guard picture.count > 0, picture.rows <= mostRowsOfACard, !isStory(picture.text, dark: picture.dark) else { return nil }
         let pieces = picture.text.components(separatedBy: CreditsPicture.between)
         let (words, phrases) = creditWords(in: picture.text)
         // "escrita y dirigida por ADA EXAMPLE" is one piece too. A sentence may end with one word like that: "... at ASU."
@@ -428,8 +453,8 @@ enum FilmCredits {
     }
 
     /// Whether the text is sentences and not names: what became of everybody.
-    private static func isProse(_ text: String) -> Bool {
-        if isStory(text) { return true }
+    private static func isProse(_ text: String, dark: Double) -> Bool {
+        if isStory(text, dark: dark) { return true }
         // "Mary C. McCormack as Myrna Foy" is two names, "Hitler committed suicide." in capitals isn't one.
         let pieces = text.replacingOccurrences(of: " as ", with: CreditsPicture.between, options: .caseInsensitive)
             .components(separatedBy: CreditsPicture.between)
@@ -656,9 +681,11 @@ enum FilmCredits {
 
     /// The row of cards before the first sure part (at `list`), the first of them to the last. The nearest one, when a scene
     /// divides them, but pictures without a name between two such rows are no scene when they are over soon.
-    private static func cards(before first: Int, list: Double, in seen: [Seen]) -> ClosedRange<Int>? {
+    /// Lists count as cards only `after` the sure part before this one: between two of those there is a scene.
+    private static func cards(before first: Int, after: Int = -1, list: Double, in seen: [Seen]) -> ClosedRange<Int>? {
         var rows: [[Int]] = [], row: [Int] = []
-        for index in seen[..<first].indices.reversed() where seen[index].card != nil && !comesBack(index, in: seen) {
+        for index in seen[..<first].indices.reversed() where seen[index].card != nil || (index > after && seen[index].inRow != nil) {
+            if comesBack(index, in: seen) { continue }
             if let last = row.last, seen[last].time - seen[index].time > scene {
                 rows.append(row)
                 row = []
@@ -710,7 +737,7 @@ enum FilmCredits {
     private static func different(_ row: [Int], in seen: [Seen]) -> [Int] {
         var cards: [(index: Int, words: Set<String>)] = []
         for index in row {
-            guard let words = seen[index].card, !words.isEmpty else { continue }
+            guard let words = seen[index].inRow, !words.isEmpty else { continue }
             if !cards.contains(where: { isSame(words, $0.words) }) { cards.append((index, words)) }
         }
         return cards.map(\.index)
@@ -727,8 +754,10 @@ enum FilmCredits {
         for _ in 0..<mostRounds * 2 {
             let seen = album.seen
             var starts: [Double] = []
+            var end = -1
             for part in sureParts(of: seen) {
-                starts.append(seen[firstNames(before: part.lowerBound, in: seen, atLeast: 1)].time)
+                starts.append(seen[firstNames(before: part.lowerBound, after: end, in: seen, atLeast: 1)].time)
+                end = part.upperBound
             }
             for start in starts {
                 for back in stride(from: namesStep, through: namesGap, by: namesStep) { try await album.add(at: start - back, look: look) }
@@ -739,9 +768,18 @@ enum FilmCredits {
 
     /// The first of the pictures with names that lead to the card `first`, or `first` itself when there are fewer
     /// than `atLeast` different ones: a single one may be a sign in the last scene.
-    private static func firstNames(before first: Int, in seen: [Seen], atLeast: Int = 2) -> Int {
+    /// Whole pages of them count only `after` the sure part before this one.
+    private static func firstNames(before first: Int, after: Int = -1, in seen: [Seen], atLeast: Int = 2) -> Int {
         var found = [first], names: Set<String> = [], start = first, index = first - 1
-        while index >= 0, seen[index].weight <= black, seen[found.last!].time - seen[index].time <= namesGap {
+        while index >= 0, seen[index].weight <= black || (index > after && seen[index].isNames), seen[found.last!].time - seen[index].time <= namesGap {
+            // What stands before a sentence is the film's.
+            if seen[index].isEastAsianSentence { break }
+            if index > after, seen[index].isNames, !comesBack(index, in: seen) {
+                found.append(index)
+                start = index
+                index -= 1
+                continue
+            }
             if let name = seen[index].names, !comesBack(index, in: seen) {
                 names.insert(name)
                 let isApart = seen[found.last!].time - seen[index].time > cardsApart
@@ -804,9 +842,13 @@ enum FilmCredits {
         let names: String?
         /// The words on a card that isn't black, see `FilmCredits.card(in:)`.
         let card: Set<String>?
+        /// The same, or a whole list: between pictures without a word they follow each other in a row, too.
+        let inRow: Set<String>?
+        /// A page of names.
+        let isNames: Bool
         /// Says who directed the film.
         let isDirector: Bool
-        /// "UN FILM DE ADA EXAMPLE" says it as well, but in some films only after the first cards.
+        /// "UN FILM DE ADA EXAMPLE" and "regia di / ADA EXAMPLE" say it as well, but in some films only after the first cards.
         let isFilmBy: Bool
         /// All its longer words, and whether they speak like credits.
         let words: Set<String>, saysJobs: Bool
@@ -835,7 +877,7 @@ enum FilmCredits {
             card = FilmCredits.card(in: picture, names: names)
             (dark, top) = (picture.dark, picture.top)
             words = Set(picture.text.split { !$0.isLetter }.filter { $0.count >= 4 }.map { $0.uppercased() })
-            saysJobs = FilmCredits.saysJobs(picture.text)
+            saysJobs = FilmCredits.saysJobs(picture.text, dark: picture.dark)
             // "Louka ........ Zdeněk Svěrák", in one piece or in two.
             let all = picture.text.replacingOccurrences(of: "…", with: "...").components(separatedBy: CreditsPicture.between)
             let isList = all.contains { $0.contains("...") }
@@ -847,19 +889,22 @@ enum FilmCredits {
             (pieces, namePieces) = (picture.count == 0 ? 0 : all.count, all.count <= 3 && FilmCredits.isName(all.joined(separator: " ")) ? all.count : names)
             // Only letters that can be capital ones tell names.
             let isLatin = all.count { $0.contains { $0.isUppercase || $0.isLowercase } } * 4 >= all.count * 3
-            isProse = !saysJobs && FilmCredits.isProse(picture.text)
+            isProse = !saysJobs && FilmCredits.isProse(picture.text, dark: picture.dark)
             let roles = all.count(where: FilmCredits.isRoleAndName)
             let lettered = all.filter { $0.contains(where: \.isLetter) }
             let isCased = lettered.count { $0.contains { $0.isUppercase || $0.isLowercase } } * 4 >= lettered.count * 3
             isDoubtful = isProse || (!saysJobs && !(isList && !lettered.isEmpty) && isCased && (names + roles) * 2 < all.count && names < 4 && !(all.count <= 3 && FilmCredits.isName(all.joined(separator: " ")))
                 && (picture.dark < 0.9 || lettered.isEmpty || all.contains(where: FilmCredits.isSentence)))
+            inRow = card ?? (picture.rows > mostRowsOfACard && dark >= 0.5 && (saysJobs || dark >= 0.8) && !isProse ? words : nil)
+            isNames = picture.rows >= 7 && names >= 5 && names * 2 >= all.count && !isProse && !all.contains(where: FilmCredits.isSentence)
             isStatement = all.count == 1 && picture.text.split(separator: " ").count { $0.first?.isLowercase == true } >= 2
             isOther = !saysJobs && (isProse
                 || (all.count >= 4 && names * 3 < all.count && picture.dark < 0.9 && isLatin && card == nil && !isList))
             isFirm = saysJobs || names * 2 >= all.count || picture.dark >= 0.9 || weight > 1
             isStacked = card != nil && FilmCredits.isStacked(all, in: picture)
             let letters = picture.text.lowercased().filter(\.isLetter)
-            isFilmBy = card != nil && ["unfilmde", "unfilmdi", "afilmby", "einfilmvon"].contains { letters.hasPrefix($0) }
+            let job = all[0].lowercased().folding(options: .diacriticInsensitive, locale: nil).filter(\.isLetter)
+            isFilmBy = card != nil && ((all.count == 2 && FilmCredits.directors.contains(job)) || ["unfilmde", "unfilmdi", "afilmby", "einfilmvon"].contains { letters.hasPrefix($0) })
             // The older film it is based on had one too.
             isDirector = card != nil && !letters.contains("basedon") && (FilmCredits.holds(FilmCredits.director, in: Array(letters)) || (all.count <= 3 && FilmCredits.isNearlyDirectedBy(all[0])))
         }
@@ -929,7 +974,7 @@ enum FilmCredits {
 
     /// The first and the last picture (indexes) of each part.
     private static func firstsAndLasts(in seen: [Seen], duration: Double) -> [(first: Int, last: Int)] {
-        withTheDirector(borders(in: seen, duration: duration).map { (behindASign($0.first, in: seen), $0.last) }, in: seen)
+        withTheListsBefore(withTheDirector(borders(in: seen, duration: duration).map { (behindASign($0.first, in: seen), $0.last) }, in: seen), in: seen)
     }
 
     /// The director's card comes first: one text in the picture right before it is a sign in the last scene.
@@ -966,7 +1011,7 @@ enum FilmCredits {
             return [(row.lowerBound, end)]
         }
         guard let index = sure.firstIndex(where: { $0.upperBound == last }),
-              let row = cards(before: sure[index].lowerBound, list: seen[sure[index].lowerBound].time, in: seen).map({ fromTheDirector($0, in: seen) }) else { return parts }
+              let row = cards(before: sure[index].lowerBound, after: index > 0 ? sure[index - 1].upperBound : -1, list: seen[sure[index].lowerBound].time, in: seen).map({ fromTheDirector($0, in: seen) }) else { return parts }
         if seen[sure[index].lowerBound].time - seen[row.upperBound].time > namesGap {
             // Posters and captions of the last scene.
             if isSign(row, in: seen) { return parts }
@@ -992,6 +1037,16 @@ enum FilmCredits {
         // What stands between them without a word is left to be seen when it is long enough.
         let card = seen[..<first.first].lastIndex { $0.card != nil } ?? director
         return seen[first.first].time - seen[card].time < shortScene ? [(director, first.last)] + parts.dropFirst() : [(director, card)] + parts
+    }
+
+    /// The film may go on for a few minutes after the first lists.
+    private static func withTheListsBefore(_ parts: [(first: Int, last: Int)], in seen: [Seen]) -> [(first: Int, last: Int)] {
+        guard let first = parts.first?.first, let before = sureParts(of: seen).last(where: { $0.upperBound < first }),
+              seen[first].time - seen[before.upperBound].time <= storyAfterCards else { return parts }
+        let lists = before.filter { seen[$0].saysJobs && seen[$0].pieces >= fewestPiecesOfAList }.reduce(into: [Set<String>]()) { lists, index in
+            if !lists.contains(where: { isSame($0, seen[index].words) }) { lists.append(seen[index].words) }
+        }
+        return lists.count >= surelyLists ? [(before.lowerBound, before.upperBound)] + parts : parts
     }
 
     /// The names of the stars over drawings between two parts are no scene.
@@ -1023,8 +1078,8 @@ enum FilmCredits {
     ) -> [(first: Int, last: Int)] {
         var parts: [(first: Int, last: Int)] = []
         var next = duration
-        for part in sure.reversed() {
-            let first = part.lowerBound == row?.lowerBound ? part.lowerBound : firstNames(before: part.lowerBound, in: seen)
+        for (index, part) in sure.enumerated().reversed() {
+            let first = part.lowerBound == row?.lowerBound ? part.lowerBound : firstNames(before: part.lowerBound, after: index > 0 ? sure[index - 1].upperBound : -1, in: seen)
             let start = seen[first].time, end = part.upperBound + 1 < seen.count ? seen[part.upperBound + 1].time : duration
             // Some films go on for minutes after a whole list.
             let isList = seen[part].count { $0.pieces >= 12 && $0.saysJobs && $0.dark >= 0.7 } >= surelyLists

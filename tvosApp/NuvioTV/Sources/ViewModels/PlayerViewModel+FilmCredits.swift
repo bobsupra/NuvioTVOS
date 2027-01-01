@@ -3,7 +3,7 @@ import Foundation
 extension FilmCredits {
     static let provider = "picture"
     /// Goes up with every change of the rule: what an older one found is looked for again.
-    static let rule = 8
+    static let rule = 9
     /// The furthest from the end credits are followed; extended versions name every fan.
     static let furthest: Double = 45 * 60
     /// Tiny names can't be read on smaller pictures.

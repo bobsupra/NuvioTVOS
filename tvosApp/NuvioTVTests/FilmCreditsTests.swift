@@ -1056,6 +1056,109 @@ final class FilmCreditsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(parts.first).start, 5800, accuracy: 4, "\(parts)")
     }
 
+    func testAWholePageOfNamesBeforeTheFirstCardBelongsToTheCredits() async throws {
+        // The cast over the last dance, a few pictures of it, and then the list.
+        let cast = ["Featuring", "Ada Example", "Ben Sample", "Cleo Madeup", "Dan Invented", "Eve Nobody", "Finn Pretend", "Gil Nowhere"].joined(separator: CreditsPicture.between)
+        let parts = try await parts { time in
+            guard time >= 5778, time < 5784 else { return nil }
+            return .init(time: time, rows: 8, count: 8, top: 0.83, dark: 0.48, flat: 0.4, text: cast)
+        }
+        XCTAssertEqual(try XCTUnwrap(parts.first).start, 5778, accuracy: 4, "\(parts)")
+    }
+
+    func testNamesBeforeAChineseSentenceAreTheFilms() async throws {
+        // Written over the last scene, a piece at a time: what was read so far looks like names.
+        let said = ["紀念陳大文 / 咏春", "陳大文弟子人才輩出", "弟子人才輩出", "當中就包括了一代武打巨星一王小明。"]
+        let parts = try await parts { time in
+            guard time >= 5780, time < 5796 else { return nil }
+            let text = said[Int((time - 5780) / 4)], rows = text.components(separatedBy: CreditsPicture.between).count
+            return .init(time: time, rows: rows, count: rows, top: 0.63, dark: 0.45, flat: 0.5, text: text)
+        }
+        XCTAssertEqual(try XCTUnwrap(parts.first).start, 5800, accuracy: 4, "\(parts)")
+    }
+
+    func testClosingSentencesInCapitalsBelongToTheFilm() async throws {
+        let text = "YOUTHFUL OFFENDERS. / LENA MADEUP GRADUATED WITH / HONORS FROM THE UNIVERSITY OF / TORONTO. SHE COMPLETED HER / MASTERS DEGREE IN NOVA / SCOTIA AND NOW WORKS / IN VANCOUVER."
+        let parts = try await parts(exact: true) { time in
+            guard time >= 5782, time < 5786 else { return nil }
+            return .init(time: time, rows: 7, count: 7, top: 0.95, dark: 0.93, flat: 0.9, text: text)
+        }
+        XCTAssertEqual(try XCTUnwrap(parts.first).start, 5800, accuracy: 4, "\(parts)")
+    }
+
+    func testARoleAndItsActorInSmallLettersAreNames() async throws {
+        let cards = ["ada example / beatrice", "ben sample / the elder brother", "cleo madeup / miss hanley", "dan invented / chris burns"]
+        let parts = try await parts { time in
+            guard time >= 5764 else { return nil }
+            return .init(time: time, rows: 2, count: 2, top: 0.38, dark: 0.85, flat: 0.6, text: cards[min(3, Int((time - 5764) / 9))])
+        }
+        XCTAssertEqual(try XCTUnwrap(parts.first).start, 5764, accuracy: 4, "\(parts)")
+    }
+
+    func testInOrderOfAppearanceIsSaidOnlyByCredits() {
+        let text = "(In Order of Appearance) / Teacher / Man at the Door"
+        XCTAssertGreaterThanOrEqual(FilmCredits.weight(of: .init(time: 0, rows: 3, count: 3, top: 0.5, dark: 0.3, flat: 0.3, text: text)), 1)
+    }
+
+    func testTheDirectorInOtherLanguagesBeginsTheCredits() async throws {
+        for job in ["regia di", "Réalisé par", "Režie", "РЕЖИССЁР", "Dirigida por", "Instruktør"] {
+            let parts = try await parts { time in
+                guard time >= 5720, time < 5735 else { return nil }
+                let text = ["\(job) / ADA EXAMPLE", "BRUNO SAMPLE", "CLEO MADEUP"][Int((time - 5720) / 5)]
+                return .init(time: time, rows: 2, count: 2, top: 0.5, dark: 0.98, flat: 1, text: text)
+            }
+            XCTAssertEqual(try XCTUnwrap(parts.first).start, 5720, accuracy: 4, "\(job): \(parts)")
+        }
+    }
+
+    func testAssistantsInOtherLanguagesAreNoDirectors() async throws {
+        let parts = try await parts { time in
+            guard time >= 5690, time < 5695 else { return nil }
+            return .init(time: time, rows: 3, count: 3, top: 0.5, dark: 0.98, flat: 1, text: "Regie / des Theaters / ADA EXAMPLE")
+        }
+        XCTAssertEqual(try XCTUnwrap(parts.first).start, 5800, accuracy: 4, "\(parts)")
+    }
+
+    func testListsBeforeMinutesOfTheFilmAreAPartOfTheirOwn() async throws {
+        let parts = try await parts { time in
+            guard time >= 5650, time < 5682 else { return nil }
+            return .init(time: time, rows: 8, count: 8, top: 0.8, dark: 0.5, flat: 0.5, text: Self.lists[Int((time - 5650) / 8)])
+        }
+        XCTAssertEqual(parts.count, 2, "\(parts)")
+        XCTAssertEqual(try XCTUnwrap(parts.first).start, 5650, accuracy: 4)
+        XCTAssertEqual(try XCTUnwrap(parts.first).end, 5682, accuracy: 4)
+        XCTAssertEqual(try XCTUnwrap(parts.last).start, 5800, accuracy: 4)
+    }
+
+    func testListsBetweenPicturesWithoutAWordFollowEachOther() async throws {
+        // A small picture goes on beside them while there is no list.
+        let parts = try await parts { time in
+            guard time >= 5740, time < 5800, Int(time - 5740) % 15 < 6 else { return nil }
+            return .init(time: time, rows: 8, count: 8, top: 0.8, dark: 0.6, flat: 0.5, text: Self.lists[Int((time - 5740) / 15)])
+        }
+        XCTAssertEqual(try XCTUnwrap(parts.first).start, 5740, accuracy: 4, "\(parts)")
+    }
+
+    private static let lists = [
+        "Gaffer / Ada Example / Key Grip / Ben Sample / Dolly Grip / Cleo Madeup / Electrician / Dan Invented",
+        "Sound Mixer / Eve Nobody / Boom Operator / Finn Pretend / Foley Artist / Gia Fiction / Music Editor / Hal Nowhere",
+        "Costume Designer / Ida Phantom / Wardrobe / Jon Mirage / Makeup Artist / Kay Dummy / Hair Stylist / Leo Pseudo",
+        "Casting / Mia Figment / Stunt Coordinator / Ned Chimera / Script Supervisor / Ola Unreal / Film Editor / Pam Illusion",
+    ]
+
+    /// The actors next to the real people, over bright pictures, and what became of them in capitals.
+    func testNamesBetweenSentencesInCapitalsOverBrightPicturesAreCredits() async throws {
+        let about = ["BEN", "CLEO", "DAN"].map { "\($0) HAS BEGUN A HUNDRED CLUBS / THROUGHOUT THE COUNTRY. / \($0) IS THE DIRECTOR OF SPORTS / AT THE SCHOOL OF THE TOWN." }
+        let cards = ["JOHN COACH / BEN SAMPLE", about[0], "ANNA HELPER / CLEO MADEUP", about[1], "MARK TEACHER / DAN INVENTED", about[2], "EVE NOBODY", "SARA PUPIL / EVE NOBODY"]
+        let parts = try await parts { time in
+            guard time >= 5760 else { return nil }
+            let text = cards[min(7, Int((time - 5760) / 5))], rows = text.components(separatedBy: CreditsPicture.between).count
+            return .init(time: time, rows: rows, count: rows, top: rows > 2 ? 0.77 : 0.2, dark: 0.08, flat: 0.3, text: text)
+        }
+        // The first of them may be a caption of the last scene.
+        XCTAssertLessThanOrEqual(try XCTUnwrap(parts.first).start, 5772, "\(parts)")
+    }
+
     /// The name of the club on the riders' backs, in the last scene.
     func testWhatIsWrittenOnJacketsIsNoName() async throws {
         let parts = try await parts { time in
