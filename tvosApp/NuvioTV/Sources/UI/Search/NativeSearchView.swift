@@ -357,6 +357,7 @@ struct NativeSearchView: View {
             if let newValue {
                 restoreArmTask?.cancel()
                 lastFocusedResultID = newValue
+                viewModel.order.focusMoved(to: newValue)
                 shouldRestoreResultFocus = false
                 if effectiveLayoutMode == .linear {
                     withAnimation(.easeInOut(duration: 0.25)) {

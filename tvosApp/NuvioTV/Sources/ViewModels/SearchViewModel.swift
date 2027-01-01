@@ -56,6 +56,7 @@ class SearchViewModel: ObservableObject {
     private let peopleSearcher: (String) async -> [TmdbPersonMetadata]
     private let isPeopleSearchAvailableProvider: () -> Bool
     private var allResults: [NuvioMeta] = []
+    var order = SearchResultOrder()
     private var cancellables = Set<AnyCancellable>()
     private var searchTask: Task<Void, Never>?
     private var peopleSearchTask: Task<Void, Never>?
@@ -182,6 +183,7 @@ class SearchViewModel: ObservableObject {
     }
 
     private func handleQueryChange(_ query: String) {
+        order.release()
         invalidateSourceCacheIfNeeded()
         refreshPeopleSearchAvailability()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -309,7 +311,7 @@ class SearchViewModel: ObservableObject {
             applyFilter()
             showSettled(reason: cached.results.isEmpty ? cached.reason : nil)
             if !cached.results.isEmpty { commitRecentSearch(trimmed, from: originProfileScope) }
-            if SearchResultEnrichment.hasIncompleteLeadingResults(cached.results) {
+            if SearchResultEnrichment.hasIncompleteLeadingResults(cached.results, and: order.closestShow(in: cached.results, for: cacheKey)) {
                 enrich(cached.results, cacheKey: cacheKey, generation: generation, cacheable: true)
             }
             return
@@ -378,7 +380,7 @@ class SearchViewModel: ObservableObject {
                                     : nil,
                                 reason: reason
                             )
-                            if SearchResultEnrichment.hasIncompleteLeadingResults(found) {
+                            if SearchResultEnrichment.hasIncompleteLeadingResults(found, and: self.order.closestShow(in: found, for: cacheKey)) {
                                 self.enrich(
                                     found,
                                     cacheKey: cacheKey,
@@ -429,7 +431,7 @@ class SearchViewModel: ObservableObject {
 
         if self.hasReceivedResultsForGeneration && !self.allResults.isEmpty {
             self.showSettled(reason: nil)
-            if SearchResultEnrichment.hasIncompleteLeadingResults(self.allResults) {
+            if SearchResultEnrichment.hasIncompleteLeadingResults(self.allResults, and: self.order.closestShow(in: self.allResults, for: queryKey)) {
                 self.enrich(
                     self.allResults,
                     cacheKey: queryKey,
@@ -463,6 +465,7 @@ class SearchViewModel: ObservableObject {
             guard let self else { return }
             let enriched = await SearchResultEnrichment.enrich(
                 found,
+                and: self.order.closestShow(in: found, for: cacheKey),
                 repository: self.repository
             )
             guard !Task.isCancelled,
@@ -486,16 +489,24 @@ class SearchViewModel: ObservableObject {
 
     func setType(_ type: SearchContentType) {
         selectedType = type
+        order.release()
         applyFilter()
     }
 
-    private func applyFilter() {
-        let shown: [NuvioMeta] = switch selectedType {
+    /// The results in the order the sources list them, which tells voice search the best known.
+    var listedResults: [NuvioMeta] {
+        switch selectedType {
         case .all: allResults
         case .movie: allResults.filter { $0.type == "movie" }
         case .series: allResults.filter { $0.type == "series" }
         case .people: []
         }
+    }
+
+    private func applyFilter() {
+        let shown = selectedType == .all
+            ? order.arrange(allResults, for: displayedResultsQueryKey ?? "")
+            : listedResults
         // Every field is compared, so an enriched title with the same id still shows.
         if results != shown { results = shown }
     }
