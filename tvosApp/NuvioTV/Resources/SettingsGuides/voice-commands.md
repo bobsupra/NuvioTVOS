@@ -70,6 +70,9 @@ Works alone (opens the series' page on that episode) and after "play".
 | "season 2 episode 3" · "episode 5" · "latest episode" | Another episode of the series you're watching. |
 | "skip intro" · "skip the opening" · "skip recap" · "skip preview" · "skip credits" · "skip this" | Skips the intro, recap, preview or credits when there is one now. |
 | "go to the opening" · "play the intro" · "don't skip the intro" · "go to the ending" · "skip to the credits" | Goes to where the opening or the ending starts, also after it was skipped. |
+| "skip to the post-credits scene" · "go to the scene after the credits" · "is there a post-credits scene" | Goes to the next scene between or after the credits, when one is known. |
+| "mark the opening" · "mark the recap" · "mark the credits by hand" · "mark by hand" · "remove my times" | Opens the screen on which you set the time yourself, or removes the times you set. See the guide Themeprint. |
+| "the opening doesn't fit" · "the ending is wrong" · "the credits don't fit" | Says that the time is wrong: Nuvio stops using it for this file. See the guide Themeprint. |
 | "skip forward" · "fast forward" · "skip ahead 30 seconds" · "forward five minutes" | Skips ahead: by the time you said, else by the length from Settings. |
 | "rewind" · "go back 10 seconds" · "skip back a minute and a half" · "what did he say" | Skips back. |
 | "go to 45 minutes" · "skip to one hour ten minutes" · "jump to 1:05:00" | Goes to that time in the video. |
@@ -115,7 +118,7 @@ Works alone (opens the series' page on that episode) and after "play".
 | Say | What happens |
 |---|---|
 | "settings" · "open settings" | Opens Settings. |
-| "subtitle settings" · "settings for Usenet" · "find audio delay in settings" | Finds that setting and shows where it is. |
+| "subtitle settings" · "settings for Usenet" · "themeprint settings" · "find audio delay in settings" | Finds that setting and shows where it is. |
 | "change the subtitle size" · "turn off trailers" · "enable Kitsu" · "how do I change the subtitle color" | Opens that setting. Nuvio never changes it by voice, you do. |
 | "open add-ons" · "open playback" · "open integrations" · "open appearance" | Opens that page of Settings. |
 | "what can I say" · "voice commands" | Opens the list of all commands. |

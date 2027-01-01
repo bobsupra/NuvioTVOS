@@ -211,6 +211,8 @@ final class SeekPreviewRangeTransport: NSObject, URLSessionDataDelegate, @unchec
     /// Token bucket: a short burst for one interactive decode, then about 1.7 requests a second.
     static let burstRequests: Double = 4
     static let refillInterval: TimeInterval = 0.6
+    /// While the viewer marks a time by hand nothing plays, and they wait for each picture.
+    static let markingRefillInterval: TimeInterval = 0.1
 
     private final class Exchange {
         let task: URLSessionDataTask
@@ -231,6 +233,7 @@ final class SeekPreviewRangeTransport: NSObject, URLSessionDataDelegate, @unchec
 
     private let originURL: URL
     private let headers: [String: String]
+    private let refill: TimeInterval
     private let lock = NSLock()
     private var session: URLSession?
     private var active: Exchange?
@@ -243,9 +246,11 @@ final class SeekPreviewRangeTransport: NSObject, URLSessionDataDelegate, @unchec
     private var invalidated = false
 
     /// `configuration` is a seam for tests (a stub URLProtocol); the lane passes none.
-    init(originURL: URL, headers: [String: String], configuration base: URLSessionConfiguration? = nil) {
+    init(originURL: URL, headers: [String: String], refill: TimeInterval = refillInterval,
+         configuration base: URLSessionConfiguration? = nil) {
         self.originURL = originURL
         self.headers = headers
+        self.refill = refill
         self.tokens = Self.burstRequests
         self.lastRefill = Date()
         super.init()
@@ -389,14 +394,14 @@ final class SeekPreviewRangeTransport: NSObject, URLSessionDataDelegate, @unchec
                 return false
             }
             let now = Date()
-            tokens = min(Self.burstRequests, tokens + now.timeIntervalSince(lastRefill) / Self.refillInterval)
+            tokens = min(Self.burstRequests, tokens + now.timeIntervalSince(lastRefill) / refill)
             lastRefill = now
             if tokens >= 1 {
                 tokens -= 1
                 lock.unlock()
                 return true
             }
-            let wait = (1 - tokens) * Self.refillInterval
+            let wait = (1 - tokens) * refill
             lock.unlock()
             if isAborted() { return false }
             Thread.sleep(forTimeInterval: min(0.1, max(0.01, wait)))

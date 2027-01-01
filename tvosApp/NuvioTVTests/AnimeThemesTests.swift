@@ -132,7 +132,7 @@ final class AnimeThemesTests: XCTestCase {
         }
 
         func answer(_ request: URLRequest) throws -> Data {
-            let name = request.url?.lastPathComponent ?? ""
+            let name = request.url == AnimeThemes.endpoint ? "graphql" : request.url?.lastPathComponent ?? ""
             asked.append(name)
             if name == "graphql" { return list }
             guard let sound = sounds[name] else { throw URLError(.badServerResponse) }

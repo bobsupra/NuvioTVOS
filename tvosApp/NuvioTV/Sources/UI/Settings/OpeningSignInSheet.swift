@@ -22,7 +22,7 @@ struct OpeningSignInSheet: View {
                 .foregroundColor(.white)
             message(L10n.string(
                 "tvos_settings_share_openings_public",
-                fallback: "What you share is public under the name of your GitHub account, so anyone can see which episodes you sent. Nuvio can do nothing else with your account."
+                fallback: "What you share is public under the name of your GitHub account, so anyone can see which episodes and movies you sent. Nuvio can do nothing else with your account."
             ))
 
             if let error {

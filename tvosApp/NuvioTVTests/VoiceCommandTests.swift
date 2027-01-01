@@ -59,6 +59,44 @@ final class VoiceCommandTests: XCTestCase {
         if case .player = command("play the opening") { XCTFail("nothing plays") }
     }
 
+    func testTheSceneAfterTheCreditsAndTimesThatDoNotFit() {
+        for said in ["skip to the post-credits scene", "post credits scene", "go to the scene after the credits", "is there a post-credits scene"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.scene), said)
+        }
+        for said in ["the opening doesn't fit", "the intro is wrong", "wrong opening"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.refuse(.opening)), said)
+        }
+        for said in ["the credits don't fit", "credits are wrong", "the ending is in the wrong place"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.refuse(.ending)), said)
+        }
+        // Movies of these names are still found.
+        if case .player = command("the wrong man", inPlayer: true) { XCTFail("a title") }
+        if case .player = command("play the scene", inPlayer: true) { XCTFail("no such command") }
+    }
+
+    func testTimesSetByHand() {
+        for said in ["mark the opening", "mark the intro by hand", "set the opening manually", "adjust the opening by hand"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.mark(.opening)), said)
+        }
+        for said in ["mark the credits", "mark ending", "set the end credits by hand"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.mark(.ending)), said)
+        }
+        for said in ["mark the scene", "mark a scene in the credits", "mark the post-credits scene"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.mark(.scene)), said)
+        }
+        for said in ["mark the recap", "mark recap by hand", "set the recap manually"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.mark(.recap)), said)
+        }
+        XCTAssertEqual(command("mark by hand", inPlayer: true), .player(.mark(nil)))
+        XCTAssertEqual(command("mark it manually", inPlayer: true), .player(.mark(nil)))
+        XCTAssertEqual(command("remove my times", inPlayer: true), .player(.removeMarks))
+        // Titles, and what isn't said about a time.
+        for said in ["mark of zorro", "the mark", "mark my words", "set the opening", "set it up"] {
+            if case .player(.mark) = command(said, inPlayer: true) { XCTFail(said) }
+        }
+        if case .player = command("mark the opening") { XCTFail("nothing plays") }
+    }
+
     /// `Double` reads "infinity", "nan" and "1e30" as numbers, which no season, episode or part is.
     func testInfinityIsAWordOfTheTitle() {
         func title(_ said: String) -> String? {

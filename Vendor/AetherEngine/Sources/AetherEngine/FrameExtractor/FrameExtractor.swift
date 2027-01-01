@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import os
 
 /// A bounded one-shot still. nil PTS means the source supplied no timestamp;
 /// callers must label the requested time rather than claim a measured one.
@@ -286,6 +287,66 @@ public actor FrameExtractor: StillSource {
     public func thumbnailOutcome(at seconds: Double, maxWidth: Int) async -> StillOutcome {
         await produce(at: seconds, mode: .thumbnail, targetWidth: maxWidth, maxSize: nil,
                       isElective: true)
+    }
+
+    /// What `keyframe(at:maxWidth:)` came back with. `seconds` is nil when the source states no timestamp.
+    public enum KeyframeOutcome: @unchecked Sendable {
+        case image(CGImage, seconds: Double?)
+        case yielded
+        case unavailable
+    }
+
+    /// Whether the last `keyframe` came from a file without an index, where other keyframes may lie between it and
+    /// the asked time.
+    public nonisolated var isNearby: Bool { landedNearby.withLock { $0 } }
+    private nonisolated let landedNearby = OSAllocatedUnfairLock(initialState: false)
+
+    /// A keyframe near `seconds` with the time it really stands at, for a host that looks through a whole stretch
+    /// of a title and has to know which picture it got (Nuvio host patch). In a Matroska file without Cues it takes
+    /// the first keyframe after a cluster shortly before `seconds` instead of reading up to the last one before it.
+    /// Uncached, and yields like a thumbnail.
+    public func keyframe(at seconds: Double, maxWidth: Int) async -> KeyframeOutcome {
+        guard !isShutDown, !isClosingAuxiliaryContext, !isDecodeUnsupported, seconds.isFinite, seconds >= 0 else { return .unavailable }
+        guard !Task.isCancelled else { return .yielded }
+        currentToken?.cancel()
+        boundedCancellation?.cancel()
+        let token = CancelToken()
+        currentToken = token
+        let generation = admissionGeneration
+        defer { if !isShutDown, currentToken === token { scheduleIdleClose() } }
+        if yieldWhile?() == true { return .yielded }
+        let context = self.context
+        let landed = landedNearby
+        let (image, decoded, unsupported) = await withTaskCancellationHandler {
+            await runOnQueue { () -> (CGImage?, Double?, Bool) in
+                if token.isCancelled { return (nil, nil, false) }
+                let began = Date()
+                // Without an index a place takes several reads to find.
+                (context.takesNearby, context.readDeadlineSeconds) = (true, 20)
+                defer { landed.withLock { $0 = context.landedNearby } }
+                let openResult = Self.openContext(context, logFailure: true)
+                guard openResult.opened else { return (nil, nil, openResult.unsupported) }
+                var decoded: Double?
+                var image: CGImage?
+                // Shortly before the end no keyframe may follow any more: a little further back then.
+                for back in [0.0, 12, 30] where back == 0 || (context.whyNone.hasPrefix("end of file") && seconds > back) {
+                    image = context.decodeFrame(at: seconds - back, mode: .thumbnail, targetWidth: maxWidth, maxSize: nil,
+                                                isCancelled: { token.isCancelled }, reportDecodedTime: { decoded = $0 })
+                    if image != nil || token.isCancelled { break }
+                }
+                if image == nil {
+                    EngineLog.emit(String(format: "[FrameExtractor] no keyframe near %.1f s after %.1f s: %@", seconds, Date().timeIntervalSince(began), context.whyNone), category: .swPlayback)
+                }
+                return (image, decoded, false)
+            }
+        } onCancel: {
+            token.cancel()
+        }
+        guard !isShutDown, !isClosingAuxiliaryContext else { return .unavailable }
+        guard generation == admissionGeneration, !Task.isCancelled, !token.isCancelled else { return .yielded }
+        if unsupported { isDecodeUnsupported = true }
+        guard let image else { return .unavailable }
+        return .image(image, seconds: decoded)
     }
 
     /// Produce a frame-accurate, downscaled still for interactive scrubbing.

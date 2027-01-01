@@ -21,7 +21,12 @@ struct OtherSeasonsMatcher {
         /// when one of the two plays faster.
         let firstShift: Double
         var shift: Double
+        /// The last window that surely has it, and the last one it was recognized with.
         var last: Double
+        var heard: Double
+        /// The last one recognized by itself, and how many were.
+        var sure: Double
+        var sureHits: Int
         var hits = 1
         /// The longest time in it without a hit: somebody talks over the music.
         var silence: Double = 0
@@ -37,11 +42,13 @@ struct OtherSeasonsMatcher {
     /// Another season's opening as it plays here, in one part or more.
     private struct Play {
         let episode: Int
-        let start: Double
-        /// It begins like there.
-        let isWhole: Bool
+        var start: Double
+        /// It begins like there, at `beginning`.
+        var isWhole: Bool
+        let beginning: Double
         var shift: Double
         var last: Double
+        var heard: Double
         var silence: Double
         /// As it was told last.
         var end: Double
@@ -72,7 +79,7 @@ struct OtherSeasonsMatcher {
         previous = time
 
         var found: [OpeningMatcher.Finding] = []
-        for index in runs.indices where runs[index].last == time {
+        for index in runs.indices where runs[index].heard == time {
             guard let opening = episodes[runs[index].episode].opening else { continue }
             if let play = runs[index].play ?? playGoingOn(in: runs[index]) {
                 runs[index].play = play
@@ -81,13 +88,13 @@ struct OtherSeasonsMatcher {
                 found.append(finding)
             }
         }
-        for index in plays.indices where !plays[index].isOver && !plays[index].isCutOff && time - plays[index].last > OpeningMatcher.patience {
+        for index in plays.indices where !plays[index].isOver && !plays[index].isCutOff && time - plays[index].heard > OpeningMatcher.patience {
             // The next part may have just begun.
             guard !runs.contains(where: { $0.play == nil && mayBelong($0, to: plays[index]) }) else { continue }
             plays[index].isOver = true
             if let opening = episodes[plays[index].episode].opening, let finding = end(index, opening) { found.append(finding) }
         }
-        runs.removeAll { time - $0.last > OpeningMatcher.patience }
+        runs.removeAll { time - $0.heard > OpeningMatcher.patience }
         return found
     }
 
@@ -100,15 +107,21 @@ struct OtherSeasonsMatcher {
     private mutating func note(_ hit: OpeningMatcher.Hit, at time: Double) {
         let shift = time - hit.time
         guard let index = runs.firstIndex(where: {
-            $0.episode == hit.episode && abs($0.shift - shift) <= OpeningMatcher.tolerance && time - $0.last <= OpeningMatcher.patience
+            $0.episode == hit.episode && abs($0.shift - shift) <= OpeningMatcher.tolerance && time - $0.heard <= OpeningMatcher.patience
         }) else {
             return runs.append(Run(
-                episode: hit.episode, first: time, firstShift: shift, shift: shift, last: time, isFirstHeard: previous == nil
+                episode: hit.episode, first: time, firstShift: shift, shift: shift, last: time, heard: time, sure: time, sureHits: hit.reach == 0 ? 1 : 0,
+                isFirstHeard: previous == nil
             ))
         }
-        guard runs[index].last < time else { return }
-        runs[index].silence = max(runs[index].silence, time - runs[index].last - OpeningMatcher.hop)
-        (runs[index].shift, runs[index].last) = (shift, time)
+        guard runs[index].heard < time else { return }
+        // The longer pieces bridge it, but it still tells how hard it is to hear.
+        if hit.reach == 0 {
+            runs[index].silence = max(runs[index].silence, time - runs[index].sure - OpeningMatcher.hop)
+            runs[index].sure = time
+            runs[index].sureHits += 1
+        }
+        (runs[index].shift, runs[index].last, runs[index].heard) = (shift, max(runs[index].last, time - hit.reach), time)
         runs[index].hits += 1
     }
 
@@ -117,13 +130,13 @@ struct OtherSeasonsMatcher {
         let run = runs[index], start = opening.start + run.firstShift, heard = run.first + OpeningMatcher.window - OpeningMatcher.overlap
         let isWhole = heard - start <= Self.quietEdge, end = opening.end + run.shift
         // A refrain is there twice, and the opening goes on in the place where it was found first.
-        guard run.isDense, run.hits >= (isWhole || run.isFirstHeard ? Self.hitsToBegin : Self.hitsToBeginInside),
+        guard run.isDense, run.sureHits >= (isWhole || run.isFirstHeard ? Self.hitsToBegin : Self.hitsToBeginInside),
               !plays.contains(where: { $0.episode == run.episode && !$0.isOver && !$0.isCutOff }) else { return nil }
         let begins = max(0, isWhole || run.isFirstHeard ? start : heard)
         guard end > begins, end - begins <= PlaybackChapters.maxOpeningSeconds else { return nil }
         plays.append(Play(
             episode: run.episode, start: begins, isWhole: isWhole || (run.isFirstHeard && run.first <= OpeningMatcher.lateStart),
-            shift: run.shift, last: run.last, silence: run.silence, end: end
+            beginning: max(0, start), shift: run.shift, last: run.last, heard: run.heard, silence: run.silence, end: end
         ))
         runs[index].play = plays.count - 1
         return finding(plays.count - 1, .guessed, isCorrection: false)
@@ -131,9 +144,9 @@ struct OtherSeasonsMatcher {
 
     private mutating func goOn(_ index: Int, with run: Run, _ opening: HeardOpening) -> OpeningMatcher.Finding? {
         let wasOver = plays[index].isOver
-        let between = isSamePlace(run, plays[index]) ? run.first - plays[index].last - OpeningMatcher.hop : 0
+        let between = isSamePlace(run, plays[index]) ? run.first - plays[index].heard - OpeningMatcher.hop : 0
         plays[index].silence = max(plays[index].silence, run.silence, between)
-        (plays[index].shift, plays[index].last) = (run.shift, run.last)
+        (plays[index].shift, plays[index].last, plays[index].heard) = (run.shift, run.last, run.heard)
         (plays[index].isOver, plays[index].isCutOff) = (false, false)
         let end = opening.end + run.shift
         guard wasOver || abs(end - plays[index].end) > OpeningSound.sameTimes else { return nil }
@@ -143,8 +156,13 @@ struct OtherSeasonsMatcher {
 
     /// Where it ended here: like there, or where the sound stopped being the same.
     private mutating func end(_ index: Int, _ opening: HeardOpening) -> OpeningMatcher.Finding? {
+        // What is hard to hear in the middle isn't heard at the edges for longer.
+        let quietEdge = Self.quietEdge + min(plays[index].silence, OpeningMatcher.patience)
+        if !plays[index].isWhole, plays[index].start - plays[index].beginning <= quietEdge {
+            (plays[index].start, plays[index].isWhole) = (plays[index].beginning, true)
+        }
         let play = plays[index], last = opening.end + play.shift, heard = play.last + OpeningMatcher.overlap
-        let hasEnd = last - heard <= Self.quietEdge + min(play.silence, OpeningMatcher.patience)
+        let hasEnd = last - heard <= quietEdge
         plays[index].end = hasEnd ? last : heard
         // A third season plays more of the same opening, and so does this one.
         let isPartOfLonger = plays.contains {

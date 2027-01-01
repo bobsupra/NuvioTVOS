@@ -24,6 +24,7 @@ enum SettingsSearchPage: String, CaseIterable, Codable, Sendable {
     case subtitlePresets
     case sideloadUpdates
     case usenetSettings
+    case themeprint
 }
 
 /// One setting (or group of settings) a search finds, as `scripts/generate_settings_search_index.py`

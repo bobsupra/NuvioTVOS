@@ -154,7 +154,7 @@ enum PlaybackChapters {
             let kind: Kind
             if interval.isIntro {
                 kind = .opening
-            } else if interval.isEnding {
+            } else if interval.isEnding || interval.isMovieCredits {
                 kind = .ending
             } else {
                 return nil
@@ -173,7 +173,7 @@ enum PlaybackChapters {
     static func snapEdges(chapters: [PlaybackChapter], segments: [SkipInterval], duration: Double) -> [Double] {
         guard duration > 2 else { return [] }
         let starts = chapters.map(\.startSeconds)
-        let edges = segments.filter { $0.isIntro || $0.isEnding }.flatMap { [$0.startTime, $0.endTime] }
+        let edges = segments.filter { $0.isIntro || $0.isEnding || $0.isMovieCredits }.flatMap { [$0.startTime, $0.endTime] }
         return Array(Set((starts + edges).filter { $0.isFinite && $0 >= 1 && $0 <= duration - 1 })).sorted()
     }
 

@@ -168,11 +168,21 @@ enum OpeningSound {
     }
 
     static func isSameKind(_ a: SkipInterval, _ b: SkipInterval) -> Bool {
-        a.isIntro == b.isIntro && isEnding(a) == isEnding(b) && (a.isIntro || isEnding(a))
+        a.isIntro == b.isIntro && isEnding(a) == isEnding(b) && (a.isIntro || isEnding(a) || a.type.lowercased() == b.type.lowercased())
     }
 
     static func isEnding(_ interval: SkipInterval) -> Bool {
         interval.isEnding || interval.type == SkipInterval.creditsBeforeSceneType
+    }
+
+    /// The ending measured on this very file, for the season's next episodes to know its music. Not one that goes on
+    /// after a scene: the music would lead past that scene.
+    static func measuredEnding(in segments: [SkipInterval], duration: Double) -> HeardOpening? {
+        let endings = segments.filter(isEnding)
+        guard endings.count == 1, let ending = endings.first, ending.isEnding, ending.provider != provider, isSure(ending),
+              ending.endTime - ending.startTime >= shortestSkip,
+              ending.endTime - ending.startTime <= longestEnding(ofDuration: duration) else { return nil }
+        return HeardOpening(start: ending.startTime, end: min(ending.endTime, duration))
     }
 
     /// Whether nothing better than what is known of the file's ending can be heard.
@@ -217,6 +227,13 @@ enum OpeningSound {
         return SkipInterval(
             startTime: times.start, endTime: min(times.end, duration), type: isIntro ? "intro" : "outro", provider: provider
         )
+    }
+
+    /// The same for a recap: in the first half, and as long as its chapters are.
+    static func toldRecap(_ times: HeardOpening?, duration: Double, by provider: String) -> SkipInterval? {
+        guard let times, times.start >= 0, times.end <= duration / 2,
+              PlaybackChapters.extraSeconds.contains(times.end - times.start) else { return nil }
+        return SkipInterval(startTime: times.start, endTime: times.end, type: "recap", provider: provider)
     }
 
     /// The opening somebody else marked in this episode, if it has an opening's length.
@@ -293,6 +310,11 @@ struct HeardEpisode: Codable, Equatable, Sendable {
     /// Only another season told it so far, and this one may play more: nil once two of its episodes
     /// were compared past both ends.
     var isInherited: Bool?
+    /// Set only to compare with, for the ending of a show without ready-made songs: every episode closes
+    /// with the same studio jingles, so only the ending's beginning tells where it begins.
+    var isToldByBeginning: Bool?
+    /// The music of this ending was heard in another episode as well.
+    var isAlike: Bool?
     /// Set only in memory for ready-made themes from another episode range of the same anime:
     /// lower priority than the episode's listed theme and never shared under this episode number.
     var isOtherEpisodeTheme: Bool?
@@ -312,6 +334,14 @@ struct HeardEpisode: Codable, Equatable, Sendable {
         return reached >= end
     }
 
+    /// With what was heard of the same file before and is missing here.
+    func filled(from before: HeardEpisode?) -> HeardEpisode {
+        guard let before else { return self }
+        var copy = self
+        copy.pieces = (pieces + before.pieces.filter { !covers($0.start, $0.end) }).sorted { $0.start < $1.start }
+        return copy
+    }
+
     /// Seconds of the opening that were heard: what the next episodes are compared with.
     var heardOpeningSeconds: Double {
         guard let opening else { return 0 }
@@ -323,6 +353,13 @@ struct HeardEpisode: Codable, Equatable, Sendable {
     var hasWholeOpening: Bool {
         guard let opening else { return false }
         return heardOpeningSeconds >= 0.9 * (opening.end - opening.start)
+    }
+
+    /// How the recap at `times` sounded: a part of it tells another release where all of it is. Nil when too little of it was heard.
+    func recap(at times: HeardOpening) -> HeardEpisode? {
+        var recap = HeardEpisode(episode: episode, pieces: pieces, opening: times).trimmed
+        recap.pieces = Array(recap.pieces.sorted { $0.start < $1.start }.prefix(RecapMatcher.mostPieces))
+        return recap.heardOpeningSeconds >= min(RecapMatcher.leastHeard, (times.end - times.start) / 2) ? recap : nil
     }
 
     /// Without the pieces the opening has no part in, once it is known.
@@ -339,6 +376,9 @@ struct OpeningMatcher {
     /// What is compared at once, and how often.
     static let window: Double = 3
     static let hop: Double = 1
+    /// In noise, or while somebody talks, a longer piece is recognized where a window isn't: it begins
+    /// that much earlier and ends with it.
+    static let reach: Double = 3
     /// A window is still recognized with this much of the opening in it, which tells the edges.
     static let overlap: Double = 1
     /// Windows in a row before an opening another episode knows counts as found.
@@ -350,6 +390,8 @@ struct OpeningMatcher {
     static let mostHits = 0.6
     /// A longer silence between hits ends the stretch; speech over the music makes shorter ones.
     static let patience: Double = 6
+    /// So much of an ending is its beginning, in seconds and as a share of it: the jingles come after that.
+    static let beginning = (seconds: 25.0, share: 0.6)
     /// The player's sound arrives a few seconds late, so an opening right at the start is first
     /// heard from its middle. Heard this early, it is taken to have begun with the episode.
     static let lateStart: Double = 10
@@ -367,6 +409,9 @@ struct OpeningMatcher {
     struct Hit: Equatable {
         let episode: Int
         let time: Double
+        /// How much earlier the piece begins that was recognized: what sounds the same may be over by now, and a few
+        /// notes are enough. It tells that something goes on, not that it is there.
+        var reach: Double = 0
     }
 
     /// What a finding stands on, the weakest first.
@@ -405,7 +450,9 @@ struct OpeningMatcher {
         /// This episode's time less the other's.
         let shift: Double
         let first: Double
+        /// The last window that surely has it, and the last one it was recognized with.
         var last: Double
+        var heard: Double
         var hits = 1
         var hitsInOpening: Int
         var hitsBeforeOpening: Int
@@ -474,32 +521,33 @@ struct OpeningMatcher {
         for hit in hits where !isOfAnotherSeason(hit) {
             let shift = time - hit.time
             if let index = runs.firstIndex(where: {
-                $0.episode == hit.episode && abs($0.shift - shift) <= Self.tolerance && time - $0.last <= Self.patience
+                $0.episode == hit.episode && abs($0.shift - shift) <= Self.tolerance && time - $0.heard <= Self.patience
             }) {
-                if runs[index].last < time {
-                    runs[index].last = time
+                if runs[index].heard < time {
+                    runs[index].heard = time
+                    runs[index].last = max(runs[index].last, time - hit.reach)
                     runs[index].hits += 1
-                    if isInsideOpening(hit) { runs[index].hitsInOpening += 1 }
-                    if isBeforeOpening(hit) { runs[index].hitsBeforeOpening += 1 }
+                    if hit.reach == 0, isInsideOpening(hit) { runs[index].hitsInOpening += 1 }
+                    if hit.reach == 0, isBeforeOpening(hit) { runs[index].hitsBeforeOpening += 1 }
                 }
             } else {
                 runs.append(Run(
-                    episode: hit.episode, shift: shift, first: time, last: time,
-                    hitsInOpening: isInsideOpening(hit) ? 1 : 0,
-                    hitsBeforeOpening: isBeforeOpening(hit) ? 1 : 0,
+                    episode: hit.episode, shift: shift, first: time, last: time, heard: time,
+                    hitsInOpening: hit.reach == 0 && isInsideOpening(hit) ? 1 : 0,
+                    hitsBeforeOpening: hit.reach == 0 && isBeforeOpening(hit) ? 1 : 0,
                     isFirstHeard: previous == nil
                 ))
             }
         }
         previous = time
 
-        for index in runs.indices where runs[index].last == time {
+        for index in runs.indices where runs[index].heard == time {
             var run = runs[index]
             if let finding = known(&run) { found.append(finding) }
             runs[index] = run
         }
-        let over = runs.filter { time - $0.last > Self.patience }
-        runs.removeAll { time - $0.last > Self.patience }
+        let over = runs.filter { time - $0.heard > Self.patience }
+        runs.removeAll { time - $0.heard > Self.patience }
         for run in over { join(run) }
         for index in stretches.indices where stretches[index].isHeld && !runs.contains(where: { mayGoOn(stretches[index], in: $0) }) {
             stretches[index].isHeld = false
@@ -536,7 +584,9 @@ struct OpeningMatcher {
             : Double(Self.hitsToKnow)
         guard Double(run.hitsInOpening) >= neededHits else { return nil }
         let there = run.last - run.shift, end = opening.end + run.shift
-        guard there > opening.start - Self.overlap, there < opening.end - Self.overlap, end > 0 else { return nil }
+        guard there > opening.start - Self.overlap, there < opening.end - Self.overlap, end > 0,
+              other.isToldByBeginning != true
+                || there <= opening.start + min(Self.beginning.seconds, Self.beginning.share * (opening.end - opening.start)) else { return nil }
         let isFallback = other.isOtherEpisodeTheme == true
         let basis: Basis = isFallback ? .paired : other.isInherited == true ? .inherited : other.isCertain ? .known : other.hasSureOpening ? .paired : .unsure
         func finding(_ index: Int, _ basis: Basis, isCorrection: Bool = false) -> Finding {
@@ -591,6 +641,8 @@ struct OpeningMatcher {
     /// The same sound in both episodes is over: a part of an opening nobody knows yet, or all of it.
     private mutating func join(_ run: Run) {
         let isInherited = episodes[run.episode].isInherited == true
+        // A scene both play before it, with another one in between, is no part of an opening that is known.
+        if isInherited, let opening = episodes[run.episode].opening, run.last - run.shift <= opening.start { return }
         guard isInherited || !episodes[run.episode].isCertain, run.telling.map({ tellings[$0].isProven }) != true,
               isInherited || !run.isFirstHeard || run.first <= Self.lateStart,
               // Most windows in between have to agree, not just a few.
@@ -670,6 +722,37 @@ struct OpeningMatcher {
     }
 }
 
+/// Tells where an episode's recap is from how the same episode sounded in another release. The two go alike from
+/// one end to the other, so a few seconds of the recap in the same place say where all of it is.
+struct RecapMatcher {
+    static let hitsToKnow = 4
+    /// What is kept of a recap, in minutes and in seconds.
+    static let mostPieces = 2
+    static let leastHeard: Double = 20
+
+    private let recaps: [HeardOpening?]
+    private var runs: [(recap: Int, shift: Double, last: Double, hits: Int)] = []
+
+    init(sounds: [HeardEpisode]) { recaps = sounds.map(\.opening) }
+
+    /// Takes the window that begins at `time`; returns the recap once it is certain.
+    mutating func add(at time: Double, hits: [OpeningMatcher.Hit]) -> HeardOpening? {
+        runs.removeAll { time - $0.last > OpeningMatcher.patience }
+        for hit in hits where recaps.indices.contains(hit.episode) {
+            // The scenes around it are in the pieces as well, but only the recap itself counts.
+            guard let recap = recaps[hit.episode], hit.time >= recap.start - OpeningMatcher.window, hit.time < recap.end else { continue }
+            let shift = time - hit.time
+            guard let index = runs.firstIndex(where: { $0.recap == hit.episode && abs($0.shift - shift) <= OpeningMatcher.tolerance }) else {
+                runs.append((hit.episode, shift, time, 1))
+                continue
+            }
+            if runs[index].last < time { (runs[index].last, runs[index].hits) = (time, runs[index].hits + 1) }
+            if runs[index].hits >= Self.hitsToKnow { return HeardOpening(start: max(0, recap.start + shift), end: recap.end + shift) }
+        }
+        return nil
+    }
+}
+
 /// Listens to the beginning of an episode: keeps how it sounds and compares it with the
 /// season's other episodes.
 actor OpeningListener {
@@ -717,10 +800,15 @@ actor OpeningListener {
     private struct Window {
         let time: Double
         let signature: SHSignature
+        /// Of the longer piece that ends with it. Nil right after a gap.
+        let longer: SHSignature?
         let isAfterGap: Bool
     }
 
     private var windows: [Window] = []
+    /// How this episode's recap sounded in other releases, until it is found.
+    private var recap: (matcher: RecapMatcher, session: SHSession, onFound: @Sendable (HeardOpening) -> Void)?
+    private var hasRecapToCompare = false
     private var isAfterGap = false
     private var hasMore = false
 
@@ -729,6 +817,8 @@ actor OpeningListener {
     private var pieceEnd: Double = 0
     /// The last seconds of sound, for the next window.
     private var recent: [Float] = []
+    /// So many of the samples are before the next window.
+    private var past = 0
     private var recentStart: Double = 0
     private var expected: Double?
     private var rate: Double = 0
@@ -780,6 +870,20 @@ actor OpeningListener {
         hasMore = !windows.isEmpty
     }
 
+    /// Looks for the recap as well, also in what was heard already.
+    func listenForRecap(_ sounds: [HeardEpisode], onFound: @escaping @Sendable (HeardOpening) -> Void) {
+        recap = Self.session(comparingWith: sounds).map { (RecapMatcher(sounds: sounds), $0, onFound) }
+        hasRecapToCompare = recap != nil && !windows.isEmpty
+    }
+
+    private func compareWithRecap(_ window: Window) async {
+        guard let session = recap?.session else { return }
+        let hits = await Self.hits(of: window.signature, in: session)
+        guard let found = recap?.matcher.add(at: window.time, hits: hits) else { return }
+        recap?.onFound(found)
+        recap = nil
+    }
+
     private static func session(comparingWith others: [HeardEpisode]) -> SHSession? {
         let catalog = SHCustomCatalog()
         var isEmpty = true
@@ -802,6 +906,7 @@ actor OpeningListener {
         if expected.map({ abs(tap.sourceTime - $0) > 0.05 }) ?? true || sampleRate != rate {
             closePiece()
             recent.removeAll(keepingCapacity: true)
+            past = 0
             // A skip or a step back mostly lands in what was heard ahead, and the sound goes on from there.
             if sampleRate != rate || tap.sourceTime < unbroken.start || tap.sourceTime > unbroken.end {
                 matcher.gap()
@@ -816,27 +921,44 @@ actor OpeningListener {
         keep(sound, from: tap.sourceTime, to: end)
 
         while hasMore { await compareAgain() }
+        if hasRecapToCompare {
+            hasRecapToCompare = false
+            for window in windows { await compareWithRecap(window) }
+        }
         if recent.isEmpty { recentStart = tap.sourceTime }
         recent.append(contentsOf: UnsafeBufferPointer(start: samples, count: Int(sound.frameLength)))
-        let window = Int(OpeningMatcher.window * rate), hop = Int(OpeningMatcher.hop * rate)
-        while recent.count >= window {
-            let time = recentStart
-            let signature = time > unbroken.window ? Self.signature(of: recent[..<window], rate: rate) : nil
-            recent.removeFirst(hop)
+        let window = Int(OpeningMatcher.window * rate), hop = Int(OpeningMatcher.hop * rate), reach = Int(OpeningMatcher.reach * rate)
+        while recent.count >= past + window {
+            let time = recentStart, isNew = time > unbroken.window
+            let signature = isNew ? Self.signature(of: recent[past..<past + window], rate: rate) : nil
+            let longer = isNew && past == reach ? Self.signature(of: recent[..<(past + window)], rate: rate) : nil
+            past += hop
             recentStart += OpeningMatcher.hop
+            if past > reach {
+                recent.removeFirst(past - reach)
+                past = reach
+            }
             guard let signature else { continue }
             unbroken.window = time
-            let current = Window(time: time, signature: signature, isAfterGap: isAfterGap)
+            let current = Window(time: time, signature: signature, longer: longer, isAfterGap: isAfterGap)
             isAfterGap = false
             if windows.count == Self.maxWindows { windows.removeFirst() }
             windows.append(current)
             await compare(current)
+            await compareWithRecap(current)
         }
     }
 
     private func compare(_ window: Window) async {
         guard let session else { return }
-        let hits = await Self.hits(of: window.signature, in: session)
+        var hits = await Self.hits(of: window.signature, in: session)
+        if let longer = window.longer {
+            for hit in await Self.hits(of: longer, in: session) {
+                let time = hit.time + OpeningMatcher.reach
+                guard !hits.contains(where: { $0.episode == hit.episode && abs($0.time - time) <= OpeningMatcher.tolerance }) else { continue }
+                hits.append(.init(episode: hit.episode, time: time, reach: OpeningMatcher.reach))
+            }
+        }
         if let finding = matcher.add(at: window.time, hits: hits) { take(finding) }
         let end = basis == .guessed ? heard.opening.map { matcher.heardEnd(of: $0) } : .some(nil)
         // Nobody follows it while everything is compared again.
@@ -861,9 +983,12 @@ actor OpeningListener {
     }
 
     private func take(_ finding: OpeningMatcher.Finding) {
-        // Where another season's opening ends is put right later, so its beginning is what was refused.
+        // Where another season's opening ends is put right later, so its beginning is what was refused. That is put right too
+        // when it was hard to hear.
         guard !refused.contains(where: {
-            $0.isSame(as: finding.opening) || (finding.basis == .guessed && abs($0.start - finding.opening.start) < OpeningSound.sameTimes)
+            $0.isSame(as: finding.opening)
+                || (finding.basis == .guessed && abs($0.start - finding.opening.start) < OpeningSound.sameTimes)
+                || ((finding.basis == .guessed || finding.basis == .inherited) && OpeningSound.isSamePlace($0, finding.opening))
         }) else { return }
         let other = others[finding.other]
         // Its own sound from last time goes on just like it, wherever the opening ends.
@@ -953,7 +1078,7 @@ enum OpeningSoundStore {
     static let maxKnown = 4
     /// Without an opening they only wait for the next episode to be compared with.
     static let maxUnknown = 2
-    static let maxSeasons = 100
+    static let maxSeasons = 200
     /// The last two of a season, and three seasons of them, are enough to try: most shows change
     /// their opening once or twice, if at all.
     static let maxOfAnotherSeason = 2
@@ -967,6 +1092,24 @@ enum OpeningSoundStore {
         guard let data = try? Data(contentsOf: file(show: show, season: season, in: folder)) else { return [] }
         return (try? PropertyListDecoder().decode([HeardEpisode].self, from: data)) ?? []
     }
+
+    /// The endings of a show without ready-made songs stand beside its openings.
+    static func endings(of show: String) -> String { show + "#ending" }
+
+    /// What the endings of this season and of the one before sounded like, for another episode to be compared with.
+    static func loadEndings(show: String, season: Int, without episode: Int, in folder: URL = folder) -> [HeardEpisode] {
+        [season, season - 1].filter { $0 > 0 }.flatMap { one in
+            load(show: endings(of: show), season: one, in: folder).filter { $0.isCertain && (one != season || $0.episode != episode) }
+        }.map {
+            var one = $0.trimmed
+            one.isToldByBeginning = true
+            return one
+        }
+    }
+
+    /// Whether a show's endings may be known by their music: many play another song after every episode. Two of them
+    /// don't tell that yet, because some shows have two endings in turn.
+    static func areEndingsAlike(_ songs: [HeardEpisode]) -> Bool { songs.count < 3 || songs.contains { $0.isAlike == true } }
 
     /// The other seasons' certain openings, the nearest season first.
     static func load(show: String, otherSeasons seasons: [Int], in folder: URL = folder) -> [HeardEpisode] {

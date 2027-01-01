@@ -44,6 +44,8 @@ struct SharedOpenings: Codable, Equatable, Sendable {
         case anonymous
 
         var provider: String { self == .accounts ? OpeningSound.sharedProvider : OpeningSound.anonymousProvider }
+        /// For what one of them set by hand.
+        var providerByHand: String { self == .accounts ? SkipMarking.sharedProvider : SkipMarking.anonymousProvider }
     }
 
     /// Where the opening and the ending are in one file.
@@ -57,9 +59,32 @@ struct SharedOpenings: Codable, Equatable, Sendable {
         var names: [String]?
         var opening: HeardOpening?
         var ending: HeardOpening?
+        var recap: HeardOpening?
         /// Times the viewer said don't fit, whoever told them. Only in what is kept here; nil is not known.
         var wrongOpenings: [HeardOpening]?
         var wrongEndings: [HeardOpening]?
+        /// A film's closing credits, or those somebody said don't fit: the same rule would find them again.
+        var credits: SharedCredits?
+        var wrongCredits: SharedCredits?
+        /// Which of these a viewer set by hand ("opening", "recap", "ending", "credits"), and how many set the same. An ending
+        /// with a scene in it is where the credits are.
+        var byHand: [String: Int]?
+
+        /// What was set by hand, as the player skips it: it goes before whatever Nuvio finds itself.
+        func marks(isFilm: Bool, by kind: Kind) -> [SkipInterval] {
+            var marks: [SkipInterval] = []
+            if byHand?["opening"] != nil, let opening {
+                marks.append(SkipInterval(startTime: opening.start, endTime: opening.end, type: "intro", provider: kind.providerByHand))
+            }
+            if byHand?["recap"] != nil, let recap {
+                marks.append(SkipInterval(startTime: recap.start, endTime: recap.end, type: "recap", provider: kind.providerByHand))
+            }
+            if byHand?["ending"] != nil || byHand?["credits"] != nil {
+                let parts = credits?.parts ?? ending.map { [$0] } ?? []
+                marks += SkipMarking.endings(parts, isFilm: isFilm, by: kind.providerByHand)
+            }
+            return marks.filter { $0.startTime >= 0 && $0.startTime < $0.endTime && $0.endTime <= duration + 1 }
+        }
     }
 
     /// A file's whole name as a hash: enough to tell the same name again, but it can't be read from it.
@@ -78,11 +103,33 @@ struct SharedOpenings: Codable, Equatable, Sendable {
         var language: String?
     }
 
+    /// An episode whose recap somebody sent the sound of: a file of its own (`OpeningDatabase.recaps`).
+    struct Recap: Codable, Equatable, Sendable {
+        var season: Int
+        var episode: Int
+        var language: String?
+    }
+
     static let format = 1
 
     var format = SharedOpenings.format
     var files: [File] = []
     var openings: [Learned] = []
+    var recaps: [Recap]?
+    /// How many viewers say that a season ("2") or an episode ("2:7") has no opening. Only where none is known.
+    var without: [String: Int]?
+
+    /// One may be mistaken.
+    static let enoughToBelieve = 2
+
+    /// Whether to stop asking for an opening there, by what both ways of sharing brought. The voices for the season and for
+    /// the episode aren't added up: one viewer can say both.
+    static func isWithoutOpening(season: Int, episode: Int, in shared: [SharedOpenings]) -> Bool {
+        let voices = { (place: String) in shared.reduce(0) { $0 + ($1.without?[place] ?? 0) } }
+        let withOpening = shared.flatMap(\.files).filter { $0.season == season && $0.opening != nil }
+        if withOpening.isEmpty, !shared.contains(where: { $0.openings.contains { $0.season == season } }), voices("\(season)") >= enoughToBelieve { return true }
+        return !withOpening.contains { $0.episode == episode } && voices("\(season):\(episode)") >= enoughToBelieve
+    }
 
     /// The same size and length is the same file, unless its sounds differ: some add-ons only say
     /// about how big a file is, so the same name and length will do as well. Without the size, the
@@ -102,6 +149,13 @@ struct SharedOpenings: Codable, Equatable, Sendable {
         }
         guard same == nil, let name else { return same }
         return ofEpisode.first { $0.names?.contains(name) == true && abs($0.duration - duration) < 1 && !hasOtherSounds($0) }
+    }
+
+    /// Told by nobody but the viewer, who took it back.
+    mutating func forgetOpening(like times: HeardOpening, season: Int, episode: Int) {
+        for index in files.indices where files[index].season == season && files[index].episode == episode {
+            if files[index].opening.map(times.isSame) == true { files[index].opening = nil }
+        }
     }
 
     /// Adds a file's times, or puts them in place of its older ones.
@@ -249,6 +303,19 @@ actor OpeningDatabase {
         return await task.value
     }
 
+    /// What both ways of sharing know about a show, for what viewers set by hand and said about a season. While neither
+    /// has the season's opening, their answers are as young as those for its sounds, which are looked up at the same moment.
+    func both(_ show: String, season: Int?) async -> [(kind: SharedOpenings.Kind, shared: SharedOpenings)] {
+        var all: [(kind: SharedOpenings.Kind, shared: SharedOpenings)] = [], isKnown = season == nil
+        for kind in SharedOpenings.Kind.allCases {
+            let isEnough = isKnown
+            guard let one = await shared(show, by: kind, enough: { one in isEnough || season.map { !one.sounds(season: $0).isEmpty } ?? true }) else { continue }
+            if let season, !one.sounds(season: season).isEmpty { isKnown = true }
+            all.append((kind, one))
+        }
+        return all
+    }
+
     /// A season's openings learned by viewers. Those without an account are asked only when the others have none.
     func sounds(_ show: String, season: Int) async -> [HeardEpisode] {
         for kind in SharedOpenings.Kind.allCases {
@@ -267,6 +334,24 @@ actor OpeningDatabase {
         return []
     }
 
+    private struct RecapSounds: Decodable {
+        struct Sound: Decodable { let sound: HeardEpisode }
+        let sounds: [Sound]
+    }
+
+    /// How the recap of this very episode sounds in the releases viewers played, in any language: another dub simply doesn't match.
+    func recaps(_ show: String, season: Int, episode: Int) async -> [HeardEpisode] {
+        guard let site else { return [] }
+        var found: [HeardEpisode] = []
+        for kind in SharedOpenings.Kind.allCases {
+            guard await shared(show, by: kind)?.recaps?.contains(where: { $0.season == season && $0.episode == episode }) == true,
+                  let data = try? await fetch(site.appendingPathComponent("data/recaps/\(kind.rawValue)/\(show)-\(season)-\(episode).json")),
+                  let recaps = try? JSONDecoder().decode(RecapSounds.self, from: data) else { continue }
+            found += recaps.sounds.map(\.sound)
+        }
+        return found
+    }
+
     // MARK: Found here
 
     static let maxOwnFiles = 500
@@ -280,6 +365,17 @@ actor OpeningDatabase {
     func keep(_ file: SharedOpenings.File, of title: String) {
         var kept = own(title)
         kept.keep(file, atMost: Self.maxOwnFiles)
+        save(kept, of: title)
+    }
+
+    /// The viewer took back the times this one was learned from.
+    func forgetOpening(like times: HeardOpening, season: Int, episode: Int, of title: String) {
+        var kept = own(title)
+        kept.forgetOpening(like: times, season: season, episode: episode)
+        save(kept, of: title)
+    }
+
+    private func save(_ kept: SharedOpenings, of title: String) {
         try? FileManager.default.createDirectory(at: ownFolder, withIntermediateDirectories: true)
         try? JSONEncoder().encode(kept).write(to: ownFile(title), options: .atomic)
         OpeningSoundStore.prune(ownFolder)

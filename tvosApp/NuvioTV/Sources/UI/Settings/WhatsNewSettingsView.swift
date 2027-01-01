@@ -171,7 +171,7 @@ struct WhatsNewSettingsView: View {
                 subtitle: ""
             ) {
                 SettingsToggleRow(
-                    title: L10n.string("tvos_settings_opening_by_sound", fallback: "Recognize Openings and Endings by Sound"),
+                    title: L10n.string("tvos_settings_opening_by_sound", fallback: "Openings and Endings by Sound"),
                     subtitle: L10n.string(
                         "tvos_settings_whats_new_openings_subtitle",
                         fallback: "On-device ShazamKit matching for 14,600+ anime songs and learned TV intros — Skip buttons fit every release with zero extra bandwidth (on by default, AetherEngine)."

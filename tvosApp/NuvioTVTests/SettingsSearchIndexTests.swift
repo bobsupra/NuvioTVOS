@@ -152,6 +152,23 @@ final class SettingsSearchIndexTests: XCTestCase {
         XCTAssertTrue(iptvResults.contains("Show Live TV Row on Home"))
     }
 
+    func testThemeprintAndItsSwitchesAreFound() throws {
+        let index = try bundledIndex()
+        func found(_ query: String) -> [String] { SettingsSearchEngine.results(for: query, in: index).map(\.entry.titleText) }
+        for query in ["themeprint", "theme print", "share openings", "share credits", "don't share", "github", "anonymous", "sdílení"] {
+            XCTAssertTrue(found(query).prefix(4).contains("Themeprint"), "\(query): \(found(query).prefix(5))")
+        }
+        for query in ["credits by picture", "post-credits", "movie credits", "závěrečné titulky"] {
+            XCTAssertTrue(found(query).prefix(4).contains("Credits and Scenes Between Them by Picture"), "\(query): \(found(query).prefix(5))")
+        }
+        XCTAssertTrue(found("25 minutes").prefix(3).contains("Look Right After the Start"), "\(found("25 minutes").prefix(5))")
+        for query in ["mark by hand", "mark opening", "ručně"] {
+            XCTAssertTrue(found(query).prefix(3).contains("Offer to Mark by Hand"), "\(query): \(found(query).prefix(5))")
+        }
+        XCTAssertTrue(found("shazam").prefix(3).contains("Openings and Endings by Sound"), "\(found("shazam").prefix(5))")
+        XCTAssertTrue(found("recognize openings").prefix(3).contains("Openings and Endings by Sound"), "\(found("recognize openings").prefix(5))")
+    }
+
     func testTheRealListFindsSettingsByCommonSynonymsAndMissingGroupNames() throws {
         let index = try bundledIndex()
         XCTAssertEqual(SettingsSearchEngine.results(for: "oled", in: index).first?.entry.titleText, "AMOLED Mode")

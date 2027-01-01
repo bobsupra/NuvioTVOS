@@ -7,6 +7,12 @@ enum VoicePlayerAction: Equatable {
     case pause, play, stop, close, nextEpisode, previousEpisode, skipIntro, restart, nextChapter, previousChapter
     /// To where the opening or the ending starts, to watch it: also after it was skipped.
     case watch(PlaybackChapters.Kind)
+    /// To the scene between or after the credits.
+    case scene
+    /// The time of the opening, the ending or the credits is wrong.
+    case refuse(PlaybackChapters.Kind)
+    /// Sets the times by hand: of the opening, the ending or a scene in it, or first asks which.
+    case mark(SkipMarking.What?), removeMarks
     /// The player's own panel: subtitles, audio and speed, the episodes or the sources.
     case open(Panel)
     case faster, slower, normalSpeed, speed(Double)
@@ -326,6 +332,16 @@ extension VoicePlayerAction {
         (.opening, ["intro", "opening", "introduction", "op", "opening song", "opening credits", "opening theme"]),
         (.ending, ["outro", "ending", "credits", "end credits", "ending song", "ending theme", "closing credits"]),
     ]
+    private static let scenes: Set<String> = Set(["post credits", "post credit", "after credits", "after credit", "mid credits", "mid credit", "end credits", "end credit"].map { "\($0) scene" })
+        .union(["post credits", "scene after the credits", "scene after credits", "scene in the credits", "scene between the credits", "scenes between the credits", "scene during the credits"])
+    private static let askingForScene = ["is there a", "is there any", "are there any", "does it have a"]
+    private static let misfits = ["doesnt fit", "dont fit", "does not fit", "do not fit", "doesnt match", "dont match", "does not match", "do not match", "is wrong", "are wrong", "is not right", "are not right",
+                                  "is in the wrong place", "are in the wrong place"]
+    private static let marking = ["mark", "set", "adjust", "correct"]
+    private static let byHand = ["by hand", "manually", "myself"]
+    private static let markedScenes: Set<String> = ["scene", "scene in the credits", "scene in the ending", "scene between the credits", "scene after the credits", "post credits scene"]
+    private static let markedRecaps: Set<String> = ["recap", "summary", "previously on", "last time"]
+    private static let unmarks: Set<String> = Set(["remove", "delete", "clear"].flatMap { ["\($0) my times", "\($0) my marks", "\($0) the times i set"] })
     private static let watching = ["go to", "go back to", "back to", "skip to", "skip back to", "skip ahead to", "jump to", "jump back to", "rewind to", "fast forward to",
                                    "play", "watch", "show", "show me", "replay", "dont skip", "do not skip", "i want to watch", "i want to see", "let me watch", "let me see"]
     private static let panels: [(Panel, Set<String>)] = [
@@ -348,6 +364,17 @@ extension VoicePlayerAction {
         "go to 0", "go to zero", "replay", "replay it", "replay this", "play it again", "play again", "play this again", "watch it again", "watch again", "again", "repeat", "repeat it",
     ]
 
+    /// "mark the opening", "set the credits by hand", "mark by hand". With another verb than "mark" only by hand.
+    private static func mark(_ words: VoiceWords) -> VoicePlayerAction? {
+        let plain = words.plain
+        if byHand.contains(where: { plain == "mark \($0)" || plain == "mark it \($0)" || plain == "mark this \($0)" }) { return .mark(nil) }
+        let isByHand = words.before(byHand) != nil
+        guard isByHand || plain.hasPrefix("mark "), let rest = words.after(marking)?.dropping(ends: byHand).dropping(starts: ["the", "a"]).plain.replacingOccurrences(of: "-", with: " ") else { return nil }
+        if markedScenes.contains(rest) { return .mark(.scene) }
+        if markedRecaps.contains(rest) { return .mark(.recap) }
+        return songs.first { $0.1.contains(rest) }.map { .mark($0.0 == .opening ? .opening : .ending) }
+    }
+
     init?(_ words: VoiceWords) {
         let plain = words.plain
         if Self.restarts.contains(plain) { self = .restart; return }
@@ -356,6 +383,11 @@ extension VoicePlayerAction {
         if Self.intros.contains(plain) { self = .skipIntro; return }
         if let song = words.after(Self.watching)?.dropping(starts: ["the"]).plain,
            let kind = Self.songs.first(where: { $0.1.contains(song) })?.0 { self = .watch(kind); return }
+        if Self.scenes.contains(words.dropping(starts: Self.watching + Self.askingForScene + ["the"]).plain.replacingOccurrences(of: "-", with: " ")) { self = .scene; return }
+        if let wrong = (words.before(Self.misfits) ?? words.after(["wrong", "thats the wrong", "that is the wrong"]))?.dropping(starts: ["the"]).plain,
+           let kind = Self.songs.first(where: { $0.1.contains(wrong) })?.0 { self = .refuse(kind); return }
+        if Self.unmarks.contains(plain) { self = .removeMarks; return }
+        if let mark = Self.mark(words) { self = mark; return }
         if Self.pauses.contains(plain) { self = .pause; return }
         if Self.plays.contains(plain) { self = .play; return }
         if Self.closes.contains(plain) { self = .close; return }

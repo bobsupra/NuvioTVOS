@@ -72,6 +72,7 @@ extension PlayerView {
             .animation(.playerControls, value: viewModel.showSettingsPanel)
             .animation(.playerControls, value: viewModel.showNextEpisodeCard)
             .animation(.playerControls, value: viewModel.showSkipSegmentCard)
+            .animation(.playerControls, value: viewModel.showMarkCard)
             .animation(.playerControls, value: viewModel.postPlayState.isVisible)
             .animation(.easeOut(duration: 0.16), value: viewModel.isScrubbing)
             .animation(.easeOut(duration: 0.16), value: viewModel.isHoldingSeek)
