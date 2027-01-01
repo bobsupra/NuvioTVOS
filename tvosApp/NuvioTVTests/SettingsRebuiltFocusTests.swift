@@ -53,10 +53,14 @@ final class SettingsRebuiltFocusTests: XCTestCase {
     }
 
     func testSwitchingTheNuvioIconSidebarKeepsTheFocusOnItsRow() async throws {
+        SettingsSearchNavigator.shared.listWillTakeFocus = true
         try await open("Nuvio Icon Sidebar", under: SettingsKey.useNuvioRail)
+        try await wait(for: "the list to take the focus", line: #line) { !SettingsSearchNavigator.shared.listWillTakeFocus }
+        page.waitedForTheList = false
         // To tvOS's sidebar, which opens over the new page.
         try await press("Nuvio Icon Sidebar")
         try await assertTheNewPageFocuses("Nuvio Icon Sidebar")
+        XCTAssertTrue(page.waitedForTheList)
         try await press("Nuvio Icon Sidebar")
         try await assertTheNewPageFocuses("Nuvio Icon Sidebar")
     }
@@ -172,6 +176,7 @@ final class SettingsRebuiltFocusTests: XCTestCase {
 private final class PageStandIn {
     var opening: SettingsSearchEntry?
     var appearances = 0
+    var waitedForTheList = false
 }
 
 /// Holds Settings as the app's tabs do, under the redraw of a new language.
@@ -210,6 +215,8 @@ private struct TabsStandIn: View {
             .tabItem { Text("Settings") }
             .onAppear {
                 page.appearances += 1
+                // Settings appears just after. Once seen, it stays: a page can appear twice.
+                DispatchQueue.main.async { if SettingsSearchNavigator.shared.listWillTakeFocus { page.waitedForTheList = true } }
                 search.opening = page.opening
                 page.opening = nil
             }

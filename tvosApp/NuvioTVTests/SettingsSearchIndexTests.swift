@@ -285,6 +285,51 @@ final class SettingsSearchIndexTests: XCTestCase {
         XCTAssertFalse(navigator.returnsToResults)
     }
 
+    /// As tvOS's sidebar closes, the category list takes the focus just after the row got it. When the app
+    /// is slow, checks can find the row focused before that.
+    @MainActor
+    func testUnderTheSidebarTheRowTakesTheFocusBackFromTheList() async throws {
+        let requests = try await requestsOfARow(whoseChecksFind: [true, true, false, true])
+        XCTAssertEqual(requests, 2, "the list took the focus, and the row did not ask for it again")
+    }
+
+    @MainActor
+    func testUnderTheSidebarTheRowDoesNotWaitLongForTheList() async throws {
+        let requests = try await requestsOfARow(whoseChecksFind: [true, true, true])
+        XCTAssertEqual(requests, 1)
+    }
+
+    /// Counts how often a row asks for the focus when Settings is built again under tvOS's sidebar. A check
+    /// that finds it gone is the list's doing.
+    @MainActor
+    private func requestsOfARow(whoseChecksFind answers: [Bool], line: UInt = #line) async throws -> Int {
+        let list = try index([["titleText": "Hide Description", "groupText": "Stream List"]])
+        let navigator = SettingsSearchNavigator.shared
+        var checks = 0
+        var requests = 0
+        navigator.returnAfterRebuild(to: "settings_nuvio_rail")
+        navigator.listWillTakeFocus = true
+        navigator.go(to: list.entries[0], returnsToResults: false)
+        defer { navigator.cancel() }
+        let row = Color.clear
+            .settingsSearchAnchor(title: "Hide Description", takeFocus: { requests += 1 }, hasFocus: {
+                let hasFocus = checks >= answers.count || answers[checks]
+                checks += 1
+                if !hasFocus { navigator.listWillTakeFocus = false }
+                return hasFocus
+            })
+            .environment(\.settingsSearchGroup, "Stream List")
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        window.rootViewController = UIHostingController(rootView: row)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        for _ in 0..<500 where navigator.settingToReturnTo != nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(checks, answers.count, "the return ended too early or too late", line: line)
+        return requests
+    }
+
     @MainActor
     func testTheWaitForARowStartsWhenItsCategoryShows() async throws {
         let list = try index([["titleText": "Performance Profile", "groupText": "Usenet", "category": "Integrations", "kind": "choice"]])
