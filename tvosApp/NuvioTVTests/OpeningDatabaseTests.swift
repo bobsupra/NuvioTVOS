@@ -178,7 +178,7 @@ final class OpeningDatabaseTests: XCTestCase {
             let asked = Asked()
             let themes = AnimeThemes(folder: folder.appendingPathComponent("saved\(index)"), database: database(web)) { request in
                 await asked.add(request)
-                guard request.url?.lastPathComponent == "graphql" else { throw URLError(.badServerResponse) }
+                guard request.url == AnimeThemes.endpoint else { throw URLError(.badServerResponse) }
                 return answer
             }
             _ = await themes.references(malID: 5, episode: 13, kind: .opening)
@@ -191,7 +191,7 @@ final class OpeningDatabaseTests: XCTestCase {
 
     private actor Asked {
         private(set) var requests: [String] = []
-        func add(_ request: URLRequest) { requests.append(request.url?.lastPathComponent ?? "") }
+        func add(_ request: URLRequest) { requests.append(request.url == AnimeThemes.endpoint ? "graphql" : request.url?.lastPathComponent ?? "") }
     }
 
     // MARK: Shared times
