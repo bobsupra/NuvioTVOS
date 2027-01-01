@@ -689,6 +689,9 @@ final class CinemetaCatalogRepository: CatalogRepository {
     static private(set) var homeAddonFetchDiagnostic = "not started"
     private(set) var homeCatalogLoadWasPartial = false
     private(set) var homeCatalogFailureSignature: String?
+    /// An add-on row used up its time during `homeCatalogsProgressively`, whose stream only
+    /// says what came.
+    var onHomeCatalogTimeout: ((Error) -> Void)?
 
     /// Identifies the profile-scoped sources available to Search. Both search
     /// layouts use this to discard cached results after a catalog toggle or sync.
@@ -1848,6 +1851,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
                 posterShape: catalog.posterShape ?? items.first(where: { $0.posterShape != nil })?.posterShape
             )
         } catch {
+            if (error as? URLError)?.code == .timedOut { onHomeCatalogTimeout?(error) }
             return nil
         }
     }
