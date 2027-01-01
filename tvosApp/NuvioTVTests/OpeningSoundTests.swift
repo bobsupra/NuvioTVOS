@@ -225,6 +225,41 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(found.last?.basis, .inherited)
     }
 
+    /// What is hard to hear in the middle is hard to hear at the edges too.
+    func testAnotherSeasonsOpeningInNoiseBeginsWhereItBegins() {
+        var matcher = OpeningMatcher(episodes: [ofAnotherSeason(.init(start: 100, end: 190))])
+        // Its first seconds aren't recognized, and neither are four in the middle.
+        var found = parts(&matcher) { ((206...230).contains($0) || (235...289).contains($0)) ? $0 - 100 : nil }
+        XCTAssertEqual(found.first?.opening, HeardOpening(start: 208, end: 290))
+        XCTAssertEqual(found.last?.opening, HeardOpening(start: 200, end: 290))
+        XCTAssertEqual(found.last?.basis, .inherited)
+        // Heard well all the time, those seconds aren't there.
+        matcher = OpeningMatcher(episodes: [ofAnotherSeason(.init(start: 100, end: 190))])
+        found = parts(&matcher) { (206...289).contains($0) ? $0 - 100 : nil }
+        XCTAssertEqual(found.last?.opening, HeardOpening(start: 208, end: 290))
+        XCTAssertEqual(found.last?.basis, .guessed)
+    }
+
+    /// A longer piece is recognized for as long as some of the song is in it, so it goes on when the song is over.
+    func testALongerPieceBridgesTheNoiseAndMovesNoEnd() throws {
+        func hits(at time: Double, until end: Double) -> [Hit] {
+            switch time {
+            case 198...end where !(220...250).contains(time): [Hit(episode: 0, time: time - 100)]
+            case 198...(end + 3): [Hit(episode: 0, time: time - 100, reach: OpeningMatcher.reach)]
+            default: []
+            }
+        }
+        // Nobody knows it yet: both edges are as they were heard.
+        var matcher = OpeningMatcher(episodes: [episode(1)])
+        var found = stride(from: 0.0, to: 400, by: 1).compactMap { matcher.add(at: $0, hits: hits(at: $0, until: 289)) }
+        XCTAssertEqual(try XCTUnwrap(found.first).opening.start, 200, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(found.first).opening.end, 290, accuracy: 1)
+        // A shorter cut of another season's.
+        matcher = OpeningMatcher(episodes: [ofAnotherSeason(.init(start: 100, end: 190))])
+        found = stride(from: 0.0, to: 400, by: 1).compactMap { matcher.add(at: $0, hits: hits(at: $0, until: 259)) }
+        XCTAssertEqual(try XCTUnwrap(found.last).opening.end, 260, accuracy: 1)
+    }
+
     func testASeekLeavesAnotherSeasonsOpeningAsItWas() {
         var matcher = OpeningMatcher(episodes: [ofAnotherSeason(.init(start: 100, end: 190))])
         var found = findings(&matcher, to: 230, same: 198...229, shift: 100).map(\.finding)
@@ -954,6 +989,24 @@ final class OpeningSoundTests: XCTestCase {
         let told = await three.finish()
         XCTAssertEqual(try XCTUnwrap(told.opening).start, 35, accuracy: 1.5)
         XCTAssertEqual(try XCTUnwrap(told.opening).end, 105, accuracy: 1.5)
+    }
+
+    /// Of every three seconds the song is heard for little more than half of one, too little for a window.
+    func testAnotherSeasonsOpeningIsKnownBetweenTheWords() async throws {
+        let song = melody(seconds: 60, seed: 7), talk = melody(seconds: 60, seed: 12)
+        let one = OpeningListener(episode: 1, others: []) { _, _ in }
+        try await play(melody(seconds: 20, seed: 1) + song + melody(seconds: 10, seed: 3), to: one)
+        var known = await one.finish()
+        known.opening = .init(start: 20, end: 80)
+        known.isOfAnotherSeason = true
+
+        let mixed = song.indices.map { $0 % 144_000 < 28_800 ? song[$0] : talk[$0] }
+        let two = OpeningListener(episode: 2, others: [known]) { _, _ in }
+        try await play(melody(seconds: 35, seed: 4) + mixed + melody(seconds: 20, seed: 6), to: two)
+        let heard = await two.finish(), basis = await two.basis
+        XCTAssertEqual(basis, .inherited)
+        XCTAssertEqual(try XCTUnwrap(heard.opening).start, 35, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(heard.opening).end, 95, accuracy: 0.5)
     }
 
     private final class Ends: @unchecked Sendable {
