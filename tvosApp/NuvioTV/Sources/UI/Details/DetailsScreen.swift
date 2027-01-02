@@ -7069,6 +7069,8 @@ struct TvDetailsContent: View {
                             },
                             onDismiss: dismissFullscreenTrailer
                         )
+                        // It observes the player it opened with: another player needs a new one.
+                        .id(ObjectIdentifier(fullscreenPlayer))
                         .transition(.opacity)
                         .zIndex(100)
                     }
@@ -7173,6 +7175,8 @@ struct TvDetailsContent: View {
                 trailerPlayerHolder.latestMeta = meta
                 if isFullscreenTrailerPresented, !isTrailerPlaying {
                     // The background lookup would replace this one and never say it found nothing.
+                    // Fullscreen needs a player to show: a title that took another id released it.
+                    trailerPlayerHolder.ensurePlayer()
                     startFullscreenTrailer(for: meta)
                     return
                 }
