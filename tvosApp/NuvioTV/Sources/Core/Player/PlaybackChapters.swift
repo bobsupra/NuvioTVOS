@@ -130,6 +130,8 @@ enum PlaybackChapters {
     static let maxOpeningSeconds: Double = 180
     static let maxEndingSeconds: Double = 240
     static let minSegmentSeconds: Double = 15
+    /// Who told a segment that comes from a chapter's name.
+    static let provider = "chapters"
     /// How long a recap or a preview runs.
     static let extraSeconds: ClosedRange<Double> = 10...300
 
@@ -139,7 +141,7 @@ enum PlaybackChapters {
     static func skipIntervals(from chapters: [PlaybackChapter], isEpisode: Bool = true) -> [SkipInterval] {
         func interval(_ kind: Kind, type: String) -> SkipInterval? {
             named(kind, in: chapters).first.map {
-                SkipInterval(startTime: $0.startSeconds, endTime: $0.endSeconds, type: type, provider: "chapters")
+                SkipInterval(startTime: $0.startSeconds, endTime: $0.endSeconds, type: type, provider: provider)
             }
         }
         return ([interval(.opening, type: "intro"), interval(.ending, type: "outro")].compactMap { $0 }

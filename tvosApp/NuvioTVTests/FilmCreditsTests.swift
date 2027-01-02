@@ -123,6 +123,63 @@ final class FilmCreditsTests: XCTestCase {
         try await assertFinds([Part(start: 1024, end: 1200)], in: Film(1200, [(0, .scene), (1012, .sign), (1024, .colourCard), (1040, .scroll)]))
     }
 
+    // MARK: A chapter that stands too late
+
+    private func crew(_ time: Double) -> CreditsPicture {
+        let cards = ["Unit Production Manager / Ada Example", "First Assistant Director / Ben Sample", "Second Assistant Director / Cleo Madeup", "Sound Mixer / Eve Nobody"]
+        return .init(time: time, rows: 2, count: 2, top: 0.55, dark: 0.99, flat: 0.99, text: cards[Int(time / 4) % cards.count])
+    }
+
+    private func beginning(ofChapter told: Double, every gap: Double = 2, isExact: Bool = false, _ film: @escaping @Sendable (Double) -> CreditsPicture?) async -> Double? {
+        let between: (@Sendable (Double) async -> CreditsPicture?)? = isExact ? { film($0) } : nil
+        return await FilmCredits.beginning(ofChapter: told, between: between) { film(($0 / gap).rounded(.down) * gap) }
+    }
+
+    func testAChapterAFewCardsLateBeginsWithTheFirstCard() async throws {
+        let crew = crew
+        let film: @Sendable (Double) -> CreditsPicture? = { $0 < 1895 ? Shot.scene.picture(at: $0) : Int($0) % 7 == 0 ? Shot.black.picture(at: $0) : crew($0) }
+        let found = await beginning(ofChapter: 1903.5, film)
+        XCTAssertEqual(try XCTUnwrap(found), 1895, accuracy: 3)
+        // Only every ten seconds a picture stands alone.
+        let sparse = await beginning(ofChapter: 1903.5, every: 10, isExact: true, film)
+        XCTAssertEqual(try XCTUnwrap(sparse), 1895, accuracy: 4)
+        // Nobody knows what is between those without the exact ones.
+        let unsure = await beginning(ofChapter: 1903.5, every: 10, film)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(unsure), 1895)
+    }
+
+    func testAChapterStaysWhereNoCardLeadsUpToIt() async {
+        let crew = crew
+        func stays(_ before: @escaping @Sendable (Double) -> CreditsPicture, line: UInt = #line) async {
+            let found = await beginning(ofChapter: 1900) { $0 < 1900 ? before($0) : crew($0) }
+            XCTAssertEqual(found, 1900, line: line)
+        }
+        await stays { Shot.scene.picture(at: $0) }
+        // The last words may be said on black, and names stand in a scene as well.
+        await stays { $0 < 1888 ? Shot.scene.picture(at: $0) : Shot.black.picture(at: $0) }
+        await stays { Shot.nightScene.picture(at: $0) }
+        await stays { $0 < 1880 ? Shot.scene.picture(at: $0) : Shot.namesOverScene.picture(at: $0) }
+        // What became of everybody.
+        await stays {
+            $0 < 1880 ? Shot.scene.picture(at: $0)
+                : .init(time: $0, rows: 3, count: 3, top: 0.6, dark: 0.98, flat: 0.98, text: "Ada Example was released in 1981. / She lives in a small town / and never spoke of it again.")
+        }
+        // An anime's ending is drawn.
+        let drawn = await beginning(ofChapter: 1300) { $0 < 1298 ? Shot.scene.picture(at: $0) : $0 < 1300 ? Shot.black.picture(at: $0) : Shot.namesOverScene.picture(at: $0) }
+        XCTAssertEqual(drawn, 1300)
+    }
+
+    func testAChapterNeedsFewPictures() async {
+        let film = Film(2000, [(0, .scene), (1900, .card), (1930, .scroll)])
+        let found = await FilmCredits.beginning(ofChapter: 1900) { await film.look(at: $0) }
+        XCTAssertEqual(found, 1900)
+        let looks = await film.asked.count
+        XCTAssertLessThan(looks, 6)
+        let none = Film(2000, [(0, .scene)], failing: { _ in true })
+        let nothing = await FilmCredits.beginning(ofChapter: 1900) { await none.look(at: $0) }
+        XCTAssertNil(nothing)
+    }
+
     // MARK: Cards of the stars before the long list
 
     /// What a film shows at a second: its last three minutes are a list that begins with the crew, at 5800.
@@ -1266,6 +1323,9 @@ final class FilmCreditsTests: XCTestCase {
 
         FilmCreditsStore.change(film: "tt1", duration: 6000, in: file) { ($0.found, $0.refused) = (nil, nil) }
         XCTAssertNil(FilmCreditsStore.load(from: file).entry(film: "tt1", duration: 6000))
+        let chapter = FilmCredits.Chapter(told: 1903.45, start: 1895.9)
+        FilmCreditsStore.change(film: "tt1:1:6", duration: 2084, in: file) { $0.chapter = chapter }
+        XCTAssertEqual(FilmCreditsStore.load(from: file).entry(film: "tt1:1:6", duration: 2084)?.chapter, chapter)
         for number in 0..<(FilmCreditsStore.maxFilms + 5) {
             FilmCreditsStore.change(film: "tt\(100 + number)", duration: 6000, in: file) { $0.found = credits }
         }

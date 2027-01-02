@@ -119,6 +119,9 @@ struct CreditsPicture: Equatable, Sendable {
 enum FilmCredits {
     struct Part: Equatable, Sendable { var start: Double; var end: Double }
 
+    /// A chapter called credits, and where they really begin.
+    struct Chapter: Codable, Equatable, Sendable { var told: Double; var start: Double }
+
     struct Result: Equatable, Sendable {
         /// In the order of the film. Empty when it has no credits, or none that could be told.
         var parts: [Part]
@@ -214,6 +217,11 @@ enum FilmCredits {
     /// Each shot has it somewhere else.
     static let signMoves: Double = 0.03
     static let mostFailures = 6
+    /// A chapter called credits may stand some cards after the first one, and that is looked for so far before it…
+    static let beforeAChapter: Double = 90
+    /// …with these steps. Where two pictures are further apart than `mostBetween`, a scene may be between them.
+    static let chapterStep: Double = 4
+    static let mostBetween: Double = 8
     /// Longer than it is black between the last scene and the first card.
     static let longBlack: Double = 12
     /// 20 seconds between two pictures become 3.
@@ -545,6 +553,61 @@ enum FilmCredits {
         }
         let parts = parts(in: album.seen, duration: end, chapters: chapters)
         return Result(parts: parts.map { $0.end < end ? $0 : Part(start: $0.start, end: duration) }, looked: album.seen.count)
+    }
+
+    /// Where the credits begin that the file has a chapter for (at `told`): some chapters stand a few cards too late.
+    /// It goes back over cards on black, and the black between them, as long as nothing else comes. The chapter's own time
+    /// when there are none. Nil when the pictures could not be had.
+    static func beginning(
+        ofChapter told: Double, between: (@Sendable (Double) async -> CreditsPicture?)? = nil, look: @Sendable (Double) async -> CreditsPicture?
+    ) async -> Double? {
+        var album = Album(earliest: max(0, told - beforeAChapter))
+        do {
+            for back in stride(from: 0, through: beforeAChapter, by: chapterStep) {
+                try await album.add(at: told - back, look: look)
+                if let between { try await halve(&album, over: chapterStep + 1, look: between) }
+                if let first = album.seen.first, !isOnBlack(first) { break }
+            }
+            // Closer to where they begin.
+            for _ in 0..<mostHalvings {
+                guard let first = firstCard(before: told, in: album.seen), first > 0, album.seen[first].time - album.seen[first - 1].time > near else { break }
+                let count = album.seen.count, middle = (album.seen[first].time + album.seen[first - 1].time) / 2
+                try await album.add(at: middle, look: look)
+                if album.seen.count == count, let between { try await album.add(exactlyAt: middle, look: between) }
+                if album.seen.count == count { break }
+            }
+        } catch {
+            return nil
+        }
+        guard let first = firstCard(before: told, in: album.seen) else { return told }
+        return min(told, album.seen[first].time)
+    }
+
+    /// Puts a picture between the first two when they are further apart than `gap`.
+    private static func halve(_ album: inout Album, over gap: Double, look: @Sendable (Double) async -> CreditsPicture?) async throws {
+        guard album.seen.count > 1, album.seen[1].time - album.seen[0].time > gap else { return }
+        try await album.add(exactlyAt: (album.seen[0].time + album.seen[1].time) / 2, look: look)
+    }
+
+    /// The first of the cards on black that lead up to `told` with nothing but black between them.
+    private static func firstCard(before told: Double, in seen: [Seen]) -> Int? {
+        guard var index = seen.lastIndex(where: { $0.time <= told }), isOnBlack(seen[index]) else { return nil }
+        var first: Int?
+        while true {
+            if seen[index].pieces > 0 { first = index }
+            guard index > 0, isOnBlack(seen[index - 1]), seen[index].time - seen[index - 1].time <= mostBetween else { break }
+            index -= 1
+        }
+        // Somebody's name, and what became of them on the next pictures, still belong to the story.
+        while let now = first, isOther(now, in: now...seen.count - 1, of: seen) || isPortrait(now, in: now...seen.count - 1, of: seen) {
+            first = seen[(now + 1)...].firstIndex { $0.pieces > 0 && $0.time <= told }
+        }
+        return first
+    }
+
+    /// Black without a word, or names and jobs on it.
+    private static func isOnBlack(_ picture: Seen) -> Bool {
+        picture.pieces == 0 ? picture.weight == black : picture.dark >= 0.9 && picture.card != nil && !picture.isDoubtful
     }
 
     /// Whether the first pictures so far, the last ones that were taken, are of a list on black.

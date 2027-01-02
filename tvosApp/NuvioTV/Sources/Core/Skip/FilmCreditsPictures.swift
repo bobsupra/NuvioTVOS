@@ -94,6 +94,8 @@ struct FilmCreditsStore: Codable {
         var duration: Double
         var found: SharedCredits?
         var refused: SharedCredits?
+        /// The chapter that tells an episode's ending.
+        var chapter: FilmCredits.Chapter?
     }
 
     static let maxFilms = 200
@@ -118,7 +120,7 @@ struct FilmCreditsStore: Codable {
         var entry = store.entry(film: film, duration: duration) ?? Entry(film: film, duration: duration)
         change(&entry)
         store.entries.removeAll { $0.film == film && abs($0.duration - duration) <= 1 }
-        if entry.found != nil || entry.refused != nil { store.entries.append(entry) }
+        if entry.found != nil || entry.refused != nil || entry.chapter != nil { store.entries.append(entry) }
         store.entries = Array(store.entries.suffix(maxFilms))
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary

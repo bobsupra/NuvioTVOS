@@ -3602,6 +3602,16 @@ class PlayerViewModel: ObservableObject {
         updateSkipIntervalState()
     }
 
+    /// The chapter that tells the ending stands a few cards too late.
+    func moveEnding(of chapter: FilmCredits.Chapter) {
+        guard chapter.start < chapter.told, let index = chapterSkipIntervals.firstIndex(where: { $0.isEnding && $0.startTime == chapter.told }) else { return }
+        let late = chapterSkipIntervals[index]
+        let ending = SkipInterval(startTime: chapter.start, endTime: late.endTime, type: late.type, provider: late.provider)
+        keepSkipChoices(for: [ending])
+        chapterSkipIntervals[index] = ending
+        updateSkipIntervalState()
+    }
+
     func forgetFoundBySound(like interval: SkipInterval) {
         soundSkipIntervals.removeAll { OpeningSound.isSameKind($0, interval) && OpeningSound.hasSameTimes($0, interval) }
     }

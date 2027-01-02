@@ -65,6 +65,8 @@ struct FilmCreditsState {
     /// What the button goes by, and what the viewer said doesn't fit.
     var shown: SharedCredits?
     var refused: SharedCredits?
+    /// The chapter that tells an episode's ending, once the pictures before it were looked at.
+    var chapter: FilmCredits.Chapter?
     /// An episode's go to the database when it is over, together with its opening.
     var news: (found: SharedCredits?, refused: SharedCredits?, looks: String?)?
     /// No search before this.
@@ -77,7 +79,8 @@ struct FilmCreditsState {
 }
 
 /// Finds a film's closing credits by looking at single pictures of its end, while it plays. An episode's too, when
-/// neither the database nor its sound nor anybody else told where they begin.
+/// neither the database nor its sound nor anybody else told where they begin. Where a chapter did, only whether it
+/// stands too late.
 extension PlayerViewModel {
     /// What is played, when its credits can be looked for: a film, or an episode with its numbers.
     private var titleWithCredits: (meta: NuvioMeta, episode: (season: Int, episode: Int)?)? {
@@ -97,14 +100,19 @@ extension PlayerViewModel {
             && (filmCredits.isDone || (filmCredits.isHeldUp && time.duration - time.current < 60))
     }
 
-    private var isEndingTold: Bool { toldSkipIntervals.contains(where: \.isEnding) }
+    private var toldEnding: SkipInterval? { toldSkipIntervals.first(where: \.isEnding) }
+
+    /// Only the file's chapter tells this ending, and nobody has looked at the pictures before it.
+    private func isUncheckedChapter(_ ending: SkipInterval) -> Bool {
+        ending.provider == PlaybackChapters.provider && filmCredits.chapter.map { ending.startTime != $0.told && ending.startTime != $0.start } != false
+    }
 
     private func hearEnding(over controller: AetherPlaybackController) async {
         await findEndingBySound(over: controller)
         guard !Task.isCancelled else { return }
         (filmCredits.task, filmCredits.isHeard) = (nil, true)
         filmCredits.tries -= 1
-        PlaybackDiagnosticLogStore.shared.append(source: "Credits", message: isEndingTold ? "ending by sound" : "no ending by sound")
+        PlaybackDiagnosticLogStore.shared.append(source: "Credits", message: toldEnding != nil ? "ending by sound" : "no ending by sound")
     }
 
     /// Called with every sample of the playback clock.
@@ -117,8 +125,8 @@ extension PlayerViewModel {
             let known = FilmCreditsStore.load().entry(film: title, duration: duration)
             filmCredits.lookup?.cancel()
             filmCredits = FilmCreditsState(
-                pictures: FilmCreditsPictures(film: title, duration: duration), refused: known?.refused, notBefore: Date() + FilmCredits.calm,
-                place: filmCredits.place, seen: filmCredits.seen
+                pictures: FilmCreditsPictures(film: title, duration: duration), refused: known?.refused, chapter: known?.chapter,
+                notBefore: Date() + FilmCredits.calm, place: filmCredits.place, seen: filmCredits.seen
             )
             if let found = known?.found, found.isRecent {
                 filmCredits.isDone = true
@@ -126,18 +134,22 @@ extension PlayerViewModel {
             }
         }
         lookUpCredits(meta, episode)
+        // The chapters may have come only now, or again from another source.
+        if episode != nil, let chapter = filmCredits.chapter { moveEnding(of: chapter) }
         let now = Date()
-        guard status == .playing, !filmCredits.isDone, !isEndingMarked, filmCredits.task == nil, now >= filmCredits.notBefore,
+        guard status == .playing, !isEndingMarked, filmCredits.task == nil, now >= filmCredits.notBefore,
               filmCredits.isLookedUp || now >= filmCredits.notBefore + FilmCredits.calm,
               FilmCredits.mayLook(at: time.current, of: duration, isEpisode: episode != nil, settings: ProfileSettings.current),
-              episode == nil || !isEndingTold, let pictures = filmCredits.pictures else { return }
+              let pictures = filmCredits.pictures else { return }
+        let ending = episode == nil ? nil : toldEnding, chapter = ending.flatMap { isUncheckedChapter($0) ? $0.startTime : nil }
+        guard chapter != nil || (ending == nil && !filmCredits.isDone) else { return }
         // The one before may still be closing its file, and two would take twice the memory.
         guard FilmCredits.running == 0 else {
             filmCredits.notBefore = now + 5
             return
         }
         // It takes no memory worth speaking of, so it is asked even when there is too little for the pictures.
-        if episode != nil, !filmCredits.isHeard {
+        if episode != nil, chapter == nil, !filmCredits.isHeard {
             filmCredits.tries += 1
             filmCredits.task = Task(priority: .utility) { [weak self] in await self?.hearEnding(over: controller) }
             return
@@ -148,7 +160,9 @@ extension PlayerViewModel {
         }
         filmCredits.isHeldUp = false
         filmCredits.tries += 1
-        filmCredits.task = Task(priority: .utility) { [weak self] in await self?.searchCredits(pictures, over: controller) }
+        filmCredits.task = Task(priority: .utility) { [weak self] in
+            if let chapter { await self?.lookBefore(chapter, pictures, over: controller) } else { await self?.searchCredits(pictures, over: controller) }
+        }
     }
 
     /// A jump needs the connection and the memory for itself. What was seen so far is kept.
@@ -174,18 +188,11 @@ extension PlayerViewModel {
         pictures.begin()
         let earliest = FilmCredits.earliest(in: duration, isEpisode: activeMeta?.isSeries == true)
         let marks = chapters.map(\.startSeconds), told = chapterSkipIntervals.first { $0.isEnding || $0.isMovieCredits }?.startTime
-        let search = Task.detached(priority: .utility) {
-            let result = await FilmCredits.search(
+        let result = await Self.search(in: stills) {
+            await FilmCredits.search(
                 duration: duration, earliest: earliest, chapters: marks, told: told,
                 between: { await pictures.between(at: $0, in: stills) }, look: { await pictures.look(at: $0, in: stills) }
             )
-            await stills.close()
-            return result
-        }
-        let result = await withTaskCancellationHandler { await search.value } onCancel: {
-            search.cancel()
-            // Not when the picture it waits for has come.
-            stills.stop()
         }
         // It stopped for a jump or for another title.
         guard !Task.isCancelled else { return }
@@ -204,6 +211,51 @@ extension PlayerViewModel {
         showCredits(found)
         if !found.parts.isEmpty { OpeningShare.hasFound = true }
         if filmCredits.refused.map(found.isSame) != true { shareCredits(found) }
+    }
+
+    /// A chapter may stand a few cards after the first one: looks at the pictures before the one at `told`.
+    private func lookBefore(_ told: Double, _ pictures: FilmCreditsPictures, over controller: AetherPlaybackController) async {
+        FilmCredits.running += 1
+        defer { FilmCredits.running -= 1 }
+        guard let stills = await controller.makeCreditsStills() else {
+            if !Task.isCancelled { (filmCredits.task, filmCredits.chapter) = (nil, .init(told: told, start: told)) }
+            return
+        }
+        pictures.begin()
+        let start = await Self.search(in: stills) {
+            await FilmCredits.beginning(
+                ofChapter: told, between: { await pictures.between(at: $0, in: stills) }, look: { await pictures.look(at: $0, in: stills) }
+            )
+        }
+        // It stopped for a jump or for another title.
+        guard !Task.isCancelled else { return }
+        filmCredits.task = nil
+        guard let start else {
+            if filmCredits.tries >= FilmCredits.mostTries { filmCredits.chapter = .init(told: told, start: told) }
+            filmCredits.notBefore = Date() + FilmCredits.rest
+            return
+        }
+        let chapter = FilmCredits.Chapter(told: told, start: told - start < OpeningSound.sameTimes ? told : start)
+        PlaybackDiagnosticLogStore.shared.append(source: "Credits", message: String(
+            format: "chapter at %.1f, credits from %.1f, %d pictures, %.1f MB", told, chapter.start, pictures.count, Double(stills.bytes) / 1e6
+        ))
+        (filmCredits.chapter, filmCredits.tries) = (chapter, 0)
+        FilmCreditsStore.change(film: pictures.film, duration: pictures.duration) { $0.chapter = chapter }
+        moveEnding(of: chapter)
+    }
+
+    /// Runs `look` away from the main actor, and closes the file after it.
+    private nonisolated static func search<Found: Sendable>(in stills: CreditsStills, _ look: @escaping @Sendable () async -> Found) async -> Found {
+        let search = Task.detached(priority: .utility) {
+            let found = await look()
+            await stills.close()
+            return found
+        }
+        return await withTaskCancellationHandler { await search.value } onCancel: {
+            search.cancel()
+            // Not when the picture it waits for has come.
+            stills.stop()
+        }
     }
 
     private func showCredits(_ credits: SharedCredits) {
