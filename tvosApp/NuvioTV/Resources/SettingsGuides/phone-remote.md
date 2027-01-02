@@ -39,17 +39,35 @@ What you choose there isn't lost: see A Settings Code below.
 - **Links**: paste a link to a film or a series from **IMDb** or **TMDB** into the field, and its page opens on the TV.
 
 ## All of Nuvio on the Phone or Tablet
-The round button with a window in it, at the top of the remote, opens Nuvio's own menu: **Home**, **Search**, **Library**, **Calendar**, **Downloads**, **Watch Party** and **Settings**, with your rows, posters and icons in the same order as on the TV. On an iPad or a computer the sidebar stands on the left as on the TV, on a phone it's at the bottom. Tap **Remote** there to go back.
+The round button with a window in it, at the top of the remote, opens Nuvio's own menu: **Home**, **Search**, **Library**, **Calendar**, **Downloads**, **Live TV**, **Watch Party** and **Settings**, with your rows, posters and icons in the same order as on the TV. On an iPad or a computer the sidebar stands on the left as on the TV, on a phone it's at the bottom. Tap **Remote** there to go back.
 
 ![Nuvio's menu on an iPad, beside the TV](images/phone-remote-menu.jpg)
 
 - **A title's page** has the description, ratings, cast, seasons and episodes. **Play** starts it on the TV.
 - **Streams** are the TV's own list, with its order, badges and filters. Tap one to play it on the TV.
 - **Hold a poster** for the same menu as on the TV: go to details, mark as watched, add to the library, start from the beginning, remove and more.
-- **Settings** change the settings of the Apple TV. The few that need the TV itself open there.
+- **Live TV** has your groups, the channels and what's on now and next. Tap a channel to play it on the TV, hold it to add it to your favorites. In Playing, two arrows lead to the previous and the next channel. Sources are added on the TV.
+- **Settings** are the settings of the Apple TV, every page and window of them. Text is typed on the phone's keyboard, and a sign-in page opens in its browser. A saved password or key never comes to the phone, you can only replace it. Only what needs the TV's own screen opens there, such as signing in to your Nuvio account.
 - **Skip Intro**, **Doesn't Fit** and **Mark by Hand** are in Playing as on the TV.
 
 Nothing changes on the TV while you look around. Only what you play, open or set does.
+
+### Who's Watching?
+Tap the profile's picture at the top of the sidebar, on a phone **Settings** › **Account** › **Change Profile**. The same screen as on the TV opens, with a switch under the faces:
+
+- **Apple TV**: the profile opens on the TV, and the phone stays its remote. Stop the video on the TV first.
+- **This device**: the phone or tablet plays for itself, see below.
+
+A locked profile asks for its PIN. After five wrong ones in a row it waits for a minute. **Add Profile** makes a new one.
+
+### Play on This Device
+An iPhone, an iPad or a computer can play its own film, episode or live channel under its own profile, while the TV plays something else or nothing. Choose **This device** and a profile. Home, the library, Continue Watching and the streams are then those of that profile, and so is what you watch here. To get the remote back, tap **Apple TV** at the end of the menu and choose the profile that is on there.
+
+- Nuvio has to stay open on the Apple TV, which prepares the video for the other device. Up to four devices can play at once.
+- It works on the home network only, not on the page opened over the internet.
+- Sync by Audio, AutoSubSync, AI subtitles, volume leveling, sound delay and cropping of black bars are only on the TV. P2P has no pictures on the timeline.
+- What you watch here isn't sent to Trakt or Simkl.
+- Settings can be changed only under the profile that is on at the TV.
 
 ### The Video on the Phone
 **Playing** shows the video that runs on the TV, with its subtitles and the same buttons. Its sound is off until you tap the speaker. That's only the sound of the phone or the tablet, the TV's stays as it is.
@@ -60,7 +78,7 @@ Nothing changes on the TV while you look around. Only what you play, open or set
 - Drag it anywhere. When it shows the video, pull its free corner for another size, or tap the button for the full screen.
 - The Apple TV sends the video only while you look at it, in the quality of the file. In the rest of the menu and in the small remote it sends none.
 
-There's no video on the page opened over the internet, with the **MPV** player, on live channels, and in browsers that can't play the file's video or sound, such as Chrome with Dolby sound. The title's picture is there instead, and the buttons work as well.
+There's no video on the page opened over the internet, with the **MPV** player, on some live channels, and in browsers that can't play the file's video or sound, such as Chrome with Dolby sound. The title's picture is there instead, and the buttons work as well.
 
 ## Notifications on an iPhone or iPad
 Your iPhone or iPad can say when a download is done or a recording has ended, and when your add-ons have a new episode. It works away from home too, and with the phone locked. It needs iOS 18.4 or newer.
@@ -145,8 +163,10 @@ The button with sliders at the top of the remote opens **Customize**. Each phone
 | On the remote | Now playing, Episodes, Sources, Subtitles, Next episode, Skip Intro, Skip 10 seconds, Pointer, Gyroscope, Typing and microphone, Downloads: each on or off |
 | Tap the title for details | In place, Full screen, Panel, Off; More like this on or off |
 | Opening and ending | On the line, Named, Below, Off |
-| Phone | Haptic feedback, Lock rotation, Keep the screen on, Dim the screen and after how long, Gyroscope speed |
-| Settings code | All of the above in eight characters |
+| Phone | Haptic feedback, Click sound, Lock rotation, Keep the screen on, Dim the screen and after how long, Gyroscope speed |
+| Nuvio's menu | Show what is playing in a small player; on an iPad or a computer also the sidebar as icons or icons with names |
+| Notifications | Downloads, New episodes and which series |
+| Settings code | The look and the switches above in eight characters. The click sound, Nuvio's menu and the notifications aren't in it |
 
 ### A Settings Code
 All your choices fit into a short code such as **2000-EMVE**. It takes them from the demo to your phone, or from one phone to another:

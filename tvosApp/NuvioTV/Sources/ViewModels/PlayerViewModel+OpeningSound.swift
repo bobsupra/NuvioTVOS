@@ -241,7 +241,7 @@ extension PlayerViewModel {
         return [currentEpisodeVideo?.id, activeMeta?.imdbId.map { "\($0):\(season):\(episode)" }].compactMap { $0 }
     }
 
-    private nonisolated static func themes(_ kind: AnimeTheme.Kind, for ids: [String]) async -> [HeardEpisode] {
+    nonisolated static func themes(_ kind: AnimeTheme.Kind, for ids: [String]) async -> [HeardEpisode] {
         guard let target = await malTarget(for: ids) else { return [] }
         return await AnimeThemes.shared.references(malID: target.malID, episode: target.episode, kind: kind)
     }
@@ -481,7 +481,7 @@ extension PlayerViewModel {
         }
     }
 
-    private nonisolated static func knownSongs(
+    nonisolated static func knownSongs(
         _ part: OpeningSoundRun.Part, show: String, season: Int, episode: Int, ids: [String], imdbID: String?
     ) async -> [HeardEpisode] {
         guard part == .opening else { return await themes(.ending, for: ids) }
@@ -495,7 +495,7 @@ extension PlayerViewModel {
         return songs
     }
 
-    private nonisolated static func unsureSongs(show: String, season: Int, episode: Int) async -> [HeardEpisode] {
+    nonisolated static func unsureSongs(show: String, season: Int, episode: Int) async -> [HeardEpisode] {
         await Task.detached(priority: .utility) {
             OpeningSoundStore.load(show: show, season: season)
                 .filter { $0.episode != episode && $0.opening != nil && $0.isUnsure == true && $0.hasWholeOpening }

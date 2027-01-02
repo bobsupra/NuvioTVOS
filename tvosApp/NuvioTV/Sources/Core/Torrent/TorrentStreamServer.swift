@@ -462,12 +462,18 @@ actor TorrentStreamServer {
     private(set) var port: UInt16 = 0
     nonisolated let token = UUID().uuidString
     nonisolated var path: String { "/torrent/\(token)" }
+    /// A second reader reads here, for the phone's picture of what plays: the pieces around the playhead come first as before.
+    nonisolated var asidePath: String { path + "/aside" }
     var url: URL { URL(string: "http://127.0.0.1:\(port)\(path)")! }
 
     nonisolated static func isStreamURL(_ url: URL?) -> Bool {
         guard let url, let host = url.host?.lowercased(),
               ["127.0.0.1", "localhost", "::1"].contains(host) else { return false }
         return url.path.hasPrefix("/torrent/")
+    }
+
+    nonisolated static func asideURL(for url: URL) -> URL? {
+        isStreamURL(url) && url.pathComponents.count == 3 ? url.appendingPathComponent("aside") : nil
     }
 
     init(
@@ -679,7 +685,7 @@ actor TorrentStreamServer {
             let afterScheme = requestedPath[range.upperBound...]
             requestedPath = afterScheme.firstIndex(of: "/").map { String(afterScheme[$0...]) } ?? "/"
         }
-        guard requestedPath == path else {
+        guard requestedPath == path || requestedPath == asidePath else {
             try await sendHead(connection, "404 Not Found", ["Content-Length": "0", "Connection": "close"])
             return false
         }
@@ -725,7 +731,7 @@ actor TorrentStreamServer {
         guard method != "HEAD" else { return true }
 
         let bodyTask = Task<Void, Error> {
-            try await self.streamBody(connection, from: rangeStart, to: rangeEnd)
+            try await self.streamBody(connection, from: rangeStart, to: rangeEnd, isAside: requestedPath == self.asidePath)
         }
         latch.setActiveTask(bodyTask)
         await reader.armDisconnectWatch(latch: latch)
@@ -738,9 +744,9 @@ actor TorrentStreamServer {
         return true
     }
 
-    private func streamBody(_ connection: NWConnection, from start: Int64, to end: Int64) async throws {
-        let readerID = registerReader(rangeStart: start, rangeEnd: end)
-        defer { unregisterReader(readerID) }
+    private func streamBody(_ connection: NWConnection, from start: Int64, to end: Int64, isAside: Bool) async throws {
+        let readerID = isAside ? nil : registerReader(rangeStart: start, rangeEnd: end)
+        defer { if let readerID { unregisterReader(readerID) } }
 
         var position = start
         let requestStart = Date()
@@ -754,6 +760,8 @@ actor TorrentStreamServer {
             let hadPiece = state.has(pieceIndex)
             if !hadPiece {
                 state.check([pieceIndex])
+                // Nobody else may ask for it.
+                if isAside { engine.setPieceDeadline(pieceIndex, milliseconds: 3000) }
                 torrentLog.notice("[Watchdog:Stream:PieceWait] Waiting for piece #\(pieceIndex) (offset \(absolute))...")
             }
 
@@ -795,7 +803,7 @@ actor TorrentStreamServer {
                 sent = sliceEnd
                 position += Int64(slice.count)
             }
-            if planner.advanceReader(readerID, rangePosition: position) {
+            if let readerID, planner.advanceReader(readerID, rangePosition: position) {
                 reconcilePriorities(force: false)
             }
         }

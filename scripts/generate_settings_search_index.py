@@ -640,7 +640,7 @@ def build(source: str) -> dict:
 
     # Where each view is used: inline in another view, or presented by one of its flags.
     presentations = []  # (presenter, flag, (lo, hi) of the presented closure)
-    for c in calls_of(masked, {"sheet", "fullScreenCover"}, modifiers=True):
+    for c in calls_of(masked, {"sheet", "fullScreenCover", "settingsSheet", "settingsCover"}, modifiers=True):
         if c.closure is None:
             continue
         # A sheet shown for an item (one server, one plugin) has no flag: it isn't searched.

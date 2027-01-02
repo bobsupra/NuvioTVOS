@@ -342,12 +342,13 @@ private struct ReleaseChangeLogHighlights: View {
 struct ReleaseQRCodeSheet: View {
     let release: ReleaseUpdateMetadata
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @FocusState private var doneFocused: Bool
 
     var body: some View {
         VStack(spacing: 28) {
             Text(L10n.format("release_update_install_title", fallback: "Get NuvioTV %@", release.displayVersion))
+                .phoneSettingsHead(L10n.format("release_update_install_title", fallback: "Get NuvioTV %@", release.displayVersion))
                 .font(.system(size: 42, weight: .regular))
                 .foregroundStyle(.white)
 
@@ -368,6 +369,7 @@ struct ReleaseQRCodeSheet: View {
                 isPrimary: true,
                 focusBinding: $doneFocused
             ) { dismiss() }
+                .notForPhone()
             .accessibilityIdentifier("release-qr-done")
         }
         .padding(.horizontal, 88)
@@ -403,6 +405,7 @@ struct ReleaseQRCodeSheet: View {
             }
 
             Text(release.releaseURL.absoluteString)
+                .phoneSettingsLink(L10n.string("settings_open", fallback: "Open"), release.releaseURL.absoluteString, to: release.releaseURL)
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(.white.opacity(0.54))
                 .lineLimit(1)
@@ -453,6 +456,11 @@ private struct ReleaseChangeLogList: View {
         .frame(maxHeight: 560)
         .accessibilityIdentifier("release-change-log-scroll")
         .focusSection()
+        .phoneSettingsInstead {
+            ForEach(Array(changeLog.sections.enumerated()), id: \.offset) { _, section in
+                Color.clear.phoneSettingsNote(section.title ?? "", section.items.map { "• " + $0 }.joined(separator: "\n"))
+            }
+        }
     }
 
     private func line(_ text: String, id: String, font: Font, color: Color) -> some View {
@@ -486,7 +494,7 @@ struct AppNoticeDetailsSheet: View {
 private struct AnnouncementDetailsSheet: View {
     let announcement: Announcement
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @FocusState private var doneFocused: Bool
     @FocusState private var focusedParagraphID: String?
 
@@ -507,6 +515,7 @@ private struct AnnouncementDetailsSheet: View {
                             )
                         }
                     }
+                    .phoneSettingsInstead { Color.clear.phoneSettingsHead(titleParagraphs.joined(separator: " ")) }
 
                     VStack(spacing: 4) {
                         ForEach(Array(messageParagraphs.enumerated()), id: \.offset) { index, paragraph in
@@ -518,6 +527,7 @@ private struct AnnouncementDetailsSheet: View {
                             )
                         }
                     }
+                    .phoneSettingsInstead { Color.clear.phoneSettingsNote("", announcement.message) }
 
                     if let linkURL = announcement.linkURL {
                         if let image = QRCode.image(from: linkURL.absoluteString, scale: 10) {
@@ -532,6 +542,7 @@ private struct AnnouncementDetailsSheet: View {
                         }
 
                         Text(linkURL.absoluteString)
+                            .phoneSettingsLink(L10n.string("settings_open", fallback: "Open"), linkURL.absoluteString, to: linkURL)
                             .font(.system(size: 20, weight: .medium))
                             .foregroundStyle(.white.opacity(0.54))
                             .lineLimit(1)
@@ -548,6 +559,7 @@ private struct AnnouncementDetailsSheet: View {
                 isPrimary: true,
                 focusBinding: $doneFocused
             ) { dismiss() }
+                .notForPhone()
             .accessibilityIdentifier("announcement-details-done")
         }
         .frame(width: 960)

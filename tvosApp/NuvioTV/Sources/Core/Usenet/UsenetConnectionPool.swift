@@ -494,6 +494,40 @@ actor UsenetConnectionPool {
         return connection
     }
 
+    // MARK: - Lent to another stream
+
+    /// Gives up to `count` connections of an account over to another stream (the phone's own playback), never the last one.
+    /// Unused ones close at once, the others as soon as they have answered. Returns how many it gave.
+    @discardableResult
+    func lend(_ count: Int, of account: UsenetAccount) -> Int {
+        guard !closed, let index = servers.firstIndex(where: { UsenetAccount($0.config) == account }) else { return 0 }
+        let given = min(count, servers[index].limit - 1)
+        guard given > 0 else { return 0 }
+        setLimit(index, servers[index].limit - given)
+        var unused: [UsenetNNTPConnection] = []
+        while servers[index].open > servers[index].limit, let entry = servers[index].idle.popLast() {
+            servers[index].open -= 1
+            unused.append(entry.connection)
+        }
+        Task { [unused] in for connection in unused { await connection.close() } }
+        return given
+    }
+
+    /// Whether more connections of the account are open than may be: some still answer.
+    func isGivingUp(_ account: UsenetAccount) -> Bool {
+        guard !closed, let state = servers.first(where: { UsenetAccount($0.config) == account }) else { return false }
+        return state.open > state.limit
+    }
+
+    /// The other stream is over.
+    func takeBack(_ count: Int, of account: UsenetAccount) {
+        guard !closed, let index = servers.firstIndex(where: { UsenetAccount($0.config) == account }) else { return }
+        let more = min(count, servers[index].config.maxConnections - servers[index].limit)
+        guard more > 0 else { return }
+        setLimit(index, servers[index].limit + more)
+        for _ in 0..<more { wakeOne(index) }
+    }
+
     func shutdown() {
         closed = true
         for index in servers.indices {
@@ -772,6 +806,12 @@ actor UsenetConnectionPool {
                 return
             }
             servers[index].busy[id] = nil
+        }
+        // Lent to another stream meanwhile.
+        if servers[index].open > servers[index].limit {
+            servers[index].open -= 1
+            Task { await connection.close() }
+            return
         }
         if let waiter = servers[index].waiters.popFirst() {
             waiter.continuation.resume(returning: connection)

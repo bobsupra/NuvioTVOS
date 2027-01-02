@@ -86,6 +86,11 @@ struct IntegrationStatusRow: View {
     @Environment(\.settingsInCard) private var inCard
 
     var body: some View {
+        row.phoneSetting { .init(kind: .note, title: title, subtitle: subtitle, asset: logo.assetName) }
+    }
+
+    @ViewBuilder
+    private var row: some View {
         if inCard {
             // In a Settings section card it matches the other rows: their
             // inset, a page row's 50 pt logo tile, and the row fonts.

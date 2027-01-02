@@ -911,6 +911,16 @@ struct IPTVLiveView: View {
             stopInlinePreview(releaseAetherEngine: true)
             cancelSourceAndGuideWork()
         }
+        .onReceive(NotificationCenter.default.publisher(for: IPTVHomeLiveSnapshotStore.pendingNotification).receive(on: RunLoop.main)) { _ in
+            consumePendingAutoTuneIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: IPTVHomeLiveSnapshotStore.favoritesNotification).receive(on: RunLoop.main)) { changed in
+            guard changed.object as? String == profileID, sourcesLoaded else { return }
+            let store = IPTVFavoritesStore(defaults: ProfileSettings.store(for: profileID))
+            favorites = store.load()
+            favoriteOrder = store.loadOrder()
+            recomputeVisibleChannels()
+        }
         .onChange(of: isActive) { _, active in
             if !active {
                 discardInlinePreviewForExternalExit()

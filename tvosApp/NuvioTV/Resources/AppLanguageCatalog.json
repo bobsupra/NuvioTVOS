@@ -5488,7 +5488,10 @@
     "phone_notice_on_nas": "حُفظ في %@.",
     "phone_notice_recorded": "تم التسجيل.",
     "phone_only_on_tv": "لا يمكن تغيير هذا إلا على Apple TV.",
-    "phone_opened_on_tv": "فُتح على Apple TV"
+    "phone_opened_on_tv": "فُتح على Apple TV",
+    "phone_settings_addon_how": "اضبط الإضافة في صفحتها، وانسخ رابط زر التثبيت والصقه هنا.",
+    "phone_settings_addon_no_link": "هذا ليس رابط إضافة. ينتهي الرابط بـ manifest.json أو يبدأ بـ stremio://",
+    "phone_profile_while_playing": "أوقف الفيديو على Apple TV أولاً."
   },
   "bg": {
     "about_check_updates": "Провери за актуализации",
@@ -10979,7 +10982,10 @@
     "phone_notice_on_nas": "Запазено в %@.",
     "phone_notice_recorded": "Записано.",
     "phone_only_on_tv": "Това може да се промени само на Apple TV.",
-    "phone_opened_on_tv": "Отворено на Apple TV"
+    "phone_opened_on_tv": "Отворено на Apple TV",
+    "phone_settings_addon_how": "Настройте добавката на нейната страница, копирайте връзката на бутона за инсталиране и я поставете тук.",
+    "phone_settings_addon_no_link": "Това не е връзка на добавка. Тя завършва с manifest.json или започва със stremio://",
+    "phone_profile_while_playing": "Първо спрете видеото на Apple TV."
   },
   "bn": {
     "about_check_updates": "আপডেটের জন্য চেক করুন",
@@ -16470,7 +16476,10 @@
     "phone_notice_on_nas": "%@-এ সংরক্ষিত হয়েছে।",
     "phone_notice_recorded": "রেকর্ড হয়েছে।",
     "phone_only_on_tv": "এটি শুধু Apple TV-তে পরিবর্তন করা যায়।",
-    "phone_opened_on_tv": "Apple TV-তে খোলা হয়েছে"
+    "phone_opened_on_tv": "Apple TV-তে খোলা হয়েছে",
+    "phone_settings_addon_how": "অ্যাড-অনটি তার পৃষ্ঠায় সেট আপ করুন, ইনস্টল বোতামের লিঙ্ক কপি করে এখানে পেস্ট করুন।",
+    "phone_settings_addon_no_link": "এটি কোনো অ্যাড-অনের লিঙ্ক নয়। লিঙ্কটি manifest.json দিয়ে শেষ হয় অথবা stremio:// দিয়ে শুরু হয়",
+    "phone_profile_while_playing": "আগে Apple TV-তে ভিডিওটি বন্ধ করুন।"
   },
   "bs": {
     "about_check_updates": "Provjeri ažuriranja",
@@ -21961,7 +21970,10 @@
     "phone_notice_on_nas": "Sačuvano na %@.",
     "phone_notice_recorded": "Snimljeno.",
     "phone_only_on_tv": "Ovo se može promijeniti samo na Apple TV-u.",
-    "phone_opened_on_tv": "Otvoreno na Apple TV-u"
+    "phone_opened_on_tv": "Otvoreno na Apple TV-u",
+    "phone_settings_addon_how": "Podesite dodatak na njegovoj stranici, kopirajte link dugmeta za instalaciju i zalijepite ga ovdje.",
+    "phone_settings_addon_no_link": "To nije link dodatka. Završava sa manifest.json ili počinje sa stremio://",
+    "phone_profile_while_playing": "Prvo zaustavite video na Apple TV-u."
   },
   "cs": {
     "about_check_updates": "Zkontrolovat aktualizace",
@@ -27452,7 +27464,10 @@
     "phone_notice_on_nas": "Uloženo na %@.",
     "phone_notice_recorded": "Nahráno.",
     "phone_only_on_tv": "Tohle se dá změnit jen na Apple TV.",
-    "phone_opened_on_tv": "Otevřeno na Apple TV"
+    "phone_opened_on_tv": "Otevřeno na Apple TV",
+    "phone_settings_addon_how": "Nastavte doplněk na jeho stránce, zkopírujte odkaz tlačítka pro instalaci a vložte ho sem.",
+    "phone_settings_addon_no_link": "Tohle není odkaz doplňku. Končí na manifest.json nebo začíná stremio://",
+    "phone_profile_while_playing": "Nejdřív zastavte video na Apple TV."
   },
   "da": {
     "about_check_updates": "Søg efter opdateringer",
@@ -32943,7 +32958,10 @@
     "phone_notice_on_nas": "Gemt på %@.",
     "phone_notice_recorded": "Optaget.",
     "phone_only_on_tv": "Dette kan kun ændres på Apple TV.",
-    "phone_opened_on_tv": "Åbnet på Apple TV"
+    "phone_opened_on_tv": "Åbnet på Apple TV",
+    "phone_settings_addon_how": "Konfigurer tilføjelsen på dens side, kopiér linket fra installationsknappen, og indsæt det her.",
+    "phone_settings_addon_no_link": "Det er ikke linket til en tilføjelse. Det slutter med manifest.json eller begynder med stremio://",
+    "phone_profile_while_playing": "Stop først videoen på Apple TV."
   },
   "de": {
     "about_check_updates": "Nach Updates suchen",
@@ -38434,7 +38452,10 @@
     "phone_notice_on_nas": "Auf %@ gespeichert.",
     "phone_notice_recorded": "Aufgenommen.",
     "phone_only_on_tv": "Das lässt sich nur auf dem Apple TV ändern.",
-    "phone_opened_on_tv": "Auf dem Apple TV geöffnet"
+    "phone_opened_on_tv": "Auf dem Apple TV geöffnet",
+    "phone_settings_addon_how": "Richte das Add-on auf seiner Seite ein, kopiere den Link der Installationsschaltfläche und füge ihn hier ein.",
+    "phone_settings_addon_no_link": "Das ist kein Add-on-Link. Er endet mit manifest.json oder beginnt mit stremio://",
+    "phone_profile_while_playing": "Beende zuerst das Video auf dem Apple TV."
   },
   "el": {
     "about_check_updates": "Έλεγχος ενημερώσεων",
@@ -43925,7 +43946,10 @@
     "phone_notice_on_nas": "Αποθηκεύτηκε στο %@.",
     "phone_notice_recorded": "Εγγράφηκε.",
     "phone_only_on_tv": "Αυτό αλλάζει μόνο στο Apple TV.",
-    "phone_opened_on_tv": "Άνοιξε στο Apple TV"
+    "phone_opened_on_tv": "Άνοιξε στο Apple TV",
+    "phone_settings_addon_how": "Ρυθμίστε το πρόσθετο στη σελίδα του, αντιγράψτε τον σύνδεσμο του κουμπιού εγκατάστασης και επικολλήστε τον εδώ.",
+    "phone_settings_addon_no_link": "Αυτός δεν είναι σύνδεσμος προσθέτου. Τελειώνει σε manifest.json ή αρχίζει με stremio://",
+    "phone_profile_while_playing": "Σταματήστε πρώτα το βίντεο στο Apple TV."
   },
   "en": {
     "about_check_updates": "Check for updates",
@@ -49416,7 +49440,10 @@
     "phone_notice_on_nas": "Saved to %@.",
     "phone_notice_recorded": "Recorded.",
     "phone_only_on_tv": "This one can be changed only on the Apple TV.",
-    "phone_opened_on_tv": "Opened on the Apple TV"
+    "phone_opened_on_tv": "Opened on the Apple TV",
+    "phone_settings_addon_how": "Set up the add-on on its page, copy the link of its Install button and paste it here.",
+    "phone_settings_addon_no_link": "That isn't the link of an add-on. It ends with manifest.json or begins with stremio://",
+    "phone_profile_while_playing": "Stop the video on the Apple TV first."
   },
   "es": {
     "about_check_updates": "Buscar actualizaciones",
@@ -54907,7 +54934,10 @@
     "phone_notice_on_nas": "Guardado en %@.",
     "phone_notice_recorded": "Grabado.",
     "phone_only_on_tv": "Esto solo se puede cambiar en el Apple TV.",
-    "phone_opened_on_tv": "Abierto en el Apple TV"
+    "phone_opened_on_tv": "Abierto en el Apple TV",
+    "phone_settings_addon_how": "Configura el complemento en su página, copia el enlace del botón de instalación y pégalo aquí.",
+    "phone_settings_addon_no_link": "Ese no es el enlace de un complemento. Termina en manifest.json o empieza por stremio://",
+    "phone_profile_while_playing": "Primero detén el vídeo en el Apple TV."
   },
   "es-419": {
     "about_check_updates": "Buscar actualizaciones",
@@ -60398,7 +60428,10 @@
     "phone_notice_on_nas": "Guardado en %@.",
     "phone_notice_recorded": "Grabado.",
     "phone_only_on_tv": "Esto solo se puede cambiar en el Apple TV.",
-    "phone_opened_on_tv": "Abierto en el Apple TV"
+    "phone_opened_on_tv": "Abierto en el Apple TV",
+    "phone_settings_addon_how": "Configura el complemento en su página, copia el enlace del botón de instalación y pégalo aquí.",
+    "phone_settings_addon_no_link": "Ese no es el enlace de un complemento. Termina en manifest.json o comienza con stremio://",
+    "phone_profile_while_playing": "Primero detén el video en el Apple TV."
   },
   "fr": {
     "about_check_updates": "Vérifier les mises à jour",
@@ -65889,7 +65922,10 @@
     "phone_notice_on_nas": "Enregistré sur %@.",
     "phone_notice_recorded": "Enregistré.",
     "phone_only_on_tv": "Ce réglage ne peut être modifié que sur l’Apple TV.",
-    "phone_opened_on_tv": "Ouvert sur l’Apple TV"
+    "phone_opened_on_tv": "Ouvert sur l’Apple TV",
+    "phone_settings_addon_how": "Configurez l’extension sur sa page, copiez le lien de son bouton d’installation et collez-le ici.",
+    "phone_settings_addon_no_link": "Ce n’est pas le lien d’une extension. Il se termine par manifest.json ou commence par stremio://",
+    "phone_profile_while_playing": "Arrêtez d’abord la vidéo sur l’Apple TV."
   },
   "he": {
     "about_check_updates": "בדוק עדכונים",
@@ -71380,7 +71416,10 @@
     "phone_notice_on_nas": "נשמר ב-%@.",
     "phone_notice_recorded": "הוקלט.",
     "phone_only_on_tv": "אפשר לשנות את זה רק ב-Apple TV.",
-    "phone_opened_on_tv": "נפתח ב-Apple TV"
+    "phone_opened_on_tv": "נפתח ב-Apple TV",
+    "phone_settings_addon_how": "הגדירו את התוסף בדף שלו, העתיקו את הקישור של לחצן ההתקנה והדביקו אותו כאן.",
+    "phone_settings_addon_no_link": "זה לא קישור של תוסף. הוא מסתיים ב-manifest.json או מתחיל ב-stremio://",
+    "phone_profile_while_playing": "עצרו קודם את הסרטון ב-Apple TV."
   },
   "hi": {
     "about_check_updates": "अपडेट जांचें",
@@ -76871,7 +76910,10 @@
     "phone_notice_on_nas": "%@ पर सहेजा गया।",
     "phone_notice_recorded": "रिकॉर्ड हो गया।",
     "phone_only_on_tv": "इसे केवल Apple TV पर बदला जा सकता है।",
-    "phone_opened_on_tv": "Apple TV पर खुला"
+    "phone_opened_on_tv": "Apple TV पर खुला",
+    "phone_settings_addon_how": "ऐड-ऑन को उसके पेज पर सेट करें, इंस्टॉल बटन का लिंक कॉपी करें और यहाँ पेस्ट करें।",
+    "phone_settings_addon_no_link": "यह किसी ऐड-ऑन का लिंक नहीं है। वह manifest.json पर समाप्त होता है या stremio:// से शुरू होता है",
+    "phone_profile_while_playing": "पहले Apple TV पर वीडियो बंद करें।"
   },
   "hr": {
     "about_check_updates": "Provjeri ažuriranja",
@@ -82362,7 +82404,10 @@
     "phone_notice_on_nas": "Spremljeno na %@.",
     "phone_notice_recorded": "Snimljeno.",
     "phone_only_on_tv": "Ovo se može promijeniti samo na Apple TV-u.",
-    "phone_opened_on_tv": "Otvoreno na Apple TV-u"
+    "phone_opened_on_tv": "Otvoreno na Apple TV-u",
+    "phone_settings_addon_how": "Postavite dodatak na njegovoj stranici, kopirajte poveznicu gumba za instalaciju i zalijepite je ovdje.",
+    "phone_settings_addon_no_link": "To nije poveznica dodatka. Završava s manifest.json ili počinje sa stremio://",
+    "phone_profile_while_playing": "Prvo zaustavite video na Apple TV-u."
   },
   "hu": {
     "about_check_updates": "Frissítések keresése",
@@ -87853,7 +87898,10 @@
     "phone_notice_on_nas": "Mentve ide: %@.",
     "phone_notice_recorded": "Felvéve.",
     "phone_only_on_tv": "Ez csak az Apple TV-n módosítható.",
-    "phone_opened_on_tv": "Megnyitva az Apple TV-n"
+    "phone_opened_on_tv": "Megnyitva az Apple TV-n",
+    "phone_settings_addon_how": "Állítsd be a kiegészítőt a saját oldalán, másold ki a telepítés gomb linkjét, és illeszd be ide.",
+    "phone_settings_addon_no_link": "Ez nem egy kiegészítő linkje. Az manifest.json végződésű, vagy stremio:// az eleje",
+    "phone_profile_while_playing": "Előbb állítsd le a videót az Apple TV-n."
   },
   "in": {
     "about_check_updates": "Periksa pembaruan",
@@ -93344,7 +93392,10 @@
     "phone_notice_on_nas": "Disimpan ke %@.",
     "phone_notice_recorded": "Direkam.",
     "phone_only_on_tv": "Ini hanya bisa diubah di Apple TV.",
-    "phone_opened_on_tv": "Dibuka di Apple TV"
+    "phone_opened_on_tv": "Dibuka di Apple TV",
+    "phone_settings_addon_how": "Atur add-on di halamannya, salin tautan tombol pasangnya, lalu tempel di sini.",
+    "phone_settings_addon_no_link": "Itu bukan tautan add-on. Tautannya berakhiran manifest.json atau diawali stremio://",
+    "phone_profile_while_playing": "Hentikan dulu video di Apple TV."
   },
   "it": {
     "about_check_updates": "Controlla aggiornamenti",
@@ -98835,7 +98886,10 @@
     "phone_notice_on_nas": "Salvato su %@.",
     "phone_notice_recorded": "Registrato.",
     "phone_only_on_tv": "Questo si può modificare solo su Apple TV.",
-    "phone_opened_on_tv": "Aperto su Apple TV"
+    "phone_opened_on_tv": "Aperto su Apple TV",
+    "phone_settings_addon_how": "Configura l’add-on nella sua pagina, copia il link del pulsante di installazione e incollalo qui.",
+    "phone_settings_addon_no_link": "Non è il link di un add-on. Termina con manifest.json o inizia con stremio://",
+    "phone_profile_while_playing": "Prima interrompi il video sull’Apple TV."
   },
   "ja": {
     "about_check_updates": "アップデートを確認",
@@ -104326,7 +104380,10 @@
     "phone_notice_on_nas": "%@に保存しました。",
     "phone_notice_recorded": "録画しました。",
     "phone_only_on_tv": "これはApple TVでのみ変更できます。",
-    "phone_opened_on_tv": "Apple TVで開きました"
+    "phone_opened_on_tv": "Apple TVで開きました",
+    "phone_settings_addon_how": "アドオンをそのページで設定し、インストールボタンのリンクをコピーしてここに貼り付けてください。",
+    "phone_settings_addon_no_link": "アドオンのリンクではありません。manifest.json で終わるか、stremio:// で始まります",
+    "phone_profile_while_playing": "先にApple TVのビデオを停止してください。"
   },
   "lt": {
     "about_check_updates": "Tikrinti atnaujinimus",
@@ -109817,7 +109874,10 @@
     "phone_notice_on_nas": "Išsaugota į %@.",
     "phone_notice_recorded": "Įrašyta.",
     "phone_only_on_tv": "Tai galima pakeisti tik „Apple TV“.",
-    "phone_opened_on_tv": "Atidaryta „Apple TV“"
+    "phone_opened_on_tv": "Atidaryta „Apple TV“",
+    "phone_settings_addon_how": "Nustatykite priedą jo puslapyje, nukopijuokite diegimo mygtuko nuorodą ir įklijuokite ją čia.",
+    "phone_settings_addon_no_link": "Tai ne priedo nuoroda. Ji baigiasi manifest.json arba prasideda stremio://",
+    "phone_profile_while_playing": "Pirmiausia sustabdykite vaizdo įrašą „Apple TV“."
   },
   "nl": {
     "about_check_updates": "Controleren op updates",
@@ -115308,7 +115368,10 @@
     "phone_notice_on_nas": "Bewaard op %@.",
     "phone_notice_recorded": "Opgenomen.",
     "phone_only_on_tv": "Dit kan alleen op de Apple TV worden gewijzigd.",
-    "phone_opened_on_tv": "Geopend op de Apple TV"
+    "phone_opened_on_tv": "Geopend op de Apple TV",
+    "phone_settings_addon_how": "Stel de add-on in op de eigen pagina, kopieer de link van de installatieknop en plak die hier.",
+    "phone_settings_addon_no_link": "Dat is niet de link van een add-on. Die eindigt op manifest.json of begint met stremio://",
+    "phone_profile_while_playing": "Stop eerst de video op de Apple TV."
   },
   "no": {
     "about_check_updates": "Se etter oppdateringer",
@@ -120799,7 +120862,10 @@
     "phone_notice_on_nas": "Lagret på %@.",
     "phone_notice_recorded": "Tatt opp.",
     "phone_only_on_tv": "Dette kan bare endres på Apple TV.",
-    "phone_opened_on_tv": "Åpnet på Apple TV"
+    "phone_opened_on_tv": "Åpnet på Apple TV",
+    "phone_settings_addon_how": "Sett opp tillegget på siden dets, kopier lenken til installeringsknappen og lim den inn her.",
+    "phone_settings_addon_no_link": "Det er ikke lenken til et tillegg. Den slutter med manifest.json eller begynner med stremio://",
+    "phone_profile_while_playing": "Stopp videoen på Apple TV først."
   },
   "pl": {
     "about_check_updates": "Sprawdź aktualizacje",
@@ -126290,7 +126356,10 @@
     "phone_notice_on_nas": "Zapisano na %@.",
     "phone_notice_recorded": "Nagrano.",
     "phone_only_on_tv": "To można zmienić tylko na Apple TV.",
-    "phone_opened_on_tv": "Otwarto na Apple TV"
+    "phone_opened_on_tv": "Otwarto na Apple TV",
+    "phone_settings_addon_how": "Skonfiguruj dodatek na jego stronie, skopiuj link przycisku instalacji i wklej go tutaj.",
+    "phone_settings_addon_no_link": "To nie jest link dodatku. Kończy się na manifest.json lub zaczyna od stremio://",
+    "phone_profile_while_playing": "Najpierw zatrzymaj wideo na Apple TV."
   },
   "pt-BR": {
     "about_check_updates": "Verificar atualizações",
@@ -131781,7 +131850,10 @@
     "phone_notice_on_nas": "Salvo em %@.",
     "phone_notice_recorded": "Gravado.",
     "phone_only_on_tv": "Isto só pode ser alterado na Apple TV.",
-    "phone_opened_on_tv": "Aberto na Apple TV"
+    "phone_opened_on_tv": "Aberto na Apple TV",
+    "phone_settings_addon_how": "Configure o complemento na página dele, copie o link do botão de instalação e cole aqui.",
+    "phone_settings_addon_no_link": "Esse não é o link de um complemento. Ele termina com manifest.json ou começa com stremio://",
+    "phone_profile_while_playing": "Primeiro, pare o vídeo na Apple TV."
   },
   "pt-PT": {
     "about_check_updates": "Procurar atualizações",
@@ -137272,7 +137344,10 @@
     "phone_notice_on_nas": "Guardado em %@.",
     "phone_notice_recorded": "Gravado.",
     "phone_only_on_tv": "Isto só pode ser alterado na Apple TV.",
-    "phone_opened_on_tv": "Aberto na Apple TV"
+    "phone_opened_on_tv": "Aberto na Apple TV",
+    "phone_settings_addon_how": "Configure o complemento na respetiva página, copie a ligação do botão de instalação e cole-a aqui.",
+    "phone_settings_addon_no_link": "Essa não é a ligação de um complemento. Termina em manifest.json ou começa por stremio://",
+    "phone_profile_while_playing": "Primeiro, pare o vídeo na Apple TV."
   },
   "ro": {
     "about_check_updates": "Verifică actualizările",
@@ -142763,7 +142838,10 @@
     "phone_notice_on_nas": "Salvat pe %@.",
     "phone_notice_recorded": "Înregistrat.",
     "phone_only_on_tv": "Se poate modifica doar pe Apple TV.",
-    "phone_opened_on_tv": "Deschis pe Apple TV"
+    "phone_opened_on_tv": "Deschis pe Apple TV",
+    "phone_settings_addon_how": "Configurează add-onul pe pagina lui, copiază linkul butonului de instalare și lipește-l aici.",
+    "phone_settings_addon_no_link": "Acesta nu este linkul unui add-on. Se termină cu manifest.json sau începe cu stremio://",
+    "phone_profile_while_playing": "Oprește mai întâi videoclipul pe Apple TV."
   },
   "ru": {
     "about_check_updates": "Проверить обновления",
@@ -148254,7 +148332,10 @@
     "phone_notice_on_nas": "Сохранено на %@.",
     "phone_notice_recorded": "Записано.",
     "phone_only_on_tv": "Это можно изменить только на Apple TV.",
-    "phone_opened_on_tv": "Открыто на Apple TV"
+    "phone_opened_on_tv": "Открыто на Apple TV",
+    "phone_settings_addon_how": "Настройте дополнение на его странице, скопируйте ссылку кнопки установки и вставьте её сюда.",
+    "phone_settings_addon_no_link": "Это не ссылка дополнения. Она заканчивается на manifest.json или начинается со stremio://",
+    "phone_profile_while_playing": "Сначала остановите видео на Apple TV."
   },
   "sk": {
     "about_check_updates": "Skontrolovať aktualizácie",
@@ -153745,7 +153826,10 @@
     "phone_notice_on_nas": "Uložené na %@.",
     "phone_notice_recorded": "Nahraté.",
     "phone_only_on_tv": "Toto sa dá zmeniť iba na Apple TV.",
-    "phone_opened_on_tv": "Otvorené na Apple TV"
+    "phone_opened_on_tv": "Otvorené na Apple TV",
+    "phone_settings_addon_how": "Nastavte doplnok na jeho stránke, skopírujte odkaz tlačidla na inštaláciu a vložte ho sem.",
+    "phone_settings_addon_no_link": "Toto nie je odkaz doplnku. Končí na manifest.json alebo začína stremio://",
+    "phone_profile_while_playing": "Najprv zastavte video na Apple TV."
   },
   "sl": {
     "about_check_updates": "Preveri za posodobitve",
@@ -159236,7 +159320,10 @@
     "phone_notice_on_nas": "Shranjeno na %@.",
     "phone_notice_recorded": "Posneto.",
     "phone_only_on_tv": "To je mogoče spremeniti samo na Apple TV.",
-    "phone_opened_on_tv": "Odprto na Apple TV"
+    "phone_opened_on_tv": "Odprto na Apple TV",
+    "phone_settings_addon_how": "Nastavite dodatek na njegovi strani, kopirajte povezavo gumba za namestitev in jo prilepite sem.",
+    "phone_settings_addon_no_link": "To ni povezava dodatka. Konča se z manifest.json ali začne s stremio://",
+    "phone_profile_while_playing": "Najprej ustavite video na Apple TV."
   },
   "sq": {
     "about_check_updates": "Kontrollo për përditësime",
@@ -164727,7 +164814,10 @@
     "phone_notice_on_nas": "U ruajt në %@.",
     "phone_notice_recorded": "U regjistrua.",
     "phone_only_on_tv": "Kjo mund të ndryshohet vetëm në Apple TV.",
-    "phone_opened_on_tv": "U hap në Apple TV"
+    "phone_opened_on_tv": "U hap në Apple TV",
+    "phone_settings_addon_how": "Konfiguroni shtesën në faqen e saj, kopjoni lidhjen e butonit të instalimit dhe ngjiteni këtu.",
+    "phone_settings_addon_no_link": "Kjo nuk është lidhja e një shtese. Ajo mbaron me manifest.json ose fillon me stremio://",
+    "phone_profile_while_playing": "Fillimisht ndaloni videon në Apple TV."
   },
   "sr-Latn": {
     "about_check_updates": "Proveri ažuriranja",
@@ -170218,7 +170308,10 @@
     "phone_notice_on_nas": "Sačuvano na %@.",
     "phone_notice_recorded": "Snimljeno.",
     "phone_only_on_tv": "Ovo može da se promeni samo na Apple TV-u.",
-    "phone_opened_on_tv": "Otvoreno na Apple TV-u"
+    "phone_opened_on_tv": "Otvoreno na Apple TV-u",
+    "phone_settings_addon_how": "Podesite dodatak na njegovoj stranici, kopirajte link dugmeta za instalaciju i nalepite ga ovde.",
+    "phone_settings_addon_no_link": "To nije link dodatka. Završava se sa manifest.json ili počinje sa stremio://",
+    "phone_profile_while_playing": "Prvo zaustavite video na Apple TV-u."
   },
   "sv": {
     "about_check_updates": "Sök efter uppdateringar",
@@ -175709,7 +175802,10 @@
     "phone_notice_on_nas": "Sparat på %@.",
     "phone_notice_recorded": "Inspelat.",
     "phone_only_on_tv": "Det här kan bara ändras på Apple TV.",
-    "phone_opened_on_tv": "Öppnat på Apple TV"
+    "phone_opened_on_tv": "Öppnat på Apple TV",
+    "phone_settings_addon_how": "Ställ in tillägget på dess sida, kopiera länken från installationsknappen och klistra in den här.",
+    "phone_settings_addon_no_link": "Det är inte länken till ett tillägg. Den slutar med manifest.json eller börjar med stremio://",
+    "phone_profile_while_playing": "Stoppa videon på Apple TV först."
   },
   "ta": {
     "about_check_updates": "புதுப்பிப்புகளை சரிபார்",
@@ -181200,7 +181296,10 @@
     "phone_notice_on_nas": "%@-இல் சேமிக்கப்பட்டது.",
     "phone_notice_recorded": "பதிவு செய்யப்பட்டது.",
     "phone_only_on_tv": "இதை Apple TV-இல் மட்டுமே மாற்ற முடியும்.",
-    "phone_opened_on_tv": "Apple TV-இல் திறக்கப்பட்டது"
+    "phone_opened_on_tv": "Apple TV-இல் திறக்கப்பட்டது",
+    "phone_settings_addon_how": "செருகு நிரலை அதன் பக்கத்தில் அமைத்து, நிறுவு பொத்தானின் இணைப்பை நகலெடுத்து இங்கே ஒட்டவும்.",
+    "phone_settings_addon_no_link": "இது செருகு நிரலின் இணைப்பு அல்ல. அது manifest.json என முடியும் அல்லது stremio:// எனத் தொடங்கும்",
+    "phone_profile_while_playing": "முதலில் Apple TV-இல் வீடியோவை நிறுத்தவும்."
   },
   "tr": {
     "about_check_updates": "Güncellemeleri kontrol et",
@@ -186691,7 +186790,10 @@
     "phone_notice_on_nas": "Şuraya kaydedildi: %@.",
     "phone_notice_recorded": "Kaydedildi.",
     "phone_only_on_tv": "Bu yalnızca Apple TV’de değiştirilebilir.",
-    "phone_opened_on_tv": "Apple TV’de açıldı"
+    "phone_opened_on_tv": "Apple TV’de açıldı",
+    "phone_settings_addon_how": "Eklentiyi kendi sayfasında ayarlayın, yükleme düğmesinin bağlantısını kopyalayıp buraya yapıştırın.",
+    "phone_settings_addon_no_link": "Bu bir eklenti bağlantısı değil. manifest.json ile biter veya stremio:// ile başlar",
+    "phone_profile_while_playing": "Önce Apple TV'deki videoyu durdurun."
   },
   "uk": {
     "about_check_updates": "Перевірити оновлення",
@@ -192182,7 +192284,10 @@
     "phone_notice_on_nas": "Збережено на %@.",
     "phone_notice_recorded": "Записано.",
     "phone_only_on_tv": "Це можна змінити лише на Apple TV.",
-    "phone_opened_on_tv": "Відкрито на Apple TV"
+    "phone_opened_on_tv": "Відкрито на Apple TV",
+    "phone_settings_addon_how": "Налаштуйте доповнення на його сторінці, скопіюйте посилання кнопки встановлення та вставте його сюди.",
+    "phone_settings_addon_no_link": "Це не посилання доповнення. Воно закінчується на manifest.json або починається зі stremio://",
+    "phone_profile_while_playing": "Спочатку зупиніть відео на Apple TV."
   },
   "vi": {
     "about_check_updates": "Kiểm tra cập nhật",
@@ -197673,7 +197778,10 @@
     "phone_notice_on_nas": "Đã lưu vào %@.",
     "phone_notice_recorded": "Đã ghi.",
     "phone_only_on_tv": "Chỉ có thể thay đổi mục này trên Apple TV.",
-    "phone_opened_on_tv": "Đã mở trên Apple TV"
+    "phone_opened_on_tv": "Đã mở trên Apple TV",
+    "phone_settings_addon_how": "Thiết lập addon trên trang của nó, sao chép liên kết của nút cài đặt rồi dán vào đây.",
+    "phone_settings_addon_no_link": "Đó không phải là liên kết của addon. Liên kết kết thúc bằng manifest.json hoặc bắt đầu bằng stremio://",
+    "phone_profile_while_playing": "Hãy dừng video trên Apple TV trước."
   },
   "zh-CN": {
     "about_check_updates": "检查更新",
@@ -203164,7 +203272,10 @@
     "phone_notice_on_nas": "已保存到 %@。",
     "phone_notice_recorded": "已录制。",
     "phone_only_on_tv": "此项只能在 Apple TV 上更改。",
-    "phone_opened_on_tv": "已在 Apple TV 上打开"
+    "phone_opened_on_tv": "已在 Apple TV 上打开",
+    "phone_settings_addon_how": "在扩展页面上完成设置，复制其安装按钮的链接并粘贴到此处。",
+    "phone_settings_addon_no_link": "这不是扩展链接。扩展链接以 manifest.json 结尾或以 stremio:// 开头",
+    "phone_profile_while_playing": "请先停止 Apple TV 上的视频。"
   },
   "zh-TW": {
     "about_check_updates": "檢查更新",
@@ -208655,6 +208766,9 @@
     "phone_notice_on_nas": "已儲存到 %@。",
     "phone_notice_recorded": "已錄製。",
     "phone_only_on_tv": "此項只能在 Apple TV 上更改。",
-    "phone_opened_on_tv": "已在 Apple TV 上開啟"
+    "phone_opened_on_tv": "已在 Apple TV 上開啟",
+    "phone_settings_addon_how": "在擴充套件頁面上完成設定，複製其安裝按鈕的連結並貼到這裡。",
+    "phone_settings_addon_no_link": "這不是擴充套件連結。擴充套件連結以 manifest.json 結尾或以 stremio:// 開頭",
+    "phone_profile_while_playing": "請先停止 Apple TV 上的影片。"
   }
 }

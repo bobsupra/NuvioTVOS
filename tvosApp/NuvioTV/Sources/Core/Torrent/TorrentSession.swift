@@ -71,9 +71,10 @@ actor TorrentSession {
         timeout: TimeInterval = 40,
         maxPeers: Int = TorrentSettings.defaultMaxPeers,
         filename: String? = nil,
+        in directory: URL? = nil,
         onStatusUpdate: (@Sendable (String) -> Void)? = nil
     ) async throws -> (session: TorrentSession, streamURL: URL) {
-        let dir = TorrentSettings.torrentCacheDirectory
+        let dir = directory ?? TorrentSettings.torrentCacheDirectory
         let session = TorrentSession(
             saveDirectory: dir,
             maxPeers: maxPeers,

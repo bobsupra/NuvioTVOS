@@ -162,6 +162,7 @@ final class UsenetEngineManager: ObservableObject {
         defer { starting -= 1 }
         await stopCurrent()
         await DownloadManager.shared.makeWay(for: .usenet)
+        await stopWhatLeavesNothing(of: UsenetSettings.servers(for: spec))
         lastError = nil
 
         let servers = UsenetSettings.servers(for: spec)
@@ -175,6 +176,7 @@ final class UsenetEngineManager: ObservableObject {
         // The connections the stream list opened ahead for these servers, when there are.
         let pool = await takeConnectedAhead(servers: servers, speedLimitMbps: speedLimit, pipelineDepth: pipelineDepth)
             ?? UsenetConnectionPool(servers: servers, speedLimitMbps: speedLimit, pipelineDepth: pipelineDepth)
+        await leaveToOthers(in: pool)
         let prepared = takePrepared(spec)
         var health: UsenetHealthCheck.Result?
         var uploadIDs = Set<String>()
@@ -289,7 +291,7 @@ final class UsenetEngineManager: ObservableObject {
 
     /// `files` as served beside the stream at `url`, each read whole when the player first asks
     /// for it, and as the player lists subtitles.
-    private static func servedSubtitles(_ files: [UsenetSubtitleFile], on server: UsenetStreamServer,
+    static func servedSubtitles(_ files: [UsenetSubtitleFile], on server: UsenetStreamServer,
                                         at url: URL, pool: UsenetConnectionPool) -> (served: [String: UsenetServedFile], list: [NuvioSubtitle]) {
         guard !files.isEmpty, let port = url.port.flatMap(UInt16.init(exactly:)) else { return ([:], []) }
         var served: [String: UsenetServedFile] = [:]
@@ -518,7 +520,7 @@ final class UsenetEngineManager: ObservableObject {
     /// ahead and keeps them alive, so playing one skips connecting, TLS and the login (about
     /// 0.2 s each). Nothing while a stream plays: it holds its own connections.
     func connectAhead(for spec: UsenetStreamSpec) {
-        guard !isStreaming else { return }
+        guard !isStreaming, lent.isEmpty else { return }
         let servers = UsenetSettings.servers(for: spec)
         guard let first = servers.first else { return }
         let speedLimit = UsenetSettings.speedLimitMbps()
@@ -595,8 +597,77 @@ final class UsenetEngineManager: ObservableObject {
         }
     }
 
+    // MARK: - Another stream beside
+
+    /// Connections the phone's own playback has of the accounts (`PhoneOwnSource`). The television's stream keeps to the rest.
+    private struct Lent {
+        let connections: [UsenetAccount: Int]
+        /// It has all there are of one, so the television's next stream ends it.
+        let isWhole: Set<UsenetAccount>
+        let stop: @MainActor () async -> Void
+    }
+
+    private var lent: [UUID: Lent] = [:] { didSet { noteBusy() } }
+
+    /// A third of an account's connections, which is what one more video needs of a usual plan.
+    nonisolated static func share(of allowed: Int) -> Int { min(8, max(1, (allowed + 1) / 3)) }
+
+    /// Connections of `servers` for a stream beside the television's, which always keeps at least one of each. Whoever takes
+    /// them gives them back (`takeBack`), and stops when `stop` is called.
+    func lend(from servers: [UsenetServerConfig], stop: @escaping @MainActor () async -> Void) async throws -> (id: UUID, servers: [UsenetServerConfig]) {
+        guard !servers.isEmpty else { throw UsenetError.noServers }
+        var connections: [UsenetAccount: Int] = [:], whole: Set<UsenetAccount> = [], given: [UsenetServerConfig] = []
+        for server in servers {
+            let account = UsenetAccount(server), left = server.maxConnections - lentConnections(of: account) - (connections[account] ?? 0)
+            let isNeeded = isStreaming || starting > 0
+            guard left > (isNeeded ? 1 : 0) else { continue }
+            let count = min(Self.share(of: server.maxConnections), max(1, left - 1))
+            if left - count < 1 { whole.insert(account) }
+            connections[account, default: 0] += count
+            given.append(UsenetServerConfig(host: server.host, port: server.port, useSSL: server.useSSL, username: server.username, password: server.password,
+                                            maxConnections: count, priority: server.priority))
+        }
+        guard !given.isEmpty else { throw UsenetError.serverRejected("The Apple TV uses every connection of your Usenet account now.") }
+        let id = UUID()
+        lent[id] = Lent(connections: connections, isWhole: whole, stop: stop)
+        await DownloadManager.shared.makeWay(for: .usenet)
+        // Those opened ahead for a title on the television.
+        if let ready = connectedAhead {
+            connectedAhead = nil
+            await ready.pool.shutdown()
+        }
+        if let pool {
+            for (account, count) in connections { await pool.lend(count, of: account) }
+            for _ in 0..<30 {
+                var isWaiting = false
+                for account in connections.keys { if await pool.isGivingUp(account) { isWaiting = true } }
+                guard isWaiting else { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        usenetLog.notice("usenet: \(connections.values.reduce(0, +)) connection(s) for a stream beside")
+        return (id, given)
+    }
+
+    func takeBack(_ id: UUID) async {
+        guard let over = lent.removeValue(forKey: id), let pool else { return }
+        for (account, count) in over.connections { await pool.takeBack(count, of: account) }
+    }
+
+    private func lentConnections(of account: UsenetAccount) -> Int { lent.values.reduce(0) { $0 + ($1.connections[account] ?? 0) } }
+
+    private func leaveToOthers(in pool: UsenetConnectionPool) async {
+        for other in lent.values { for (account, count) in other.connections { await pool.lend(count, of: account) } }
+    }
+
+    /// An account with a single connection: what plays on the television comes first.
+    private func stopWhatLeavesNothing(of servers: [UsenetServerConfig]) async {
+        let wanted = Set(servers.map(UsenetAccount.init))
+        for other in lent.values where !other.isWhole.isDisjoint(with: wanted) { await other.stop() }
+    }
+
     private func noteBusy() {
-        let busy = isStreaming || starting > 0
+        let busy = isStreaming || starting > 0 || !lent.isEmpty
         if isBusy != busy { isBusy = busy }
     }
 

@@ -1493,6 +1493,36 @@ final class UsenetPoolTests: XCTestCase {
         XCTAssertEqual(server.counts.turnedAway, 0, "previews never push the stream past the configured count")
     }
 
+    func testLentConnectionsAreClosedAndComeBack() async throws {
+        let server = FakeNNTPServer(allowed: 100, refusal: .greeting)
+        let port = try await server.start()
+        let pool = pool(port: port, login: false, connections: 6), other = self.pool(port: port, login: false, connections: 2)
+        let account = UsenetAccount(UsenetServerConfig(host: "127.0.0.1", port: port, useSSL: false, username: nil, password: nil, maxConnections: 6))
+        let stranger = UsenetAccount(UsenetServerConfig(host: "b.example", port: 563, useSSL: true, username: nil, password: nil, maxConnections: 6))
+
+        let before = await fetchAll(12, from: pool)
+        let nothing = await pool.lend(2, of: stranger), given = await pool.lend(2, of: account)
+        let lent = await pool.stats()
+        let beside = await fetchAll(4, from: other), meanwhile = await fetchAll(12, from: pool)
+        let still = await pool.stats()
+        await pool.takeBack(2, of: account)
+        let after = await pool.stats(), most = await pool.lend(20, of: account)
+        await pool.shutdown()
+        await other.shutdown()
+        server.stop()
+
+        XCTAssertEqual(before + beside + meanwhile, Array(repeating: .body, count: 28))
+        XCTAssertEqual([nothing, given], [0, 2])
+        XCTAssertLessThanOrEqual(lent.openConnections, 4, "the other stream can open its own at once")
+        XCTAssertEqual([lent.totalConnections, still.totalConnections, after.totalConnections], [4, 4, 6])
+        XCTAssertLessThanOrEqual(still.openConnections, 4)
+        XCTAssertEqual(most, 5, "the last one stays with the playback")
+    }
+
+    func testAnotherStreamGetsAThirdOfThePlan() {
+        XCTAssertEqual([1, 2, 3, 6, 10, 20, 50].map(UsenetEngineManager.share), [1, 1, 1, 2, 3, 7, 8])
+    }
+
     func testTheReadAheadCountsOnlyTheFirstServersConnections() {
         let pool = UsenetConnectionPool(servers: [
             UsenetServerConfig(host: "a.example", port: 563, useSSL: true, username: nil, password: nil, maxConnections: 20),

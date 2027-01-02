@@ -1826,7 +1826,7 @@ final class AddonSetupBrowserViewController: UIViewController, UITextFieldDelega
 
 // MARK: - SwiftUI
 
-struct AddonSetupBrowserView: UIViewControllerRepresentable {
+struct AddonSetupBrowserView: View {
     var startURL: URL? = nil
     var asksForAddress = false
     var isReconfiguring = false
@@ -1836,21 +1836,92 @@ struct AddonSetupBrowserView: UIViewControllerRepresentable {
     let onInstall: (String) -> Void
     let onClose: () -> Void
 
+    @Environment(\.phoneSettings) private var isForPhone
+
+    var body: some View {
+        if isForPhone { AddonSetupPhoneRows(browser: self) } else { AddonSetupScreen(browser: self) }
+    }
+}
+
+private struct AddonSetupScreen: UIViewControllerRepresentable {
+    let browser: AddonSetupBrowserView
+
     func makeUIViewController(context: Context) -> AddonSetupBrowserViewController {
-        let controller = AddonSetupBrowserViewController(startURL: startURL)
-        controller.asksForAddressOnOpen = asksForAddress
-        controller.isReconfiguring = isReconfiguring
-        controller.installsAddons = installsAddons
-        controller.configurableAddons = configurableAddons
-        controller.onReconfigure = onReconfigure
-        controller.onInstall = onInstall
-        controller.onClose = onClose
+        let controller = AddonSetupBrowserViewController(startURL: browser.startURL)
+        controller.asksForAddressOnOpen = browser.asksForAddress
+        controller.isReconfiguring = browser.isReconfiguring
+        controller.installsAddons = browser.installsAddons
+        controller.configurableAddons = browser.configurableAddons
+        controller.onReconfigure = browser.onReconfigure
+        controller.onInstall = browser.onInstall
+        controller.onClose = browser.onClose
         return controller
     }
 
     func updateUIViewController(_ controller: AddonSetupBrowserViewController, context: Context) {
-        controller.onInstall = onInstall
-        controller.onReconfigure = onReconfigure
-        controller.onClose = onClose
+        controller.onInstall = browser.onInstall
+        controller.onReconfigure = browser.onReconfigure
+        controller.onClose = browser.onClose
+    }
+}
+
+/// A phone has a browser of its own: it opens the pages there, and the link their Install button makes is pasted here.
+private struct AddonSetupPhoneRows: View {
+    let browser: AddonSetupBrowserView
+    @State private var link = ""
+    @State private var linksByAddon: [String: String] = [:]
+    @State private var isNoManifest = false
+
+    private var title: String {
+        if !browser.installsAddons { return L10n.string("atvloadly_open_web", fallback: "Open atvloadly") }
+        return browser.isReconfiguring
+            ? L10n.string("tvos_settings_addon_configure", fallback: "Configure")
+            : L10n.string("tvos_settings_addon_install_browser_title", fallback: "Install Add-on via Browser")
+    }
+
+    var body: some View {
+        VStack {
+            Color.clear.phoneSettingsHead(title)
+            if let page = browser.startURL { Color.clear.phoneSettingsLink(page.host ?? title, to: page) }
+            if browser.installsAddons {
+                field($link) { browser.onInstall($0) }
+                if isNoManifest {
+                    Color.clear.phoneSettingsNote(L10n.string("phone_settings_addon_no_link", fallback: "That isn't the link of an add-on. It ends with manifest.json or begins with stremio://"))
+                }
+                Color.clear.phoneSettingsNote(L10n.string(
+                    "phone_settings_addon_how",
+                    fallback: "Set up the add-on on its page, copy the link of its Install button and paste it here."
+                ))
+            }
+            if browser.asksForAddress {
+                let bookmarks = AddonSetupBrowserViewController.bookmarksWithAtvloadly()
+                if !bookmarks.isEmpty {
+                    VStack {
+                        ForEach(bookmarks, id: \.url) { Color.clear.phoneSettingsLink($0.title, to: URL(string: $0.url)) }
+                    }
+                    .phoneSettingsGroup(L10n.string("addon_setup_browser_bookmarks", fallback: "Bookmarks"))
+                }
+                ForEach(browser.configurableAddons, id: \.id) { addon in
+                    VStack {
+                        Color.clear.phoneSettingsLink(L10n.string("tvos_settings_addon_configure", fallback: "Configure"), to: addon.configurePage)
+                        field(.init(get: { linksByAddon[addon.id] ?? "" }, set: { linksByAddon[addon.id] = $0 })) { browser.onReconfigure(addon.id, $0) }
+                    }
+                    .phoneSettingsGroup(addon.name)
+                }
+            }
+        }
+    }
+
+    private func field(_ text: Binding<String>, use: @escaping (String) -> Void) -> some View {
+        Color.clear.phoneSettingsField(
+            L10n.string("tvos_settings_add_on_url", fallback: "Add-on URL"), text: text,
+            hint: L10n.string("tvos_settings_addon_url_placeholder", fallback: "https://.../manifest.json"), keys: .url
+        ) {
+            isNoManifest = false
+            guard !text.wrappedValue.isEmpty else { return }
+            guard let manifest = AddonSetupInstallLink.manifestURL(fromCopiedText: text.wrappedValue) else { return isNoManifest = true }
+            use(manifest)
+            browser.onClose()
+        }
     }
 }

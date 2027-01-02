@@ -12,18 +12,23 @@ extension HLSLocalServer {
     private static let secondScreenHeaderAfterSeconds: TimeInterval = 2
     private static let secondScreenWaitSeconds: TimeInterval = 50
 
-    /// The segments themselves come over the ordinary routes when the second screen is the session's only one.
-    func secondScreenRoute(_ path: String) -> String {
-        guard secondScreenDrives, path.hasPrefix(Self.secondScreenPrefix), path.hasSuffix(".mp4") else { return path }
+    /// The segments themselves come over the ordinary routes when the second screen is the session's only one, and the
+    /// playlist of a live source too: it waits there for the segment a player asks for ahead.
+    func secondScreenRoute(_ path: String, isLive: Bool = false) -> String {
+        guard secondScreenDrives, path.hasPrefix(Self.secondScreenPrefix), path.hasSuffix(".mp4") || isLive else { return path }
         return "/" + path.dropFirst(Self.secondScreenPrefix.count)
     }
 
     func serveSecondScreen(_ path: String, query: String, fd: Int32, provider: VideoSegmentProvider?,
                            sendFile: (URL) -> Bool) -> Bool {
-        guard let provider, provider.playlistType != .live else {
+        guard let provider else {
             return send404(fd: fd, path: path, reason: "nothing for a second screen")
         }
         let name = path.dropFirst(Self.secondScreenPrefix.count)
+        if name == "media.m3u8", provider.playlistType == .live {
+            let body = Self.secondScreenLivePlaylist(Self.buildMediaPlaylistText(provider: provider))
+            return send200(fd: fd, path: path, data: Data(body.utf8), contentType: "application/vnd.apple.mpegurl")
+        }
         if name == "media.m3u8" {
             if secondScreenDrives { onSecondScreenJoins?() }
             let body = Self.secondScreenPlaylist(Self.buildMediaPlaylistText(provider: provider), query: query,
@@ -61,6 +66,11 @@ extension HLSLocalServer {
             // The wait above ends at once when the session is closing.
             usleep(50_000)
         }
+    }
+
+    /// Nothing waits here for a segment that isn't cut yet, so the playlist must not promise it. The player asks again by itself.
+    static func secondScreenLivePlaylist(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("#EXT-X-SERVER-CONTROL") }.joined(separator: "\n")
     }
 
     /// `?at=<seconds>`: a player loads the first segment it is to play before anything else, and the one at the head of

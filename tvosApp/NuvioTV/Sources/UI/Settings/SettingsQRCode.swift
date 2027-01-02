@@ -24,6 +24,7 @@ struct SettingsQRCodeCard: View {
                 .font(.system(size: 16, weight: .medium))
                 .foregroundColor(.white.opacity(0.62))
         }
+        .phoneSettingsLink(title, to: URL(string: link), isCode: true)
     }
 }
 
@@ -45,6 +46,9 @@ enum SettingsQRCode {
         cache[link] = image
         return image
     }
+
+    /// The same as a file, for a phone: a few hundred bytes.
+    static func picture(for link: String) -> Data? { image(for: link).flatMap { UIImage(cgImage: $0).pngData() } }
 
     /// The link as people type it: no scheme, no trailing slash.
     static func displayText(for link: String) -> String {

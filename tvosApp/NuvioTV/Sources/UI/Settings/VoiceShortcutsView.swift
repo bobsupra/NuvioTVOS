@@ -4,7 +4,7 @@ import SwiftUI
 struct VoiceShortcutsView: View {
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @Environment(\.resetFocus) private var resetFocus
     @Namespace private var page
     @AppStorage(SettingsKey.amoled) private var amoled = false
@@ -40,7 +40,8 @@ struct VoiceShortcutsView: View {
                             .foregroundColor(.white.opacity(0.62))
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    if draft == nil { list } else { editor }
+                    .phoneSettingsHead("Custom Commands", "A phrase of your own and what it does. It comes before everything Nuvio understands by itself")
+                    if draft == nil { list } else { VStack(alignment: .leading, spacing: 24) { editor }.phoneSettingsWindow { draft = nil } }
                 }
                 .padding(.horizontal, 80)
                 .padding(.vertical, 60)

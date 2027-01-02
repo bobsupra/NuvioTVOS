@@ -8,7 +8,22 @@ import SwiftUI
 final class PhoneMenu {
     static let shared = PhoneMenu()
 
-    weak var tabs: TVTabModels?
+    private weak var models: TVTabModels?
+    var tabs: TVTabModels? {
+        get { own == nil ? models : Self.shared.models }
+        set { models = newValue }
+    }
+    /// The phone that plays for itself has a menu of its own.
+    weak var own: PhoneOwn?
+    private var other: String? { own?.otherProfile }
+    /// What only such a phone has: Home and the calendar of its profile, and the row that it has open in full.
+    private var house: PhoneHome?
+    private var almanac: PhoneCalendar?
+    private var shelf: PhoneShelf?
+    private var libraryLook = LibraryLook()
+    private(set) var live: PhoneLive?
+    var profiles: [Profile] = []
+
     /// The profile that is on, as the sidebar shows it.
     var who: (name: String, avatar: String)?
 
@@ -21,6 +36,15 @@ final class PhoneMenu {
         /// For the large picture and the words above the rows of Home.
         var meta: NuvioMeta?
         var item: ContinueWatchingItem?
+    }
+
+    /// How the library of a phone with its own profile is sorted. The television's stays as it is.
+    private struct LibraryLook {
+        var sort = LibraryViewModel.SortOption.dateAdded
+        var group = LibraryViewModel.GroupOption.none
+        var type: String?
+        var genre: String?
+        var status: LibraryListStatus?
     }
 
     /// By the mark the page knows it by. An id of an add-on may hold anything, so it stays here.
@@ -48,11 +72,18 @@ final class PhoneMenu {
         // What a page needs goes when another one opens.
         if page != "search" { discover = nil; discovering = nil }
         if page != "calendar" { status?.cancelAvailability(); status = nil }
+        shelf?.leave()
+        shelf = nil
         look(say)
         // As when the television opens it: files may be gone.
         if page == "downloads", last != page { DownloadManager.shared.checkFiles() }
         last = page
+        leaveLive()
         switch page {
+        case "livetv":
+            let id = own?.profile.id ?? ProfileSettings.televisionProfileID ?? ""
+            if live?.profile != id { live = PhoneLive(profile: id) }
+            live?.tell(say)
         case "home": home(say)
         case "library": library(say)
         case "calendar": calendar(say)
@@ -62,6 +93,34 @@ final class PhoneMenu {
         case "party": party(say)
         default: break
         }
+    }
+
+    /// Nobody plays under its profile any more.
+    func leave() {
+        house?.leave()
+        almanac?.leave()
+        shelf?.leave()
+        status?.cancelAvailability()
+        live?.leave()
+        live = nil
+    }
+
+    /// The channels stay only for their page, and for the one that a phone plays by itself.
+    func leaveLive() {
+        guard last != "livetv", own?.film?.live == nil else { return }
+        live?.leave()
+        live = nil
+    }
+
+    /// On the television.
+    func tune(_ mark: String) {
+        guard let channel = live?.channel(mark) else { return }
+        // From one channel to another as with the remote, without leaving the player.
+        if let player = PhoneRemote.shared.video.player, player.canShowLiveChannelsPanel {
+            player.presentLiveZapBanner(channel: channel, subtitle: nil, programmes: IPTVLivePlaybackBridge.shared.programmes(for: channel))
+            return player.switchLiveChannel(to: channel)
+        }
+        go("place", ["channel": channel.id])
     }
 
     func party(_ say: Say) {
@@ -74,12 +133,16 @@ final class PhoneMenu {
         PhoneParty.shared.create(meta, meta.isSeries ? meta.videos?.first { $0.season == season && $0.episode == episode } : nil)
     }
 
+    /// What comes later is still for the phone's own profile.
+    private func within(_ work: () -> Void) { if let own { own.under(work) } else { work() } }
+
     private func flag(_ key: String, _ standard: Bool) -> Bool { ProfileSettings.current.object(forKey: key) as? Bool ?? standard }
 
     private var accent: String { SettingsAccent.color(for: ProfileSettings.current.string(forKey: SettingsKey.theme) ?? SettingsAccent.white.rawValue).phoneHex }
 
     /// How the television draws its pages: its tabs with their icons, and what Settings say about the cards.
     private func look(_ say: Say) {
+        let who = own.map { (name: $0.profile.name, avatar: $0.profile.avatarId) } ?? Self.shared.who
         let layout = ProfileSettings.current.string(forKey: SettingsKey.homeLayout) ?? "Modern", isWide = flag(SettingsKey.landscapePosters, false)
         // Filled, as in Nuvio's icon sidebar.
         let sign = { (name: String) in
@@ -87,13 +150,15 @@ final class PhoneMenu {
             return PhoneStreams.shared.symbol(UIImage(systemName: filled) == nil ? name : filled)
         }
         var told: [String: Any] = [
-            "l": TVTab.allCases.map { ["i": $0 == .party ? "party" : $0.rawValue.lowercased(), "n": $0.title, "p": $0 == .liveTV ? PhoneStreams.shared.symbol($0.symbol) : sign($0.symbol)] },
+            "l": TVTab.allCases.map { ["i": $0.phoneMark, "n": $0.title, "p": $0 == .liveTV ? PhoneStreams.shared.symbol($0.symbol) : sign($0.symbol)] },
             "now": sign("play"), "far": sign("appletvremote.gen4"), "me": String((who?.name ?? "").prefix(40)),
         ]
         if let url = who.flatMap({ AvatarCatalogStore.shared.imageURL(for: $0.avatar) }) {
             told["p"] = PhoneStreams.shared.logo(url)
             told["bg"] = (AvatarCatalogStore.shared.item(for: who?.avatar ?? "")?.backgroundColor ?? Color(red: 0.12, green: 0.30, blue: 0.55)).phoneHex
         } else { told["p"] = PhoneStreams.shared.symbol("sparkles") }
+        told["own"] = PhoneProfiles.shared.faces
+        told["who"] = PhoneProfiles.shared.words
         say("tabs", told)
         say("cards", [
             "names": flag(SettingsKey.posterLabels, false), "wide": isWide, "cw": isWide || flag(SettingsKey.continueWatchingLandscape, false),
@@ -103,10 +168,22 @@ final class PhoneMenu {
 
     // MARK: Home
 
-    private func home(_ say: Say) {
+    /// The rows of Home: the television's, or those of the phone's own profile, where that one was ever set up here.
+    private var sections: [TVHomeSection] {
+        guard let other, ProfileSettings.hasSettings(other) else { return tabs?.home.sections ?? [] }
+        return house?.sections ?? []
+    }
+
+    private func home(_ say: @escaping Say) {
         guard let store = tabs?.home else { return }
+        if let other, ProfileSettings.hasSettings(other) {
+            let mine = house ?? PhoneHome()
+            house = mine
+            mine.load(for: other) { [weak self] in self?.within { if self?.last == "home" { self?.home(say) } } }
+        }
         var index: [[String: Any]] = []
-        let watching = PlexContinueWatchingMerge.mergedNow(into: ContinueWatchingStore.items()).filter { !ContinueWatchingDismissStore.isDismissed($0) && !$0.meta.name.isEmpty }
+        let watching = other.map { ContinueWatchingStore.items(ofProfile: $0).filter { !$0.meta.name.isEmpty } }
+            ?? PlexContinueWatchingMerge.mergedNow(into: ContinueWatchingStore.items()).filter { !ContinueWatchingDismissStore.isDismissed($0) && !$0.meta.name.isEmpty }
         if !watching.isEmpty {
             index.append(["i": "cw", "t": L10n.string("home_continue_watching", fallback: "Continue Watching")])
             say("row:cw", watching.prefix(20).map { item in
@@ -120,7 +197,7 @@ final class PhoneMenu {
                 return line
             })
         }
-        let sections = store.sections.filter { $0.id != TVHomeSection.continueWatchingId }.prefix(40)
+        let sections = sections.filter { $0.id != TVHomeSection.continueWatchingId }.prefix(40)
         for section in sections {
             let mark = PhonePlayer.mark(section.id)
             rows[mark] = section.id
@@ -139,13 +216,15 @@ final class PhoneMenu {
             } else if section.items.isEmpty {
                 // Home asks for its lower rows only once somebody gets to them. The phone's rows are all in reach.
                 guard section.isLoadingPlaceholder || section.hasMore else { continue }
-                store.prioritizeDeferredCatalogRow(sectionID: section.id)
+                if house == nil { store.prioritizeDeferredCatalogRow(sectionID: section.id) }
                 head["w"] = true
             } else {
                 say("row:" + mark, section.items.prefix(24).map { line($0) })
             }
             index.append(head)
         }
+        // Nothing yet isn't the same as nothing at all.
+        if index.isEmpty, house?.isLoading == true { return }
         say("home", index)
     }
 
@@ -181,6 +260,29 @@ final class PhoneMenu {
         }
     }
 
+    /// A row in full or a folder, on the phone's own page.
+    /// - Parameter tab: another one of the folder's.
+    func whole(_ mark: String, tab: Int?, more: Bool, say: @escaping Say) {
+        if shelf?.mark != mark {
+            shelf?.leave()
+            shelf = nil
+            guard let id = rows[mark] else { return say("whole", ["i": mark, "gone": true]) }
+            let changed: @MainActor () -> Void = { [weak self] in self?.within { self?.tellShelf(say) } }
+            for section in sections {
+                if section.id == id, section.collectionFolders.isEmpty { shelf = PhoneShelf(mark, row: section, changed: changed) }
+                if let folder = section.collectionFolders.first(where: { VoiceShortcut.folderID(collection: $0.collectionId, folder: $0.folderId) == id }) {
+                    shelf = PhoneShelf(mark, folder: folder, changed: changed)
+                }
+            }
+            guard shelf != nil else { return say("whole", ["i": mark, "gone": true]) }
+        }
+        if let tab { shelf?.open(tab: tab) }
+        if more { shelf?.more() }
+        tellShelf(say)
+    }
+
+    private func tellShelf(_ say: Say) { shelf?.tell({ line($0) }, say) }
+
     // MARK: Library
 
     private typealias Choice = (id: String, name: String, isPicked: Bool)
@@ -191,12 +293,22 @@ final class PhoneMenu {
         return ["i": id, "n": name.map { "\($0): \(picked)" } ?? picked, "l": choices.prefix(120).map { ["i": $0.id, "n": String($0.name.prefix(60)), "on": $0.isPicked] as [String: Any] }]
     }
 
-    private var all: String { L10n.string("library_type_all", fallback: "All") }
-
     private func library(_ say: Say) {
         guard let library = tabs?.library else { return }
-        if library.items.isEmpty, !library.isLoading { Task { await library.loadLibraryAndWait() } }
-        let groups = library.sortedAndGroupedItems
+        if other == nil, library.items.isEmpty, !library.isLoading { Task { await library.loadLibraryAndWait() } }
+        var look = LibraryLook(sort: library.sortOption, group: library.groupOption, type: library.contentTypeFilter, genre: library.genreFilter, status: library.statusFilter)
+        let all = other.map { LibraryStore.items(forProfileId: $0).sorted { $0.addedAt > $1.addedAt }.map(\.stremioMeta) } ?? library.items
+        let types = LibraryViewModel.contentTypes(of: all), genres = LibraryViewModel.genres(of: all)
+        let groups: [String: [StremioMeta]]
+        if own == nil { groups = library.sortedAndGroupedItems } else {
+            look = libraryLook
+            if let type = look.type, !types.contains(type) { look.type = nil }
+            if let genre = look.genre, !genres.contains(genre) { look.genre = nil }
+            groups = LibraryViewModel.arranged(
+                all, statusMap: look.status == nil ? [:] : LibraryStore.statusMap(forProfileId: other ?? LibraryStore.activeProfileId), sortOption: look.sort, groupOption: look.group,
+                contentTypeFilter: look.type, genreFilter: look.genre, statusFilter: look.status)
+        }
+        let isLoading = other == nil && library.isLoading, every = L10n.string("library_type_all", fallback: "All")
         var left = 400
         let lines = groups.keys.sorted().map { group -> [String: Any] in
             let items = (groups[group] ?? []).prefix(left)
@@ -208,21 +320,21 @@ final class PhoneMenu {
                     meta: titles[PhonePlayer.mark("\(item.contentType):\(item.id)")]?.meta ?? item.asNuvioMeta
                 )
             }]
-            if library.groupOption != .none { part["t"] = group.capitalized }
+            if look.group != .none { part["t"] = group.capitalized }
             return part
         }
-        let isEmpty = library.items.isEmpty
+        let isEmpty = all.isEmpty
         say("library", [
-            "t": L10n.string("library_title", fallback: "Library"), "busy": library.isLoading, "l": lines,
+            "t": L10n.string("library_title", fallback: "Library"), "busy": isLoading, "l": lines,
             "none": isEmpty
                 ? [L10n.string("library_empty_title", fallback: "Your library is empty"), L10n.string("library_empty_message", fallback: "Titles you add to your library will appear here.")]
                 : [L10n.string("library_filter_empty_title", fallback: "No matching titles"), L10n.string("library_filter_empty_message", fallback: "Try changing or clearing your filters.")],
             "menus": [
-                menu("sort", L10n.string("library_filter_sort", fallback: "Sort"), LibraryViewModel.SortOption.allCases.map { ($0.rawValue, $0.localizedTitle, $0 == library.sortOption) }),
-                menu("group", L10n.string("tvos_library_group", fallback: "Group"), LibraryViewModel.GroupOption.allCases.map { ($0.rawValue, $0.localizedTitle, $0 == library.groupOption) }),
-                menu("type", L10n.string("tvos_library_content", fallback: "Content"), [("", all, library.contentTypeFilter == nil)] + library.availableContentTypes.map { ($0, library.typeLabel($0), $0 == library.contentTypeFilter) }),
-                menu("status", L10n.string("library_filter_status", fallback: "Status"), [("", all, library.statusFilter == nil)] + LibraryListStatus.allCases.map { ($0.rawValue, $0.localizedTitle, $0 == library.statusFilter) }),
-                menu("genre", L10n.string("library_filter_genre", fallback: "Genre"), [("", all, library.genreFilter == nil)] + library.availableGenres.map { ($0, $0, $0 == library.genreFilter) }),
+                menu("sort", L10n.string("library_filter_sort", fallback: "Sort"), LibraryViewModel.SortOption.allCases.map { ($0.rawValue, $0.localizedTitle, $0 == look.sort) }),
+                menu("group", L10n.string("tvos_library_group", fallback: "Group"), LibraryViewModel.GroupOption.allCases.map { ($0.rawValue, $0.localizedTitle, $0 == look.group) }),
+                menu("type", L10n.string("tvos_library_content", fallback: "Content"), [("", every, look.type == nil)] + types.map { ($0, LibraryViewModel.typeLabel($0), $0 == look.type) }),
+                menu("status", L10n.string("library_filter_status", fallback: "Status"), [("", every, look.status == nil)] + LibraryListStatus.allCases.map { ($0.rawValue, $0.localizedTitle, $0 == look.status) }),
+                menu("genre", L10n.string("library_filter_genre", fallback: "Genre"), [("", every, look.genre == nil)] + genres.map { ($0, $0, $0 == look.genre) }),
             ],
         ] as [String: Any])
     }
@@ -230,12 +342,22 @@ final class PhoneMenu {
     // MARK: Calendar
 
     private func calendar(_ say: @escaping Say) {
-        let model = CalendarViewModel.shared
-        model.loadIfNeeded(maxAge: 3 * 3600)
-        let short = { (text: String?) in String((text ?? "").prefix(100)) }
-        guard let result = model.currentResult(from: model.state) else {
+        let state: CalendarViewModel.State, isRefreshing: Bool, short = { (text: String?) in String((text ?? "").prefix(100)) }
+        var known: CalendarResult?
+        if let other {
+            let mine = almanac ?? PhoneCalendar()
+            almanac = mine
+            mine.loadIfNeeded(for: other) { [weak self] in self?.within { if self?.last == "calendar" { self?.calendar(say) } } }
+            (state, isRefreshing) = (mine.state, mine.isRefreshing)
+            if case .loaded(let result, _) = state { known = result }
+        } else {
+            let model = CalendarViewModel.shared
+            model.loadIfNeeded(maxAge: 3 * 3600)
+            (state, isRefreshing, known) = (model.state, model.isRefreshing, model.currentResult(from: model.state))
+        }
+        guard let result = known else {
             var told: [String: Any] = ["busy": false]
-            switch model.state {
+            switch state {
             case .notConfigured:
                 told["text"] = L10n.string("calendar_tmdb_required", fallback: "The calendar uses TMDB. Turn on TMDB and add your API key in Settings → Integrations.")
                 told["p"] = PhoneStreams.shared.symbol("calendar.badge.exclamationmark")
@@ -254,7 +376,7 @@ final class PhoneMenu {
         let hidesSpoilers = flag(SettingsKey.calendarHideSpoilers, CalendarOptions.defaultHideSpoilers), checks = flag(SettingsKey.calendarCheckAvailability, CalendarOptions.defaultCheckAvailability)
         let today = CalendarDay(date: Date()), shown = result.filtered(filter), first = Calendar.current.firstWeekday
         let sections = shown.days.filter { $0.date.isSameMonth(as: month) }
-        let status = status ?? CalendarEntryStatusModel()
+        let status = status ?? CalendarEntryStatusModel(isWatched: other.map { profile in { CalendarEntryStatusModel.isWatched($0, $1, $2, in: WatchedStore.snapshot(ofProfile: profile)) } })
         self.status = status
         status.updateWatched(for: sections.flatMap(\.entries))
         if checks { status.checkAvailability(for: shown.entries(on: day), today: today) } else { status.clearAvailability() }
@@ -290,7 +412,7 @@ final class PhoneMenu {
 
         let sources = Set(sections.flatMap { $0.entries.compactMap(\.airTimeSource) })
         var told: [String: Any] = [
-            "m": month.iso, "y": CalendarFormat.year(month), "n": CalendarFormat.month(month), "now": today.iso, "day": day.iso, "busy": model.isRefreshing,
+            "m": month.iso, "y": CalendarFormat.year(month), "n": CalendarFormat.month(month), "now": today.iso, "day": day.iso, "busy": isRefreshing,
             "back": month.addingMonths(-1) >= result.firstDay.firstOfMonth, "on": month.addingMonths(1) <= result.lastDay.firstOfMonth,
             "names": CalendarBuilder.weekdayOrder(firstWeekday: first).map(CalendarFormat.weekdayName),
             "cells": CalendarBuilder.monthGrid(for: month, firstWeekday: first).map { $0?.iso ?? "" },
@@ -302,7 +424,7 @@ final class PhoneMenu {
             ],
             "add": L10n.string("calendar_add_to_calendar", fallback: "Add to calendar"), "again": L10n.string("calendar_refresh", fallback: "Refresh"),
         ]
-        if case .loaded(_, let loadedAt) = model.state { told["fs"] = L10n.format("calendar_updated_at", fallback: "Updated %@", loadedAt.formatted(date: Calendar.current.isDateInToday(loadedAt) ? .omitted : .abbreviated, time: .shortened)) }
+        if case .loaded(_, let loadedAt) = state { told["fs"] = L10n.format("calendar_updated_at", fallback: "Updated %@", loadedAt.formatted(date: Calendar.current.isDateInToday(loadedAt) ? .omitted : .abbreviated, time: .shortened)) }
         if let credit = CalendarFormat.airTimesCredit(for: sources) { told["by"] = credit }
         if !result.skipped.isEmpty {
             told["hid"] = ["t": L10n.string("calendar_not_shown_title", fallback: "Not shown in the calendar"), "l": result.skipped.prefix(100).map { [short($0.item.name ?? $0.item.id), CalendarFormat.skipReason($0.reason)] }] as [String: Any]
@@ -318,7 +440,10 @@ final class PhoneMenu {
             month = month.addingMonths(value == "-" ? -1 : 1)
             day = month.isSameMonth(as: today) ? today : month
         case "day": if let picked = CalendarBuilder.monthGrid(for: month, firstWeekday: Calendar.current.firstWeekday).compactMap({ $0 }).first(where: { $0.iso == value }) { day = picked }
-        case "again": CalendarViewModel.shared.load(refreshAll: true)
+        case "again":
+            if let other, let almanac {
+                almanac.load(for: other, refreshAll: true) { [weak self] in self?.within { if self?.last == "calendar" { self?.calendar(say) } } }
+            } else { CalendarViewModel.shared.load(refreshAll: true) }
         case "show" where value == "+spoilers": settings.set(!flag(SettingsKey.calendarHideSpoilers, CalendarOptions.defaultHideSpoilers), forKey: SettingsKey.calendarHideSpoilers)
         case "show" where value == "+checks": settings.set(!flag(SettingsKey.calendarCheckAvailability, CalendarOptions.defaultCheckAvailability), forKey: SettingsKey.calendarCheckAvailability)
         case "show": if CalendarFilter(rawValue: value) != nil { settings.set(value, forKey: SettingsKey.calendarFilter) }
@@ -330,6 +455,16 @@ final class PhoneMenu {
     /// One of the menus over the library or over the catalogs in Search.
     func pick(_ menu: String, _ value: String, say: @escaping Say) {
         if let library = tabs?.library, ["sort", "group", "type", "status", "genre"].contains(menu) {
+            if own != nil {
+                switch menu {
+                case "sort": if let sort = LibraryViewModel.SortOption(rawValue: value) { libraryLook.sort = sort }
+                case "group": if let group = LibraryViewModel.GroupOption(rawValue: value) { libraryLook.group = group }
+                case "type": libraryLook.type = value.isEmpty ? nil : value
+                case "status": libraryLook.status = LibraryListStatus(rawValue: value)
+                default: libraryLook.genre = value.isEmpty ? nil : value
+                }
+                return self.library(say)
+            }
             switch menu {
             case "sort": if let sort = LibraryViewModel.SortOption(rawValue: value) { library.sortOption = sort }
             case "group": if let group = LibraryViewModel.GroupOption(rawValue: value) { library.groupOption = group }
@@ -354,14 +489,16 @@ final class PhoneMenu {
 
     func find(_ words: String, say: @escaping Say) {
         let model = search ?? SearchViewModel()
+        model.remembersSearches = other == nil
         search = model
         searching = []
-        model.objectWillChange.debounce(for: .milliseconds(150), scheduler: RunLoop.main).sink { [weak self] in self?.found(say) }.store(in: &searching)
+        model.objectWillChange.debounce(for: .milliseconds(150), scheduler: RunLoop.main).sink { [weak self] in self?.within { self?.found(say) } }.store(in: &searching)
         model.searchText = String(words.prefix(100))
     }
 
     private func found(_ say: Say) {
         let search = search ?? SearchViewModel()
+        search.remembersSearches = other == nil
         self.search = search
         let settings = ProfileSettings.current
         let results = settings.bool(forKey: SettingsKey.hideUnreleased) ? search.results.filter { !ContentReleasePolicy.isUnreleased($0) } : search.results
@@ -414,7 +551,7 @@ final class PhoneMenu {
         let model = discover ?? DiscoverViewModel()
         if discover == nil {
             discover = model
-            discovering = model.objectWillChange.debounce(for: .milliseconds(150), scheduler: RunLoop.main).sink { [weak self] in self?.browse(say) }
+            discovering = model.objectWillChange.debounce(for: .milliseconds(150), scheduler: RunLoop.main).sink { [weak self] in self?.within { self?.browse(say) } }
             model.loadSourcesAndInitialFeed()
         }
         var menus = [menu("kind", nil, model.typeOptions.map { ($0, model.typeTitle(for: $0), $0 == model.selectedType) })]
@@ -428,7 +565,16 @@ final class PhoneMenu {
 
     // MARK: Settings
 
+    var isInSettings: Bool { last == "settings" }
+
     private func settings(_ place: String?, _ say: Say) {
+        // Its screens know only the settings of the profile that is on.
+        if let own, other != nil {
+            return say("sets", [
+                "t": L10n.string("nav_settings", fallback: "Settings"), "a": accent, "l": [[String: Any]](),
+                "no": "Settings are those of the profile that is on at the Apple TV. Open \(own.profile.name) there to change its own.",
+            ] as [String: Any])
+        }
         PhoneSettings.shared.show(place)
         guard place == nil else { return PhoneSettings.shared.tell(say) }
         let categories = WhatsNewSettings.visibleCategories(isDismissed: WhatsNewSettings.isDismissed())
@@ -486,7 +632,7 @@ final class PhoneMenu {
             let model = Page(repository: CinemetaCatalogRepository())
             page = (mark, model, nil)
             shown = [:]
-            turning = model.objectWillChange.debounce(for: .milliseconds(200), scheduler: RunLoop.main).sink { [weak self] in self?.tellPage(say) }
+            turning = model.objectWillChange.debounce(for: .milliseconds(200), scheduler: RunLoop.main).sink { [weak self] in self?.within { self?.tellPage(say) } }
             model.loadDetails(id: title.id, type: title.type)
         } else if anew { page?.season = nil }
         tellPage(say)
@@ -500,8 +646,22 @@ final class PhoneMenu {
     /// In the library, or watched, and back again.
     func turn(_ what: String, say: @escaping Say) {
         guard let model = page?.model else { return }
-        if what == "lib" { model.toggleWatchlist() } else { model.toggleWatched() }
+        if let other, let meta = model.uiState.meta {
+            if what == "lib" { LibraryStore.set(!isKept(meta, in: other), meta, ofProfile: other) } else {
+                let guide = meta.isSeries ? TvDetailsPlayTargetBuilder.orderedEpisodes(meta.videos ?? []).filter { $0.season > 0 } : []
+                WatchedStore.set(!isSeen(meta, guide, in: other), meta, guide.isEmpty ? [nil] : guide, ofProfile: other)
+            }
+        } else if what == "lib" { model.toggleWatchlist() } else { model.toggleWatched() }
         tellPage(say)
+    }
+
+    private func isKept(_ meta: NuvioMeta, in profile: String) -> Bool { LibraryStore.items(forProfileId: profile).contains { WatchedStore.sameContent($0.meta, meta) } }
+
+    private func isSeen(_ meta: NuvioMeta, _ guide: [NuvioVideo], in profile: String) -> Bool {
+        let snapshot = WatchedStore.snapshot(ofProfile: profile)
+        guard !snapshot.contains(meta: meta) else { return true }
+        let seen = snapshot.watchedEpisodeKeys(meta: meta), wanted = guide.filter { $0.season > 0 }
+        return !wanted.isEmpty && wanted.allSatisfy { seen.contains(EpisodeSpoilerPolicy.episodeKey(for: $0)) }
     }
 
     private func tellPage(_ say: Say) {
@@ -513,6 +673,10 @@ final class PhoneMenu {
             "i": mark, "n": short(meta.name), "t": meta.isSeries ? "s" : "m", "busy": state.isLoading,
             "lib": state.isInWatchlist, "seen": WatchedStore.isWatchedForDisplay(meta: meta),
         ]
+        if let other {
+            told["lib"] = isKept(meta, in: other)
+            told["seen"] = isSeen(meta, meta.isSeries ? TvDetailsPlayTargetBuilder.orderedEpisodes(meta.videos ?? []) : [], in: other)
+        }
         if let about = DetailsSynopsis.normalizedText(meta.description) { told["a"] = String(about.prefix(1500)) }
         if let by = DetailsCreditLine.text(for: meta, creators: DetailsCreditLine.creators(in: state.people)) { told["by"] = String(by.prefix(140)) }
         told["rates"] = rates(AddonRatingsService.detailsDisplayRatings(for: meta))
@@ -524,20 +688,30 @@ final class PhoneMenu {
         if let url = meta.logoUrl.flatMap(URL.init(string:)) { shown["logo:" + mark] = .logo(url); told["logo"] = true }
 
         let guide = meta.isSeries ? TvDetailsPlayTargetBuilder.orderedEpisodes(meta.videos ?? []) : []
-        let watched = TvDetailsEpisodeWatchedKeys(meta: meta, progressSnapshot: WatchedStore.currentSnapshot(), librarySnapshot: nil)
-        let left = RemoteTrackingState.isProgressSourceAuthenticated
-            ? TraktProgressService.currentContinueWatchingItem(for: meta) : ContinueWatchingStore.item(for: meta) ?? ContinueWatchingStore.item(for: meta.id)
+        let watched: (display: Set<String>, playTarget: Set<String>)
+        if let other {
+            let keys = WatchedStore.snapshot(ofProfile: other).watchedEpisodeKeys(meta: meta)
+            watched = (keys, keys)
+        } else {
+            let keys = TvDetailsEpisodeWatchedKeys(meta: meta, progressSnapshot: WatchedStore.currentSnapshot(), librarySnapshot: nil)
+            watched = (keys.display, keys.playTarget)
+        }
+        let left: ContinueWatchingItem?
+        if let other { left = ContinueWatchingStore.item(for: meta, ofProfile: other) } else {
+            left = RemoteTrackingState.isProgressSourceAuthenticated
+                ? TraktProgressService.currentContinueWatchingItem(for: meta) : ContinueWatchingStore.item(for: meta) ?? ContinueWatchingStore.item(for: meta.id)
+        }
         let next = TvDetailsPlayTargetBuilder.makePlayTarget(episodes: guide, continueItem: left, watchedKeys: watched.playTarget)
         // Play does what it does on the television: it plays the best link where that is set, else the streams are shown.
         let settings = ProfileSettings.current
-        let isDirect = settings.bool(forKey: SettingsKey.smartStreamSelection) || (settings.bool(forKey: SettingsKey.reuseLastLink) && LastPlaybackStreamStore.load(
+        let isDirect = settings.bool(forKey: SettingsKey.smartStreamSelection) || (own == nil && settings.bool(forKey: SettingsKey.reuseLastLink) && LastPlaybackStreamStore.load(
             metaId: meta.id, season: next.episode?.season, episode: next.episode?.episode, meta: meta, profileId: ProfileSettings.activeProfileID
         ) != nil)
         var play: [String: Any] = ["l": next.label, "can": next.isPlayable, "direct": isDirect]
         if let episode = next.episode { play["s"] = episode.season; play["e"] = episode.episode }
         if let left, left.duration > 0, left.position > 0 { play["p"] = (min(1, left.position / left.duration) * 100).rounded() / 100 }
         told["play"] = play
-        if PhoneParty.shared.isOffered { told["party"] = L10n.string("nav_watch_party", fallback: "Watch Party") }
+        if own == nil, PhoneParty.shared.isOffered { told["party"] = L10n.string("nav_watch_party", fallback: "Watch Party") }
         if let sum = WatchedEpisodeSummary.make(videos: meta.videos, watchedEpisodeKeys: watched.display), meta.isSeries { told["sum"] = [sum.watchedCount, sum.totalCount] }
 
         let people = state.people.isEmpty ? (meta.cast ?? []).map { TmdbPersonMetadata(name: $0, role: nil, profileURL: nil, tmdbId: nil) } : state.people
@@ -546,7 +720,7 @@ final class PhoneMenu {
         told["like"] = state.moreLikeThis.prefix(16).map { line($0) }
         say("page", told)
         guard !guide.isEmpty else { return }
-        var parts = PhonePlayer.season(season ?? next.episode?.season, of: meta, guide: guide, playing: nil)
+        var parts = PhonePlayer.season(season ?? next.episode?.season, of: meta, guide: guide, playing: nil, profile: other)
         parts["i"] = mark
         parts["list"] = (parts["list"] as? [[String: Any]] ?? []).map { line in
             guard let episode = guide.first(where: { $0.season == parts["s"] as? Int && $0.episode == line["e"] as? Int }) else { return line }
@@ -608,18 +782,23 @@ final class PhoneMenu {
     }
 
     /// Opens the list of streams on the television. The phone gets it from there and picks one of it.
-    func streams(_ mark: String, season: Int?, episode: Int?) {
+    func streams(_ mark: String, season: Int?, episode: Int?, fromStart: Bool = false) {
         guard let title = titles[mark] else { return }
         let wanted = page?.mark == mark ? page?.model.uiState.meta?.videos?.first { $0.season == season && $0.episode == episode } : nil
         guard episode == nil || wanted != nil else { return }
         // Straight from a card of Continue Watching: its episode, and later where it was left.
         let item = episode == nil ? title.item : nil
+        if let own {
+            let whole = (page?.mark == mark ? page?.model.uiState.meta : nil) ?? meta(of: title)
+            return own.find(whole, item.map(ContentView.manualPlaybackEpisode(for:)) ?? wanted, fromStart: fromStart)
+        }
         picked = (title.id, title.type, item.map(ContentView.manualPlaybackEpisode(for:)) ?? wanted, item)
         go("place", ["streams": title.id])
     }
 
     /// The phone looks at something else now, so nobody needs the list behind the video.
     func leaveStreams() {
+        if let own { return own.leaveList() }
         guard PhoneRemote.shared.video.choice?.isBehindVideo == true else { return }
         go("place", ["leave": "streams"])
     }
@@ -651,6 +830,7 @@ final class PhoneMenu {
             ?? PhoneDownloads.pictures[mark].map({ $0.isLogo ? .logo($0.url) : .small($0.url) }) ?? PhoneParty.shared.pictures[mark].map(Picture.small) { return picture }
         if let person = people[mark] { return person.profileURL.flatMap(URL.init(string:)).map(Picture.small) }
         if let behind, behind.mark == mark { return .wide(behind.url) }
+        if let background = PhoneProfiles.shared.background(mark) { return .wide(background) }
         if mark == "big:party" { return PhoneParty.shared.background.map(Picture.wide) }
         // Those of a card on Home: the large one, its logo, and the wide one of the card itself.
         guard let colon = mark.firstIndex(of: ":"), let title = titles[String(mark[mark.index(after: colon)...])], let meta = title.meta else { return nil }
@@ -694,7 +874,7 @@ final class PhoneMenu {
     func hold(_ mark: String, on page: String, say: @escaping Say) {
         guard let title = titles[mark], title.type != "folder" else { return }
         let meta = meta(of: title), item = title.item, symbol = PhoneStreams.shared.symbol
-        let context = page == "library" ? LibraryWatchedContext.currentScope() : nil
+        let context = page == "library" && own == nil ? LibraryWatchedContext.currentScope() : nil
         func tell(_ anime: AnimeFind.Targets?, guide: NuvioMeta?) {
             var lines: [[String: Any]] = [["i": "title", "n": L10n.string("action_go_to_details", fallback: "Go to details"), "p": symbol("info.circle")]]
             func find(_ id: String?, _ name: String, _ picture: String) {
@@ -704,7 +884,7 @@ final class PhoneMenu {
             find(anime?.aniList, L10n.string("action_find_on_anilist", fallback: "Find on AniList"), URL(string: AniListMetaBuilder.ratingIcon).map(PhoneStreams.shared.logo) ?? symbol("magnifyingglass"))
             find(anime?.mal, L10n.string("action_find_on_mal", fallback: "Find on MyAnimeList"), PhoneStreams.shared.asset(MALEpisodeRatings.assetName, isGlyph: false))
             find(anime?.kitsu, L10n.string("action_find_on_kitsu", fallback: "Find on Kitsu"), PhoneStreams.shared.asset("rating_kitsu", isGlyph: false))
-            if meta.isSeries, EpisodeNoticeChoices.isOffered {
+            if own == nil, meta.isSeries, EpisodeNoticeChoices.isOffered {
                 lines.append(EpisodeNoticeChoices.isOn(for: meta)
                     ? ["i": "quiet", "n": L10n.string("action_episode_notices_off", fallback: "Stop episode alerts"), "p": symbol("bell.slash")]
                     : ["i": "bell", "n": L10n.string("action_episode_notices_on", fallback: "Get episode alerts"), "p": symbol("bell")])
@@ -714,7 +894,7 @@ final class PhoneMenu {
                 if !item.isUpNextEntry { lines.append(["i": "again", "n": L10n.string("action_start_from_beginning", fallback: "Start from beginning"), "p": symbol("arrow.counterclockwise")]) }
                 lines.append(["i": "gone", "n": L10n.string("action_remove", fallback: "Remove"), "p": symbol("trash"), "red": true])
             } else {
-                let isWatched = context.map { WatchedStore.isWatchedForLibrary(meta: guide ?? meta, source: $0.source, profileId: $0.profileId) } ?? WatchedStore.contains(meta: meta)
+                let isWatched = context.map { WatchedStore.isWatchedForLibrary(meta: guide ?? meta, source: $0.source, profileId: $0.profileId) } ?? other.map { isSeen(meta, [], in: $0) } ?? WatchedStore.contains(meta: meta)
                 var seen: [String: Any] = isWatched
                     ? ["i": "unseen", "n": L10n.string("details_mark_as_unwatched", fallback: "Mark as unwatched"), "p": symbol("eye.slash")]
                     : ["i": "seen", "n": L10n.string("details_mark_as_watched", fallback: "Mark as watched"), "p": symbol("eye")]
@@ -724,7 +904,7 @@ final class PhoneMenu {
                 if page.hasPrefix("row:"), rows[String(page.dropFirst(4))] != nil {
                     lines.append(["i": "fresh", "n": L10n.string("action_refresh_catalog", fallback: "Refresh Catalog"), "p": symbol("arrow.clockwise")])
                 }
-                lines.append(SelectedLibraryService.isInLibrary(meta: meta)
+                lines.append(other.map { isKept(meta, in: $0) } ?? SelectedLibraryService.isInLibrary(meta: meta)
                     ? ["i": "out", "n": L10n.string("action_remove", fallback: "Remove"), "p": symbol("trash"), "red": true]
                     : ["i": "in", "n": L10n.string("action_add_to_library", fallback: "Add to library"), "p": symbol("plus")])
             }
@@ -746,6 +926,16 @@ final class PhoneMenu {
     func act(_ line: String, on mark: String, page: String) {
         guard let title = titles[mark], title.type != "folder" else { return }
         let meta = meta(of: title)
+        if let own {
+            switch line {
+            case "gone":
+                ContinueWatchingStore.remove(metaId: meta.id, ofProfile: own.profile.id)
+                return
+            case "seen" where other != nil, "unseen" where other != nil: return WatchedStore.set(line == "seen", meta, [nil], ofProfile: own.profile.id)
+            case "in" where other != nil, "out" where other != nil: return LibraryStore.set(line == "in", meta, ofProfile: own.profile.id)
+            default: break
+            }
+        }
         switch line {
         case "bell", "quiet": Task { await EpisodeNoticeChoices.set(line == "bell", for: meta) }
         case "seen", "unseen":
@@ -755,6 +945,8 @@ final class PhoneMenu {
         case "in", "out":
             // It may have changed on the television since the menu was opened.
             if SelectedLibraryService.isInLibrary(meta: meta) != (line == "in") { TitleActions.setInLibrary(line == "in", meta) }
+        case "fresh" where house != nil:
+            if let other { house?.load(for: other, anew: true) {} }
         case "fresh": NotificationCenter.default.post(name: Self.refreshRow, object: rows[String(page.dropFirst(4))])
         case "again", "gone": if title.item != nil { go("place", [line: title.id]) }
         default: break

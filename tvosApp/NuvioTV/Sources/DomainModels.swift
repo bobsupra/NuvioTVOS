@@ -1054,26 +1054,41 @@ public class ProfileViewModel: ObservableObject {
         pinError = nil
         Task { @MainActor [weak self] in
             guard let self else { return }
-            do {
-                let check = try await remotePinVerifier(id, pin)
-                self.isLoading = false
-                switch check {
-                case .unlocked:
-                    self.completeSwitch(id: id)
-                case .incorrect:
-                    self.pinError = Self.incorrectPinMessage
-                case .locked(let seconds):
-                    self.pinError = L10n.format(
-                        "profile_pin_locked",
-                        fallback: "Profile is locked. Try again in %1$ds.",
-                        seconds
-                    )
-                }
-            } catch {
-                self.isLoading = false
-                self.pinError = Self.pinVerifyFailedMessage
-                print("Failed to verify remote profile PIN: \(error.localizedDescription)")
+            let refusal = await self.refusal(of: pin, for: id, by: remotePinVerifier)
+            self.isLoading = false
+            if let refusal { self.pinError = refusal } else { self.completeSwitch(id: id) }
+        }
+    }
+
+    /// Opens a profile whose PIN, if it has one, was already given.
+    func open(_ profile: Profile) { completeSwitch(id: profile.id) }
+
+    /// What is wrong with a PIN, nil when it fits.
+    func refusal(of pin: String, for id: String) async -> String? {
+        if profileManager?.hasPin(id: id) == true { return verifyProfilePin(id: id, pin: pin) ? nil : Self.incorrectPinMessage }
+        guard let remotePinVerifier else { return Self.pinVerifyFailedMessage }
+        return await refusal(of: pin, for: id, by: remotePinVerifier)
+    }
+
+    private func refusal(
+        of pin: String,
+        for id: String,
+        by verifier: (String, String) async throws -> ProfilePinCheck
+    ) async -> String? {
+        do {
+            switch try await verifier(id, pin) {
+            case .unlocked: return nil
+            case .incorrect: return Self.incorrectPinMessage
+            case .locked(let seconds):
+                return L10n.format(
+                    "profile_pin_locked",
+                    fallback: "Profile is locked. Try again in %1$ds.",
+                    seconds
+                )
             }
+        } catch {
+            print("Failed to verify remote profile PIN: \(error.localizedDescription)")
+            return Self.pinVerifyFailedMessage
         }
     }
 

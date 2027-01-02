@@ -376,10 +376,21 @@ final class CalendarViewModel: ObservableObject {
     /// run; a newer load discards them.
     private func addAirTimes(to result: CalendarResult, generation: Int) {
         airTimesTask?.cancel()
-        guard CalendarOptions.tvmazeTimes() else { return }
+        airTimesTask = Task { [weak self] in
+            let entries = await Self.airTimes(for: result) { [weak self] partial in
+                await self?.showAirTimes(partial, generation: generation)
+            }
+            guard let entries, !Task.isCancelled else { return }
+            self?.showAirTimes(entries, generation: generation, isFinal: true)
+        }
+    }
+
+    /// Nil where there is nothing to ask for, or nobody waits for it any more.
+    static func airTimes(for result: CalendarResult, progress: @escaping @Sendable ([CalendarEntry]) async -> Void = { _ in }) async -> [CalendarEntry]? {
+        guard CalendarOptions.tvmazeTimes() else { return nil }
         let simklClientID = SimklConfig.clientID
         guard result.allEntries.contains(where: CalendarTvmazeTimes.isEligible)
-            || !simklClientID.isEmpty && result.allEntries.contains(where: CalendarSimklTimes.isEligible) else { return }
+            || !simklClientID.isEmpty && result.allEntries.contains(where: CalendarSimklTimes.isEligible) else { return nil }
         var ids: [Int: CalendarTvmazeTimes.ShowIds] = [:]
         let followedItems = result.manualFollowItems.merging(result.automaticFollowItems) { first, _ in first }
         for (key, item) in followedItems where item.kind == .series {
@@ -389,30 +400,36 @@ final class CalendarViewModel: ObservableObject {
             }
         }
         let client = CalendarLibrarySource.makeClient()
-        airTimesTask = Task { [weak self] in
-            var entries = await CalendarTvmazeTimes().apply(
-                to: result.allEntries,
-                ids: ids,
-                externalIds: { tmdb in
-                    var external = await CalendarTitleCache.shared.externalIds(tmdbShow: tmdb)
-                    if external == nil { external = try? await client.externalIds(tmdbId: tmdb, kind: .series) }
-                    guard let external else { return nil }
-                    return CalendarTvmazeTimes.ShowIds(imdb: external.validImdbId, tvdb: external.tvdbId)
-                },
-                first: result.firstDay,
-                last: result.lastDay,
-                progress: { [weak self] partial in
-                    await self?.showAirTimes(partial, generation: generation)
-                }
+        var entries = await CalendarTvmazeTimes().apply(
+            to: result.allEntries,
+            ids: ids,
+            externalIds: { tmdb in
+                var external = await CalendarTitleCache.shared.externalIds(tmdbShow: tmdb)
+                if external == nil { external = try? await client.externalIds(tmdbId: tmdb, kind: .series) }
+                guard let external else { return nil }
+                return CalendarTvmazeTimes.ShowIds(imdb: external.validImdbId, tvdb: external.tvdbId)
+            },
+            first: result.firstDay,
+            last: result.lastDay,
+            progress: progress
+        )
+        guard !Task.isCancelled else { return nil }
+        if !simklClientID.isEmpty {
+            entries = await CalendarSimklTimes(clientID: simklClientID).apply(
+                to: entries, imdbByTmdb: ids.compactMapValues(\.imdb), today: CalendarDay(date: Date())
             )
-            guard !Task.isCancelled else { return }
-            if !simklClientID.isEmpty {
-                entries = await CalendarSimklTimes(clientID: simklClientID).apply(
-                    to: entries, imdbByTmdb: ids.compactMapValues(\.imdb), today: CalendarDay(date: Date())
-                )
-            }
-            guard !Task.isCancelled else { return }
-            self?.showAirTimes(entries, generation: generation, isFinal: true)
+        }
+        return entries
+    }
+
+    /// What is shown instead of a calendar that couldn't be loaded.
+    static func state(after error: Error) -> State {
+        switch error {
+        case CalendarLoadError.tmdbNotConfigured: .notConfigured
+        case CalendarLoadError.invalidApiKey: .failed(L10n.string("calendar_error_tmdb_key", fallback: "TMDB rejected the API key. Check it in Settings → Integrations → TMDB."))
+        case CalendarLoadError.unreachable:
+            .failed(L10n.string("calendar_error_unreachable", fallback: "The calendar couldn't reach TMDB. Check the internet connection and try again."))
+        default: .failed(error.localizedDescription)
         }
     }
 

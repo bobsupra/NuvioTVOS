@@ -12,6 +12,10 @@ final class TorrentEngineManager: ObservableObject {
     @Published private(set) var isStreaming = false
     @Published private(set) var currentInfoHash: String?
 
+    /// Torrents of the phone's own playback (`PhoneOwnSource`), next to the television's one.
+    @Published var beside = 0
+    var isBusy: Bool { isStreaming || beside > 0 }
+
     private var activeSession: TorrentSession?
     private(set) var activeStreamURL: URL?
     private(set) var activeIdentity: TorrentStreamIdentity?

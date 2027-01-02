@@ -23,6 +23,8 @@ final class PhoneRemote: ObservableObject {
     private var pages: PhonePageServer?
     private var name: PhoneName?
     private var phone: PhoneChannel?
+    /// The one that pressed something in Settings last.
+    private weak var setting: PhoneChannel?
     private var resending: Timer?
     private var observers: [NSObjectProtocol] = []
     private var count = 0
@@ -150,6 +152,8 @@ final class PhoneRemote: ObservableObject {
 
     private func close() {
         lost()
+        for own in owns.values { own.stop() }
+        owns = [:]
         link?.stop()
         link = nil
         pages?.stop()
@@ -196,6 +200,16 @@ final class PhoneRemote: ObservableObject {
         let value = message["v"] as? String ?? ""
         /// JSON has numbers that are too large for a time or a place on the screen.
         func number(_ key: String) -> Double { min(max(message[key] as? Double ?? 0, -1e6), 1e6) }
+        guard playsAlone(channel, message) else { return }
+        if kind == "faces" {
+            let phone = message["me"] as? String ?? "", pin = message["p"] as? String ?? "", isForTelevision = message["w"] as? String == "tv"
+            Task { [weak channel] in
+                let refusal = await PhoneProfiles.shared.open(value, pin: pin, on: phone, isForTelevision: isForTelevision)
+                if let channel { PhoneRemote.shared.say("faced", ["i": value, "n": message["n"] as? Int ?? 0, "no": refusal ?? "", "ok": refusal == nil] as [String: Any], to: channel) }
+            }
+            return
+        }
+        if let own = channel.own, !["me", "look", "bell", "follow", "got", "ear"].contains(kind) { return received(kind, value, message, for: own, from: channel) }
         if ["key", "skip", "seek", "next", "jump", "ep", "src", "sub", "load", "text", "strm", "stop", "mark", "quick", "stay"].contains(kind) { tellSoon() }
         switch kind {
         case "key":
@@ -222,8 +236,9 @@ final class PhoneRemote: ObservableObject {
             channel.showsFilm = message["film"] as? Bool == true
             if channel.showsFilm { showFilm() }
             let menu = message["m"] as? String
+            let hadSettings = channel.showsSettings
             channel.showsSettings = menu == "settings" && message["c"] != nil
-            if !link.open.contains(where: \.showsSettings) { PhoneSettings.shared.show(nil) }
+            if !link.open.contains(where: \.showsSettings) { hadSettings ? PhoneSettings.shared.show(nil) : PhoneSettings.shared.lose() }
             if let menu { tellMenu(menu, category: message["c"] as? String) }
             if value == "info" { say("info", video.details(similar: message["like"] as? Bool == true)) }
         case "me":
@@ -273,7 +288,14 @@ final class PhoneRemote: ObservableObject {
             channel.showsFilm = true
             showFilm()
         case "peek": video.peek(at: number("v")) { PhoneRemote.shared.say("peek", $0) }
-        case "menu": tellMenu(value, category: message["c"] as? String)
+        case "menu":
+            if value == "livetv" { phone?.told["tv"] = nil }
+            tellMenu(value, category: message["c"] as? String)
+        case "tvs":
+            phone?.told["tvs"] = nil
+            PhoneMenu.shared.live?.channels(value, message["q"] as? String ?? "", from: message["n"] as? Int ?? 0) { PhoneRemote.shared.say($0, $1) }
+        case "tune": PhoneMenu.shared.tune(value)
+        case "tvf": PhoneMenu.shared.live?.favor(value, message["on"] as? Bool == true)
         case "find": PhoneMenu.shared.find(value) { PhoneRemote.shared.say($0, $1) }
         case "page":
             phone?.told["page"] = nil
@@ -292,8 +314,14 @@ final class PhoneRemote: ObservableObject {
         case "unfind": PhoneMenu.shared.forgetSearches { PhoneRemote.shared.say($0, $1) }
         case "place": PhoneMenu.shared.open(place: value, message["i"] as? String ?? "")
         case "set":
-            guard let entry = PhoneSettings.shared.act(value, on: message["i"] as? String ?? "") else { return refuse(L10n.string("phone_only_on_tv", fallback: "This one can be changed only on the Apple TV.")) }
-            if let entry { PhoneMenu.shared.open(entry); say("no", L10n.string("phone_opened_on_tv", fallback: "Opened on the Apple TV")) }
+            setting = channel
+            switch PhoneSettings.shared.act(value, on: message["i"] as? String ?? "") {
+            case .done: break
+            case .unknown: refuse(L10n.string("phone_only_on_tv", fallback: "This one can be changed only on the Apple TV."))
+            case .television(let entry):
+                if let entry { PhoneMenu.shared.open(entry) }
+                say("no", L10n.string("phone_opened_on_tv", fallback: "Opened on the Apple TV"))
+            }
         case "seekset": say("setsf", ["q": value, "l": PhoneSettings.found(value)] as [String: Any])
         case "pics":
             let marks = message["v"] as? [String] ?? []
@@ -323,7 +351,8 @@ final class PhoneRemote: ObservableObject {
             }
         case "text": write(value, language: message["lang"] as? String)
         case "load":
-            if let no = PhoneDownloads.act(value, on: message["id"] as? String ?? "", playing: video.address) { refuse(no) }
+            let id = message["id"] as? String ?? ""
+            if let no = (value == "delete" ? refusal(toDelete: id) : nil) ?? PhoneDownloads.act(value, on: id, playing: nil) { refuse(no) }
             phone?.told["files"] = nil
             if message["m"] as? String == "downloads" { tellMenu("downloads", category: nil) } else { say("files", PhoneDownloads.list) }
         case "loads":
@@ -349,6 +378,200 @@ final class PhoneRemote: ObservableObject {
     }
 
     /// Words from the phone go into the field being written in, or are done as a command. A link opens its title.
+    // MARK: From a phone that plays for itself
+
+    private var owns: [String: PhoneOwn] = [:]
+
+    /// Every message says for whom the phone plays. What it was told for somebody else doesn't hold any more.
+    private func playsAlone(_ channel: PhoneChannel, _ message: [String: Any]) -> Bool {
+        let wanted = message["o"] as? String ?? "", before = channel.own, since = message["os"] as? Double ?? 0
+        // One that got lost before the switch and was sent again after it.
+        guard since >= channel.since else { return false }
+        let hasSwitched = since > channel.since
+        channel.since = since
+        if wanted.isEmpty {
+            if let phone = owns.first(where: { $0.value === channel.own })?.key { PhoneProfiles.shared.close(phone) }
+            channel.own = nil
+        } else {
+            // Said every time: a page that asks again needs an answer again.
+            func refuse(_ reason: String) -> Bool {
+                channel.told["alone"] = nil
+                say("alone", reason, to: channel)
+                return false
+            }
+            guard let phone = message["me"] as? String, phone.count < 80, let profile = PhoneMenu.shared.profiles.first(where: { PhonePlayer.mark($0.id) == wanted }),
+                  PhoneProfiles.shared.mayPlay(profile, on: phone) else { return refuse("") }
+            if owns[phone] == nil, owns.count > 3 {
+                guard let gone = owns.filter({ $0.value.hasLeft }).min(by: { $0.value.heard < $1.value.heard }) else { return refuse("Four devices play already") }
+                gone.value.stop()
+                gone.value.pages.leave()
+                owns[gone.key] = nil
+            }
+            let own = owns[phone] ?? PhoneOwn(profile: profile)
+            owns[phone] = own
+            own.change(to: profile)
+            own.isHeard()
+            channel.own = own
+        }
+        // The page forgets everything then, from one profile to another too, where much is the same.
+        if hasSwitched || before !== channel.own {
+            channel.told = [:]
+            channel.rows = nil
+        }
+        if before !== channel.own {
+            if channel.own == nil {
+                before?.stop()
+                before?.pages.leave()
+                owns = owns.filter { $0.value !== before }
+            } else { PhoneMenu.shared.leaveStreams() }
+        }
+        return true
+    }
+
+    private func received(_ kind: String, _ value: String, _ message: [String: Any], for own: PhoneOwn, from channel: PhoneChannel) {
+        func number(_ key: String) -> Double { min(max(message[key] as? Double ?? 0, -1e6), 1e6) }
+        let say: PhoneMenu.Say = { [weak channel] key, value in if let channel { PhoneRemote.shared.say(key, value, to: channel) } }
+        func forget(_ keys: String...) { for key in keys { channel.told[key] = nil } }
+        let id = message["i"] as? String ?? "", season = message["s"] as? Int, episode = message["e"] as? Int
+        own.under {
+        switch kind {
+        case "hi":
+            channel.rows = message["rows"] as? Int
+            channel.showsFilm = true
+            if channel.rows == nil { own.leaveList() }
+            if value == "sources" { say("srcs", own.sources()) }
+            if let menu = message["m"] as? String { own.pages.tell(menu, category: message["c"] as? String, say: say) }
+            tell(own)
+            tellStreams(of: own)
+            if value == "info" { say("info", own.details()) }
+        case "spot", "stop":
+            if let film = message["f"] as? Int { own.isAt(number("v"), plays: message["r"] as? Bool == true, hasEnded: message["end"] as? Bool == true, of: film) }
+            if kind == "stop" { own.stop() }
+            tell(own)
+        case "film": tell(own)
+        case "peek": own.peek(at: number("v")) { say("peek", $0) }
+        case "next": own.playNext(); tell(own)
+        case "ep": own.play(season: season ?? 0, episode: episode ?? 0); tell(own)
+        case "src": own.play(source: value); tell(own)
+        case "quick": own.act(value, on: id)
+        case "stay": own.stay(value); tell(own)
+        case "mark": own.byHand.act(value, on: id, Int(number("s")))
+        case "strm":
+            if let list = own.list(), let no = own.streams.act(value, on: id, item: "", list: list) { tell(own, no) }
+            tellStreams(of: own)
+        case "streams":
+            forget("srcs")
+            forgetStreams()
+            own.pages.streams(value, season: season, episode: episode, fromStart: message["new"] as? Bool == true)
+            if message["best"] as? Bool == true { own.playBest() }
+            tell(own)
+        case "list":
+            forgetStreams()
+            forget("eps", "srcs", "subs", "info")
+            switch value {
+            case "sources": say("srcs", own.sources())
+            case "episodes": say("eps", own.episodes(season: season))
+            case "info": say("info", own.details())
+            default: break
+            }
+        case "menu":
+            if value == "livetv" { forget("tv") }
+            own.pages.tell(value, category: message["c"] as? String, say: say)
+        case "tvs":
+            forget("tvs")
+            own.pages.live?.channels(value, message["q"] as? String ?? "", from: message["n"] as? Int ?? 0, say: say)
+        case "tune": own.play(channel: value)
+        case "tvf": own.pages.live?.favor(value, message["on"] as? Bool == true)
+        case "zap": own.zap(by: value == "-1" ? -1 : 1)
+        case "row":
+            if message["new"] as? Bool == true { for key in channel.told.keys where key.hasPrefix("whole") { channel.told[key] = nil } }
+            own.pages.whole(value, tab: message["tab"] as? Int, more: message["more"] as? Bool == true, say: say)
+        case "pick": own.pages.pick(id, value, say: say)
+        case "load":
+            if value == "delete", let no = refusal(toDelete: id) { return tell(own, no) }
+            if let no = PhoneDownloads.act(value, on: id, playing: nil) { tell(own, no) }
+            own.pages.tell("downloads", category: nil, say: say)
+        case "loads":
+            if value == "play" { own.play(download: id) } else { PhoneDownloads.set(value, id) }
+            own.pages.tell("downloads", category: nil, say: say)
+        case "set":
+            setting = channel
+            guard own.otherProfile == nil, case .done = PhoneSettings.shared.act(value, on: id, mayOpen: false) else {
+                return tell(own, L10n.string("phone_only_on_tv", fallback: "This one can be changed only on the Apple TV"))
+            }
+        case "seekset": say("setsf", ["q": value, "l": own.otherProfile == nil ? PhoneSettings.found(value) : []] as [String: Any])
+        case "find": own.pages.find(value, say: say)
+        case "page":
+            forget("page", "parts")
+            own.pages.show(value, anew: message["new"] as? Bool == true, say: say)
+        case "parts": if let season { own.pages.season(season, say: say) }
+        case "turn": own.pages.turn(value, say: say)
+        case "who":
+            forget("person")
+            own.pages.person(value, say: say)
+        case "hold":
+            forget("held")
+            own.pages.hold(value, on: id, say: say)
+        case "held": own.pages.act(value, on: id, page: message["of"] as? String ?? "")
+        case "top": own.pages.top(value, say: say)
+        case "cal": own.pages.calendar(value, id, say: say)
+        case "unfind": own.pages.forgetSearches(say: say)
+        case "pics":
+            let marks = message["v"] as? [String] ?? []
+            own.pages.pictures(marks) { say("poster", $0) }
+            own.streams.pictures(marks) { say("poster", $0) }
+            PhoneStreams.shared.pictures(marks) { say("poster", $0) }
+        case "party", "place", "text": tell(own, "This one belongs to the Apple TV. Choose it under your profile first.")
+        // The keys and the arrow of the television are left alone.
+        default: break
+        }
+        }
+    }
+
+    private func phones(of own: PhoneOwn) -> [PhoneChannel] { link?.open.filter { $0.own === own } ?? [] }
+
+    /// What the phone plays by itself, and where its page gets it from.
+    func tell(_ own: PhoneOwn) {
+        let phones = phones(of: own)
+        guard !phones.isEmpty else { return }
+        let (now, film, menu, mark) = own.under { (own.now, own.video(anew: phones.contains { $0.told["film"] == nil }), own.menuState, own.markState) }
+        for phone in phones {
+            for (key, value) in [("now", now), ("art", own.picture), ("marks", own.marks), ("get", [[String: Any]]()), ("field", [String: Any]()), ("quick", menu), ("mark", mark), ("film", film.at)] as [(String, Any)] {
+                say(key, value, to: phone)
+            }
+            if let lines = film.lines { tell(lines, film.pictures, to: phone) }
+            phone.say("{}")
+        }
+    }
+
+    /// The lines over the video, and those of them that are pictures.
+    private func tell(_ lines: [String: Any], _ pictures: [String: String], to phone: PhoneChannel) {
+        say("cues", lines, to: phone)
+        for key in phone.told.keys where key.hasPrefix("cue:") && pictures[String(key.dropFirst(4))] == nil { phone.told[key] = nil }
+        for (mark, picture) in pictures where !picture.isEmpty { say("cue:" + mark, picture, to: phone) }
+    }
+
+    /// - Parameter picture: one of the pictures the times are set by, nil when something else of it changed.
+    func tellMarking(of own: PhoneOwn, picture: [String: Any]? = nil) {
+        guard picture == nil else { return phones(of: own).forEach { say("still", picture ?? [:], to: $0) } }
+        tell(own)
+    }
+
+    func hasRoom(for own: PhoneOwn) -> Bool { phones(of: own).allSatisfy { $0.unconfirmed < 60 } }
+
+    func tell(_ own: PhoneOwn, _ words: String) {
+        for phone in phones(of: own) {
+            phone.told["no"] = nil
+            say("no", words, to: phone)
+        }
+    }
+
+    func tellStreams(of own: PhoneOwn) {
+        let phones = phones(of: own).filter { $0.rows != nil }
+        guard !phones.isEmpty, let list = own.under({ own.list() }) else { return }
+        for phone in phones { own.streams.tell(list, wanted: phone.rows) { say($0, $1, to: phone) } }
+    }
+
     func write(_ words: String, language: String?) {
         let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
@@ -404,7 +627,7 @@ final class PhoneRemote: ObservableObject {
 
     /// Says what has changed since it was last told; the page asks every two seconds.
     func tell() {
-        guard let phone else { return }
+        guard let phone, phone.own == nil else { return }
         video.keepPicture { PhoneRemote.shared.tell() }
         for (key, value) in [("now", now), ("at", video.position ?? 0), ("buf", video.buffered), ("art", video.picture), ("marks", video.marks), ("get", downloads), ("field", asks), ("mark", video.marking.state)] as [(String, Any)] { say(key, value) }
         // An answer even when there is no news: the page takes silence for an Apple TV that sleeps.
@@ -438,12 +661,12 @@ final class PhoneRemote: ObservableObject {
     private var ending: Task<Void, Never>?
 
     /// Whether a phone has the list of streams open; nothing is put together for it otherwise.
-    var showsStreams: Bool { link?.open.contains { $0.rows != nil } == true }
+    var showsStreams: Bool { link?.open.contains { $0.own == nil && $0.rows != nil } == true }
 
     /// The list of streams on the TV, at once when anything in it changes.
     func tellStreams() {
         guard showsStreams, let list = video.choice?.list() else { return }
-        for phone in link?.open ?? [] {
+        for phone in link?.open ?? [] where phone.own == nil {
             guard let rows = phone.rows else { continue }
             PhoneStreams.shared.tell(list, wanted: rows) { say($0, $1, to: phone) }
         }
@@ -478,7 +701,7 @@ final class PhoneRemote: ObservableObject {
     }
 
     private func tellFilm() {
-        let phones = link?.open.filter(\.showsFilm) ?? []
+        let phones = link?.open.filter { $0.own == nil && $0.showsFilm } ?? []
         guard !phones.isEmpty else { return }
         let film = video.film()
         for phone in phones {
@@ -488,29 +711,33 @@ final class PhoneRemote: ObservableObject {
             if phone.told["film"] != before { (phone.told["beat"], phone.told["cues"]) = (nil, nil) }
             if let beat = film.beat { say("beat", beat, to: phone) }
             guard let lines = film.lines else { continue }
-            say("cues", lines, to: phone)
-            for key in phone.told.keys where key.hasPrefix("cue:") && film.pictures[String(key.dropFirst(4))] == nil { phone.told[key] = nil }
-            for (mark, picture) in film.pictures where !picture.isEmpty { say("cue:" + mark, picture, to: phone) }
+            tell(lines, film.pictures, to: phone)
         }
     }
 
     /// The page of Settings that the phone has open, at once when anything on it changes.
+    /// Neither what the television plays nor what any of the phones does.
+    private func refusal(toDelete mark: String) -> String? {
+        ([video.address] + owns.values.map(\.address)).lazy.compactMap { PhoneDownloads.refusal(of: mark, playing: $0) }.first
+    }
+
     func tellSettings() {
-        guard phone != nil else { return }
+        for phone in link?.open ?? [] where phone.own?.pages.isInSettings == true { PhoneSettings.shared.tell { say($0, $1, to: phone) } }
+        guard let phone, phone.own == nil else { return }
         PhoneSettings.shared.tell { say($0, $1) }
     }
 
     /// Another page of Settings, on the phone.
     func openSettings(_ place: String, _ title: String) {
-        phone?.told["setto"] = nil
-        say("setto", ["c": place, "n": title])
+        setting?.told["setto"] = nil
+        say("setto", ["c": place, "n": title], to: setting)
     }
 
     /// The player's menu that the phone has open, at once when anything in it changes.
-    func tellPlayerMenu() { say("quick", video.menu.state) }
+    func tellPlayerMenu() { if phone?.own == nil { say("quick", video.menu.state) } }
 
     /// The times being marked by hand, at once when they change.
-    func tellMarking() { say("mark", video.marking.state) }
+    func tellMarking() { if phone?.own == nil { say("mark", video.marking.state) } }
 
     func tellMarking(picture: [String: Any]) { say("still", picture) }
 

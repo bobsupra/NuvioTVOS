@@ -5758,7 +5758,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 selected: active == t.id,
                 externalFilename: "",
                 languageName: t.language ?? "",
-                detail: audioDetail(t)
+                detail: Self.audioDetail(t)
             )
         }
     }
@@ -5775,7 +5775,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 selected: active == t.id,
                 externalFilename: "",
                 languageName: t.language ?? "",
-                detail: audioDetail(t)
+                detail: Self.audioDetail(t)
             )
         }
     }
@@ -6138,7 +6138,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
     }
 
-    private func audioDetail(_ t: TrackInfo) -> String {
+    static func audioDetail(_ t: TrackInfo) -> String {
         var parts: [String] = []
         if !t.codec.isEmpty { parts.append(t.codec.uppercased()) }
         let isTrueHDAtmos = t.codec.lowercased() == "truehd" && (

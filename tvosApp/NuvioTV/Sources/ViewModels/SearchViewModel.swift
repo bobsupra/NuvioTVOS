@@ -40,6 +40,10 @@ class SearchViewModel: ObservableObject {
     @Published var emptyStateReason: CatalogSearchReason?
     @Published var selectedType: SearchContentType = .all
     @Published var recentSearches: [String] = []
+    /// Off for a phone that searches for another profile than the television's: its words are neither kept nor shown there.
+    var remembersSearches = true {
+        didSet { if !remembersSearches, !recentSearches.isEmpty { recentSearches = [] } }
+    }
     /// Last focused result card, kept here (outside the view, like
     /// `TVHomeStore.lastFocusedCardID`) so it survives the details push and
     /// returning restores that card instead of snapping to the first result.
@@ -583,7 +587,7 @@ class SearchViewModel: ObservableObject {
     func clearRecent() {
         sessionCommittedQuery = nil
         recentSearches = []
-        SearchHistoryStore.save([])
+        if remembersSearches { SearchHistoryStore.save([]) }
     }
 
     /// Re-reads the shared recent-search list. `NetflixSearchViewModel` writes
@@ -602,7 +606,7 @@ class SearchViewModel: ObservableObject {
 
     private func loadHistoryFromActiveProfile() {
         historyProfileScope = ProfileSettings.activeProfileScope
-        recentSearches = SearchHistoryStore.load()
+        recentSearches = remembersSearches ? SearchHistoryStore.load() : []
     }
 
     func clear() {
@@ -619,6 +623,7 @@ class SearchViewModel: ObservableObject {
     /// Saves `term` only to the profile the search started on, and only while
     /// that profile is active and is the one the visible history came from.
     private func commitRecentSearch(_ term: String, from originProfileScope: String) {
+        guard remembersSearches else { return }
         let active = ProfileSettings.activeProfileScope
         guard originProfileScope == active, historyProfileScope == active else {
             // A search from another profile, or a switch not handled yet: never

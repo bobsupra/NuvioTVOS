@@ -3325,7 +3325,46 @@ struct SettingsView: View {
                 leafRows(SettingsLeaf.classicPages(for: category, essentialMode: essentialModeEnabled), lockToFirst: false)
                 categoryContent(category)
             }
+            if let picker = presentedLanguagePicker {
+                languagePicker(picker).phoneSettingsWindow { presentedLanguagePicker = nil }
+            }
+            if let mode = presentedProfilePinMode, let profile = activeProfile {
+                pinWindow(mode, of: profile).phoneSettingsWindow { presentedProfilePinMode = nil }
+            }
         }
+    }
+
+    private func languagePicker(_ picker: LanguagePickerKind) -> some View {
+        LanguagePickerWindow(
+            title: languagePickerTitle(picker),
+            subtitle: languagePickerSubtitle(picker),
+            systemImage: languagePickerSystemImage(picker),
+            selection: languagePickerSelection(picker),
+            languages: picker == .appLanguage ? appLanguagePickerOptions : (picker == .audio ? SubtitleLanguagePreferences.audioSettingsOptions : (picker == .secondaryAudio ? SubtitleLanguagePreferences.secondaryAudioSettingsOptions : pickerLanguages)),
+            allowsMultiple: picker == .subtitles,
+            accentColor: accentColor
+        ) {
+            dismissLanguagePicker(picker)
+        }
+    }
+
+    private func pinWindow(_ mode: ProfilePinSheetMode, of profile: Profile) -> some View {
+        ProfilePinManagementView(
+            mode: mode,
+            profileName: ProfileDisplayName.resolve(
+                profile: profile,
+                settingsName: profile.name
+            ),
+            onVerify: { pin in
+                await onVerifyProfilePin?(profile.id, pin) == true
+            },
+            onSave: { pin, currentPin in
+                await onChangeProfilePin?(profile.id, pin, currentPin) == true
+            },
+            onDismiss: {
+                presentedProfilePinMode = nil
+            }
+        )
     }
 
     private var screen: some View {
@@ -3460,39 +3499,14 @@ struct SettingsView: View {
             .allowsHitTesting(!windowCoversPage)
 
             if let picker = presentedLanguagePicker {
-                LanguagePickerWindow(
-                    title: languagePickerTitle(picker),
-                    subtitle: languagePickerSubtitle(picker),
-                    systemImage: languagePickerSystemImage(picker),
-                    selection: languagePickerSelection(picker),
-                    languages: picker == .appLanguage ? appLanguagePickerOptions : (picker == .audio ? SubtitleLanguagePreferences.audioSettingsOptions : (picker == .secondaryAudio ? SubtitleLanguagePreferences.secondaryAudioSettingsOptions : pickerLanguages)),
-                    allowsMultiple: picker == .subtitles,
-                    accentColor: accentColor
-                ) {
-                    dismissLanguagePicker(picker)
-                }
+                languagePicker(picker)
                 .id(picker)
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 .zIndex(1)
             }
 
             if let mode = presentedProfilePinMode, let profile = activeProfile {
-                ProfilePinManagementView(
-                    mode: mode,
-                    profileName: ProfileDisplayName.resolve(
-                        profile: profile,
-                        settingsName: profile.name
-                    ),
-                    onVerify: { pin in
-                        await onVerifyProfilePin?(profile.id, pin) == true
-                    },
-                    onSave: { pin, currentPin in
-                        await onChangeProfilePin?(profile.id, pin, currentPin) == true
-                    },
-                    onDismiss: {
-                        presentedProfilePinMode = nil
-                    }
-                )
+                pinWindow(mode, of: profile)
                 .transition(.opacity)
                 .zIndex(2)
                 .onExitCommand {
@@ -4640,7 +4654,7 @@ private struct SettingsSearchResultsView: View {
                 if id != nil { refocus(proxy) }
             }
         }
-        .fullScreenCover(item: $openGuide) { target in
+        .settingsCover(item: $openGuide) { target in
             SettingsGuideReader(
                 guide: guideLibrary.guide(id: target.chapter.guideID),
                 chapter: target.chapter,
@@ -6035,7 +6049,10 @@ private struct AccountSettingsView: View {
                 }
                 .settingsEntryAnchor(activeProfile != nil && onSwitchProfile != nil)
                 .disabled(activeProfile == nil || onSwitchProfile == nil)
+                .phoneSettingsOnTelevision(.profiles)
                 .settingsLeaf(.acc, section: "PROFILES")
+
+                if let profiles = PhoneProfiles.shared.model { PhoneAddProfile(model: profiles) }
 
                 // First focusable row in the pane carries the entry anchor —
                 // without one the entry lock leaves the pane unenterable.
@@ -6169,6 +6186,7 @@ private struct AccountSettingsView: View {
                 ) {
                     showingRecap = true
                 }
+                .phoneSettingsOnTelevision(.shows)
 
                 SettingsToggleRow(
                     title: L10n.string(
@@ -6236,6 +6254,7 @@ private struct AccountSettingsView: View {
                             onSignIn?()
                         }
                         .disabled(onSignIn == nil)
+                        .phoneSettingsOnTelevision()
                         .settingsLeaf(.acc, section: "ACCOUNT")
                     }
 
@@ -6265,6 +6284,7 @@ private struct AccountSettingsView: View {
                         onSignIn?()
                     }
                     .disabled(onSignIn == nil)
+                    .phoneSettingsOnTelevision()
                     .settingsLeaf(.acc, section: "ACCOUNT")
                 }
             }
@@ -6292,7 +6312,7 @@ private struct AccountSettingsView: View {
                 }
                 .settingsLeaf(.acc, section: "EXPERIENCE & SETUP")
             }
-            .sheet(isPresented: $showingPhoneSetup) {
+            .settingsSheet(isPresented: $showingPhoneSetup) {
                 PhoneSetupSheet(accentColor: accentColor)
                     .modifier(ClearPresentationBackgroundIfAvailable())
             }
@@ -6302,21 +6322,22 @@ private struct AccountSettingsView: View {
         .onChange(of: activeProfile) { _, _ in refreshEditableName() }
         // Signing out removes the account and its local data from this Apple
         // TV, so it is confirmed first, as on Android.
-        .alert(
+        .settingsQuestion(
             L10n.string("account_sign_out_confirm_title", fallback: "Sign out?"),
-            isPresented: $confirmingSignOut
-        ) {
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-            Button(L10n.string("tvos_account_sign_out", fallback: "Sign Out"), role: .destructive) {
-                onSignOut?()
-            }
-        } message: {
-            Text(L10n.string(
+            L10n.string(
                 "account_sign_out_confirm_subtitle",
                 fallback: "You will need to sign in again to sync library, watch progress, addons, and plugins on this device."
-            ))
-        }
-        .sheet(isPresented: $showingAvatarPicker) {
+            ),
+            isAlert: true,
+            isPresented: $confirmingSignOut,
+            answers: [
+                .cancel(),
+                .init(title: L10n.string("tvos_account_sign_out", fallback: "Sign Out"), role: .destructive) {
+                    onSignOut?()
+                },
+            ]
+        )
+        .settingsSheet(isPresented: $showingAvatarPicker) {
             if let profile = activeProfile {
                 ProfileAvatarPickerSheet(
                     isPresented: $showingAvatarPicker,
@@ -6329,7 +6350,7 @@ private struct AccountSettingsView: View {
                 }
             }
         }
-        .sheet(isPresented: $showingBackgroundPicker) {
+        .settingsSheet(isPresented: $showingBackgroundPicker) {
             if let profile = activeProfile {
                 ProfileBackgroundPickerSheet(
                     isPresented: $showingBackgroundPicker,
@@ -6346,7 +6367,7 @@ private struct AccountSettingsView: View {
             ICloudSettingsSyncManager.shared.isEnabled = newValue
         }
         #if os(tvOS)
-        .fullScreenCover(isPresented: $showingRecap) {
+        .settingsCover(isPresented: $showingRecap) {
             YearRecapView(accentColor: accentColor, profileId: activeProfile?.id)
         }
         #endif
@@ -6439,6 +6460,7 @@ struct ProfilePinManagementView: View {
 
             VStack(spacing: 24) {
                 Text(title)
+                    .phoneSettingsHead(title, instructions)
                     .font(.system(size: 34, weight: .bold))
                     .foregroundColor(.white)
 
@@ -6457,6 +6479,7 @@ struct ProfilePinManagementView: View {
                 .padding(.vertical, 4)
 
                 Text(isWorking ? L10n.string("tvos_settings_saving_pin", fallback: "Saving PIN…") : (errorMessage ?? " "))
+                    .phoneSettingsNote(isWorking ? L10n.string("tvos_settings_saving_pin", fallback: "Saving PIN…") : (errorMessage ?? " "))
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundColor(isWorking ? .white.opacity(0.72) : .red)
                     .frame(height: 24)
@@ -6482,6 +6505,12 @@ struct ProfilePinManagementView: View {
                 }
                 .focusSection()
                 .defaultFocusIfAvailable($focusedPinKey, "pin-1")
+                .phoneSetting {
+                    .init(
+                        kind: .text, title: "PIN", isEnabled: !isWorking, field: .init(isSecret: true, keys: .number),
+                        act: { way in if let pin = PhoneSetting.Field.written(way), pin.count == 4, pin.allSatisfy(\.isNumber) { enter(pin) } }
+                    )
+                }
 
                 PinSheetActionButton(title: L10n.string("action_cancel", fallback: "Cancel"), action: onDismiss)
                     .padding(.top, 4)
@@ -6530,7 +6559,10 @@ struct ProfilePinManagementView: View {
 
     private func addDigit(_ digit: String) {
         guard !isWorking, enteredPin.count < 4 else { return }
-        let completedPin = enteredPin + digit
+        enter(enteredPin + digit)
+    }
+
+    private func enter(_ completedPin: String) {
         enteredPin = completedPin
         errorMessage = nil
         guard completedPin.count == 4 else { return }
@@ -6909,18 +6941,19 @@ private struct AppearanceSettingsView: View {
                     ),
                     accentColor: accentColor
                 )
-                .alert(
+                .settingsQuestion(
                     L10n.string("surprise_me_consent_title", fallback: "Turn on Surprise Me?"),
-                    isPresented: $confirmingSurpriseMeTab
-                ) {
-                    Button(L10n.string("surprise_me_consent_confirm", fallback: "Turn On")) { showSurpriseMeTab = true }
-                    Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-                } message: {
-                    Text(L10n.string(
+                    L10n.string(
                         "surprise_me_consent_message",
                         fallback: "Surprise Me learns your tastes from this profile's watch history, library and Continue Watching, including what your connected trackers (Trakt, Simkl, MDBList, WeTrakr) report, and suggests movies and series you haven't seen. Your tastes are worked out on your devices from data that already syncs with your Nuvio account, so you keep them on every device. Nothing is shared with anyone else unless you add an AI key below. A Surprise Me tab will be added to the menu."
-                    ))
-                }
+                    ),
+                    isAlert: true,
+                    isPresented: $confirmingSurpriseMeTab,
+                    answers: [
+                        .init(title: L10n.string("surprise_me_consent_confirm", fallback: "Turn On")) { showSurpriseMeTab = true },
+                        .cancel(),
+                    ]
+                )
                 .settingsLeaf(.lay, section: "NAVIGATION BAR")
                 SettingsToggleRow(
                     title: L10n.string("nav_live_tv", fallback: "Live TV"),
@@ -7242,7 +7275,7 @@ private struct AppearanceSettingsView: View {
             ProfileSettings.notifySettingsChanged()
         }
         .settingsSearchPage(.cardDepth, isPresented: $showingCardDepthSettings)
-        .fullScreenCover(isPresented: $showingCardDepthSettings) {
+        .settingsCover(isPresented: $showingCardDepthSettings) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_card_depth_title", fallback: "Card Depth Effect"),
                 subtitle: L10n.string(
@@ -7256,7 +7289,7 @@ private struct AppearanceSettingsView: View {
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .settingsSearchPage(.customPosters, isPresented: $showingCustomPosterSettings)
-        .fullScreenCover(isPresented: $showingCustomPosterSettings) {
+        .settingsCover(isPresented: $showingCustomPosterSettings) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_custom_poster_url", fallback: "Custom Poster URL"),
                 subtitle: L10n.string(
@@ -8288,7 +8321,7 @@ private struct SettingsFeatureSummaryCard: View {
 private struct StreamListStyleEditor: View {
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
 
@@ -8356,6 +8389,7 @@ private struct StreamListStyleEditor: View {
                                     .foregroundColor(.white.opacity(0.62))
                             }
                             .padding(.bottom, 10)
+                            .phoneSettingsHead(L10n.string("tvos_settings_stream_list", fallback: "Stream List"))
 
                             rows
                         }
@@ -8381,7 +8415,7 @@ private struct StreamListStyleEditor: View {
             streamBadgeSettingsRevision &+= 1
         }
         .settingsSearchPage(.streamBadges, isPresented: $showingBadgeManager)
-        .fullScreenCover(isPresented: $showingBadgeManager) {
+        .settingsCover(isPresented: $showingBadgeManager) {
             StreamBadgeManager(accentColor: accentColor)
                 .defaultAppStorage(ProfileSettings.current)
         }
@@ -8618,7 +8652,7 @@ private struct StreamBadgeManager: View {
         let id: String
     }
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @AppStorage(SettingsKey.streamListBadgeSize) private var badgeSize = StreamListStyle.Step.standard.rawValue
@@ -8707,7 +8741,7 @@ private struct StreamBadgeManager: View {
             rules = StreamBadgeSettingsStore.snapshot.rules
             revision &+= 1
         }
-        .fullScreenCover(item: $openGroup) { open in
+        .settingsCover(item: $openGroup) { open in
             StreamBadgeGroupEditor(groupKey: open.id, accentColor: accentColor)
                 .defaultAppStorage(ProfileSettings.current)
         }
@@ -8805,6 +8839,8 @@ private struct StreamBadgeManager: View {
                 onStartMove: { startMove(group.key) },
                 onToggle: { StreamBadgeSettingsStore.setGroupOn(group.key, isOn: !group.isOn) },
                 onMoveToEnd: { top in moveToEnd(group.key, top: top) },
+                onStep: { by in moveOnce(group.key, by: by) },
+                isLast: index == groups.count - 1,
                 onMoveCommand: { direction in step(direction) }
             )
             .id(group.key)
@@ -8859,6 +8895,13 @@ private struct StreamBadgeManager: View {
         if order != currentGroupKeys() {
             StreamBadgeSettingsStore.setGroupOrder(order)
         }
+    }
+
+    private func moveOnce(_ key: String, by step: Int) {
+        var keys = currentGroupKeys()
+        guard let index = keys.firstIndex(of: key), keys.indices.contains(index + step) else { return }
+        keys.swapAt(index, index + step)
+        StreamBadgeSettingsStore.setGroupOrder(keys)
     }
 
     private func moveToEnd(_ key: String, top: Bool) {
@@ -9032,7 +9075,7 @@ private struct StreamBadgeGroupEditor: View {
     let groupKey: String
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @AppStorage(SettingsKey.showAddonLogo) private var showAddonLogo = false
@@ -9149,6 +9192,9 @@ private struct StreamBadgeGroupEditor: View {
                 },
                 onStartMove: { startMove(badge.key) },
                 onMoveToEnd: { top in moveToEnd(badge.key, top: top) },
+                onStep: { by in moveOnce(badge.key, by: by) },
+                isFirst: badge.key == group.badges.first?.key,
+                isLast: badge.key == group.badges.last?.key,
                 onMoveCommand: { direction in step(direction) }
             )
             .id(badge.key)
@@ -9230,6 +9276,13 @@ private struct StreamBadgeGroupEditor: View {
         }
     }
 
+    private func moveOnce(_ key: String, by step: Int) {
+        var keys = currentBadgeKeys()
+        guard let index = keys.firstIndex(of: key), keys.indices.contains(index + step) else { return }
+        keys.swapAt(index, index + step)
+        StreamBadgeSettingsStore.setBadgeOrder(group: groupKey, badges: keys)
+    }
+
     private func moveToEnd(_ key: String, top: Bool) {
         var keys = currentBadgeKeys()
         guard let index = keys.firstIndex(of: key) else { return }
@@ -9259,6 +9312,7 @@ private struct StreamBadgeEditorTitle: View {
                 .lineLimit(2)
         }
         .padding(.bottom, 10)
+        .phoneSettingsHead(title, subtitle)
     }
 }
 
@@ -9280,6 +9334,7 @@ private struct StreamBadgeSectionTitle: View {
         }
         .foregroundColor(.white.opacity(0.56))
         .padding(.top, 12)
+        .phoneSettingsHeading(title)
     }
 }
 
@@ -9374,6 +9429,7 @@ private struct StreamBadgeNote: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
         )
+        .phoneSetting { .init(kind: .note, title: text) }
     }
 }
 
@@ -9408,6 +9464,23 @@ private struct StreamBadgeMixPackRow: View {
 
             AddonReorderButton(systemImage: "trash", disabled: false, action: onDelete)
         }
+        .phoneSetting {
+            .init(
+                kind: .toggle, title: name, subtitle: detail, isOn: isOn,
+                more: [
+                    .init(id: "all", name: L10n.string("tvos_settings_manage_badges_all_groups_on", fallback: "All Groups On")),
+                    .init(id: "none", name: L10n.string("tvos_settings_manage_badges_all_groups_off", fallback: "All Groups Off")),
+                    .init(id: "delete", name: L10n.string("action_delete", fallback: "Delete"), isRed: true),
+                ],
+                act: { way in
+                    switch way {
+                    case "flip": onToggle()
+                    case "delete": onDelete()
+                    default: onAllGroups(way == "all")
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -9422,6 +9495,8 @@ private struct StreamBadgeGroupRow: View {
     let onStartMove: () -> Void
     let onToggle: () -> Void
     let onMoveToEnd: (Bool) -> Void
+    let onStep: (Int) -> Void
+    let isLast: Bool
     let onMoveCommand: (MoveCommandDirection) -> Void
 
     private var isFocused: Bool { focus.wrappedValue == group.key }
@@ -9494,6 +9569,27 @@ private struct StreamBadgeGroupRow: View {
             }
         }
         .onMoveCommand(perform: onMoveCommand)
+        .phoneSetting {
+            .init(
+                kind: .action, title: group.name, subtitle: detail, value: group.isOn ? "" : L10n.string("playback_afr_off", fallback: "Off"),
+                canMoveUp: number > 1, canMoveDown: !isLast,
+                more: [
+                    .init(id: "flip", name: group.isOn
+                        ? L10n.string("tvos_settings_manage_badges_turn_off", fallback: "Turn Off")
+                        : L10n.string("tvos_settings_manage_badges_turn_on", fallback: "Turn On")),
+                    .init(id: "top", name: L10n.string("tvos_settings_manage_badges_move_top", fallback: "Move to Top")),
+                    .init(id: "bottom", name: L10n.string("tvos_settings_manage_badges_move_bottom", fallback: "Move to Bottom")),
+                ],
+                act: { way in
+                    switch way {
+                    case "flip": onToggle()
+                    case "up", "down": onStep(way == "up" ? -1 : 1)
+                    case "top", "bottom": onMoveToEnd(way == "top")
+                    default: action()
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -9506,6 +9602,9 @@ private struct StreamBadgeBadgeRow: View {
     let action: () -> Void
     let onStartMove: () -> Void
     let onMoveToEnd: (Bool) -> Void
+    let onStep: (Int) -> Void
+    let isFirst: Bool
+    let isLast: Bool
     let onMoveCommand: (MoveCommandDirection) -> Void
 
     private var isFocused: Bool { focus.wrappedValue == badge.key }
@@ -9560,6 +9659,22 @@ private struct StreamBadgeBadgeRow: View {
             }
         }
         .onMoveCommand(perform: onMoveCommand)
+        .phoneSetting {
+            .init(
+                kind: .toggle, title: badge.filter.name, subtitle: detail, isOn: badge.isOn, canMoveUp: !isFirst, canMoveDown: !isLast,
+                more: [
+                    .init(id: "top", name: L10n.string("tvos_settings_manage_badges_move_top", fallback: "Move to Top")),
+                    .init(id: "bottom", name: L10n.string("tvos_settings_manage_badges_move_bottom", fallback: "Move to Bottom")),
+                ],
+                act: { way in
+                    switch way {
+                    case "flip": action()
+                    case "up", "down": onStep(way == "up" ? -1 : 1)
+                    default: onMoveToEnd(way == "top")
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -9568,7 +9683,7 @@ private struct SettingsFeatureSettingsSheet<Content: View>: View {
     let subtitle: String
     private let content: (ScrollViewProxy) -> Content
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @Environment(\.settingsSheetAsPage) private var asPage
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
@@ -9621,6 +9736,7 @@ private struct SettingsFeatureSettingsSheet<Content: View>: View {
                                     .font(.system(size: 20, weight: .medium))
                                     .foregroundColor(.white.opacity(0.62))
                             }
+                            .phoneSettingsHead(title, subtitle)
 
                             content(scrollProxy)
                         }
@@ -9667,7 +9783,7 @@ private struct DebridResultRulesRow: View {
         ) {
             showingRules = true
         }
-        .fullScreenCover(isPresented: $showingRules) {
+        .settingsCover(isPresented: $showingRules) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_debrid_result_rules", fallback: "Result rules"),
                 subtitle: L10n.string(
@@ -9895,7 +10011,8 @@ private struct DebridRuleChipRow: View {
                         let isSelected = selected.contains(option.id)
                         CollectionChipButton(
                             title: isSelected ? "✓ \(option.label)" : option.label,
-                            isSelected: isSelected
+                            isSelected: isSelected,
+                            phoneTitle: option.label
                         ) {
                             toggle(option.id)
                         }
@@ -9908,6 +10025,7 @@ private struct DebridRuleChipRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 8)
+        .phoneSettingsPicks(title, subtitle)
     }
 }
 
@@ -10312,7 +10430,7 @@ private struct PhoneEpisodesRow: View {
                 subtitle: L10n.string("phone_episodes_row_subtitle", fallback: "Which series your phone hears about when they have a new episode"),
                 value: "", accentColor: accentColor
             ) { isShown = true }
-                .fullScreenCover(isPresented: $isShown) { PhoneEpisodesView(accentColor: accentColor) }
+                .settingsCover(isPresented: $isShown) { PhoneEpisodesView(accentColor: accentColor) }
         }
     }
 }
@@ -10387,6 +10505,10 @@ private struct LayoutDiscoverySettingsView: View {
     private let discoverLocations = ["Search", "Sidebar", "Off"]
     private let searchStyles = ["Netflix", "Classic", "Native", "Grid"]
     private let continueWatchingSorts = ["Default", "Streaming Style", "Separate Upcoming Row"]
+
+    @Environment(\.phoneSettings) private var isForPhone
+    /// On a phone. The television's own is over the whole app.
+    @State private var showingVoiceCommands = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: settingsPlace.groupSpacing) {
@@ -10911,8 +11033,9 @@ private struct LayoutDiscoverySettingsView: View {
                     value: "",
                     accentColor: accentColor
                 ) {
-                    VoiceInbox.shared.showCommands()
+                    if isForPhone { showingVoiceCommands = true } else { VoiceInbox.shared.showCommands() }
                 }
+                .settingsCover(isPresented: $showingVoiceCommands) { VoiceCommandsView() }
                 .settingsLeaf(.cd, section: "VOICE SEARCH")
 
                 SettingsActionRow(
@@ -10953,7 +11076,7 @@ private struct LayoutDiscoverySettingsView: View {
                 .settingsLeaf(.cd, section: "VOICE SEARCH")
             }
             .settingsPlaces([SettingsPlace(.cd, "VOICE SEARCH")])
-            .fullScreenCover(isPresented: $showingVoiceShortcuts) {
+            .settingsCover(isPresented: $showingVoiceShortcuts) {
                 VoiceShortcutsView(accentColor: accentColor)
             }
 
@@ -10981,6 +11104,7 @@ private struct LayoutDiscoverySettingsView: View {
                     ) {
                         showingPhoneRemote = true
                     }
+                    .phoneSettingsOnTelevision(.shows)
                     .settingsLeaf(.cd, section: "PHONE REMOTE")
 
                     PhoneEpisodesRow(accentColor: accentColor)
@@ -10999,17 +11123,17 @@ private struct LayoutDiscoverySettingsView: View {
             }
             .settingsPlaces([SettingsPlace(.cd, "PHONE REMOTE")])
             .onChange(of: phoneRemote) { _, isOn in PhoneRemote.shared.setOn(isOn) }
-            .fullScreenCover(isPresented: $showingPhoneRemote) {
+            .settingsCover(isPresented: $showingPhoneRemote) {
                 PhoneRemoteSheet(accentColor: accentColor)
             }
-            .confirmationDialog(
+            .settingsQuestion(
                 L10n.string("phone_remote_forget", fallback: "Forget All Phones"),
                 isPresented: $forgettingPhones,
-                titleVisibility: .visible
-            ) {
-                Button(L10n.string("phone_remote_forget", fallback: "Forget All Phones"), role: .destructive) { PhoneRemote.shared.forget() }
-                Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-            }
+                answers: [
+                    .init(title: L10n.string("phone_remote_forget", fallback: "Forget All Phones"), role: .destructive) { PhoneRemote.shared.forget() },
+                    .cancel(),
+                ]
+            )
 
             SettingsGroup(
                 title: L10n.string("tvos_layout_discovery", fallback: "Discovery"),
@@ -11284,7 +11408,7 @@ private struct LayoutDiscoverySettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: TVDetailsSectionOrder.changedNotification).receive(on: RunLoop.main)) { _ in
             refreshDetailsSectionsSummary()
         }
-        .fullScreenCover(isPresented: $showingHomeCatalogOrderSettings, onDismiss: refreshHomeCatalogSummaryCount) {
+        .settingsCover(isPresented: $showingHomeCatalogOrderSettings, onDismiss: refreshHomeCatalogSummaryCount) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_home_catalogs", fallback: "Home Catalogs"),
                 subtitle: L10n.string("tvos_settings_controls_catalog_and_collection_row_orde_b7069193", fallback: "Controls catalog and collection row order on Home"),
@@ -11294,7 +11418,7 @@ private struct LayoutDiscoverySettingsView: View {
             )
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .fullScreenCover(isPresented: $showingCollectionsSettings, onDismiss: refreshCollectionsSummaryCount) {
+        .settingsCover(isPresented: $showingCollectionsSettings, onDismiss: refreshCollectionsSummaryCount) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tmdb_collections_title", fallback: "Collections"),
                 subtitle: L10n.string("tvos_settings_group_catalogs_into_folders_on_your_home_screen", fallback: "Group catalogs into folders on your home screen")
@@ -11303,7 +11427,7 @@ private struct LayoutDiscoverySettingsView: View {
             }
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .fullScreenCover(isPresented: $showingDetailsSectionsSettings, onDismiss: refreshDetailsSectionsSummary) {
+        .settingsCover(isPresented: $showingDetailsSectionsSettings, onDismiss: refreshDetailsSectionsSummary) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_details_sections", fallback: "Details Sections"),
                 subtitle: L10n.string("tvos_settings_details_sections_sheet_subtitle", fallback: "Reorder and toggle sections on Details screens")
@@ -11313,7 +11437,7 @@ private struct LayoutDiscoverySettingsView: View {
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .settingsSearchPage(.streamList, isPresented: $showingStreamListEditor)
-        .fullScreenCover(isPresented: $showingStreamListEditor, onDismiss: {
+        .settingsCover(isPresented: $showingStreamListEditor, onDismiss: {
             streamListSummary = StreamListStyle.current().localizedSummary
         }) {
             StreamListStyleEditor(accentColor: accentColor)
@@ -11409,6 +11533,7 @@ private struct HeroCatalogSelectionRow: View {
         .onReceive(NotificationCenter.default.publisher(for: TVHomeCatalogOrder.snapshotChangedNotification).receive(on: RunLoop.main)) { _ in
             loadCatalogs()
         }
+        .phoneSettingsPicks(L10n.string("layout_hero_catalogs", fallback: "Hero Catalogs"), L10n.string("layout_hero_catalogs_sub", fallback: "Select one or more catalogs for hero content."))
         // Set on the row itself: where the row is shown depends on the Home layout.
         .settingsLeaf(.home, section: "HERO CATALOGS")
     }
@@ -11511,6 +11636,7 @@ private struct MdbListLibraryListsRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 8)
         .animation(.easeInOut(duration: 0.2), value: hidden)
+        .phoneSettingsPicks(L10n.string("settings_mdblist_library_lists", fallback: "Library lists"), summary)
         .task {
             lists = await MdbListListService.fetchUserLists() ?? []
             didLoad = true
@@ -11603,6 +11729,7 @@ private struct AutoPlaySourceSelectionRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 8)
         .animation(.easeInOut(duration: 0.2), value: selection)
+        .phoneSettingsPicks(title, summary)
         .task { await loadNames() }
     }
 
@@ -11967,6 +12094,7 @@ private struct TopShelfSettingsGroup: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: configuration)
+        .phoneSettingsPicks(title, subtitle)
     }
 
     private func isCatalogSelected(_ id: String) -> Bool {
@@ -12043,6 +12171,7 @@ private struct TopShelfChipButton: View {
         .animation(.easeOut(duration: 0.12), value: focused)
         .animation(.easeOut(duration: 0.12), value: isSelected)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .phoneSetting { .init(kind: .chip, title: title, isOn: isSelected, act: { _ in action() }) }
     }
 
     private var iconColor: Color {
@@ -12702,7 +12831,7 @@ private struct IntegrationSettingsView: View {
                 )
                 .settingsLeaf(.simkl, section: "ACCOUNT")
 
-                SettingsInfoRow(title: L10n.string("tvos_settings_simkl_redirect_uri", fallback: "Simkl Redirect URI"), value: SimklConfig.redirectURI)
+                SettingsInfoRow(title: L10n.string("tvos_settings_simkl_redirect_uri", fallback: "Simkl Redirect URI"), value: SimklConfig.redirectURI, isForCopying: true)
                 .settingsLeaf(.simkl, section: "ACCOUNT")
             }
             .settingsPlaces([SettingsPlace(.simkl, "ACCOUNT")])
@@ -12755,7 +12884,7 @@ private struct IntegrationSettingsView: View {
                 )
                 .settingsLeaf(.wetrakr, section: "ACCOUNT")
 
-                SettingsInfoRow(title: L10n.string("tvos_settings_wetrakr_activation_url", fallback: "WeTrakr Activation URL"), value: WeTrakrConfig.activationURL)
+                SettingsInfoRow(title: L10n.string("tvos_settings_wetrakr_activation_url", fallback: "WeTrakr Activation URL"), value: WeTrakrConfig.activationURL, isForCopying: true)
                 .settingsLeaf(.wetrakr, section: "ACCOUNT")
             }
             .settingsPlaces([SettingsPlace(.wetrakr, "ACCOUNT")])
@@ -13094,28 +13223,29 @@ private struct IntegrationSettingsView: View {
             refreshDebridCredentials()
             refreshTrackerCredentials()
         }
-        .alert(
+        .settingsQuestion(
             L10n.string("tvos_settings_p2p_consent_title", fallback: "P2P Torrent Streaming"),
-            isPresented: $showingP2PConsent
-        ) {
-            Button(L10n.string("tvos_settings_p2p_consent_enable", fallback: "Enable P2P")) {
-                p2pConsentAccepted = true
-                p2pEnabled = true
-            }
-            Button(L10n.string("tvos_settings_p2p_consent_cancel", fallback: "Cancel"), role: .cancel) {
-                p2pEnabled = false
-            }
-        } message: {
-            Text(L10n.string(
+            L10n.string(
                 "tvos_settings_p2p_consent_message",
                 fallback: "P2P connects directly to other peers. Your public IP address may be visible to them, and your device may upload data. Enable this only for content you have the legal right to access."
-            ))
-        }
+            ),
+            isAlert: true,
+            isPresented: $showingP2PConsent,
+            answers: [
+                .init(title: L10n.string("tvos_settings_p2p_consent_enable", fallback: "Enable P2P")) {
+                    p2pConsentAccepted = true
+                    p2pEnabled = true
+                },
+                .cancel {
+                    p2pEnabled = false
+                },
+            ]
+        )
         .onChange(of: mdbListApiKey) { _, _ in
             RemoteTrackingState.normalizeWatchProgressSource()
             RemoteTrackingState.normalizeLibrarySource()
         }
-        .sheet(item: $debridAccountToConnect, onDismiss: refreshDebridCredentials) { provider in
+        .settingsSheet(item: $debridAccountToConnect, onDismiss: refreshDebridCredentials) { provider in
             let needsReconnect = debridRejectedProviders.contains(provider.debridKind.rawValue)
             if provider == .premiumize && !PremiumizeOAuthConfiguration.isDeviceOAuthConfigured {
                 PremiumizeApiKeySheet(
@@ -13132,7 +13262,7 @@ private struct IntegrationSettingsView: View {
                 )
             }
         }
-        .sheet(isPresented: $showingTraktLogin, onDismiss: {
+        .settingsSheet(isPresented: $showingTraktLogin, onDismiss: {
             if traktViewModel.mode == .connected {
                 showingTraktSettings = true
             }
@@ -13140,7 +13270,7 @@ private struct IntegrationSettingsView: View {
             TraktDeviceLoginSheet(viewModel: traktViewModel, accentColor: accentColor)
         }
         .settingsSearchPage(.trakt, isPresented: $showingTraktSettings, available: traktViewModel.mode == .connected)
-        .sheet(isPresented: $showingTraktSettings) {
+        .settingsSheet(isPresented: $showingTraktSettings) {
             TraktConnectedSettingsSheet(
                 viewModel: traktViewModel,
                 accentColor: accentColor,
@@ -13148,7 +13278,7 @@ private struct IntegrationSettingsView: View {
             )
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(isPresented: $showingSimklLogin, onDismiss: {
+        .settingsSheet(isPresented: $showingSimklLogin, onDismiss: {
             if simklViewModel.mode == .connected {
                 showingSimklSettings = true
             }
@@ -13156,7 +13286,7 @@ private struct IntegrationSettingsView: View {
             SimklPINLoginSheet(viewModel: simklViewModel, accentColor: accentColor)
         }
         .settingsSearchPage(.simkl, isPresented: $showingSimklSettings, available: simklViewModel.mode == .connected)
-        .sheet(isPresented: $showingSimklSettings) {
+        .settingsSheet(isPresented: $showingSimklSettings) {
             SimklConnectedSettingsSheet(
                 viewModel: simklViewModel,
                 accentColor: accentColor,
@@ -13171,7 +13301,7 @@ private struct IntegrationSettingsView: View {
             )
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(isPresented: $showingMdbListLogin, onDismiss: {
+        .settingsSheet(isPresented: $showingMdbListLogin, onDismiss: {
             mdbListViewModel.reload()
             if mdbListViewModel.mode == .connected {
                 showingMdbListSettings = true
@@ -13180,7 +13310,7 @@ private struct IntegrationSettingsView: View {
             MdbListDeviceLoginSheet(viewModel: mdbListViewModel, accentColor: accentColor)
         }
         .settingsSearchPage(.mdbListAccount, isPresented: $showingMdbListSettings, available: mdbListViewModel.mode == .connected)
-        .sheet(isPresented: $showingMdbListSettings) {
+        .settingsSheet(isPresented: $showingMdbListSettings) {
             MdbListConnectedSettingsSheet(
                 viewModel: mdbListViewModel,
                 accentColor: accentColor,
@@ -13188,7 +13318,7 @@ private struct IntegrationSettingsView: View {
             )
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(isPresented: $showingWeTrakrLogin, onDismiss: {
+        .settingsSheet(isPresented: $showingWeTrakrLogin, onDismiss: {
             wetrakrViewModel.reload()
             if wetrakrViewModel.mode == .connected {
                 showingWeTrakrSettings = true
@@ -13197,7 +13327,7 @@ private struct IntegrationSettingsView: View {
             WeTrakrDeviceLoginSheet(viewModel: wetrakrViewModel, accentColor: accentColor)
         }
         .settingsSearchPage(.weTrakr, isPresented: $showingWeTrakrSettings, available: wetrakrViewModel.mode == .connected)
-        .sheet(isPresented: $showingWeTrakrSettings) {
+        .settingsSheet(isPresented: $showingWeTrakrSettings) {
             WeTrakrConnectedSettingsSheet(
                 viewModel: wetrakrViewModel,
                 accentColor: accentColor,
@@ -13206,34 +13336,34 @@ private struct IntegrationSettingsView: View {
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .settingsSearchPage(.tmdb, isPresented: $showingTmdbOptions)
-        .sheet(isPresented: $showingTmdbOptions) {
+        .settingsSheet(isPresented: $showingTmdbOptions) {
             TmdbOptionsSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .settingsSearchPage(.animeIntegrations, isPresented: $showingAniListOptions)
-        .sheet(isPresented: $showingAniListOptions) {
+        .settingsSheet(isPresented: $showingAniListOptions) {
             AnimeIntegrationsSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .settingsSearchPage(.mdbList, isPresented: $showingMdbListOptions)
-        .sheet(isPresented: $showingMdbListOptions) {
+        .settingsSheet(isPresented: $showingMdbListOptions) {
             MdbListOptionsSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(isPresented: $showingAISubtitleOptions) {
+        .settingsSheet(isPresented: $showingAISubtitleOptions) {
             AISubtitleOptionsSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(isPresented: $showingTrackingAddons) {
+        .settingsSheet(isPresented: $showingTrackingAddons) {
             TrackingAddonsManageSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .settingsSearchPage(.settingsAssistant, isPresented: $showingSettingsAssistant)
-        .sheet(isPresented: $showingSettingsAssistant) {
+        .settingsSheet(isPresented: $showingSettingsAssistant) {
             SettingsAssistantSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .fullScreenCover(isPresented: $showingAddonsSettings, onDismiss: refreshAddonSummaryCount) {
+        .settingsCover(isPresented: $showingAddonsSettings, onDismiss: refreshAddonSummaryCount) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_add_ons", fallback: "Add-ons"),
                 subtitle: L10n.string("tvos_settings_stremio_compatible_catalogs_streams_and__cd03738a", fallback: "Stremio-compatible catalogs, streams, and subtitles")
@@ -13243,7 +13373,7 @@ private struct IntegrationSettingsView: View {
             .defaultAppStorage(profileStore)
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .fullScreenCover(isPresented: $showingPluginsSettings, onDismiss: {
+        .settingsCover(isPresented: $showingPluginsSettings, onDismiss: {
             pluginSummaryCount = PluginStore.shared.repositories.count
         }) {
             SettingsFeatureSettingsSheet(
@@ -13607,6 +13737,7 @@ private struct SettingsHelpText: View {
         .padding(.vertical, 14)
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.05)))
         .accessibilityElement(children: .combine)
+        .phoneSetting { .init(kind: .note, title: title, subtitle: paragraphs.map(PhoneSetting.plain).joined(separator: "\n\n")) }
     }
 }
 
@@ -13636,6 +13767,7 @@ private struct AnimeIntegrationsSheet: View {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(L10n.string("settings_anime_integrations", fallback: "Anime Integrations"))
+                            .phoneSettingsHead(L10n.string("settings_anime_integrations", fallback: "Anime Integrations"), L10n.string("settings_anime_integrations_header", fallback: "MyAnimeList's titles open as the AniList titles they map to, so both share details, episodes, streams and the ids add-ons are asked with."))
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
                         Text(L10n.string(
@@ -13659,7 +13791,7 @@ private struct AnimeIntegrationsSheet: View {
                             showingAniList = true
                         }
                         .settingsSearchPage(.aniList, isPresented: $showingAniList)
-                        .sheet(isPresented: $showingAniList) {
+                        .settingsSheet(isPresented: $showingAniList) {
                             AniListOptionsSheet(accentColor: accentColor)
                                 .modifier(ClearPresentationBackgroundIfAvailable())
                         }
@@ -13673,7 +13805,7 @@ private struct AnimeIntegrationsSheet: View {
                             showingMAL = true
                         }
                         .settingsSearchPage(.mal, isPresented: $showingMAL)
-                        .sheet(isPresented: $showingMAL) {
+                        .settingsSheet(isPresented: $showingMAL) {
                             MALOptionsSheet(accentColor: accentColor)
                                 .modifier(ClearPresentationBackgroundIfAvailable())
                         }
@@ -13687,7 +13819,7 @@ private struct AnimeIntegrationsSheet: View {
                             showingKitsu = true
                         }
                         .settingsSearchPage(.kitsu, isPresented: $showingKitsu)
-                        .sheet(isPresented: $showingKitsu) {
+                        .settingsSheet(isPresented: $showingKitsu) {
                             KitsuOptionsSheet(accentColor: accentColor)
                                 .modifier(ClearPresentationBackgroundIfAvailable())
                         }
@@ -13792,6 +13924,7 @@ private struct KitsuOptionsSheet: View {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Kitsu")
+                            .phoneSettingsHead("Kitsu", L10n.string("settings_kitsu_header_subtitle", fallback: "Catalogs, titles and cast from Kitsu's API; search through the Anime Kitsu add-on's title index (Kitsu's own search when it doesn't answer); your library when logged in."))
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
                         Text(L10n.string(
@@ -13838,7 +13971,7 @@ private struct KitsuOptionsSheet: View {
         .onChange(of: enabled) { _, _ in AniListSettings.notifyHomeChanged() }
         .onChange(of: adult) { _, _ in AniListSettings.notifyHomeChanged() }
         .onChange(of: search) { _, _ in AniListSettings.notifyHomeChanged() }
-        .sheet(isPresented: $showingCatalogs) {
+        .settingsSheet(isPresented: $showingCatalogs) {
             AnimeCatalogPickerSheet(
                 title: L10n.string("settings_kitsu_catalogs", fallback: "Kitsu Catalogs"),
                 subtitle: L10n.string(
@@ -14135,6 +14268,7 @@ private struct MALOptionsSheet: View {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("MyAnimeList")
+                            .phoneSettingsHead("MyAnimeList", L10n.string("settings_mal_header_subtitle", fallback: "Catalogs, search, details and scores from Tenrai, a free API over MyAnimeList (MAL's own API with your Client ID when Tenrai doesn't answer); your lists and what you watch through your own MAL API client."))
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
                         Text(L10n.string(
@@ -14177,7 +14311,7 @@ private struct MALOptionsSheet: View {
         .onChange(of: malTitles) { _, _ in AniListSettings.notifyHomeChanged() }
         .onChange(of: malSearch) { _, _ in AniListSettings.notifyHomeChanged() }
         .onChange(of: titleLanguage) { _, _ in AniListSettings.notifyHomeChanged() }
-        .sheet(isPresented: $showingCatalogs) {
+        .settingsSheet(isPresented: $showingCatalogs) {
             AnimeCatalogPickerSheet(
                 title: L10n.string("settings_mal_catalogs", fallback: "MAL Catalogs"),
                 subtitle: L10n.string(
@@ -14516,7 +14650,8 @@ private struct MALOptionsSheet: View {
 
                 SettingsInfoRow(
                     title: L10n.string("settings_mal_redirect", fallback: "App Redirect URL"),
-                    value: redirect?.absoluteString ?? L10n.string("settings_anilist_redirect_none", fallback: "Connect this Apple TV to your home network")
+                    value: redirect?.absoluteString ?? L10n.string("settings_anilist_redirect_none", fallback: "Connect this Apple TV to your home network"),
+                    isForCopying: redirect != nil
                 )
 
                 let _ = clientIDRevision
@@ -14627,6 +14762,7 @@ private struct AnimeCatalogPickerSheet: View {
                 LazyVStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(title)
+                            .phoneSettingsHead(title, subtitle)
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
                         Text(subtitle)
@@ -14672,7 +14808,7 @@ private struct AnimeCatalogPickerSheet: View {
             let loaded = await load()
             sections = loaded
         }
-        .sheet(item: $opened, onDismiss: { chosen = read() }) { item in
+        .settingsSheet(item: $opened, onDismiss: { chosen = read() }) { item in
             AnimeCatalogPickerSheet(
                 title: item.more.title.replacingOccurrences(of: "…", with: ""),
                 subtitle: item.more.subtitle,
@@ -14749,6 +14885,7 @@ private struct AniListOptionsSheet: View {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("AniList")
+                            .phoneSettingsHead("AniList", L10n.string("settings_anilist_header_subtitle", fallback: "Anime from AniList keep their AniList ids, so add-ons with the anilist prefix are asked with anilist:ID:episode, numbered as on AniList. No API key is needed."))
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
 
@@ -14840,7 +14977,7 @@ private struct AniListOptionsSheet: View {
         .onChange(of: titleLanguage) { _, _ in AniListSettings.notifyHomeChanged() }
         .onChange(of: adult) { _, _ in AniListSettings.notifyHomeChanged() }
         .onChange(of: listRows) { _, _ in AniListSettings.notifyHomeChanged() }
-        .sheet(isPresented: $showingCatalogs) {
+        .settingsSheet(isPresented: $showingCatalogs) {
             AnimeCatalogPickerSheet(
                 title: L10n.string("settings_anilist_catalogs", fallback: "AniList Catalogs"),
                 subtitle: L10n.string(
@@ -15082,7 +15219,8 @@ private struct AniListOptionsSheet: View {
 
         SettingsInfoRow(
             title: L10n.string("settings_anilist_redirect", fallback: "Redirect URL"),
-            value: phoneRedirect ?? L10n.string("settings_anilist_redirect_none", fallback: "Connect this Apple TV to your home network")
+            value: phoneRedirect ?? L10n.string("settings_anilist_redirect_none", fallback: "Connect this Apple TV to your home network"),
+            isForCopying: phoneRedirect != nil
         )
 
         if let previous = AniListAccount.lastLoginRedirect, let phoneRedirect, previous != phoneRedirect {
@@ -15321,7 +15459,7 @@ private struct AniListOptionsSheet: View {
 private struct TmdbOptionsSheet: View {
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @AppStorage(SettingsKey.tmdbEnabled) private var tmdbEnabled = false
@@ -15350,6 +15488,7 @@ private struct TmdbOptionsSheet: View {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("TMDB")
+                            .phoneSettingsHead("TMDB", L10n.string("settings_tmdb_setup_hint", fallback: "Set up TMDB, then choose the metadata features to use."))
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
 
@@ -15670,13 +15809,14 @@ private struct RatingProviderOrderRow: View {
             AddonReorderButton(systemImage: "chevron.up", disabled: !canMoveUp) { onMove(true) }
             AddonReorderButton(systemImage: "chevron.down", disabled: !canMoveDown) { onMove(false) }
         }
+        .phoneSettingsRow(item.title, item.subtitle, isOn: item.isEnabled, buttons: [], canMoveUp: canMoveUp, canMoveDown: canMoveDown, move: onMove) { if canToggle { onToggle() } }
     }
 }
 
 private struct MdbListOptionsSheet: View {
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @AppStorage(SettingsKey.mdbListEnabled) private var mdbListEnabled = false
@@ -15702,6 +15842,7 @@ private struct MdbListOptionsSheet: View {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(L10n.string("settings_mdblist_title", fallback: "MDBList"))
+                            .phoneSettingsHead(L10n.string("settings_mdblist_title", fallback: "MDBList"), L10n.string("settings_mdblist_header_subtitle", fallback: "Set up MDBList, then choose the rating badges to show."))
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
 
@@ -15965,7 +16106,7 @@ private struct MdbListOptionsSheet: View {
 private struct CustomSubtitleFontsSheet: View {
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
@@ -15990,6 +16131,7 @@ private struct CustomSubtitleFontsSheet: View {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(L10n.string("subtitle_custom_fonts", fallback: "Custom Fonts"))
+                            .phoneSettingsHead(L10n.string("subtitle_custom_fonts", fallback: "Custom Fonts"), L10n.string("subtitle_custom_fonts_intro", fallback: "Fonts added here can be chosen in Font. Styled (ASS) subtitles keep their own fonts, and find yours when they ask for them by name."))
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
                         Text(L10n.string(
@@ -16093,25 +16235,21 @@ private struct CustomSubtitleFontsSheet: View {
             server.change(key: keep ? SubtitleFontPageKey.current() : SubtitleFontUploadServer.makeKey())
         }
         .onExitCommand { dismiss() }
-        .confirmationDialog(
+        .settingsQuestion(
             selectedFont?.displayName ?? "",
             isPresented: Binding(
                 get: { selectedFont != nil },
                 set: { if !$0 { selectedFont = nil } }
             ),
-            titleVisibility: .visible,
-            presenting: selectedFont
-        ) { font in
-            if !library.isMissing(font) {
-                Button(L10n.string("subtitle_custom_fonts_use", fallback: "Use for Subtitles")) {
-                    fontName = font.family
-                }
-            }
-            Button(L10n.string("subtitle_custom_fonts_delete", fallback: "Delete"), role: .destructive) {
-                library.delete(font)
-            }
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-        }
+            answers: selectedFont.map { font in
+                (library.isMissing(font) ? [] : [
+                    .init(title: L10n.string("subtitle_custom_fonts_use", fallback: "Use for Subtitles")) { fontName = font.family },
+                ]) + [
+                    .init(title: L10n.string("subtitle_custom_fonts_delete", fallback: "Delete"), role: .destructive) { library.delete(font) },
+                    .cancel(),
+                ]
+            } ?? []
+        )
     }
 
     @ViewBuilder
@@ -16127,6 +16265,7 @@ private struct CustomSubtitleFontsSheet: View {
                     "subtitle_custom_fonts_device_steps",
                     fallback: "Scan the code, or type the address, on a phone, tablet or computer on the same network as this Apple TV. Choose the font files or drop them on the page; you can paste a link there too. The page works while this screen is open. With Keep the Same Address on, a bookmark of it keeps working as long as the Apple TV keeps its network address."
                 ))
+                    .phoneSettingsNote(L10n.string("subtitle_custom_fonts_device_steps", fallback: "Scan the code, or type the address, on a phone, tablet or computer on the same network as this Apple TV. Choose the font files or drop them on the page; you can paste a link there too. The page works while this screen is open. With Keep the Same Address on, a bookmark of it keeps working as long as the Apple TV keeps its network address."))
                 .font(.system(size: 19, weight: .medium))
                 .foregroundColor(.white.opacity(0.7))
                 .fixedSize(horizontal: false, vertical: true)
@@ -16137,11 +16276,13 @@ private struct CustomSubtitleFontsSheet: View {
                 "subtitle_custom_fonts_device_failed",
                 fallback: "Sending from another device needs this Apple TV on your home network (Wi-Fi or Ethernet). A link still works."
             ))
+                .phoneSettingsNote(L10n.string("subtitle_custom_fonts_device_failed", fallback: "Sending from another device needs this Apple TV on your home network (Wi-Fi or Ethernet). A link still works."))
             .font(.system(size: 19, weight: .medium))
             .foregroundColor(.orange.opacity(0.9))
             .fixedSize(horizontal: false, vertical: true)
         case .starting, .stopped:
             Text(L10n.string("subtitle_custom_fonts_device_starting", fallback: "Preparing the page for another device…"))
+                .phoneSettingsNote(L10n.string("subtitle_custom_fonts_device_starting", fallback: "Preparing the page for another device…"))
                 .font(.system(size: 19, weight: .medium))
                 .foregroundColor(.white.opacity(0.56))
         }
@@ -16242,6 +16383,7 @@ private struct CustomSubtitleFontRow: View {
         .focused($isFocused)
         .focusEffectDisabledIfAvailable()
         .entryLockable()
+        .phoneSetting { .init(kind: .action, title: font.displayName, subtitle: details, value: isChosen ? "✓" : "", act: { _ in action() }) }
     }
 
     private var nameFont: Font {
@@ -16310,6 +16452,7 @@ private struct SurpriseMeOptionsSheet: View {
                     if !asPage {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(L10n.string("nav_surprise_me", fallback: "Surprise Me"))
+                            .phoneSettingsHead(L10n.string("nav_surprise_me", fallback: "Surprise Me"), L10n.string("surprise_me_sheet_description", fallback: "A tab that suggests movies and series you haven't seen, chosen for your tastes. It learns from this profile's watch history, library and Continue Watching."))
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
                         Text(L10n.string(
@@ -16420,6 +16563,7 @@ private struct SurpriseMeOptionsSheet: View {
                                 "surprise_me_ai_privacy",
                                 fallback: "When you press Surprise Me, the provider you chose receives, with your key: the titles and years of up to 120 movies and shows you watched, 60 you saved and 20 you're watching, your genre shares, which suggestions you opened or skipped this session, and the candidate titles. The AI learns your taste from all of it, picks from the candidates and can suggest other movies and series, which are shown only if TMDB confirms they exist and you haven't watched them. Your key stays in this Apple TV's Keychain and never syncs."
                             ))
+                                .phoneSettingsNote(L10n.string("surprise_me_ai_privacy", fallback: "When you press Surprise Me, the provider you chose receives, with your key: the titles and years of up to 120 movies and shows you watched, 60 you saved and 20 you're watching, your genre shares, which suggestions you opened or skipped this session, and the candidate titles. The AI learns your taste from all of it, picks from the candidates and can suggest other movies and series, which are shown only if TMDB confirms they exist and you haven't watched them. Your key stays in this Apple TV's Keychain and never syncs."))
                             .font(.system(size: 17, weight: .medium))
                             .foregroundColor(.white.opacity(0.56))
                             .fixedSize(horizontal: false, vertical: true)
@@ -16491,21 +16635,22 @@ private struct SurpriseMeOptionsSheet: View {
         .onChange(of: aiCatalogAnimeMovies) { _, _ in aiCatalogStore.settingsChanged() }
         .onChange(of: aiCatalogAnimeSeries) { _, _ in aiCatalogStore.settingsChanged() }
         .onChange(of: provider) { _, _ in aiCatalogStore.settingsChanged() }
-        .alert(
+        .settingsQuestion(
             L10n.string("surprise_me_ai_consent_title", fallback: "Use AI for Surprise Me?"),
-            isPresented: $confirmingAI
-        ) {
-            Button(L10n.string("surprise_me_consent_confirm", fallback: "Turn On")) {}
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {
-                provider = previousProvider
-                loadKey()
-            }
-        } message: {
-            Text(L10n.string(
+            L10n.string(
                 "surprise_me_ai_consent_message",
                 fallback: "Each time Surprise Me asks the AI, the titles of what you watched, saved and are watching (up to 200), your genre shares, how you reacted to this session's suggestions and a list of candidate titles are sent to the AI provider with your API key. Requests use your provider's quota."
-            ))
-        }
+            ),
+            isAlert: true,
+            isPresented: $confirmingAI,
+            answers: [
+                .init(title: L10n.string("surprise_me_consent_confirm", fallback: "Turn On")) {},
+                .cancel {
+                    provider = previousProvider
+                    loadKey()
+                },
+            ]
+        )
     }
 
     private func loadKey() {
@@ -16543,6 +16688,7 @@ private struct SettingsAssistantSheet: View {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(L10n.string("settings_assistant_title", fallback: "Settings Assistant"))
+                            .phoneSettingsHead(L10n.string("settings_assistant_title", fallback: "Settings Assistant"), L10n.string("settings_assistant_sheet_description", fallback: "Type a question in the Settings search, such as “how do I set up AIOStreams?”, and select Ask AI. The answer comes from the list of Nuvio's settings and short guides, and the settings it names are listed under it, one press away."))
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
                         Text(L10n.string(
@@ -16615,6 +16761,7 @@ private struct SettingsAssistantSheet: View {
                                 "settings_assistant_privacy",
                                 fallback: "When you select Ask AI, the provider you chose receives, with your key: your question, the list of Nuvio's settings (their names and descriptions, not their values) and the guides. Nothing about your account, add-ons, servers or what you watch. Your key stays in this Apple TV's Keychain and never syncs."
                             ))
+                                .phoneSettingsNote(L10n.string("settings_assistant_privacy", fallback: "When you select Ask AI, the provider you chose receives, with your key: your question, the list of Nuvio's settings (their names and descriptions, not their values) and the guides. Nothing about your account, add-ons, servers or what you watch. Your key stays in this Apple TV's Keychain and never syncs."))
                             .font(.system(size: 17, weight: .medium))
                             .foregroundColor(.white.opacity(0.56))
                             .fixedSize(horizontal: false, vertical: true)
@@ -16661,21 +16808,22 @@ private struct SettingsAssistantSheet: View {
         .onChange(of: apiKey) { _, newValue in
             SurpriseMeAIKeyStore.save(newValue, for: selectedProvider)
         }
-        .alert(
+        .settingsQuestion(
             L10n.string("settings_assistant_consent_title", fallback: "Use AI in the Settings search?"),
-            isPresented: $confirmingAI
-        ) {
-            Button(L10n.string("surprise_me_consent_confirm", fallback: "Turn On")) {}
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {
-                provider = previousProvider
-                loadKey()
-            }
-        } message: {
-            Text(L10n.string(
+            L10n.string(
                 "settings_assistant_consent_message",
                 fallback: "Each time you select Ask AI, your question, the list of Nuvio's settings and the guides are sent to the AI provider with your API key. Requests use your provider's quota."
-            ))
-        }
+            ),
+            isAlert: true,
+            isPresented: $confirmingAI,
+            answers: [
+                .init(title: L10n.string("surprise_me_consent_confirm", fallback: "Turn On")) {},
+                .cancel {
+                    provider = previousProvider
+                    loadKey()
+                },
+            ]
+        )
     }
 
     private func loadKey() {
@@ -16721,7 +16869,7 @@ private struct AISubtitleOptionsSheet: View {
     @Environment(\.settingsSheetAsPage) private var asPage
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @AppStorage(SettingsKey.aiSubtitlesEnabled) private var isEnabled = false
@@ -16750,6 +16898,7 @@ private struct AISubtitleOptionsSheet: View {
                     if !asPage {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(L10n.string("settings_ai_subtitles_title", fallback: "AI Subtitle Translation"))
+                            .phoneSettingsHead(L10n.string("settings_ai_subtitles_title", fallback: "AI Subtitle Translation"), selectedProvider.privacyDescription)
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
                         Text(selectedProvider.privacyDescription)
@@ -16790,6 +16939,7 @@ private struct AISubtitleOptionsSheet: View {
 
                         if let keyStorageError {
                             Text(keyStorageError)
+                                .phoneSettingsNote(keyStorageError)
                                 .font(.system(size: 17, weight: .medium))
                                 .foregroundColor(.red.opacity(0.9))
                         }
@@ -16935,7 +17085,7 @@ private struct PremiumizeApiKeySheet: View {
     var needsReconnect: Bool = false
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @State private var apiKey = ""
     @State private var isReconnecting = false
     @State private var statusMessage: String?
@@ -16952,6 +17102,7 @@ private struct PremiumizeApiKeySheet: View {
                         : L10n.string("tvos_settings_premiumize_connected", fallback: "Premiumize Connected"))
                     : L10n.string("tvos_settings_connect_premiumize", fallback: "Connect Premiumize")
             )
+                .phoneSettingsHead(showingConnected ? (needsReconnect ? L10n.format("tvos_settings_reconnect_provider", fallback: "Reconnect %@", "Premiumize") : L10n.string("tvos_settings_premiumize_connected", fallback: "Premiumize Connected")) : L10n.string("tvos_settings_connect_premiumize", fallback: "Connect Premiumize"))
                 .font(.system(size: 42, weight: .regular))
                 .foregroundColor(.white)
 
@@ -16965,6 +17116,7 @@ private struct PremiumizeApiKeySheet: View {
                         )
                         : L10n.string("tvos_settings_this_apple_tv_is_linked_with_your_premiu_0e52cefa", fallback: "This Apple TV is linked with your Premiumize API key.")
                 )
+                    .phoneSettingsNote(needsReconnect ? L10n.format("tvos_settings_provider_reconnect_message", fallback: "Your %@ sign-in expired or was rejected. Reconnect to resume resolving links.", "Premiumize") : L10n.string("tvos_settings_this_apple_tv_is_linked_with_your_premiu_0e52cefa", fallback: "This Apple TV is linked with your Premiumize API key."))
                     .font(.system(size: 23, weight: .medium))
                     .foregroundColor(.white.opacity(0.66))
                     .multilineTextAlignment(.center)
@@ -16982,12 +17134,14 @@ private struct PremiumizeApiKeySheet: View {
                 }
             } else {
                 Text(L10n.string("tvos_settings_premiumize_does_not_offer_public_qr_devi_f6f201eb", fallback: "Premiumize does not offer public QR/device OAuth for open-source apps. Paste the API key from your account page."))
+                    .phoneSettingsNote(L10n.string("tvos_settings_premiumize_does_not_offer_public_qr_devi_f6f201eb", fallback: "Premiumize does not offer public QR/device OAuth for open-source apps. Paste the API key from your account page."))
                     .font(.system(size: 22, weight: .medium))
                     .foregroundColor(.white.opacity(0.68))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
 
                 Text("premiumize.me/account")
+                    .phoneSettingsLink("premiumize.me/account", to: URL(string: "https://www.premiumize.me/account"))
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundColor(accentColor)
 
@@ -16996,6 +17150,7 @@ private struct PremiumizeApiKeySheet: View {
                     placeholder: L10n.string("tvos_settings_api_key", fallback: "API key"),
                     autoFocus: true,
                     showsMagnifier: false,
+                    isSecret: true,
                     height: 64,
                     fontSize: 22,
                     horizontalPadding: 24
@@ -17004,6 +17159,7 @@ private struct PremiumizeApiKeySheet: View {
 
                 if let statusMessage {
                     Text(statusMessage)
+                        .phoneSettingsNote(statusMessage)
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(validationFailed
                             ? Color(red: 1.0, green: 0.43, blue: 0.43)
@@ -17099,6 +17255,7 @@ private struct PremiumizeApiKeySheet: View {
         }
         .buttonStyle(PosterCardButtonStyle())
         .focusEffectDisabledIfAvailable()
+        .phoneSettingsAction(title, act: action)
         .disabled(isValidating && isPrimary)
     }
 }
@@ -17110,7 +17267,7 @@ private struct DebridDeviceAuthorizationSheet: View {
     var needsReconnect: Bool = false
     @ObservedObject var viewModel: DebridAccountConnectionViewModel
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @State private var isReconnecting = false
     var body: some View {
         let showingConnected = isConnected && !isReconnecting
@@ -17134,6 +17291,7 @@ private struct DebridDeviceAuthorizationSheet: View {
                         provider.displayName
                     )
             )
+                .phoneSettingsHead(showingConnected ? (needsReconnect ? L10n.format("tvos_settings_reconnect_provider", fallback: "Reconnect %@", provider.displayName) : L10n.format("tvos_settings_provider_connected", fallback: "%@ Connected", provider.displayName)) : L10n.format("tvos_settings_connect_provider", fallback: "Connect %@", provider.displayName))
                 .font(.system(size: 42, weight: .regular))
                 .foregroundColor(.white)
 
@@ -17151,6 +17309,7 @@ private struct DebridDeviceAuthorizationSheet: View {
                             provider.displayName
                         )
                 )
+                    .phoneSettingsNote(needsReconnect ? L10n.format("tvos_settings_provider_reconnect_message", fallback: "Your %@ sign-in expired or was rejected. Reconnect to resume resolving links.", provider.displayName) : L10n.format("tvos_settings_linked_to_provider_account", fallback: "This Apple TV is linked to your %@ account.", provider.displayName))
                     .font(.system(size: 23, weight: .medium))
                     .foregroundColor(.white.opacity(0.66))
                     .multilineTextAlignment(.center)
@@ -17190,6 +17349,7 @@ private struct DebridDeviceAuthorizationSheet: View {
 
                 VStack(spacing: 12) {
                     Text(authorization.userCode)
+                        .phoneSettingsCode(authorization.userCode, link: authorization.friendlyVerificationURL)
                         .font(.system(size: 54, weight: .bold, design: .rounded))
                         .tracking(4)
                         .foregroundColor(.white)
@@ -17202,6 +17362,7 @@ private struct DebridDeviceAuthorizationSheet: View {
                 statusText
             } else {
                 Text(viewModel.statusMessage ?? L10n.string("tvos_settings_unable_to_start_account_linking", fallback: "Unable to start account linking."))
+                    .phoneSettingsNote(viewModel.statusMessage ?? L10n.string("tvos_settings_unable_to_start_account_linking", fallback: "Unable to start account linking."))
                     .font(.system(size: 22, weight: .medium))
                     .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
                     .multilineTextAlignment(.center)
@@ -17223,6 +17384,7 @@ private struct DebridDeviceAuthorizationSheet: View {
         HStack(spacing: 10) {
             if viewModel.isPolling { ProgressView().tint(.white) }
             Text(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
+                .phoneSettingsNote(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
                 .font(.system(size: 20, weight: .medium))
                 .foregroundColor(.white.opacity(0.64))
         }
@@ -17243,6 +17405,7 @@ private struct DebridDeviceAuthorizationSheet: View {
         }
         .buttonStyle(PosterCardButtonStyle())
         .focusEffectDisabledIfAvailable()
+        .phoneSettingsAction(title, act: action)
     }
 }
 
@@ -17276,12 +17439,14 @@ private struct TraktConnectionSettingsCard: View {
 
             if let message = viewModel.statusMessage, !message.isEmpty, viewModel.mode == .connected {
                 Text(message)
+                    .phoneSettingsNote(message)
                     .font(.system(size: 17, weight: .medium))
                     .foregroundColor(.white.opacity(0.62))
             }
 
             if let error = viewModel.errorMessage, !error.isEmpty, viewModel.mode != .awaitingApproval {
                 Text(error)
+                    .phoneSettingsNote(error)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
             }
@@ -17338,7 +17503,7 @@ private struct TraktConnectedSettingsSheet: View {
     let accentColor: Color
     @Binding var watchProgressSource: TraktWatchProgressSource
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @State private var now = Date()
@@ -17356,6 +17521,7 @@ private struct TraktConnectedSettingsSheet: View {
                         if !asPage {
                         VStack(alignment: .leading, spacing: 7) {
                             Text("Trakt")
+                                .phoneSettingsHead("Trakt", connectedUsername.isEmpty == false ? L10n.format("tvos_settings_simkl_manage_user_desc", fallback: "Connected as %@. Manage sync, metadata, and account options.", connectedUsername) : L10n.string("tvos_settings_simkl_manage_desc", fallback: "Manage Trakt sync, metadata, and account options."))
                                 .font(.system(size: 36, weight: .bold))
                                 .foregroundColor(.white)
 
@@ -17432,11 +17598,13 @@ private struct TraktConnectedSettingsSheet: View {
 
                         if let message = viewModel.statusMessage, !message.isEmpty {
                             Text(message)
+                                .phoneSettingsNote(message)
                                 .font(.system(size: 18, weight: .medium))
                                 .foregroundColor(.white.opacity(0.62))
                         }
                         if let error = viewModel.errorMessage, !error.isEmpty {
                             Text(error)
+                                .phoneSettingsNote(error)
                                 .font(.system(size: 18, weight: .semibold))
                                 .foregroundColor(.red.opacity(0.9))
                         }
@@ -17462,16 +17630,16 @@ private struct TraktConnectedSettingsSheet: View {
         .onChange(of: viewModel.mode) { _, mode in
             if mode != .connected { dismiss() }
         }
-        .confirmationDialog(
+        .settingsQuestion(
             "Disconnect Trakt?",
             isPresented: $showingDisconnectConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(L10n.string("debrid_disconnect", fallback: "Disconnect"), role: .destructive) {
-                viewModel.disconnect()
-            }
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-        }
+            answers: [
+                .init(title: L10n.string("debrid_disconnect", fallback: "Disconnect"), role: .destructive) {
+                    viewModel.disconnect()
+                },
+                .cancel(),
+            ]
+        )
     }
 
     private var connectedUsername: String {
@@ -17535,6 +17703,9 @@ private struct TraktConnectedStatsStrip: View {
         .frame(maxWidth: .infinity)
         .overlay(alignment: .top) { Divider().overlay(Color.white.opacity(0.16)) }
         .overlay(alignment: .bottom) { Divider().overlay(Color.white.opacity(0.16)) }
+        .phoneSettingsInstead {
+            PhoneWatchedNumbers(movies: stats?.moviesWatched, shows: stats?.showsWatched, episodes: stats?.episodesWatched, hours: stats?.totalWatchedHours, isLoading: isLoading)
+        }
     }
 
     private var divider: some View {
@@ -17582,6 +17753,9 @@ private struct MdbListConnectedStatsStrip: View {
         .frame(maxWidth: .infinity)
         .overlay(alignment: .top) { Divider().overlay(Color.white.opacity(0.16)) }
         .overlay(alignment: .bottom) { Divider().overlay(Color.white.opacity(0.16)) }
+        .phoneSettingsInstead {
+            PhoneWatchedNumbers(movies: stats?.moviesWatched, shows: stats?.showsWatched, episodes: stats?.episodesWatched, hours: stats?.totalWatchedHours, isLoading: isLoading)
+        }
     }
 
     private var divider: some View {
@@ -17612,7 +17786,7 @@ private struct MdbListConnectedStatsStrip: View {
 private struct TraktDeviceLoginSheet: View {
     @ObservedObject var viewModel: TraktSettingsViewModel
     let accentColor: Color
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
 
     private var activationURL: String {
         if let code = viewModel.deviceUserCode, !code.isEmpty {
@@ -17624,12 +17798,14 @@ private struct TraktDeviceLoginSheet: View {
     var body: some View {
         VStack(spacing: 28) {
             Text(viewModel.mode == .connected ? L10n.string("tvos_settings_trakt_connected", fallback: "Trakt Connected") : L10n.string("tvos_settings_connect_trakt", fallback: "Connect Trakt"))
+                .phoneSettingsHead(viewModel.mode == .connected ? L10n.string("tvos_settings_trakt_connected", fallback: "Trakt Connected") : L10n.string("tvos_settings_connect_trakt", fallback: "Connect Trakt"))
                 .font(.system(size: 42, weight: .regular))
                 .foregroundColor(.white)
 
             if viewModel.mode == .connected {
                 if let displayName = viewModel.resolvedDisplayName {
                     Text(L10n.format("tvos_settings_signed_in_as", fallback: "Signed in as %@", displayName))
+                        .phoneSettingsNote(L10n.format("tvos_settings_signed_in_as", fallback: "Signed in as %@", displayName))
                         .font(.system(size: 23, weight: .medium))
                         .foregroundColor(.white.opacity(0.66))
                         .multilineTextAlignment(.center)
@@ -17638,6 +17814,7 @@ private struct TraktDeviceLoginSheet: View {
                         "tvos_settings_this_apple_tv_is_linked_to_trakt",
                         fallback: "This Apple TV is linked to Trakt."
                     ))
+                        .phoneSettingsNote(L10n.string("tvos_settings_this_apple_tv_is_linked_to_trakt", fallback: "This Apple TV is linked to Trakt."))
                     .font(.system(size: 23, weight: .medium))
                     .foregroundColor(.white.opacity(0.66))
                     .multilineTextAlignment(.center)
@@ -17649,6 +17826,7 @@ private struct TraktDeviceLoginSheet: View {
                     .tint(.white)
                     .frame(height: 320)
                 Text(viewModel.statusMessage ?? L10n.string("tvos_settings_starting_trakt_login", fallback: "Starting Trakt login…"))
+                    .phoneSettingsNote(viewModel.statusMessage ?? L10n.string("tvos_settings_starting_trakt_login", fallback: "Starting Trakt login…"))
                     .font(.system(size: 20, weight: .medium))
                     .foregroundColor(.white.opacity(0.64))
                 dialogButton(title: L10n.string("action_cancel", fallback: "Cancel"), isPrimary: false) {
@@ -17673,6 +17851,7 @@ private struct TraktDeviceLoginSheet: View {
 
                 VStack(spacing: 12) {
                     Text(code)
+                        .phoneSettingsCode(code, link: activationURL)
                         .font(.system(size: 54, weight: .bold, design: .rounded))
                         .tracking(4)
                         .foregroundColor(.white)
@@ -17692,12 +17871,14 @@ private struct TraktDeviceLoginSheet: View {
                 HStack(spacing: 10) {
                     if viewModel.isPolling { ProgressView().tint(.white) }
                     Text(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
+                        .phoneSettingsNote(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(.white.opacity(0.64))
                 }
 
                 if let error = viewModel.errorMessage, !error.isEmpty {
                     Text(error)
+                        .phoneSettingsNote(error)
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
                         .multilineTextAlignment(.center)
@@ -17715,6 +17896,7 @@ private struct TraktDeviceLoginSheet: View {
                 }
             } else {
                 Text(viewModel.errorMessage ?? L10n.string("tvos_settings_unable_to_start_trakt_login", fallback: "Unable to start Trakt login."))
+                    .phoneSettingsNote(viewModel.errorMessage ?? L10n.string("tvos_settings_unable_to_start_trakt_login", fallback: "Unable to start Trakt login."))
                     .font(.system(size: 22, weight: .medium))
                     .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
                     .multilineTextAlignment(.center)
@@ -17785,6 +17967,7 @@ private struct SimklConnectionSettingsCard: View {
 
             if viewModel.mode == .connected && viewModel.isLegacyV1 {
                 Text(L10n.string("tvos_settings_simkl_legacy_v1_notice", fallback: "Using legacy V1 Client ID. Register a V2 app at simkl.com/settings/developer and enter its Client ID above to enable OAuth 2.0."))
+                    .phoneSettingsNote(L10n.string("tvos_settings_simkl_legacy_v1_notice", fallback: "Using legacy V1 Client ID. Register a V2 app at simkl.com/settings/developer and enter its Client ID above to enable OAuth 2.0."))
                     .font(.system(size: 16, weight: .medium))
                     .foregroundColor(Color(red: 1.0, green: 0.75, blue: 0.2))
             }
@@ -17793,6 +17976,7 @@ private struct SimklConnectionSettingsCard: View {
                !message.isEmpty,
                viewModel.mode == .connected {
                 Text(message)
+                    .phoneSettingsNote(message)
                     .font(.system(size: 17, weight: .medium))
                     .foregroundColor(.white.opacity(0.62))
             }
@@ -17801,6 +17985,7 @@ private struct SimklConnectionSettingsCard: View {
                !error.isEmpty,
                viewModel.mode != .awaitingApproval {
                 Text(error)
+                    .phoneSettingsNote(error)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
             }
@@ -17866,12 +18051,14 @@ private struct MdbListConnectionSettingsCard: View {
 
             if let message = viewModel.statusMessage, !message.isEmpty, viewModel.mode == .connected {
                 Text(message)
+                    .phoneSettingsNote(message)
                     .font(.system(size: 17, weight: .medium))
                     .foregroundColor(.white.opacity(0.62))
             }
 
             if let error = viewModel.errorMessage, !error.isEmpty, viewModel.mode != .awaitingApproval {
                 Text(error)
+                    .phoneSettingsNote(error)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
             }
@@ -17912,7 +18099,7 @@ private struct MdbListConnectedSettingsSheet: View {
     let accentColor: Color
     @Binding var watchProgressSource: TraktWatchProgressSource
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @State private var showingDisconnectConfirmation = false
@@ -17929,6 +18116,7 @@ private struct MdbListConnectedSettingsSheet: View {
                         if !asPage {
                         VStack(alignment: .leading, spacing: 7) {
                             Text("MDBList")
+                                .phoneSettingsHead("MDBList", connectedUsername.isEmpty == false ? L10n.format("tvos_settings_simkl_manage_user_desc", fallback: "Connected as %@. Manage sync and account options.", connectedUsername) : L10n.string("tvos_settings_simkl_manage_desc", fallback: "Manage MDBList sync and account options."))
                                 .font(.system(size: 36, weight: .bold))
                                 .foregroundColor(.white)
 
@@ -18000,11 +18188,13 @@ private struct MdbListConnectedSettingsSheet: View {
 
                         if let message = viewModel.statusMessage, !message.isEmpty {
                             Text(message)
+                                .phoneSettingsNote(message)
                                 .font(.system(size: 18, weight: .medium))
                                 .foregroundColor(.white.opacity(0.62))
                         }
                         if let error = viewModel.errorMessage, !error.isEmpty {
                             Text(error)
+                                .phoneSettingsNote(error)
                                 .font(.system(size: 18, weight: .semibold))
                                 .foregroundColor(.red.opacity(0.9))
                         }
@@ -18022,16 +18212,16 @@ private struct MdbListConnectedSettingsSheet: View {
         .onChange(of: viewModel.mode) { _, mode in
             if mode != .connected { dismiss() }
         }
-        .confirmationDialog(
+        .settingsQuestion(
             L10n.string("tvos_settings_mdblist_disconnect_confirm", fallback: "Disconnect MDBList?"),
             isPresented: $showingDisconnectConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(L10n.string("debrid_disconnect", fallback: "Disconnect"), role: .destructive) {
-                viewModel.disconnect()
-            }
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-        }
+            answers: [
+                .init(title: L10n.string("debrid_disconnect", fallback: "Disconnect"), role: .destructive) {
+                    viewModel.disconnect()
+                },
+                .cancel(),
+            ]
+        )
     }
 
     private var connectedUsername: String {
@@ -18067,7 +18257,7 @@ private struct MdbListDeviceLoginSheet: View {
     @ObservedObject var viewModel: MdbListSettingsViewModel
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
 
     private var activationURL: String {
         viewModel.verificationURL ?? MdbListConfig.deviceLoginURL
@@ -18078,6 +18268,7 @@ private struct MdbListDeviceLoginSheet: View {
             Text(viewModel.mode == .connected
                 ? L10n.string("tvos_settings_mdblist_connected_title", fallback: "MDBList Connected")
                 : L10n.string("tvos_settings_connect_mdblist_title", fallback: "Connect MDBList"))
+                .phoneSettingsHead(viewModel.mode == .connected ? L10n.string("tvos_settings_mdblist_connected_title", fallback: "MDBList Connected") : L10n.string("tvos_settings_connect_mdblist_title", fallback: "Connect MDBList"))
                 .font(.system(size: 42, weight: .regular))
                 .foregroundColor(.white)
 
@@ -18085,6 +18276,7 @@ private struct MdbListDeviceLoginSheet: View {
                 Text((viewModel.displayName ?? viewModel.username).map {
                     L10n.format("tvos_settings_signed_in_as", fallback: "Signed in as %@", $0)
                 } ?? L10n.string("tvos_settings_linked_to_mdblist", fallback: "This Apple TV is linked to MDBList."))
+                    .phoneSettingsNote((viewModel.displayName ?? viewModel.username).map { L10n.format("tvos_settings_signed_in_as", fallback: "Signed in as %@", $0) } ?? L10n.string("tvos_settings_linked_to_mdblist", fallback: "This Apple TV is linked to MDBList."))
                     .font(.system(size: 23, weight: .medium))
                     .foregroundColor(.white.opacity(0.66))
                     .multilineTextAlignment(.center)
@@ -18107,6 +18299,7 @@ private struct MdbListDeviceLoginSheet: View {
 
                 VStack(spacing: 12) {
                     Text(code)
+                        .phoneSettingsCode(code, link: activationURL)
                         .font(.system(size: 54, weight: .bold, design: .rounded))
                         .tracking(4)
                         .foregroundColor(.white)
@@ -18120,12 +18313,14 @@ private struct MdbListDeviceLoginSheet: View {
                 HStack(spacing: 10) {
                     if viewModel.isPolling { ProgressView().tint(.white) }
                     Text(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
+                        .phoneSettingsNote(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(.white.opacity(0.64))
                 }
 
                 if let error = viewModel.errorMessage, !error.isEmpty {
                     Text(error)
+                        .phoneSettingsNote(error)
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
                         .multilineTextAlignment(.center)
@@ -18147,6 +18342,7 @@ private struct MdbListDeviceLoginSheet: View {
                     .tint(.white)
                     .frame(height: 320)
                 Text(viewModel.statusMessage ?? L10n.string("tvos_settings_mdblist_starting_login", fallback: "Starting MDBList login…"))
+                    .phoneSettingsNote(viewModel.statusMessage ?? L10n.string("tvos_settings_mdblist_starting_login", fallback: "Starting MDBList login…"))
                     .font(.system(size: 20, weight: .medium))
                     .foregroundColor(.white.opacity(0.64))
                 dialogButton(title: L10n.string("action_cancel", fallback: "Cancel"), isPrimary: false) {
@@ -18155,6 +18351,7 @@ private struct MdbListDeviceLoginSheet: View {
                 }
             } else {
                 Text(viewModel.errorMessage ?? L10n.string("tvos_settings_mdblist_login_error", fallback: "Unable to start MDBList login."))
+                    .phoneSettingsNote(viewModel.errorMessage ?? L10n.string("tvos_settings_mdblist_login_error", fallback: "Unable to start MDBList login."))
                     .font(.system(size: 22, weight: .medium))
                     .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
                     .multilineTextAlignment(.center)
@@ -18195,7 +18392,7 @@ private struct SimklConnectedSettingsSheet: View {
     @Binding var watchProgressSource: TraktWatchProgressSource
     var onReconnect: (() -> Void)? = nil
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @AppStorage(SettingsKey.simklPlanToWatchHomeCatalogs) private var simklPlanToWatchHomeCatalogs = false
@@ -18216,6 +18413,7 @@ private struct SimklConnectedSettingsSheet: View {
                         if !asPage {
                         VStack(alignment: .leading, spacing: 7) {
                             Text("Simkl")
+                                .phoneSettingsHead("Simkl", viewModel.username?.isEmpty == false ? L10n.format("tvos_settings_simkl_manage_user_desc", fallback: "Connected as %@. Manage sync, transfers, and account options.", viewModel.username ?? "Simkl User") : L10n.string("tvos_settings_simkl_manage_desc", fallback: "Manage Simkl sync, transfers, and account options."))
                                 .font(.system(size: 36, weight: .bold))
                                 .foregroundColor(.white)
 
@@ -18323,10 +18521,12 @@ private struct SimklConnectedSettingsSheet: View {
                                 VStack(alignment: .leading, spacing: 12) {
                                     HStack {
                                         Text("\(viewModel.historyTransferSourceLabel ?? "History") → Simkl")
+                                            .phoneSettingsNote("\(viewModel.historyTransferSourceLabel ?? "History") → Simkl")
                                             .font(.system(size: 19, weight: .semibold))
                                             .foregroundColor(.white.opacity(0.76))
                                         Spacer()
                                         Text("\(progress)%")
+                                            .phoneSettingsNote("\(progress)%")
                                             .font(.system(size: 20, weight: .bold, design: .rounded))
                                             .foregroundColor(progress == 100 ? .green : accentColor)
                                     }
@@ -18365,10 +18565,12 @@ private struct SimklConnectedSettingsSheet: View {
                                 VStack(alignment: .leading, spacing: 12) {
                                     HStack {
                                         Text("\(viewModel.libraryTransferSourceLabel ?? "Library") → Simkl Plan to Watch")
+                                            .phoneSettingsNote("\(viewModel.libraryTransferSourceLabel ?? "Library") → Simkl Plan to Watch")
                                             .font(.system(size: 19, weight: .semibold))
                                             .foregroundColor(.white.opacity(0.76))
                                         Spacer()
                                         Text("\(progress)%")
+                                            .phoneSettingsNote("\(progress)%")
                                             .font(.system(size: 20, weight: .bold, design: .rounded))
                                             .foregroundColor(progress == 100 ? .green : accentColor)
                                     }
@@ -18407,10 +18609,12 @@ private struct SimklConnectedSettingsSheet: View {
                                 VStack(alignment: .leading, spacing: 12) {
                                     HStack {
                                         Text("\(viewModel.progressTransferSourceLabel ?? "Progress") → Simkl")
+                                            .phoneSettingsNote("\(viewModel.progressTransferSourceLabel ?? "Progress") → Simkl")
                                             .font(.system(size: 19, weight: .semibold))
                                             .foregroundColor(.white.opacity(0.76))
                                         Spacer()
                                         Text("\(progress)%")
+                                            .phoneSettingsNote("\(progress)%")
                                             .font(.system(size: 20, weight: .bold, design: .rounded))
                                             .foregroundColor(progress == 100 ? .green : accentColor)
                                     }
@@ -18464,11 +18668,13 @@ private struct SimklConnectedSettingsSheet: View {
 
                         if let message = viewModel.statusMessage, !message.isEmpty {
                             Text(message)
+                                .phoneSettingsNote(message)
                                 .font(.system(size: 18, weight: .medium))
                                 .foregroundColor(.white.opacity(0.62))
                         }
                         if let error = viewModel.errorMessage, !error.isEmpty {
                             Text(error)
+                                .phoneSettingsNote(error)
                                 .font(.system(size: 18, weight: .semibold))
                                 .foregroundColor(.red.opacity(0.9))
                         }
@@ -18493,67 +18699,64 @@ private struct SimklConnectedSettingsSheet: View {
         .onChange(of: viewModel.mode) { _, mode in
             if mode != .connected { dismiss() }
         }
-        .confirmationDialog(
+        .settingsQuestion(
             "Disconnect Simkl?",
             isPresented: $showingDisconnectConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(L10n.string("debrid_disconnect", fallback: "Disconnect"), role: .destructive) {
-                viewModel.disconnect()
-            }
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-        }
-        .confirmationDialog(
+            answers: [
+                .init(title: L10n.string("debrid_disconnect", fallback: "Disconnect"), role: .destructive) {
+                    viewModel.disconnect()
+                },
+                .cancel(),
+            ]
+        )
+        .settingsQuestion(
             L10n.string("simkl_transfer_history_title", fallback: "Transfer Watch History to Simkl"),
+            L10n.string("simkl_transfer_history_msg", fallback: "This only adds watched history to Simkl. Existing Simkl history is not removed."),
             isPresented: $showingHistoryTransferSources,
-            titleVisibility: .visible
-        ) {
-            Button(L10n.string("simkl_transfer_from_nuvio_sync", fallback: "From Nuvio Sync")) {
-                viewModel.transferWatchHistory(from: .nuvioSync)
-            }
-            if viewModel.isTraktTransferAvailable {
-                Button(L10n.string("simkl_transfer_from_trakt", fallback: "From Trakt")) {
+            answers: [
+                .init(title: L10n.string("simkl_transfer_from_nuvio_sync", fallback: "From Nuvio Sync")) {
+                    viewModel.transferWatchHistory(from: .nuvioSync)
+                },
+            ] + (viewModel.isTraktTransferAvailable ? [
+                .init(title: L10n.string("simkl_transfer_from_trakt", fallback: "From Trakt")) {
                     viewModel.transferWatchHistory(from: .trakt)
-                }
-            }
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-        } message: {
-            Text(L10n.string("simkl_transfer_history_msg", fallback: "This only adds watched history to Simkl. Existing Simkl history is not removed."))
-        }
-        .confirmationDialog(
+                },
+            ] : []) + [
+                .cancel(),
+            ]
+        )
+        .settingsQuestion(
             L10n.string("simkl_transfer_library_title", fallback: "Transfer Library to Simkl"),
+            L10n.string("simkl_transfer_library_msg", fallback: "This adds library items to Simkl Plan to Watch. Existing Simkl lists and history are not removed."),
             isPresented: $showingLibraryTransferSources,
-            titleVisibility: .visible
-        ) {
-            Button(L10n.string("simkl_transfer_from_nuvio_library", fallback: "From Nuvio Library")) {
-                viewModel.transferLibrary(from: .nuvioLibrary)
-            }
-            if viewModel.isTraktTransferAvailable {
-                Button(L10n.string("simkl_transfer_from_trakt", fallback: "From Trakt")) {
+            answers: [
+                .init(title: L10n.string("simkl_transfer_from_nuvio_library", fallback: "From Nuvio Library")) {
+                    viewModel.transferLibrary(from: .nuvioLibrary)
+                },
+            ] + (viewModel.isTraktTransferAvailable ? [
+                .init(title: L10n.string("simkl_transfer_from_trakt", fallback: "From Trakt")) {
                     viewModel.transferLibrary(from: .trakt)
-                }
-            }
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-        } message: {
-            Text(L10n.string("simkl_transfer_library_msg", fallback: "This adds library items to Simkl Plan to Watch. Existing Simkl lists and history are not removed."))
-        }
-        .confirmationDialog(
+                },
+            ] : []) + [
+                .cancel(),
+            ]
+        )
+        .settingsQuestion(
             L10n.string("simkl_transfer_cw_title", fallback: "Transfer Continue Watching to Simkl"),
+            L10n.string("simkl_transfer_cw_msg", fallback: "This saves unfinished playback positions in Simkl. Completed history and existing Simkl lists are unchanged."),
             isPresented: $showingProgressTransferSources,
-            titleVisibility: .visible
-        ) {
-            Button(L10n.string("simkl_transfer_from_nuvio_sync", fallback: "From Nuvio Sync")) {
-                viewModel.transferProgress(from: .nuvioSync)
-            }
-            if viewModel.isTraktTransferAvailable {
-                Button(L10n.string("simkl_transfer_from_trakt", fallback: "From Trakt")) {
+            answers: [
+                .init(title: L10n.string("simkl_transfer_from_nuvio_sync", fallback: "From Nuvio Sync")) {
+                    viewModel.transferProgress(from: .nuvioSync)
+                },
+            ] + (viewModel.isTraktTransferAvailable ? [
+                .init(title: L10n.string("simkl_transfer_from_trakt", fallback: "From Trakt")) {
                     viewModel.transferProgress(from: .trakt)
-                }
-            }
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-        } message: {
-            Text(L10n.string("simkl_transfer_cw_msg", fallback: "This saves unfinished playback positions in Simkl. Completed history and existing Simkl lists are unchanged."))
-        }
+                },
+            ] : []) + [
+                .cancel(),
+            ]
+        )
     }
 
     private var librarySourceSelection: Binding<String> {
@@ -18609,6 +18812,9 @@ private struct SimklConnectedStatsStrip: View {
         .frame(maxWidth: .infinity)
         .overlay(alignment: .top) { Divider().overlay(Color.white.opacity(0.16)) }
         .overlay(alignment: .bottom) { Divider().overlay(Color.white.opacity(0.16)) }
+        .phoneSettingsInstead {
+            PhoneWatchedNumbers(movies: stats?.moviesWatched, shows: stats?.showsWatched, episodes: stats?.episodesWatched, hours: stats?.totalWatchedHours, isLoading: isLoading)
+        }
     }
 
     private var divider: some View {
@@ -18638,7 +18844,7 @@ private struct SimklConnectedStatsStrip: View {
 private struct SimklPINLoginSheet: View {
     @ObservedObject var viewModel: SimklSettingsViewModel
     let accentColor: Color
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
 
     private var verificationURI: String {
         let value = viewModel.verificationURI?
@@ -18657,12 +18863,14 @@ private struct SimklPINLoginSheet: View {
     var body: some View {
         VStack(spacing: 28) {
             Text(viewModel.mode == .connected ? "Simkl Connected" : "Connect Simkl")
+                .phoneSettingsHead(viewModel.mode == .connected ? "Simkl Connected" : "Connect Simkl")
                 .font(.system(size: 42, weight: .regular))
                 .foregroundColor(.white)
 
             if viewModel.mode == .connected {
                 Text(viewModel.username.map { "Signed in as \($0)" }
                     ?? "This Apple TV is linked to Simkl.")
+                    .phoneSettingsNote(viewModel.username.map { "Signed in as \($0)" } ?? "This Apple TV is linked to Simkl.")
                     .font(.system(size: 23, weight: .medium))
                     .foregroundColor(.white.opacity(0.66))
                     .multilineTextAlignment(.center)
@@ -18678,6 +18886,7 @@ private struct SimklPINLoginSheet: View {
                     .tint(.white)
                     .frame(height: 320)
                 Text(viewModel.statusMessage ?? "Starting Simkl login…")
+                    .phoneSettingsNote(viewModel.statusMessage ?? "Starting Simkl login…")
                     .font(.system(size: 20, weight: .medium))
                     .foregroundColor(.white.opacity(0.64))
                 debugReport
@@ -18711,6 +18920,7 @@ private struct SimklPINLoginSheet: View {
 
                 VStack(spacing: 12) {
                     Text(code)
+                        .phoneSettingsCode(code, link: qrURI)
                         .font(.system(size: 54, weight: .bold, design: .rounded))
                         .tracking(4)
                         .foregroundColor(.white)
@@ -18725,12 +18935,14 @@ private struct SimklPINLoginSheet: View {
                 HStack(spacing: 10) {
                     if viewModel.isPolling { ProgressView().tint(.white) }
                     Text(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
+                        .phoneSettingsNote(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(.white.opacity(0.64))
                 }
 
                 if let error = viewModel.errorMessage, !error.isEmpty {
                     Text(error)
+                        .phoneSettingsNote(error)
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
                         .multilineTextAlignment(.center)
@@ -18754,6 +18966,7 @@ private struct SimklPINLoginSheet: View {
                 }
             } else {
                 Text(viewModel.errorMessage ?? "Unable to start Simkl login.")
+                    .phoneSettingsNote(viewModel.errorMessage ?? "Unable to start Simkl login.")
                     .font(.system(size: 22, weight: .medium))
                     .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
                     .multilineTextAlignment(.center)
@@ -18816,11 +19029,13 @@ private struct SimklLoadingDebugReport: View {
     var body: some View {
         VStack(spacing: 12) {
             Text("SIMKL DEBUG REPORT")
+                .phoneSettingsNote("SIMKL DEBUG REPORT")
                 .font(.system(size: 18, weight: .bold, design: .monospaced))
                 .foregroundColor(.yellow)
 
             ScrollView {
                 Text(report)
+                    .phoneSettingsNote(report)
                     .font(.system(size: 14, weight: .medium, design: .monospaced))
                     .foregroundColor(.white.opacity(0.82))
                     .multilineTextAlignment(.leading)
@@ -18876,11 +19091,13 @@ private struct WeTrakrConnectionSettingsCard: View {
 
             if let message = viewModel.statusMessage, !message.isEmpty, viewModel.mode == .connected {
                 Text(message)
+                    .phoneSettingsNote(message)
                     .font(.system(size: 17, weight: .medium))
                     .foregroundColor(.white.opacity(0.62))
             }
             if let error = viewModel.errorMessage, !error.isEmpty, viewModel.mode != .awaitingApproval {
                 Text(error)
+                    .phoneSettingsNote(error)
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
             }
@@ -18919,7 +19136,7 @@ private struct WeTrakrDeviceLoginSheet: View {
     @ObservedObject var viewModel: WeTrakrSettingsViewModel
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
 
     private var activationURL: String {
         viewModel.verificationURI ?? WeTrakrConfig.activationURL
@@ -18930,6 +19147,7 @@ private struct WeTrakrDeviceLoginSheet: View {
             Text(viewModel.mode == .connected
                 ? L10n.string("tvos_settings_wetrakr_connected_title", fallback: "WeTrakr Connected")
                 : L10n.string("tvos_settings_connect_wetrakr_title", fallback: "Connect WeTrakr"))
+                .phoneSettingsHead(viewModel.mode == .connected ? L10n.string("tvos_settings_wetrakr_connected_title", fallback: "WeTrakr Connected") : L10n.string("tvos_settings_connect_wetrakr_title", fallback: "Connect WeTrakr"))
                 .font(.system(size: 42, weight: .regular))
                 .foregroundColor(.white)
 
@@ -18937,6 +19155,7 @@ private struct WeTrakrDeviceLoginSheet: View {
                 Text((viewModel.displayName ?? viewModel.username).map {
                     L10n.format("tvos_settings_signed_in_as", fallback: "Signed in as %@", $0)
                 } ?? L10n.string("tvos_settings_linked_to_wetrakr", fallback: "This Apple TV is linked to WeTrakr."))
+                    .phoneSettingsNote((viewModel.displayName ?? viewModel.username).map { L10n.format("tvos_settings_signed_in_as", fallback: "Signed in as %@", $0) } ?? L10n.string("tvos_settings_linked_to_wetrakr", fallback: "This Apple TV is linked to WeTrakr."))
                     .font(.system(size: 23, weight: .medium))
                     .foregroundColor(.white.opacity(0.66))
                     .multilineTextAlignment(.center)
@@ -18959,6 +19178,7 @@ private struct WeTrakrDeviceLoginSheet: View {
 
                 VStack(spacing: 12) {
                     Text(code)
+                        .phoneSettingsCode(code, link: activationURL)
                         .font(.system(size: 54, weight: .bold, design: .rounded))
                         .tracking(4)
                         .foregroundColor(.white)
@@ -18972,12 +19192,14 @@ private struct WeTrakrDeviceLoginSheet: View {
                 HStack(spacing: 10) {
                     if viewModel.isPolling { ProgressView().tint(.white) }
                     Text(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
+                        .phoneSettingsNote(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(.white.opacity(0.64))
                 }
 
                 if let error = viewModel.errorMessage, !error.isEmpty {
                     Text(error)
+                        .phoneSettingsNote(error)
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
                         .multilineTextAlignment(.center)
@@ -18999,6 +19221,7 @@ private struct WeTrakrDeviceLoginSheet: View {
                     .tint(.white)
                     .frame(height: 320)
                 Text(viewModel.statusMessage ?? L10n.string("tvos_settings_wetrakr_starting_login", fallback: "Starting WeTrakr login…"))
+                    .phoneSettingsNote(viewModel.statusMessage ?? L10n.string("tvos_settings_wetrakr_starting_login", fallback: "Starting WeTrakr login…"))
                     .font(.system(size: 20, weight: .medium))
                     .foregroundColor(.white.opacity(0.64))
                 dialogButton(title: L10n.string("action_cancel", fallback: "Cancel"), isPrimary: false) {
@@ -19007,6 +19230,7 @@ private struct WeTrakrDeviceLoginSheet: View {
                 }
             } else {
                 Text(viewModel.errorMessage ?? L10n.string("tvos_settings_wetrakr_login_error", fallback: "Unable to start WeTrakr login."))
+                    .phoneSettingsNote(viewModel.errorMessage ?? L10n.string("tvos_settings_wetrakr_login_error", fallback: "Unable to start WeTrakr login."))
                     .font(.system(size: 22, weight: .medium))
                     .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
                     .multilineTextAlignment(.center)
@@ -19046,7 +19270,7 @@ private struct WeTrakrConnectedSettingsSheet: View {
     let accentColor: Color
     @Binding var watchProgressSource: TraktWatchProgressSource
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @State private var showingDisconnectConfirmation = false
@@ -19063,6 +19287,7 @@ private struct WeTrakrConnectedSettingsSheet: View {
                         if !asPage {
                         VStack(alignment: .leading, spacing: 7) {
                             Text("WeTrakr")
+                                .phoneSettingsHead("WeTrakr", viewModel.username?.isEmpty == false ? L10n.format("tvos_settings_simkl_manage_user_desc", fallback: "Connected as %@. Manage sync and account options.", viewModel.displayName ?? viewModel.username ?? L10n.string("tvos_settings_wetrakr_user", fallback: "WeTrakr User")) : L10n.string("tvos_settings_simkl_manage_desc", fallback: "Manage WeTrakr sync and account options."))
                                 .font(.system(size: 36, weight: .bold))
                                 .foregroundColor(.white)
 
@@ -19135,11 +19360,13 @@ private struct WeTrakrConnectedSettingsSheet: View {
 
                         if let message = viewModel.statusMessage, !message.isEmpty {
                             Text(message)
+                                .phoneSettingsNote(message)
                                 .font(.system(size: 18, weight: .medium))
                                 .foregroundColor(.white.opacity(0.62))
                         }
                         if let error = viewModel.errorMessage, !error.isEmpty {
                             Text(error)
+                                .phoneSettingsNote(error)
                                 .font(.system(size: 18, weight: .semibold))
                                 .foregroundColor(.red.opacity(0.9))
                         }
@@ -19157,16 +19384,16 @@ private struct WeTrakrConnectedSettingsSheet: View {
         .onChange(of: viewModel.mode) { _, mode in
             if mode != .connected { dismiss() }
         }
-        .confirmationDialog(
+        .settingsQuestion(
             L10n.string("tvos_settings_wetrakr_disconnect_confirm", fallback: "Disconnect WeTrakr?"),
             isPresented: $showingDisconnectConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button(L10n.string("debrid_disconnect", fallback: "Disconnect"), role: .destructive) {
-                viewModel.disconnect()
-            }
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-        }
+            answers: [
+                .init(title: L10n.string("debrid_disconnect", fallback: "Disconnect"), role: .destructive) {
+                    viewModel.disconnect()
+                },
+                .cancel(),
+            ]
+        )
     }
 
     private var watchProgressSelection: Binding<String> {
@@ -19212,6 +19439,9 @@ private struct WeTrakrConnectedStatsStrip: View {
         .frame(maxWidth: .infinity)
         .overlay(alignment: .top) { Divider().overlay(Color.white.opacity(0.16)) }
         .overlay(alignment: .bottom) { Divider().overlay(Color.white.opacity(0.16)) }
+        .phoneSettingsInstead {
+            PhoneWatchedNumbers(movies: stats?.moviesWatched, shows: stats?.showsWatched, episodes: stats?.episodesWatched, hours: stats?.totalWatchedHours, isLoading: isLoading)
+        }
     }
 
     private var divider: some View {
@@ -19271,6 +19501,7 @@ struct ProviderLoginGlassButton: View {
         .focused(resolvedFocusBinding)
         .focusEffectDisabledIfAvailable()
         .animation(.easeOut(duration: 0.12), value: isFocused)
+        .phoneSettingsAction(title, act: action)
     }
 }
 
@@ -19282,7 +19513,7 @@ struct ThemeprintSheet: View {
     /// Asked about sharing: the window closes with the answer.
     var question: Question?
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @AppStorage(SettingsKey.theme) private var theme = SettingsAccent.white.rawValue
@@ -19314,7 +19545,7 @@ struct ThemeprintSheet: View {
             updateSharing()
             if question != nil { focusedChoice = OpeningInbox.site == nil ? .gitHub : .anonymous }
         }
-        .sheet(isPresented: $signsIn, onDismiss: updateSharing) {
+        .settingsSheet(isPresented: $signsIn, onDismiss: updateSharing) {
             OpeningSignInSheet { _ in
                 ProfileSettings.store(for: profile).set(true, forKey: SettingsKey.askedToShareOpenings)
                 OpeningShare.start(for: profile)
@@ -19350,23 +19581,28 @@ struct ThemeprintSheet: View {
         .padding(.vertical, 22)
     }
 
+    private var intro: String {
+        question == .afterMatch
+        ? L10n.string(
+            "tvos_share_found_now",
+            fallback: "Nuvio found where to skip in what you just watched. Share the times, so the next viewer gets the Skip button right away."
+        )
+        : L10n.string(
+            "tvos_share_found_update",
+            fallback: "Nuvio finds by itself where to skip, so the Skip buttons fit the very file you play."
+        )
+    }
+
     private var heading: some View {
         HStack(spacing: 20) {
             ThemeprintMark().frame(width: 72, height: 72)
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: "themeprint")
+                    .phoneSettingsHead(L10n.string("tvos_settings_themeprint", fallback: "Themeprint"), intro)
                     .font(.system(size: 40, weight: .heavy))
                     .tracking(-1.2)
                     .foregroundColor(.white)
-                Text(question == .afterMatch
-                    ? L10n.string(
-                        "tvos_share_found_now",
-                        fallback: "Nuvio found where to skip in what you just watched. Share the times, so the next viewer gets the Skip button right away."
-                    )
-                    : L10n.string(
-                        "tvos_share_found_update",
-                        fallback: "Nuvio finds by itself where to skip, so the Skip buttons fit the very file you play."
-                    ))
+                Text(intro)
                     .font(.system(size: 20, weight: .medium))
                     .foregroundColor(.white.opacity(0.62))
             }
@@ -19466,6 +19702,7 @@ struct ThemeprintSheet: View {
         .background(AppPanelStyle.shape().fill(.white.opacity(0.07)))
         .overlay(AppPanelStyle.shape().strokeBorder(.white.opacity(0.12), lineWidth: 1))
         .accessibilityElement(children: .combine)
+        .phoneSettingsNote(L10n.string("tvos_share_found_wrong", fallback: "Wrong time? Hold Skip and choose Doesn't Fit. If you share, it goes to the database and is listed on the Themeprint website. Take it back in the player: ••• → Speed → Options."))
     }
 
     private func sharing(buttonsLast: Bool) -> some View {
@@ -19487,6 +19724,7 @@ struct ThemeprintSheet: View {
                 choice(.off, L10n.string("tvos_share_openings_off", fallback: "Don't Share"))
                 // As high as the buttons with any text, or the window would change its size with a choice and lose the focus.
                 Text(sharingState)
+                    .phoneSettingsNote(sharingState)
                     .font(.appFont(size: 18, weight: .medium))
                     .foregroundColor(.white.opacity(0.8))
                     .lineLimit(3)
@@ -19496,6 +19734,7 @@ struct ThemeprintSheet: View {
             }
             .padding(.vertical, 4)
             .focusSection()
+            .phoneSettingsPicks("")
             if !buttonsLast { notes }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -19587,6 +19826,7 @@ struct ThemeprintSheet: View {
         .focused($focusedChoice, equals: choice)
         .focusEffectDisabledIfAvailable()
         .accessibilityAddTraits(isChosen ? .isSelected : [])
+        .phoneSetting { .init(kind: .chip, title: title, isOn: isChosen, act: { _ in choose(choice) }) }
     }
 
     private func card(_ icon: String, _ title: String, _ text: String, @ViewBuilder _ content: () -> some View) -> some View {
@@ -19609,6 +19849,7 @@ struct ThemeprintSheet: View {
         .background(AppPanelStyle.shape().fill(.white.opacity(0.07)))
         .overlay(AppPanelStyle.shape().strokeBorder(.white.opacity(0.12), lineWidth: 1))
         .focusSection()
+        .phoneSettingsGroup(title, text)
     }
 
     private func note(_ icon: String, _ text: String) -> some View {
@@ -19618,6 +19859,7 @@ struct ThemeprintSheet: View {
         }
         .foregroundColor(.white.opacity(0.62))
         .accessibilityElement(children: .combine)
+        .phoneSettingsNote(text)
     }
 }
 
@@ -20414,7 +20656,7 @@ private struct PlaybackSettingsView: View {
                 .disabled(!skipIntroEnabled)
                 .settingsLeaf(.pbSkip, section: "SKIP SEGMENTS")
                 .settingsSearchPage(.themeprint, isPresented: $showingThemeprint)
-                .sheet(isPresented: $showingThemeprint, onDismiss: { OpeningShare.windowClosed(for: ProfileSettings.activeProfileScope) }) {
+                .settingsSheet(isPresented: $showingThemeprint, onDismiss: { OpeningShare.windowClosed(for: ProfileSettings.activeProfileScope) }) {
                     ThemeprintSheet()
                 }
 
@@ -21379,7 +21621,7 @@ private struct PlaybackSettingsView: View {
                 playerEngine = canonical
             }
         }
-        .fullScreenCover(isPresented: $showingPlayerButtonSettings) {
+        .settingsCover(isPresented: $showingPlayerButtonSettings) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_playback_player_buttons", fallback: "Player Buttons"),
                 subtitle: L10n.string(
@@ -21400,7 +21642,7 @@ private struct PlaybackSettingsView: View {
             }
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .fullScreenCover(isPresented: $showingInSightSectionsSettings) {
+        .settingsCover(isPresented: $showingInSightSectionsSettings) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_insight_sections", fallback: "InSight Sections"),
                 subtitle: L10n.string(
@@ -22618,7 +22860,18 @@ private struct SubtitlePresetSettingsRow: View {
 
     var body: some View {
         row.phoneSetting {
-            .init(kind: .action, title: preset.name, subtitle: subtitleText, value: isActive ? L10n.string("settings_fusion_badge_url_active", fallback: "Active") : L10n.string("common_load", fallback: "Load"), symbol: "captions.bubble.fill")
+            .init(kind: .action, title: preset.name, subtitle: subtitleText, value: isActive ? L10n.string("settings_fusion_badge_url_active", fallback: "Active") : L10n.string("common_load", fallback: "Load"), symbol: "captions.bubble.fill",
+                canMoveUp: canMoveUp, canMoveDown: canMoveDown,
+                more: [.init(id: "name", name: L10n.string("subtitle_style_rename_preset", fallback: "Rename Style"))]
+                    + (canDelete ? [.init(id: "delete", name: L10n.string("action_delete", fallback: "Delete"), isRed: true)] : []),
+                act: { way in
+                    switch way {
+                    case "name": onRename?()
+                    case "delete": onDelete?()
+                    case "up", "down": onMove?(way == "up")
+                    default: onSelect?()
+                    }
+                })
         }
     }
 
@@ -22959,7 +23212,7 @@ struct SubtitleStyleEditor: View {
             onChange?()
         }
         .settingsSearchPage(.customFonts, isPresented: $showingCustomFonts)
-        .sheet(isPresented: $showingCustomFonts) {
+        .settingsSheet(isPresented: $showingCustomFonts) {
             CustomSubtitleFontsSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
@@ -22967,7 +23220,7 @@ struct SubtitleStyleEditor: View {
             presetsRevision &+= 1
         }
         .settingsSearchPage(.subtitlePresets, isPresented: $showingPresetsSheet)
-        .fullScreenCover(isPresented: $showingPresetsSheet) {
+        .settingsCover(isPresented: $showingPresetsSheet) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("subtitle_style_presets", fallback: "Presets"),
                 subtitle: L10n.string("subtitle_style_presets_sheet_subtitle", fallback: "Reorder, rename, or delete saved subtitle styles")
@@ -23574,6 +23827,7 @@ private struct LanguagePickerWindow: View {
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text(title)
+                            .phoneSettingsHead(title, subtitle)
                             .font(.system(size: 34, weight: .bold))
                             .foregroundColor(.white)
                         Text(subtitle)
@@ -23762,6 +24016,11 @@ private struct LanguagePickerListRow: View {
         }
         .buttonStyle(PosterCardButtonStyle())
         .focusEffectDisabledIfAvailable()
+        .phoneSetting {
+            .init(
+                kind: .chip, title: SubtitleLanguagePreferences.localizedOptionName(language), value: priority.map(String.init) ?? "", isOn: isSelected, act: { _ in action() }
+            )
+        }
     }
 }
 
@@ -23989,7 +24248,7 @@ private struct AdvancedSettingsView: View {
             .settingsPlaces([SettingsPlace(.adv, "RESET")])
             }
             #if os(tvOS)
-            .fullScreenCover(isPresented: $showingPlaybackHistory) {
+            .settingsCover(isPresented: $showingPlaybackHistory) {
                 PlaybackDiagnosticHistoryView(accentColor: accentColor)
             }
             #endif
@@ -24041,11 +24300,12 @@ private struct PrivacyPolicySheet: View {
     /// The address the desktop app opens.
     private static let link = "https://nuvio.tv/privacy-policy"
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
 
     var body: some View {
         VStack(spacing: 28) {
             Text(L10n.string("compose_settings_page_privacy_policy", fallback: "Privacy Policy"))
+                .phoneSettingsHead(L10n.string("compose_settings_page_privacy_policy", fallback: "Privacy Policy"))
                 .font(.system(size: 42, weight: .regular))
                 .foregroundStyle(.white)
 
@@ -24068,6 +24328,7 @@ private struct PrivacyPolicySheet: View {
             }
 
             Text(Self.link)
+                .phoneSettingsLink(L10n.string("compose_settings_page_privacy_policy", fallback: "Privacy Policy"), Self.link, to: URL(string: Self.link))
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(.white.opacity(0.54))
                 .lineLimit(1)
@@ -24076,6 +24337,7 @@ private struct PrivacyPolicySheet: View {
                 title: L10n.string("tvos_settings_done", fallback: "Done"),
                 isPrimary: true
             ) { dismiss() }
+                .notForPhone()
         }
         .frame(width: 960)
         .padding(.horizontal, 88)
@@ -24150,7 +24412,7 @@ private struct AboutSettingsView: View {
                     showingSideloadUpdates = true
                 }
                 .settingsSearchPage(.sideloadUpdates, isPresented: $showingSideloadUpdates)
-                .sheet(isPresented: $showingSideloadUpdates) {
+                .settingsSheet(isPresented: $showingSideloadUpdates) {
                     SideloadUpdatesSheet(accentColor: accentColor)
                         .environmentObject(atvloadlyService)
                         .modifier(ClearPresentationBackgroundIfAvailable())
@@ -24165,7 +24427,7 @@ private struct AboutSettingsView: View {
                     ) {
                         showingReleaseQR = true
                     }
-                    .sheet(isPresented: $showingReleaseQR) {
+                    .settingsSheet(isPresented: $showingReleaseQR) {
                         ReleaseQRCodeSheet(release: release)
                     }
                     .settingsLeaf(.about, section: "ABOUT")
@@ -24215,7 +24477,7 @@ private struct AboutSettingsView: View {
                     .settingsLeaf(.about, section: "ANNOUNCEMENTS")
                 }
             }
-            .sheet(item: $selectedAnnouncement) { announcement in
+            .settingsSheet(item: $selectedAnnouncement) { announcement in
                 AppNoticeDetailsSheet(notice: .announcement(announcement))
             }
             .settingsPlaces([SettingsPlace(.about, "ANNOUNCEMENTS")])
@@ -24268,11 +24530,11 @@ private struct AboutSettingsView: View {
             }
             .settingsPlaces([SettingsPlace(.about, "ABOUT")])
         }
-        .sheet(isPresented: $showingLicenses) {
+        .settingsSheet(isPresented: $showingLicenses) {
             LicensesAttributionsSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(isPresented: $showingPrivacyPolicy) {
+        .settingsSheet(isPresented: $showingPrivacyPolicy) {
             PrivacyPolicySheet()
         }
     }
@@ -24304,7 +24566,7 @@ private struct SideloadUpdatesSheet: View {
     let accentColor: Color
 
     @EnvironmentObject private var atvloadlyService: AtvloadlyService
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @State private var serverDraft = ""
@@ -24320,6 +24582,7 @@ private struct SideloadUpdatesSheet: View {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 7) {
                         Text(L10n.string("sideload_updates_title", fallback: "Sideload Updates"))
+                            .phoneSettingsHead(L10n.string("sideload_updates_title", fallback: "Sideload Updates"), L10n.string("sideload_updates_description", fallback: "Install new NuvioTV versions with atvloadly, the self-hosted signer on your network. NuvioTV has to be linked to a source there (More → Track updates)."))
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
 
@@ -24370,7 +24633,7 @@ private struct SideloadUpdatesSheet: View {
                                 ) {
                                     showingAtvloadlyPage = true
                                 }
-                                .fullScreenCover(isPresented: $showingAtvloadlyPage) {
+                                .settingsCover(isPresented: $showingAtvloadlyPage) {
                                     AddonSetupBrowserView(
                                         startURL: server,
                                         installsAddons: false,
@@ -24402,16 +24665,13 @@ private struct SideloadUpdatesSheet: View {
                                 ) {
                                     showingDevices = true
                                 }
-                                .confirmationDialog(
+                                .settingsQuestion(
                                     L10n.string("atvloadly_device", fallback: "Apple TV"),
-                                    isPresented: $showingDevices
-                                ) {
-                                    ForEach(atvloadlyService.entries) { entry in
-                                        Button("\(entry.deviceLabel) · \(entry.version)") {
-                                            atvloadlyService.selectApp(id: entry.id)
-                                        }
+                                    isPresented: $showingDevices,
+                                    answers: atvloadlyService.entries.map { entry in
+                                        .init(title: "\(entry.deviceLabel) · \(entry.version)") { atvloadlyService.selectApp(id: entry.id) }
                                     }
-                                }
+                                )
                             }
                             SettingsActionRow(
                                 title: L10n.string("atvloadly_status", fallback: "Status"),
@@ -24446,7 +24706,7 @@ private struct SideloadUpdatesSheet: View {
 
 private struct LicensesAttributionsSheet: View {
     let accentColor: Color
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @FocusState private var closeFocused: Bool
 
     private struct LicenseEntry: Identifiable {
@@ -24596,6 +24856,7 @@ private struct LicensesAttributionsSheet: View {
             HStack(alignment: .center, spacing: 24) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(L10n.string("tvos_settings_licenses_attributions", fallback: "Licenses & Attributions"))
+                        .phoneSettingsHead(L10n.string("tvos_settings_licenses_attributions", fallback: "Licenses & Attributions"), L10n.string("tvos_settings_components_used_by_this_tvos_build", fallback: "Components used by this tvOS build"))
                         .font(.system(size: 36, weight: .bold))
                         .foregroundColor(.white)
                     Text(L10n.string("tvos_settings_components_used_by_this_tvos_build", fallback: "Components used by this tvOS build"))
@@ -24669,8 +24930,10 @@ private struct LicensesAttributionsSheet: View {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
                 )
+                .phoneSettingsNote("\(entry.title) · \(entry.license)", entry.body)
             }
         }
+        .phoneSettingsGroup(title)
     }
 }
 
@@ -24740,15 +25003,15 @@ private struct SMBSettingsSection: View {
                 )
             }
         }
-        .sheet(isPresented: $isAddingServer) {
+        .settingsSheet(isPresented: $isAddingServer) {
             SMBServerEditSheet(server: nil, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(item: $editingServer) { server in
+        .settingsSheet(item: $editingServer) { server in
             SMBServerEditSheet(server: server, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(item: $scanningServer) { server in
+        .settingsSheet(item: $scanningServer) { server in
             SMBShareSelectionSheet(server: server, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
@@ -24831,6 +25094,18 @@ private struct SMBServerRow: View {
             .padding(.horizontal, inCard ? 20 : 0)
         }
         .padding(.bottom, 4)
+        .phoneSettingsRow(
+            server.displayName, subtitleText, value: statusText,
+            buttons: (connectionState.isConnected
+                ? [.init(title: L10n.string("smb_disconnect", fallback: "Disconnect"), act: onDisconnect)]
+                : connectionState == .connecting ? [] : [.init(title: L10n.string("smb_connect", fallback: "Connect"), act: onConnect)])
+                + (connectionState.isConnected ? [
+                    .init(title: scanTitle, act: { if !isScanning { onScan() } }),
+                    .init(title: L10n.string("smb_test", fallback: "Test"), act: { if testState != .testing { onTest() } }),
+                ] : [])
+                + [.init(title: L10n.string("action_delete", fallback: "Delete"), role: .destructive, act: onDelete)],
+            act: onEdit
+        )
     }
 
     private var subtitleText: String {
@@ -24919,6 +25194,7 @@ private struct SMBRowButton: View {
         .entryLockable()
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)
+        .phoneSetting { .init(kind: .action, title: title, isEnabled: enabled, act: { _ in action() }) }
     }
 }
 
@@ -24970,6 +25246,7 @@ struct SMBDialogButton: View {
         .focused($isFocused)
         .focusEffectDisabledIfAvailable()
         .disabled(isPrimary && !enabled)
+        .phoneSetting { .init(kind: .action, title: title, isEnabled: !isPrimary || enabled, act: { _ in action() }) }
     }
 
     private var backgroundColor: Color {
@@ -24985,7 +25262,7 @@ private struct SMBServerEditSheet: View {
     let server: SMBServerConfig?
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
 
@@ -25018,6 +25295,7 @@ private struct SMBServerEditSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     Text(server == nil ? L10n.string("smb_add_server", fallback: "Add Server") : L10n.string("smb_edit_server", fallback: "Edit Server"))
+                        .phoneSettingsHead(server == nil ? L10n.string("smb_add_server", fallback: "Add Server") : L10n.string("smb_edit_server", fallback: "Edit Server"))
                         .font(.system(size: 36, weight: .bold))
                         .foregroundColor(.white)
 
@@ -25107,6 +25385,7 @@ private struct SMBServerEditSheet: View {
                     // navigable region.
                     HStack {
                         SMBDialogButton(title: L10n.string("action_cancel", fallback: "Cancel"), isPrimary: false) { dismiss() }
+                            .notForPhone()
                         Spacer()
                         SMBDialogButton(title: L10n.string("action_save", fallback: "Save"), isPrimary: true, enabled: canSave) {
                             save()
@@ -25160,7 +25439,7 @@ private struct SMBShareSelectionSheet: View {
     let server: SMBServerConfig
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @ObservedObject private var sessionManager = SMBSessionManager.shared
@@ -25179,6 +25458,7 @@ private struct SMBShareSelectionSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     Text(L10n.format("smb_shares_on_server", fallback: "Shares on %@", server.displayName))
+                        .phoneSettingsHead(L10n.format("smb_shares_on_server", fallback: "Shares on %@", server.displayName))
                         .font(.system(size: 36, weight: .bold))
                         .foregroundColor(.white)
 
@@ -25207,6 +25487,7 @@ private struct SMBShareSelectionSheet: View {
                     // directional focus to reach reliably from there.
                     HStack {
                         SMBDialogButton(title: L10n.string("action_cancel", fallback: "Close"), isPrimary: false) { dismiss() }
+                            .notForPhone()
                         Spacer()
                         SMBDialogButton(
                             title: L10n.string("smb_start_scan", fallback: "Start Scan"),
@@ -25276,6 +25557,7 @@ private struct SMBShareSelectionSheet: View {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(report.unmatched.prefix(20), id: \.self) { name in
                             Text(name)
+                                .phoneSettingsNote(name)
                                 .font(.system(size: 15, weight: .regular))
                                 .foregroundColor(.white.opacity(0.5))
                                 .lineLimit(1)
@@ -25288,6 +25570,7 @@ private struct SMBShareSelectionSheet: View {
                 title: L10n.string("smb_scan_failed", fallback: "Scan Failed"),
                 subtitle: message
             ) { EmptyView() }
+                .phoneSettingsNote(L10n.string("smb_scan_failed", fallback: "Scan Failed"), message)
         }
     }
 
@@ -25408,15 +25691,15 @@ private struct JellyfinSettingsSection: View {
                 )
             }
         }
-        .sheet(isPresented: $isAddingServer) {
+        .settingsSheet(isPresented: $isAddingServer) {
             JellyfinServerEditSheet(server: nil, serverKind: serverKind, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(item: $editingServer) { server in
+        .settingsSheet(item: $editingServer) { server in
             JellyfinServerEditSheet(server: server, serverKind: server.serverKind, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(item: $syncingServer) { server in
+        .settingsSheet(item: $syncingServer) { server in
             JellyfinLibrarySelectionSheet(server: server, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
@@ -25490,6 +25773,15 @@ private struct JellyfinServerRow: View {
             .padding(.horizontal, inCard ? 20 : 0)
         }
         .padding(.bottom, 4)
+        .phoneSettingsRow(
+            server.displayName, subtitleText, value: statusText,
+            buttons: (connectionState.isConnected
+                ? [.init(title: L10n.string("smb_disconnect", fallback: "Disconnect"), act: onDisconnect)]
+                : connectionState == .connecting ? [] : [.init(title: L10n.string("smb_connect", fallback: "Connect"), act: onConnect)])
+                + (connectionState.isConnected ? [.init(title: syncTitle, act: { if !isSyncing { onSync() } })] : [])
+                + [.init(title: L10n.string("action_delete", fallback: "Delete"), role: .destructive, act: onDelete)],
+            act: onEdit
+        )
     }
 
     private var subtitleText: String {
@@ -25537,7 +25829,7 @@ private struct JellyfinServerEditSheet: View {
     let serverKind: JellyfinServerKind
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
 
@@ -25593,6 +25885,7 @@ private struct JellyfinServerEditSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     Text(server == nil ? L10n.string("jellyfin_add_server", fallback: "Add Server") : L10n.string("jellyfin_edit_server", fallback: "Edit Server"))
+                        .phoneSettingsHead(server == nil ? L10n.string("jellyfin_add_server", fallback: "Add Server") : L10n.string("jellyfin_edit_server", fallback: "Edit Server"))
                         .font(.system(size: 36, weight: .bold))
                         .foregroundColor(.white)
 
@@ -25653,6 +25946,7 @@ private struct JellyfinServerEditSheet: View {
                         }
                         if let errorMessage {
                             Text(errorMessage)
+                                .phoneSettingsNote(errorMessage)
                                 .font(.system(size: 15, weight: .regular))
                                 .foregroundColor(.red.opacity(0.85))
                         }
@@ -25675,6 +25969,7 @@ private struct JellyfinServerEditSheet: View {
                             cancelPendingSave()
                             dismiss()
                         }
+                            .notForPhone()
                         Spacer()
                         SMBDialogButton(
                             title: isSaving
@@ -25835,7 +26130,7 @@ private struct JellyfinLibrarySelectionSheet: View {
     let server: JellyfinServerConfig
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @ObservedObject private var sessionManager = JellyfinSessionManager.shared
@@ -25856,6 +26151,7 @@ private struct JellyfinLibrarySelectionSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     Text(L10n.format("jellyfin_libraries_on_server", fallback: "Libraries on %@", server.displayName))
+                        .phoneSettingsHead(L10n.format("jellyfin_libraries_on_server", fallback: "Libraries on %@", server.displayName))
                         .font(.system(size: 36, weight: .bold))
                         .foregroundColor(.white)
 
@@ -25891,6 +26187,7 @@ private struct JellyfinLibrarySelectionSheet: View {
 
                     HStack {
                         SMBDialogButton(title: L10n.string("action_cancel", fallback: "Close"), isPrimary: false) { dismiss() }
+                            .notForPhone()
                         Spacer()
                         SMBDialogButton(
                             title: L10n.string("jellyfin_start_sync", fallback: "Start Sync"),
@@ -25976,6 +26273,7 @@ private struct JellyfinLibrarySelectionSheet: View {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(report.unmatched.prefix(20), id: \.self) { name in
                             Text(name)
+                                .phoneSettingsNote(name)
                                 .font(.system(size: 15, weight: .regular))
                                 .foregroundColor(.white.opacity(0.5))
                                 .lineLimit(1)
@@ -25988,6 +26286,7 @@ private struct JellyfinLibrarySelectionSheet: View {
                 title: L10n.string("smb_scan_failed", fallback: "Scan Failed"),
                 subtitle: message
             ) { EmptyView() }
+                .phoneSettingsNote(L10n.string("smb_scan_failed", fallback: "Scan Failed"), message)
         }
     }
 
@@ -26157,19 +26456,19 @@ private struct PlexSettingsSection: View {
                 }
             }
         }
-        .sheet(isPresented: $isSigningIn) {
+        .settingsSheet(isPresented: $isSigningIn) {
             PlexSignInSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(isPresented: $isChoosingHomeUser) {
+        .settingsSheet(isPresented: $isChoosingHomeUser) {
             PlexHomeUserSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(item: $syncingServer) { server in
+        .settingsSheet(item: $syncingServer) { server in
             PlexLibrarySelectionSheet(server: server, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(item: $collectionsSheetTarget) { target in
+        .settingsSheet(item: $collectionsSheetTarget) { target in
             PlexCollectionsManagerSheet(accentColor: accentColor, initialServerID: target.initialServerID)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
@@ -26248,6 +26547,15 @@ private struct PlexServerRow: View {
             .padding(.horizontal, inCard ? 20 : 0)
         }
         .padding(.bottom, 4)
+        .phoneSettingsRow(
+            server.displayName, subtitleText, value: statusText,
+            buttons: (connectionState.isConnected
+                ? [.init(title: L10n.string("smb_disconnect", fallback: "Disconnect"), act: onDisconnect)]
+                : connectionState == .connecting ? [] : [.init(title: L10n.string("smb_connect", fallback: "Connect"), act: onConnect)])
+                + (connectionState.isConnected ? [.init(title: syncTitle, act: onSync), .init(title: "Collections", act: onCollections)] : [])
+                + [.init(title: L10n.string("action_delete", fallback: "Delete"), role: .destructive, act: onDelete)],
+            act: { connectionState.isConnected ? onSync() : onConnect() }
+        )
     }
 
     private var subtitleText: String {
@@ -26287,7 +26595,7 @@ private struct PlexServerRow: View {
 private struct PlexSignInSheet: View {
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @State private var pin: PlexClient.Pin?
@@ -26300,6 +26608,7 @@ private struct PlexSignInSheet: View {
 
             VStack(alignment: .leading, spacing: 28) {
                 Text(L10n.string("plex_sign_in", fallback: "Sign In with Plex"))
+                    .phoneSettingsHead(L10n.string("plex_sign_in", fallback: "Sign In with Plex"), L10n.string("plex_sign_in_steps", fallback: "Scan the QR code with your phone, or open plex.tv/link on any device, sign in to Plex (Google and Apple accounts work), and enter this code:"))
                     .font(.system(size: 36, weight: .bold))
                     .foregroundColor(.white)
 
@@ -26319,12 +26628,14 @@ private struct PlexSignInSheet: View {
                             .background(Color.white, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                     }
                     Text(pin?.code ?? "····")
+                        .phoneSettingsCode(pin?.code ?? "····", link: pin.map { "https://plex.tv/link/?pin=\($0.code)" } ?? "https://plex.tv/link")
                         .font(.system(size: 84, weight: .heavy, design: .monospaced))
                         .kerning(12)
                         .foregroundColor(.white)
                 }
 
                 Text(status ?? L10n.string("plex_waiting_for_code", fallback: "Waiting for the code to be entered…"))
+                    .phoneSettingsNote(status ?? L10n.string("plex_waiting_for_code", fallback: "Waiting for the code to be entered…"))
                     .font(.system(size: 18, weight: .regular))
                     .foregroundColor(.white.opacity(0.6))
 
@@ -26332,6 +26643,7 @@ private struct PlexSignInSheet: View {
                     SMBDialogButton(title: L10n.string("action_cancel", fallback: "Cancel"), isPrimary: false) {
                         dismiss()
                     }
+                        .notForPhone()
                     Spacer()
                     SMBDialogButton(title: L10n.string("plex_new_code", fallback: "New Code"), isPrimary: true) {
                         start()
@@ -26383,7 +26695,7 @@ private struct PlexSignInSheet: View {
 private struct PlexHomeUserSheet: View {
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @State private var users: [PlexClient.HomeUser] = []
@@ -26398,6 +26710,7 @@ private struct PlexHomeUserSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     Text(L10n.string("plex_home_user", fallback: "Plex Home User"))
+                        .phoneSettingsHead(L10n.string("plex_home_user", fallback: "Plex Home User"))
                         .font(.system(size: 36, weight: .bold))
                         .foregroundColor(.white)
 
@@ -26435,6 +26748,7 @@ private struct PlexHomeUserSheet: View {
 
                     HStack {
                         SMBDialogButton(title: L10n.string("action_close", fallback: "Close"), isPrimary: false) { dismiss() }
+                            .notForPhone()
                         Spacer()
                     }
                     .focusSection()
@@ -26476,7 +26790,7 @@ private struct PlexLibrarySelectionSheet: View {
     let server: PlexServerConfig
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @ObservedObject private var sessionManager = PlexSessionManager.shared
@@ -26509,6 +26823,7 @@ private struct PlexLibrarySelectionSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     Text(L10n.format("jellyfin_libraries_on_server", fallback: "Libraries on %@", server.displayName))
+                        .phoneSettingsHead(L10n.format("jellyfin_libraries_on_server", fallback: "Libraries on %@", server.displayName))
                         .font(.system(size: 36, weight: .bold))
                         .foregroundColor(.white)
 
@@ -26564,6 +26879,7 @@ private struct PlexLibrarySelectionSheet: View {
 
                     HStack {
                         SMBDialogButton(title: L10n.string("action_close", fallback: "Close"), isPrimary: false) { dismiss() }
+                            .notForPhone()
                         Spacer()
                         SMBDialogButton(
                             title: L10n.string("jellyfin_start_sync", fallback: "Start Sync"),
@@ -26653,6 +26969,7 @@ private struct PlexLibrarySelectionSheet: View {
                 title: L10n.string("smb_scan_failed", fallback: "Scan Failed"),
                 subtitle: message
             ) { EmptyView() }
+                .phoneSettingsNote(L10n.string("smb_scan_failed", fallback: "Scan Failed"), message)
         }
     }
 }
@@ -26671,7 +26988,7 @@ private struct PlexCollectionsManagerSheet: View {
     let accentColor: Color
     let initialServerID: String?
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @ObservedObject private var serverStore = PlexServerStore.shared
@@ -26715,6 +27032,7 @@ private struct PlexCollectionsManagerSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         Text(L10n.string("tvos_plex_personal_collections_title", fallback: "Personal Plex Collections"))
+                            .phoneSettingsHead(L10n.string("tvos_plex_personal_collections_title", fallback: "Personal Plex Collections"))
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
 
@@ -26749,6 +27067,7 @@ private struct PlexCollectionsManagerSheet: View {
                             SMBDialogButton(title: L10n.string("action_close", fallback: "Close"), isPrimary: false) {
                                 dismiss()
                             }
+                                .notForPhone()
                             .focused($focusedControl, equals: .close)
                             Spacer()
                         }
@@ -26855,6 +27174,11 @@ private struct PlexCollectionsManagerSheet: View {
                                         renamingCollectionID = nil
                                         renamingText = ""
                                     }
+                                        .phoneSettingsAction(config.plexTitle, symbol: "arrow.uturn.backward") {
+                                                collectionStore.setCustomTitle(nil, forID: config.id)
+                                                renamingCollectionID = nil
+                                                renamingText = ""
+                                            }
                                 }
                                 AddonReorderButton(systemImage: "xmark", disabled: false) {
                                     renamingCollectionID = nil
@@ -27117,6 +27441,14 @@ private struct PlexHomeCollectionManageRow: View {
             AddonReorderButton(systemImage: "chevron.up", disabled: !canMoveUp) { onMove(true) }
             AddonReorderButton(systemImage: "chevron.down", disabled: !canMoveDown) { onMove(false) }
         }
+        .phoneSettingsRow(
+            config.displayTitle, subtitleText, value: isSyncing ? statusText : "", isOn: config.isEnabledOnHome,
+            buttons: [
+                .init(title: L10n.string("tvos_plex_rename_collection_row", fallback: "Rename Collection Row"), act: onRename),
+                .init(title: L10n.string("action_delete", fallback: "Delete"), role: .destructive, act: onDelete),
+            ],
+            canMoveUp: canMoveUp, canMoveDown: canMoveDown, move: onMove, act: onToggle
+        )
     }
 
     private var subtitleText: String {
@@ -27170,6 +27502,7 @@ private struct TrackingAddonsManageSheet: View {
                 VStack(alignment: .leading, spacing: 24) {
                     if !asPage {
                     Text(L10n.string("tvos_settings_manage_tracking_addons", fallback: "Manage Tracking Add-ons"))
+                        .phoneSettingsHead(L10n.string("tvos_settings_manage_tracking_addons", fallback: "Manage Tracking Add-ons"))
                         .font(.system(size: 36, weight: .bold))
                         .foregroundColor(.white)
                     }
@@ -27273,6 +27606,14 @@ private struct TrackingAddonsSettingsGroup: View {
                     value: "",
                     accentColor: accentColor
                 ) {}
+                .phoneSettingsNote(
+                    didLoad
+                        ? L10n.string("tvos_settings_tracking_addons_none", fallback: "No tracking add-ons")
+                        : L10n.string("tvos_settings_tracking_addons_loading", fallback: "Checking your add-ons…"),
+                    didLoad
+                        ? L10n.string("tvos_settings_tracking_addons_none_detail", fallback: "An add-on supports tracking when its manifest declares Stremio's player or library resource.")
+                        : ""
+                )
             }
             ForEach(entries) { entry in
                 SettingsToggleRow(
@@ -27457,7 +27798,7 @@ struct AddonsSettingsSection: View {
                 addonsSignature: streamAddonManifestURL + "\n" + streamAddonManifestURLs + "\n" + streamAddonManifestStates
             )
         }
-        .fullScreenCover(item: $configuringAddon) { addon in
+        .settingsCover(item: $configuringAddon) { addon in
             AddonSetupBrowserView(
                 startURL: AddonSetupInstallLink.configurePageURL(forManifest: addon.url),
                 isReconfiguring: true,
@@ -27531,7 +27872,7 @@ struct AddonsSettingsSection: View {
             ) {
                 showingAddonSetupBrowser = true
             }
-            .fullScreenCover(isPresented: $showingAddonSetupBrowser) {
+            .settingsCover(isPresented: $showingAddonSetupBrowser) {
                 AddonSetupBrowserView(
                     asksForAddress: true,
                     configurableAddons: browserConfigurableAddons,
@@ -28494,6 +28835,16 @@ private struct SyncedAddonSettingsRow: View {
                 }
             }
         }
+        .phoneSettingsRow(
+            addon.name, subtitle ?? addon.subtitle, value: badge ?? "", isOn: addon.isEnabled, picture: addon.logoURL,
+            buttons: [
+                onConfigure.map { .init(title: L10n.string("tvos_settings_addon_configure", fallback: "Configure"), act: $0) },
+                onRename.map { .init(title: L10n.string("tvos_settings_rename_addon", fallback: "Rename Add-on"), act: $0) },
+                onDelete.map { .init(title: L10n.string("action_delete", fallback: "Delete"), role: .destructive, act: $0) },
+            ].compactMap { $0 },
+            canMoveUp: onMove == nil ? nil : canMoveUp, canMoveDown: onMove == nil ? nil : canMoveDown, move: { onMove?($0) },
+            act: { onEnabledChange?(!addon.isEnabled) }
+        )
     }
 
     private var rowButton: some View {
@@ -28688,26 +29039,26 @@ private struct PluginsSettingsSection: View {
             // An account pull may have turned the choice on or off.
             syncSettingsToAccount = PluginSettingsSync.syncChoice() ?? false
         }
-        .sheet(item: $settingsScraper) { scraper in
+        .settingsSheet(item: $settingsScraper) { scraper in
             PluginScraperSettingsSheet(scraper: scraper, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(item: $cs3SettingsScraper) { scraper in
+        .settingsSheet(item: $cs3SettingsScraper) { scraper in
             // Opening it can load (and convert) the extension first.
             CS3ExtensionSettingsSheet(scraper: scraper, accentColor: accentColor)
                 .cs3BusyGate()
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(item: $logScraper) { scraper in
+        .settingsSheet(item: $logScraper) { scraper in
             PluginLogSheet(scraper: scraper, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(item: $testScraper) { scraper in
+        .settingsSheet(item: $testScraper) { scraper in
             PluginTestSheet(scraper: scraper, accentColor: accentColor)
                 .cs3BusyGate()
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .sheet(isPresented: $showingWebSetup) {
+        .settingsSheet(isPresented: $showingWebSetup) {
             // Turning on a CloudStream extension in the browser converts it while this is up.
             PluginWebSetupSheet(accentColor: accentColor)
                 .cs3BusyGate()
@@ -28844,6 +29195,16 @@ private struct PluginsSettingsSection: View {
                         store.moveRepository(repository.manifestURL, up: false)
                     }
                 }
+                .phoneSettingsRow(
+                    L10n.string("tvos_settings_plugin_update", fallback: "Update Repository"), repository.manifestURL,
+                    value: store.refreshing.contains(repository.manifestURL) ? L10n.string("tvos_settings_plugin_updating", fallback: "Updating…") : "",
+                    buttons: [
+                        .init(title: L10n.string("action_delete", fallback: "Delete"), role: .destructive) { store.removeRepository(repository.manifestURL) },
+                    ],
+                    canMoveUp: index > 0, canMoveDown: index < store.state.repositories.count - 1,
+                    move: { store.moveRepository(repository.manifestURL, up: $0) },
+                    act: { Task { await store.refreshRepository(repository.manifestURL) } }
+                )
 
                 if repository.cloudStream != true {
                     SettingsToggleRow(
@@ -28884,7 +29245,7 @@ private struct PluginsSettingsSection: View {
                 let shown = expanded ? scrapers : scrapers.filter(\.enabled)
                 if !shown.isEmpty {
                     // Built as they scroll into view: a CloudStream repository has dozens.
-                    LazyVStack(spacing: 12) {
+                    SettingsLazyVStack(spacing: 12) {
                         ForEach(shown) { scraper in
                             PluginScraperSettingsRow(
                                 scraper: scraper,
@@ -29011,6 +29372,14 @@ private struct PluginScraperSettingsRow: View {
             AddonReorderButton(systemImage: "play.circle", disabled: false, action: onTest)
             AddonReorderButton(systemImage: "doc.text.magnifyingglass", disabled: false, action: onLogs)
         }
+        .phoneSettingsRow(
+            scraper.name, details, value: "v\(scraper.version)", isOn: isActive, picture: logoURL,
+            buttons: (settingsAvailable ? [.init(title: L10n.string("nav_settings", fallback: "Settings"), act: onSettings)] : []) + [
+                .init(title: L10n.string("smb_test", fallback: "Test"), act: onTest),
+                .init(title: L10n.format("tvos_settings_plugin_logs_title", fallback: "%@ Logs", scraper.name), act: onLogs),
+            ],
+            act: { if scraper.manifestEnabled { onToggle() } }
+        )
     }
 
     private var details: String {
@@ -29113,7 +29482,7 @@ private struct CS3SettingsGroup: View {
                 showingLog = true
             }
         }
-        .sheet(isPresented: $showingLog) {
+        .settingsSheet(isPresented: $showingLog) {
             CS3LogSheet()
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
@@ -29126,7 +29495,7 @@ private struct PluginScraperSettingsSheet: View {
     let scraper: PluginScraperRecord
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @ObservedObject private var store = PluginStore.shared
     @State private var fields: [PluginSettingField] = []
     @State private var texts: [String: String] = [:]
@@ -29216,7 +29585,7 @@ private struct PluginScraperSettingsSheet: View {
             .settingsEntryAnchor()
         }
         .task { await load() }
-        .fullScreenCover(isPresented: $showingStatistics) {
+        .settingsCover(isPresented: $showingStatistics) {
             PluginStatisticsView(name: scraper.name, sources: fields.compactMap(\.statistics))
         }
     }
@@ -29290,6 +29659,7 @@ private struct PluginScraperSettingsSheet: View {
             }
             .padding(.horizontal, 20)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .phoneSettingsNote(field.label.isEmpty ? field.description ?? "" : field.label, field.label.isEmpty ? "" : field.description ?? "")
         }
     }
 
@@ -29416,7 +29786,7 @@ private struct CS3ExtensionSettingsSheet: View {
     let scraper: PluginScraperRecord
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @StateObject private var flow: CS3SettingsFlow
@@ -29463,6 +29833,7 @@ private struct CS3ExtensionSettingsSheet: View {
     private var status: some View {
         VStack(alignment: .leading, spacing: 24) {
             Text(scraper.name)
+                .phoneSettingsHead(scraper.name)
                 .font(.system(size: 36, weight: .bold))
                 .foregroundColor(.white)
 
@@ -29471,6 +29842,7 @@ private struct CS3ExtensionSettingsSheet: View {
                 HStack(spacing: 18) {
                     ProgressView()
                     Text(L10n.string("cs3_settings_opening", fallback: "Opening the plugin's settings…"))
+                        .phoneSettingsNote(L10n.string("cs3_settings_opening", fallback: "Opening the plugin's settings…"))
                         .font(.system(size: 22, weight: .medium))
                         .foregroundColor(.white.opacity(0.7))
                 }
@@ -29478,12 +29850,14 @@ private struct CS3ExtensionSettingsSheet: View {
                 HStack(spacing: 18) {
                     ProgressView()
                     Text(L10n.string("cs3_settings_applying", fallback: "Applying the settings: the plugin is loading again…"))
+                        .phoneSettingsNote(L10n.string("cs3_settings_applying", fallback: "Applying the settings: the plugin is loading again…"))
                         .font(.system(size: 22, weight: .medium))
                         .foregroundColor(.white.opacity(0.7))
                 }
             case .finished(let applied, let problem):
                 if applied {
                     Text(L10n.string("cs3_settings_applied", fallback: "Settings applied. The plugin uses them from its next search."))
+                        .phoneSettingsNote(L10n.string("cs3_settings_applied", fallback: "Settings applied. The plugin uses them from its next search."))
                         .font(.system(size: 22, weight: .medium))
                         .foregroundColor(.white.opacity(0.8))
                 }
@@ -29509,6 +29883,7 @@ private struct CS3ExtensionSettingsSheet: View {
                 symbol: nil,
                 accentColor: accentColor
             ) { dismiss() }
+                .notForPhone()
         }
         .frame(width: 1_000, alignment: .leading)
         .padding(.horizontal, 52)
@@ -29534,6 +29909,7 @@ private struct CS3ScreenView: View {
                     HStack(alignment: .top, spacing: 24) {
                         VStack(alignment: .leading, spacing: 7) {
                             Text(bottom?.title ?? name)
+                                .phoneSettingsHead(bottom?.title ?? name, L10n.string("cs3_settings_subtitle", fallback: "The plugin's own settings, as in CloudStream. They apply when you close this screen."))
                                 .font(.system(size: 36, weight: .bold))
                                 .foregroundColor(.white)
                             Text(L10n.string(
@@ -29575,6 +29951,7 @@ private struct CS3ScreenView: View {
                 CS3WindowCard(window: top, screen: screen, accentColor: accentColor)
                     .id(top.id)
                     .transition(.opacity)
+                    .phoneSettingsWindow { screen.back() }
             }
         }
         .animation(.easeInOut(duration: 0.2), value: top?.id)
@@ -29591,6 +29968,7 @@ private struct CS3WindowCard: View {
         VStack(alignment: .leading, spacing: 20) {
             if let title = window.title {
                 Text(title)
+                    .phoneSettingsHead(title)
                     .font(.system(size: 30, weight: .bold))
                     .foregroundColor(.white)
             }
@@ -29610,6 +29988,7 @@ private struct CS3WindowCard: View {
                         symbol: "xmark",
                         accentColor: accentColor
                     ) { screen.back() }
+                        .notForPhone()
                 }
             }
         }
@@ -29767,6 +30146,7 @@ private struct CS3TextBlock: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        Group {
         if text.count > 120 {
             words
                 .padding(.horizontal, 12)
@@ -29780,6 +30160,8 @@ private struct CS3TextBlock: View {
         } else {
             words
         }
+        }
+        .phoneSetting { .init(kind: heading ? .heading : .note, title: text) }
     }
 
     private var words: some View {
@@ -29814,6 +30196,7 @@ private struct CS3TapRow: View {
         .buttonStyle(PosterCardButtonStyle())
         .focused($isFocused)
         .focusEffectDisabledIfAvailable()
+        .phoneSettingsAction(title, subtitle ?? "", act: action)
     }
 }
 
@@ -29872,6 +30255,7 @@ private struct CS3PillButton: View {
         .focused($isFocused)
         .focusEffectDisabledIfAvailable()
         .animation(.easeOut(duration: 0.12), value: isFocused)
+        .phoneSettingsAction(title, symbol: symbol, act: action)
     }
 }
 
@@ -29901,6 +30285,7 @@ private struct CS3ToggleRowView: View {
         .disabled(!toggle.enabled)
         .opacity(toggle.enabled ? 1 : 0.46)
         .accessibilityValue(toggle.checked ? L10n.string("subtitle_on", fallback: "On") : L10n.string("playback_afr_off", fallback: "Off"))
+        .phoneSetting { .init(kind: .toggle, title: title, subtitle: subtitle ?? "", isOn: toggle.checked, isEnabled: toggle.enabled, act: { _ in screen.act(toggle.id, "click") }) }
     }
 
     @ViewBuilder
@@ -29983,6 +30368,13 @@ private struct CS3FieldRow: View {
         .onChange(of: node.text) { _, own in
             if !isEditing { text = own ?? "" }
         }
+        .phoneSettingsField(
+            label ?? node.label ?? node.hint ?? "", label != nil ? node.hint ?? "" : "", text: $text, isSecret: node.input == "password",
+            keys: node.input == "number" ? .number : node.input == "url" ? .url : .text
+        ) {
+            screen.type(node.id, text)
+            screen.act(node.id, "submit")
+        }
     }
 
     private var keyboard: UIKeyboardType {
@@ -30038,6 +30430,13 @@ private struct CS3DropdownRow: View {
                 }
             }
         }
+        .phoneSetting {
+            .init(
+                kind: .option, title: title ?? L10n.string("cs3_settings_choose", fallback: "Choose"), value: current, picked: node.selected.map(String.init) ?? "",
+                options: node.options.enumerated().map { .init(id: "\($0)", name: $1) },
+                act: { way in if let index = Int(way), index != node.selected { screen.act(node.id, "select", index) } }
+            )
+        }
     }
 }
 
@@ -30069,6 +30468,12 @@ private struct CS3SliderRow: View {
                 }
             }
         }
+        .phoneSetting {
+            .init(
+                kind: .stepper, title: title ?? "", value: "\(value)",
+                act: { way in screen.act(node.id, "slide", way == "+" ? min(maximum, value + step) : max(0, value - step)) }
+            )
+        }
     }
 }
 
@@ -30092,6 +30497,7 @@ private struct CS3NoticeView: View {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .fill(Color.white.opacity(0.08))
         )
+        .phoneSettingsNote(text)
     }
 }
 
@@ -30132,11 +30538,21 @@ private struct PluginLogSheet: View {
                         PluginLogStore.shared.clear(scraper.id)
                         entries = []
                     }
+                        .phoneSetting {
+                            .init(
+                                kind: .action, title: L10n.string("action_clear", fallback: "Clear"), isEnabled: !entries.isEmpty, symbol: "trash",
+                                act: { _ in
+                                    PluginLogStore.shared.clear(scraper.id)
+                                    entries = []
+                                }
+                            )
+                        }
                 }
 
                 ForEach(entries.reversed()) { entry in
                     PluginLogLine(entry: entry, time: Self.timeFormatter.string(from: entry.date))
                 }
+                .phoneSettingsLog(entries.reversed().map { Self.timeFormatter.string(from: $0.date) + "  " + $0.message })
             }
             .settingsEntryAnchor()
         }
@@ -30169,6 +30585,7 @@ private struct PluginLogLine: View {
         )
         .focusable(true)
         .focused($isFocused)
+        .phoneSettingsNote(time + "  " + entry.message)
     }
 
     private var color: Color {
@@ -30241,6 +30658,7 @@ private struct PluginTestSheet: View {
                     ForEach(report.log) { entry in
                         PluginLogLine(entry: entry, time: Self.timeFormatter.string(from: entry.date))
                     }
+                    .phoneSettingsLog(report.log.map { Self.timeFormatter.string(from: $0.date) + "  " + $0.message })
                 }
             }
             .settingsEntryAnchor()
@@ -30294,6 +30712,7 @@ private struct PluginTestStreamRow: View {
         )
         .focusable(true)
         .focused($isFocused)
+        .phoneSettingsNote(stream.name ?? "—", stream.description ?? "")
     }
 }
 
@@ -30316,6 +30735,7 @@ private struct PluginTestTextRow: View {
             )
             .focusable(true)
             .focused($isFocused)
+        .phoneSettingsNote(text)
     }
 }
 
@@ -30350,6 +30770,7 @@ private struct PluginTestSubtitleRow: View {
         )
         .focusable(true)
         .focused($isFocused)
+        .phoneSettingsNote(subtitle.label ?? subtitle.language, URL(string: subtitle.url)?.host ?? "")
     }
 }
 
@@ -30358,7 +30779,7 @@ private struct PluginTestSubtitleRow: View {
 private struct PluginWebSetupSheet: View {
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @Environment(\.settingsSheetAsPage) private var asPage
     @ObservedObject private var server = PluginWebServer.shared
 
@@ -30383,11 +30804,13 @@ private struct PluginWebSetupSheet: View {
 
                     VStack(alignment: .leading, spacing: 14) {
                         Text(address)
+                            .phoneSettingsLink("", to: URL(string: address).flatMap { $0.scheme == nil ? nil : $0 }, isCode: true)
                             .font(.system(size: 30, weight: .bold, design: .monospaced))
                             .foregroundColor(.white)
                             .lineLimit(2)
                             .minimumScaleFactor(0.6)
                         Text(status)
+                            .phoneSettingsNote(status)
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundColor(statusColor)
                             .fixedSize(horizontal: false, vertical: true)
@@ -30395,6 +30818,7 @@ private struct PluginWebSetupSheet: View {
                             "tvos_settings_plugins_web_setup_note",
                             fallback: "Keep this screen open while you use the page. It stops when you close this screen or after 15 minutes without use. Saved passwords and keys are never shown in full."
                         ))
+                            .phoneSettingsNote(L10n.string("tvos_settings_plugins_web_setup_note", fallback: "Keep this screen open while you use the page. It stops when you close this screen or after 15 minutes without use. Saved passwords and keys are never shown in full."))
                         .font(.system(size: 17, weight: .medium))
                         .foregroundColor(.white.opacity(0.55))
                         .fixedSize(horizontal: false, vertical: true)
@@ -30455,6 +30879,7 @@ private struct PluginWebSetupSheet: View {
                     ) {
                         dismiss()
                     }
+                    .notForPhone()
                 }
             }
             .settingsEntryAnchor()
@@ -30629,21 +31054,20 @@ private struct HomeCatalogOrderSection: View {
             ) {
                 showingResetConfirmation = true
             }
-            .confirmationDialog(
+            .settingsQuestion(
                 L10n.string("tvos_settings_home_catalogs_reset_confirm", fallback: "Reset Home catalogs?"),
-                isPresented: $showingResetConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button(L10n.string("subtitle_style_reset", fallback: "Reset"), role: .destructive) {
-                    resetToDefaults()
-                }
-                Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-            } message: {
-                Text(L10n.string(
+                L10n.string(
                     "tvos_settings_home_catalogs_reset_message",
                     fallback: "Rows that are hidden now are shown again, and the change is sent to your account. A row hidden from another device can be hidden again by the next sync. Add-ons and collections are not removed."
-                ))
-            }
+                ),
+                isPresented: $showingResetConfirmation,
+                answers: [
+                    .init(title: L10n.string("subtitle_style_reset", fallback: "Reset"), role: .destructive) {
+                        resetToDefaults()
+                    },
+                    .cancel(),
+                ]
+            )
 
             if rows.isEmpty {
                 SettingsInfoRow(title: L10n.string("tvos_settings_no_rows_recorded_yet", fallback: "No rows recorded yet"), value: L10n.string("tvos_settings_open_home_once", fallback: "Open Home once"))
@@ -30708,6 +31132,12 @@ private struct HomeCatalogOrderSection: View {
                                     renamingRowText = ""
                                     reload()
                                 }
+                                    .phoneSettingsAction(plexTitle, symbol: "arrow.uturn.backward") {
+                                            PlexCollectionStore.shared.setCustomTitle(nil, forSectionID: row.id)
+                                            renamingRowID = nil
+                                            renamingRowText = ""
+                                            reload()
+                                        }
                                 AddonReorderButton(systemImage: "xmark", disabled: false) {
                                     renamingRowID = nil
                                     renamingRowText = ""
@@ -30859,7 +31289,19 @@ private struct HomeCatalogOrderRow: View {
 
     var body: some View {
         row.phoneSetting {
-            .init(kind: canToggle ? .toggle : .note, title: title, subtitle: addonName ?? "", isOn: isEnabled, canMoveUp: canMoveUp, canMoveDown: canMoveDown, act: { $0 == "flip" ? onToggle() : onMove($0 == "up") })
+            .init(
+                kind: canToggle ? .toggle : .note, title: title, subtitle: addonName ?? "", isOn: isEnabled, canMoveUp: canMoveUp, canMoveDown: canMoveDown,
+                more: (onRename == nil ? [] : [.init(id: "name", name: L10n.string("iptv_rename", fallback: "Rename"))])
+                    + (onDelete == nil || !canDelete ? [] : [.init(id: "delete", name: L10n.string("action_delete", fallback: "Delete"), isRed: true)]),
+                act: { way in
+                    switch way {
+                    case "up", "down": onMove(way == "up")
+                    case "name": onRename?()
+                    case "delete": onDelete?()
+                    default: onToggle()
+                    }
+                }
+            )
         }
     }
 
@@ -31163,7 +31605,7 @@ private struct CollectionsSettingsSection: View {
         .onReceive(NotificationCenter.default.publisher(for: CollectionSidebarPreferences.changedNotification).receive(on: RunLoop.main)) { _ in
             reloadPlacement()
         }
-        .sheet(item: $activeSheet) { sheet in
+        .settingsSheet(item: $activeSheet) { sheet in
             Group {
                 switch sheet {
                 case .importCollections:
@@ -31275,6 +31717,7 @@ private struct CollectionsSettingsSection: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(accentColor)
                 .transition(.opacity)
+                .phoneSettingsNote(statusToast)
         }
     }
 
@@ -31446,7 +31889,7 @@ private struct CollectionsGlassButton: View {
 
     var body: some View {
         button.phoneSetting {
-            .init(kind: .action, title: title, isEnabled: !disabled, symbol: systemImage)
+            .init(kind: .action, title: title, isEnabled: !disabled, symbol: systemImage, act: { _ in action() })
         }
     }
 
@@ -31512,7 +31955,7 @@ private struct CollectionTemplatesFlowSheet: View {
         case asianFilmAndSeries
     }
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @State private var selectedTemplate: Template?
     @State private var logoURLs = StreamingServicesCollectionTemplate.fallbackLogoURLs
 
@@ -31533,6 +31976,7 @@ private struct CollectionTemplatesFlowSheet: View {
                     VStack(alignment: .leading, spacing: 20) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(L10n.string("collection_templates_title", fallback: "Collection Templates"))
+                                .phoneSettingsHead(L10n.string("collection_templates_title", fallback: "Collection Templates"), L10n.string("collection_templates_subtitle", fallback: "Choose a ready-made collection, customize it if you want, then add it to Home."))
                                 .font(.system(size: 38, weight: .bold))
                                 .foregroundColor(.white)
                             Text(L10n.string("collection_templates_subtitle", fallback: "Choose a ready-made collection, customize it if you want, then add it to Home."))
@@ -31577,6 +32021,7 @@ private struct CollectionTemplatesFlowSheet: View {
                                 title: L10n.string("action_cancel", fallback: "Cancel"),
                                 action: { dismiss() }
                             )
+                            .notForPhone()
                         }
                     }
                     .frame(width: 1040)
@@ -31667,6 +32112,12 @@ private struct StreamingServicesTemplateCard: View {
         .focused($isFocused)
         .focusEffectDisabledIfAvailable()
         .animation(.easeOut(duration: 0.12), value: isFocused)
+        .phoneSetting {
+            .init(
+                kind: .action, title: L10n.string("collection_streaming_services", fallback: "Streaming Services"),
+                subtitle: "Netflix, Prime Video, Disney+, Max, Apple TV+, Hulu, Paramount+, Peacock and Crunchyroll", act: { _ in action() }
+            )
+        }
     }
 }
 
@@ -31780,6 +32231,7 @@ private struct CollectionTemplateSummaryCard: View {
         .focused($isFocused)
         .focusEffectDisabledIfAvailable()
         .animation(.easeOut(duration: 0.12), value: isFocused)
+        .phoneSetting { .init(kind: .action, title: title, subtitle: subtitle, symbol: systemImage, act: { _ in action() }) }
     }
 }
 
@@ -32654,7 +33106,18 @@ private struct CollectionSettingsRow: View {
 
     var body: some View {
         row.phoneSetting {
-            .init(kind: .action, title: name, subtitle: detail)
+            .init(
+                kind: .action, title: name, subtitle: detail, value: isPinned ? L10n.string("tvos_settings_pinned", fallback: "PINNED") : "",
+                more: (canTogglePin ? [.init(id: "pin", name: L10n.string("tvos_settings_pin_above_catalogs", fallback: "Pin above catalogs"), isOn: isPinned)] : [])
+                    + [.init(id: "delete", name: L10n.string("action_delete", fallback: "Delete"), isRed: true)],
+                act: { way in
+                    switch way {
+                    case "pin": onTogglePin()
+                    case "delete": onDelete()
+                    default: onEdit()
+                    }
+                }
+            )
         }
     }
 
@@ -32717,7 +33180,7 @@ private struct CollectionEditorSheet: View {
     /// Saves the collection; false when it was not saved.
     let onSave: ([String: Any]) -> Bool
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @State private var title: String = ""
     @State private var pinToTop = false
     @State private var focusGlowEnabled = true
@@ -32784,12 +33247,10 @@ private struct CollectionEditorSheet: View {
                         .settingsItemGlass(shape: Circle(), isProminent: true)
 
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(isNew ? L10n.string("tvos_settings_new_collection", fallback: "New Collection") : L10n.string("tvos_settings_edit_collection", fallback: "Edit Collection"))
+                        Text(heading)
                             .font(.system(size: 34, weight: .bold))
                             .foregroundColor(.white)
-                        Text(isNew
-                             ? "Name the collection, pin it if you want, then add folders and catalogs."
-                             : "Update folders, pin status, and catalog sources for this collection.")
+                        Text(about)
                             .font(.system(size: 19, weight: .medium))
                             .foregroundColor(.white.opacity(0.58))
                             .fixedSize(horizontal: false, vertical: true)
@@ -32800,6 +33261,7 @@ private struct CollectionEditorSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.black.opacity(0.001)) // solid hit/layer for stacking
                 .zIndex(2)
+                .phoneSettingsHead(heading, about)
 
                 // Clipped scroll region (same pattern as LanguagePickerWindow).
                 // Do NOT use scrollClipDisabled — that let content bleed through
@@ -32856,6 +33318,7 @@ private struct CollectionEditorSheet: View {
                                 }
                             }
                         }
+                        .phoneSettingsLabel(L10n.string("tvos_settings_view_mode", fallback: "View mode"))
                         .disabled(sidebarLayoutLocked)
                         .opacity(sidebarLayoutLocked ? 0.45 : 1)
 
@@ -32872,6 +33335,7 @@ private struct CollectionEditorSheet: View {
                                 "collection_sidebar_layout_locked",
                                 fallback: "Turn off collection pages in sidebar to change these options. Sidebar pages use your Home layout."
                             ))
+                            .phoneSettingsNote(L10n.string("collection_sidebar_layout_locked", fallback: "Turn off collection pages in sidebar to change these options. Sidebar pages use your Home layout."))
                             .font(.system(size: 17, weight: .medium))
                             .foregroundColor(.white.opacity(0.6))
                             .fixedSize(horizontal: false, vertical: true)
@@ -32911,6 +33375,11 @@ private struct CollectionEditorSheet: View {
                                     onEditSource: { sourceIndex, source in editSource(source, inFolder: index, atSource: sourceIndex) },
                                     onDelete: { removeFolder(at: index) }
                                 )
+                                .phoneSettingsFolded(
+                                    (folder["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "\(L10n.string("tvos_collection_folder_fallback", fallback: "Folder")) \(index + 1)",
+                                    sourceCount(folder),
+                                    id: folder["id"] as? String ?? "\(index)"
+                                )
                             }
                         }
                     }
@@ -32931,6 +33400,7 @@ private struct CollectionEditorSheet: View {
                 HStack(spacing: 14) {
                     Spacer()
                     CollectionsGlassButton(title: L10n.string("action_cancel", fallback: "Cancel"), action: { dismiss() })
+                        .notForPhone()
                     CollectionsGlassButton(
                         title: isNew ? L10n.string("library_list_create", fallback: "Create") : L10n.string("action_save", fallback: "Save"),
                         systemImage: isNew ? "plus" : "checkmark",
@@ -32962,7 +33432,7 @@ private struct CollectionEditorSheet: View {
         .onReceive(NotificationCenter.default.publisher(for: CollectionSidebarPreferences.changedNotification).receive(on: RunLoop.main)) { _ in
             refreshSidebarLayoutLock()
         }
-        .sheet(item: $sourcePicker) { picker in
+        .settingsSheet(item: $sourcePicker) { picker in
             switch picker {
             case .catalogs(let index):
                 CollectionCatalogPickerSheet(
@@ -32984,6 +33454,16 @@ private struct CollectionEditorSheet: View {
                 }
             }
         }
+    }
+
+    private var heading: String {
+        isNew ? L10n.string("tvos_settings_new_collection", fallback: "New Collection") : L10n.string("tvos_settings_edit_collection", fallback: "Edit Collection")
+    }
+
+    private var about: String {
+        isNew
+            ? "Name the collection, pin it if you want, then add folders and catalogs."
+            : "Update folders, pin status, and catalog sources for this collection."
     }
 
     private var canSave: Bool {
@@ -33080,6 +33560,11 @@ private struct CollectionEditorSheet: View {
             )
         }
         dismiss()
+    }
+
+    private func sourceCount(_ folder: [String: Any]) -> String {
+        let count = ((folder["sources"] as? [[String: Any]]) ?? []).count
+        return "\(count) catalog\(count == 1 ? "" : "s")"
     }
 
     private func addFolder() {
@@ -33194,6 +33679,8 @@ private struct SettingsSearchStyleField: View {
     var showsClear: Bool = true
     /// When false, omits the magnifying-glass (e.g. folder title with an icon outside).
     var showsMagnifier: Bool = true
+    /// A key, which a phone isn't told.
+    var isSecret = false
     var height: CGFloat = 86
     var fontSize: CGFloat = 30
     var horizontalPadding: CGFloat = 34
@@ -33265,6 +33752,7 @@ private struct SettingsSearchStyleField: View {
                 isEditing = true
             }
         }
+        .phoneSettingsField(placeholder, text: $text, isSecret: isSecret)
     }
 }
 
@@ -33274,6 +33762,8 @@ private struct SettingsSearchStyleField: View {
 private struct CollectionChipButton: View {
     let title: String
     let isSelected: Bool
+    /// Without a mark that it is on, which the phone draws itself.
+    var phoneTitle: String?
     let action: () -> Void
 
     @FocusState private var focused: Bool
@@ -33297,6 +33787,7 @@ private struct CollectionChipButton: View {
         .scaleEffect(focused ? 1.05 : 1)
         .animation(.easeOut(duration: 0.12), value: focused)
         .animation(.easeOut(duration: 0.12), value: isSelected)
+        .phoneSetting { .init(kind: .chip, title: phoneTitle ?? title, isOn: isSelected, act: { _ in action() }) }
     }
 
     private var textColor: Color {
@@ -33558,6 +34049,7 @@ private struct CollectionFolderEditorCard: View {
                         .padding(.vertical, 4)
                         .padding(.horizontal, 2)
                     }
+                    .phoneSettingsPicks("Emoji")
                 }
             }
 
@@ -33661,34 +34153,13 @@ private struct CollectionFolderEditorCard: View {
             labeledSection("Catalogs") {
                 if sources.isEmpty {
                     Text(L10n.string("tvos_settings_no_sources_yet", fallback: "No sources yet"))
+                        .phoneSettingsNote(L10n.string("tvos_settings_no_sources_yet", fallback: "No sources yet"))
                         .font(.system(size: 17, weight: .medium))
                         .foregroundColor(.white.opacity(0.45))
                 } else {
                     VStack(spacing: 10) {
                         ForEach(Array(sources.enumerated()), id: \.offset) { index, source in
-                            HStack(spacing: 12) {
-                                Text(sourceLabel(source))
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                                Spacer(minLength: 8)
-                                CollectionsGlassButton(
-                                    title: L10n.string("tvos_settings_edit", fallback: "Edit"),
-                                    systemImage: "pencil",
-                                    action: { onEditSource(index, source) }
-                                )
-                                CollectionsGlassButton(
-                                    title: L10n.string("tvos_settings_remove", fallback: "Remove"),
-                                    systemImage: "xmark",
-                                    action: { removeSource(at: index) }
-                                )
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .settingsItemGlass(
-                                shape: RoundedRectangle(cornerRadius: 18, style: .continuous),
-                                isProminent: false
-                            )
+                            sourceRow(index, source)
                         }
                     }
                 }
@@ -33728,6 +34199,39 @@ private struct CollectionFolderEditorCard: View {
         )
     }
 
+    private func sourceRow(_ index: Int, _ source: [String: Any]) -> some View {
+        HStack(spacing: 12) {
+            Text(sourceLabel(source))
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            CollectionsGlassButton(
+                title: L10n.string("tvos_settings_edit", fallback: "Edit"),
+                systemImage: "pencil",
+                action: { onEditSource(index, source) }
+            )
+            CollectionsGlassButton(
+                title: L10n.string("tvos_settings_remove", fallback: "Remove"),
+                systemImage: "xmark",
+                action: { removeSource(at: index) }
+            )
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .settingsItemGlass(
+            shape: RoundedRectangle(cornerRadius: 18, style: .continuous),
+            isProminent: false
+        )
+        .phoneSetting {
+            .init(
+                kind: .action, title: sourceLabel(source),
+                more: [.init(id: "remove", name: L10n.string("tvos_settings_remove", fallback: "Remove"), isRed: true)],
+                act: { way in if way == "remove" { removeSource(at: index) } else { onEditSource(index, source) } }
+            )
+        }
+    }
+
     @ViewBuilder
     private func labeledSection<Content: View>(
         _ title: String,
@@ -33739,6 +34243,7 @@ private struct CollectionFolderEditorCard: View {
                 .foregroundColor(.white.opacity(0.55))
             content()
         }
+        .phoneSettingsLabel(title)
     }
 }
 
@@ -33772,6 +34277,7 @@ private struct CollectionEmojiChip: View {
         .focusEffectDisabledIfAvailable()
         .animation(.easeOut(duration: 0.12), value: focused)
         .animation(.easeOut(duration: 0.12), value: isSelected)
+        .phoneSetting { .init(kind: .chip, title: emoji, isOn: isSelected, act: { _ in action() }) }
     }
 }
 
@@ -33808,7 +34314,7 @@ private struct ImportCollectionsSheet: View {
     let accentColor: Color
     let onImport: ([[String: Any]]) -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @State private var mode: ImportMode = .file
     @State private var loadedRows: [[String: Any]]?
     @State private var urlText = ""
@@ -33828,6 +34334,7 @@ private struct ImportCollectionsSheet: View {
 
             VStack(alignment: .leading, spacing: 24) {
                 Text(L10n.string("tvos_settings_import_collections", fallback: "Import Collections"))
+                    .phoneSettingsHead(L10n.string("tvos_settings_import_collections", fallback: "Import Collections"), L10n.string("tvos_settings_import_a_nuvio_collections_json_export_s_e61b6e41", fallback: "Import a Nuvio collections JSON export (same format as Android). Use a prior Apple TV export, or host the JSON and fetch by URL."))
                     .font(.system(size: 40, weight: .bold))
                     .foregroundColor(.white)
 
@@ -33849,12 +34356,14 @@ private struct ImportCollectionsSheet: View {
                         }
                     }
                 }
+                .phoneSettingsPicks(L10n.string("action_import", fallback: "Import"))
 
                 Group {
                     switch mode {
                     case .file:
                         VStack(alignment: .leading, spacing: 14) {
                             Text(L10n.string("tvos_settings_looks_for_export_on_this_apple_tv", fallback: "Looks for the collections export saved on this Apple TV."))
+                                .phoneSettingsNote(L10n.string("tvos_settings_looks_for_export_on_this_apple_tv", fallback: "Looks for the collections export saved on this Apple TV."))
                                 .font(.system(size: 18, weight: .medium))
                                 .foregroundColor(.white.opacity(0.55))
                                 .fixedSize(horizontal: false, vertical: true)
@@ -33868,6 +34377,7 @@ private struct ImportCollectionsSheet: View {
                     case .url:
                         VStack(alignment: .leading, spacing: 14) {
                             TextField("https://…/nuvio-collections.json", text: $urlText)
+                                .phoneSettingsField("URL", text: $urlText, hint: "https://…/nuvio-collections.json", keys: .url)
                                 .font(.system(size: 22, weight: .medium))
                                 .padding(.horizontal, 24)
                                 .frame(height: 58)
@@ -33875,6 +34385,7 @@ private struct ImportCollectionsSheet: View {
 
                             if isLoading {
                                 ProgressView().tint(.white)
+                                    .phoneSettingsNote(L10n.string("tvos_common_loading", fallback: "Loading…"))
                             } else {
                                 CollectionsGlassButton(
                                     title: L10n.string("tvos_settings_fetch_url", fallback: "Fetch URL"),
@@ -33900,16 +34411,19 @@ private struct ImportCollectionsSheet: View {
                             loadedRows.count
                         )
                     )
+                        .phoneSettingsNote(L10n.format(loadedRows.count == 1 ? "tvos_settings_ready_to_import_one" : "tvos_settings_ready_to_import_many", fallback: loadedRows.count == 1 ? "Ready to import %d collection" : "Ready to import %d collections", loadedRows.count))
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundColor(Color(red: 0.49, green: 1.0, blue: 0.61))
                 } else if let statusNote {
                     Text(statusNote)
+                        .phoneSettingsNote(statusNote)
                         .font(.system(size: 18, weight: .medium))
                         .foregroundColor(.white.opacity(0.55))
                 }
 
                 if let errorMessage {
                     Text(errorMessage)
+                        .phoneSettingsNote(errorMessage)
                         .font(.system(size: 19, weight: .medium))
                         .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
                         .padding(.horizontal, 18)
@@ -33925,6 +34439,7 @@ private struct ImportCollectionsSheet: View {
 
                 HStack(spacing: 14) {
                     CollectionsGlassButton(title: L10n.string("action_cancel", fallback: "Cancel"), action: { dismiss() })
+                        .notForPhone()
                     CollectionsGlassButton(
                         title: L10n.string("action_import", fallback: "Import"),
                         systemImage: "square.and.arrow.down",
@@ -34006,10 +34521,24 @@ private struct CollectionCatalogPickerSheet: View {
     let selectedIds: Set<String>
     let onToggle: (AddonCatalogOption) -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @State private var options: [AddonCatalogOption] = []
     @State private var localSelected: Set<String> = []
     @State private var isLoading = true
+
+    private func toggle(_ option: AddonCatalogOption) {
+        if localSelected.remove(option.id) == nil { localSelected.insert(option.id) }
+        onToggle(option)
+    }
+
+    private func typeName(_ option: AddonCatalogOption) -> String {
+        switch option.type.lowercased() {
+        case "movie": return L10n.string("type_movie", fallback: "Movie")
+        case "series", "tv", "show", "tvshow": return L10n.string("type_series", fallback: "Series")
+        case "anime": return L10n.string("type_anime", fallback: "Anime")
+        default: return option.type.capitalized
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -34023,6 +34552,7 @@ private struct CollectionCatalogPickerSheet: View {
                         collectionName
                     )
                 )
+                    .phoneSettingsHead(L10n.format("tvos_settings_add_catalogs_to_collection", fallback: "Add Catalogs to %@", collectionName))
                     .font(.system(size: 34, weight: .bold))
                     .foregroundColor(.white)
                     .lineLimit(1)
@@ -34030,9 +34560,11 @@ private struct CollectionCatalogPickerSheet: View {
 
                 if isLoading {
                     ProgressView().tint(.white)
+                        .phoneSettingsNote(L10n.string("tvos_common_loading", fallback: "Loading…"))
                         .frame(maxHeight: .infinity)
                 } else if options.isEmpty {
                     Text(L10n.string("tvos_settings_no_add_on_catalogs_available_install_add_99af8a31", fallback: "No add-on catalogs available. Install add-ons with catalogs first."))
+                        .phoneSettingsNote(L10n.string("tvos_settings_no_add_on_catalogs_available_install_add_99af8a31", fallback: "No add-on catalogs available. Install add-ons with catalogs first."))
                         .font(.system(size: 22))
                         .foregroundColor(.white.opacity(0.6))
                         .frame(maxHeight: .infinity)
@@ -34041,14 +34573,7 @@ private struct CollectionCatalogPickerSheet: View {
                         VStack(spacing: 12) {
                             ForEach(options) { option in
                                 let selected = localSelected.contains(option.id)
-                                Button {
-                                    if selected {
-                                        localSelected.remove(option.id)
-                                    } else {
-                                        localSelected.insert(option.id)
-                                    }
-                                    onToggle(option)
-                                } label: {
+                                Button { toggle(option) } label: {
                                     HStack(spacing: 14) {
                                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                                             .font(.system(size: 24))
@@ -34060,15 +34585,7 @@ private struct CollectionCatalogPickerSheet: View {
                                                 .font(.system(size: 22, weight: .semibold))
                                                 .foregroundColor(.white)
                                                 .lineLimit(1)
-                                            let localizedOptionType: String = {
-                                                switch option.type.lowercased() {
-                                                case "movie": return L10n.string("type_movie", fallback: "Movie")
-                                                case "series", "tv", "show", "tvshow": return L10n.string("type_series", fallback: "Series")
-                                                case "anime": return L10n.string("type_anime", fallback: "Anime")
-                                                default: return option.type.capitalized
-                                                }
-                                            }()
-                                            Text("\(option.addonName) • \(localizedOptionType)")
+                                            Text("\(option.addonName) • \(typeName(option))")
                                                 .font(.system(size: 16, weight: .medium))
                                                 .foregroundColor(.white.opacity(0.56))
                                                 .lineLimit(1)
@@ -34084,6 +34601,9 @@ private struct CollectionCatalogPickerSheet: View {
                                 }
                                 .buttonStyle(PosterCardButtonStyle())
                                 .focusEffectDisabledIfAvailable()
+                                .phoneSetting {
+                                    .init(kind: .toggle, title: option.catalogName, subtitle: "\(option.addonName) • \(typeName(option))", isOn: selected, act: { _ in toggle(option) })
+                                }
                             }
                         }
                     }
@@ -34099,6 +34619,7 @@ private struct CollectionCatalogPickerSheet: View {
                         prominent: true,
                         action: { dismiss() }
                     )
+                    .notForPhone()
                 }
             }
             .padding(.vertical, 34)
@@ -34127,7 +34648,7 @@ private struct CollectionTmdbSourceSheet: View {
     var initialSource: [String: Any]? = nil
     let onSave: ([String: Any]) -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @State private var titleText = ""
     @State private var tmdbIdText = ""
     @State private var sourceType = "DISCOVER"
@@ -34585,6 +35106,7 @@ private struct CollectionTmdbSourceSheet: View {
             }
         } footer: {
             CollectionsGlassButton(title: L10n.string("action_cancel", fallback: "Cancel"), action: { dismiss() })
+                .notForPhone()
             CollectionsGlassButton(
                 title: isEditing ? L10n.string("action_save", fallback: "Save") : L10n.string("tvos_settings_add", fallback: "Add"),
                 systemImage: isEditing ? "checkmark" : "plus",
@@ -34689,7 +35211,7 @@ private struct CollectionTraktSourceSheet: View {
     var initialSource: [String: Any]? = nil
     let onSave: ([String: Any]) -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @State private var titleText = ""
     @State private var listIdText = ""
     @State private var mediaType = "movie"
@@ -34757,6 +35279,7 @@ private struct CollectionTraktSourceSheet: View {
             }
         } footer: {
             CollectionsGlassButton(title: L10n.string("action_cancel", fallback: "Cancel"), action: { dismiss() })
+                .notForPhone()
             CollectionsGlassButton(
                 title: isEditing ? L10n.string("action_save", fallback: "Save") : L10n.string("tvos_settings_add", fallback: "Add"),
                 systemImage: isEditing ? "checkmark" : "plus",
@@ -34791,7 +35314,7 @@ private struct CollectionMdbListSourceSheet: View {
     var initialSource: [String: Any]? = nil
     let onSave: ([String: Any]) -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @State private var titleText = ""
     @State private var listSourceText = ""
     @State private var mediaType = "all"
@@ -34922,6 +35445,7 @@ private struct CollectionMdbListSourceSheet: View {
             }
         } footer: {
             CollectionsGlassButton(title: L10n.string("action_cancel", fallback: "Cancel"), action: { dismiss() })
+                .notForPhone()
             CollectionsGlassButton(
                 title: isEditing ? L10n.string("action_save", fallback: "Save") : L10n.string("tvos_settings_add", fallback: "Add"),
                 systemImage: isEditing ? "checkmark" : "plus",
@@ -35002,6 +35526,7 @@ private func sourceSheetChrome<Content: View, Footer: View>(
                     .foregroundColor(.white.opacity(0.58))
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .phoneSettingsHead(title, subtitle)
             if scrollable {
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 18) {
@@ -35043,6 +35568,7 @@ private func labeled<Content: View>(_ title: String, @ViewBuilder content: () ->
             .foregroundColor(.white.opacity(0.55))
         content()
     }
+    .phoneSettingsLabel(title)
 }
 
 private struct AddonSettingsRow: View {
@@ -35073,6 +35599,13 @@ private struct AddonSettingsRow: View {
                 }
             }
         }
+        .phoneSettingsRow(
+            addon.name, addon.description, isOn: addon.isInstalled,
+            buttons: onDelete.map { [.init(title: L10n.string("action_delete", fallback: "Delete"), role: .destructive, act: $0)] } ?? [],
+            canMoveUp: onMove == nil ? nil : canMoveUp, canMoveDown: onMove == nil ? nil : canMoveDown, move: { onMove?($0) },
+            act: { onEnabledChange?(!addon.isInstalled) }
+        )
+        .disabled(onEnabledChange == nil)
     }
 
     private var rowButton: some View {
@@ -35281,6 +35814,7 @@ struct SettingsMarkingRow: View {
         .focusEffectDisabledIfAvailable()
         .accessibilityLabel(title)
         .accessibilityValue(isOn ? L10n.string("tvos_common_on", fallback: "On") : L10n.string("tvos_common_off", fallback: "Off"))
+        .phoneSetting { .init(kind: .toggle, title: L10n.string("player_mark_offer_opening", fallback: "Mark Opening"), subtitle: subtitle, isOn: isOn, act: { _ in isOn.toggle() }) }
     }
 }
 
@@ -35579,7 +36113,7 @@ struct SettingsTextFieldRow: View {
         .focusEffectDisabledIfAvailable()
         .entryLockable()
         .modifier(SettingsDisabledDimming())
-        .phoneSetting { .init(kind: .text, title: title, subtitle: subtitle, value: text.isEmpty ? placeholder : isSecure ? "••••••" : text) }
+        .phoneSettingsField(title, subtitle, text: $text, hint: placeholder, isSecret: isSecure, onCommit: onCommit)
     }
 }
 
@@ -35651,7 +36185,7 @@ struct SettingsNativeTextFieldRow: View {
         .entryLockable()
         .settingsSearchAnchor(title: title, focus: $isFocused)
         .modifier(SettingsDisabledDimming())
-        .phoneSetting { .init(kind: .text, title: title, subtitle: [subtitle, status ?? ""].filter { !$0.isEmpty }.joined(separator: " "), value: text.isEmpty ? placeholder : isSecure || hidesText ? "••••••" : text) }
+        .phoneSettingsField(title, [subtitle, status ?? ""].filter { !$0.isEmpty }.joined(separator: " "), text: $text, hint: placeholder, isSecret: isSecure || hidesText, onCommit: onCommit)
     }
 
     private var displayText: String {
@@ -35855,11 +36389,13 @@ private struct SettingsInfoRow: View {
     /// Diagnostics are read off a TV by photographing the screen, so they must
     /// not elide — the useful part is usually the tail (the error text).
     var isDiagnostic: Bool = false
+    /// To be entered elsewhere: a phone gets the whole of it and can copy it.
+    var isForCopying = false
     @Environment(\.settingsInCard) private var inCard
 
     var body: some View {
         row.phoneSetting {
-            .init(kind: .info, title: title, value: value)
+            .init(kind: .info, title: title, value: value, isForCopying: isForCopying)
         }
     }
 
@@ -36199,7 +36735,7 @@ private struct SettingsRowText: View {
 
     var body: some View {
         row.phoneSetting {
-            .init(kind: .action, title: title, subtitle: subtitle)
+            .init(kind: .note, title: title, subtitle: [subtitle, status ?? ""].filter { !$0.isEmpty }.joined(separator: " "))
         }
     }
 
@@ -36489,7 +37025,7 @@ private struct UsenetTuneSheet: View {
     let server: UsenetSavedServer
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @StateObject private var model: UsenetTuneModel
@@ -36506,6 +37042,7 @@ private struct UsenetTuneSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text(L10n.format("usenet_tune_title", fallback: "Tune %@", server.displayName))
+                        .phoneSettingsHead(L10n.format("usenet_tune_title", fallback: "Tune %@", server.displayName))
                         .font(.system(size: 36, weight: .bold))
                         .foregroundColor(.white)
                     if model.state == .idle {
@@ -36532,6 +37069,7 @@ private struct UsenetTuneSheet: View {
                     ForEach(Array(readings.enumerated()), id: \.offset) { _, reading in
                         Text(L10n.format("usenet_tune_reading", fallback: "Port %d · %d connections · %@ Mbit/s",
                                          reading.port, reading.connections, Self.mbps(reading.megabitsPerSecond)))
+                            .phoneSettingsNote(L10n.format("usenet_tune_reading", fallback: "Port %d · %d connections · %@ Mbit/s", reading.port, reading.connections, Self.mbps(reading.megabitsPerSecond)))
                             .font(.system(size: 20, weight: .medium, design: .monospaced))
                             .foregroundColor(.white.opacity(0.6))
                     }
@@ -36556,6 +37094,7 @@ private struct UsenetTuneSheet: View {
         case .idle:
             SMBRowButton(title: L10n.string("usenet_tune_start", fallback: "Start"), accentColor: accentColor) { model.start() }
             SMBRowButton(title: L10n.string("usenet_tune_close", fallback: "Close"), accentColor: accentColor) { dismiss() }
+                .notForPhone()
         default:
             if model.changes, !model.applied {
                 SMBRowButton(title: L10n.string("usenet_tune_apply", fallback: "Apply"), accentColor: accentColor) {
@@ -36564,6 +37103,7 @@ private struct UsenetTuneSheet: View {
             }
             SMBRowButton(title: L10n.string("usenet_tune_again", fallback: "Again"), accentColor: accentColor) { model.start() }
             SMBRowButton(title: L10n.string("usenet_tune_close", fallback: "Close"), accentColor: accentColor) { dismiss() }
+                .notForPhone()
         }
     }
 
@@ -36616,6 +37156,7 @@ private struct UsenetTuneSheet: View {
             .font(.system(size: secondary ? 22 : 26, weight: secondary ? .regular : .semibold))
             .foregroundColor(.white.opacity(secondary ? 0.65 : 0.95))
             .fixedSize(horizontal: false, vertical: true)
+            .phoneSettingsNote(text)
     }
 
     private static func mbps(_ value: Double) -> String {
@@ -36777,26 +37318,27 @@ private struct UsenetDirectRow: View {
         }
         .settingsLeaf(.usenet, section: "SERVERS")
         .onAppear { store.ensureLoaded() }
-        .alert(
+        .settingsQuestion(
             L10n.string("usenet_direct_install_title", fallback: "Install Usenet Direct?"),
-            isPresented: $isAsking
-        ) {
-            // First, so that it has the focus: with the usual address, one press is all it takes.
-            Button(L10n.string("usenet_direct_install", fallback: "Install")) { install() }
-            Button(L10n.string("usenet_direct_change_address", fallback: "Change Address")) {
-                Task { @MainActor in
-                    // Once this window has closed.
-                    try? await Task.sleep(nanoseconds: 350_000_000)
-                    isChangingAddress = true
-                }
-            }
-            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {}
-        } message: {
-            Text(L10n.string(
+            L10n.string(
                 "usenet_direct_install_message",
                 fallback: "Nuvio adds this plugin repository and turns plugins on. After that you enter the API keys of your indexers."
-            ) + "\n\n" + address)
-        }
+            ) + "\n\n" + address,
+            isAlert: true,
+            isPresented: $isAsking,
+            answers: [
+                // First, so that it has the focus: with the usual address, one press is all it takes.
+                .init(title: L10n.string("usenet_direct_install", fallback: "Install")) { install() },
+                .init(title: L10n.string("usenet_direct_change_address", fallback: "Change Address")) {
+                    Task { @MainActor in
+                        // Once this window has closed.
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        isChangingAddress = true
+                    }
+                },
+                .cancel(),
+            ]
+        )
         .background {
             Color.clear.alert(
                 L10n.string("tvos_settings_plugin_repository_url", fallback: "Repository URL"),
@@ -36811,10 +37353,29 @@ private struct UsenetDirectRow: View {
             } message: {
                 Text(L10n.string("usenet_direct_change_address_message", fallback: "Clear it to get the usual address back."))
             }
+            .phoneSettingsInstead {
+                Color.clear.settingsSheet(isPresented: $isChangingAddress) { addressForPhone }
+            }
         }
-        .sheet(item: $settingsScraper) { scraper in
+        .settingsSheet(item: $settingsScraper) { scraper in
             PluginScraperSettingsSheet(scraper: scraper, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
+        }
+    }
+
+    private var addressForPhone: some View {
+        VStack {
+            Color.clear.phoneSettingsHead(
+                L10n.string("tvos_settings_plugin_repository_url", fallback: "Repository URL"),
+                L10n.string("usenet_direct_change_address_message", fallback: "Clear it to get the usual address back.")
+            )
+            Color.clear.phoneSettingsField(
+                L10n.string("tvos_settings_plugin_repository_url", fallback: "Repository URL"), text: $address, hint: "https://.../manifest.json", keys: .url
+            )
+            Color.clear.phoneSettingsAction(L10n.string("usenet_direct_install", fallback: "Install")) {
+                isChangingAddress = false
+                install()
+            }
         }
     }
 
@@ -36953,19 +37514,19 @@ private struct UsenetSettingsSection: View {
             // An account pull may have brought servers and settings in.
             syncToAccount = UsenetSettings.syncChoice() ?? false
         }
-        .sheet(isPresented: $isAddingServer) {
+        .settingsSheet(isPresented: $isAddingServer) {
             UsenetServerEditSheet(server: nil, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .fullScreenCover(item: $tuningServer) { server in
+        .settingsCover(item: $tuningServer) { server in
             UsenetTuneSheet(server: server, accentColor: accentColor)
         }
-        .sheet(item: $editingServer) { server in
+        .settingsSheet(item: $editingServer) { server in
             UsenetServerEditSheet(server: server, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .settingsSearchPage(.usenetSettings, isPresented: $showingUsenetSettings)
-        .fullScreenCover(isPresented: $showingUsenetSettings) {
+        .settingsCover(isPresented: $showingUsenetSettings) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("usenet_more_settings_title", fallback: "Usenet Settings"),
                 subtitle: L10n.string(
@@ -37174,6 +37735,15 @@ private struct UsenetServerRow: View {
             .padding(.horizontal, inCard ? 20 : 0)
         }
         .padding(.bottom, 4)
+        .phoneSettingsRow(
+            server.displayName, subtitleText, value: statusText,
+            buttons: [
+                .init(title: L10n.string("smb_test", fallback: "Test"), act: { if testState != .testing { onTest() } }),
+                .init(title: L10n.string("usenet_tune", fallback: "Tune"), act: onTune),
+                .init(title: L10n.string("action_delete", fallback: "Delete"), role: .destructive, act: onDelete),
+            ],
+            act: onEdit
+        )
     }
 
     private var subtitleText: String {
@@ -37236,6 +37806,7 @@ private struct UsenetConnectionsGuide: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .phoneSettingsNote("", lines.joined(separator: "\n\n"))
     }
 }
 
@@ -37243,7 +37814,7 @@ private struct UsenetServerEditSheet: View {
     let server: UsenetSavedServer?
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
 
@@ -37280,6 +37851,7 @@ private struct UsenetServerEditSheet: View {
                     Text(server == nil
                          ? L10n.string("usenet_add_server", fallback: "Add Server")
                          : L10n.string("usenet_edit_server", fallback: "Edit Server"))
+                        .phoneSettingsHead(server == nil ? L10n.string("usenet_add_server", fallback: "Add Server") : L10n.string("usenet_edit_server", fallback: "Edit Server"))
                         .font(.system(size: 36, weight: .bold))
                         .foregroundColor(.white)
 
@@ -37365,6 +37937,7 @@ private struct UsenetServerEditSheet: View {
 
                     HStack {
                         SMBDialogButton(title: L10n.string("action_cancel", fallback: "Cancel"), isPrimary: false) { dismiss() }
+                            .notForPhone()
                         Spacer()
                         SMBDialogButton(title: L10n.string("action_save", fallback: "Save"), isPrimary: true, enabled: canSave) {
                             save()
@@ -37402,11 +37975,12 @@ private struct UsenetServerEditSheet: View {
 private struct AIOStreamsHostSheet: View {
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.settingsSheetAsPage) private var asPage
     @ObservedObject private var aio = AIOStreamsHost.shared
     @State private var sourceDraft = ""
+    @State private var sheet = UUID()
 
     var body: some View {
         SettingsFeatureSettingsSheet(
@@ -37418,6 +37992,7 @@ private struct AIOStreamsHostSheet: View {
                     qrCode
                     VStack(alignment: .leading, spacing: 10) {
                         Text(statusText)
+                            .phoneSetting { .init(kind: .note, title: statusText, tone: statusTone) }
                             .font(.system(size: 26, weight: .bold))
                             .foregroundColor(statusColor)
                         if let page = aio.configurationPageURL, aio.phase == .running {
@@ -37430,21 +38005,25 @@ private struct AIOStreamsHostSheet: View {
                                     "tvos_settings_aiostreams_config_prompt_edit",
                                     fallback: "Configuration page — scan or open in a browser to edit your configuration (it is not an add-on address):"
                                 ))
+                                .phoneSettingsNote(aio.manifestURL == nil ? L10n.string("tvos_settings_aiostreams_config_prompt_initial", fallback: "Configuration page — open it in a browser on your computer (it is not an add-on address):") : L10n.string("tvos_settings_aiostreams_config_prompt_edit", fallback: "Configuration page — scan or open in a browser to edit your configuration (it is not an add-on address):"))
                                 .font(.system(size: 18, weight: .medium))
                                 .foregroundColor(.white.opacity(0.65))
                                 .fixedSize(horizontal: false, vertical: true)
                             Text(page)
+                                .phoneSettingsLink("", to: URL(string: page), isCode: true)
                                 .font(.system(size: 24, weight: .semibold, design: .monospaced))
                                 .foregroundColor(.white)
                                 .lineLimit(5)
                                 .minimumScaleFactor(0.5)
                         }
                         Text(details)
+                            .phoneSettingsNote(details)
                             .font(.system(size: 19, weight: .medium))
                             .foregroundColor(.white.opacity(0.65))
                             .fixedSize(horizontal: false, vertical: true)
                         if let profile = aio.startupProfile {
                             Text(profile)
+                                .phoneSettingsNote(profile)
                                 .font(.system(size: 17, weight: .medium))
                                 .foregroundColor(.white.opacity(0.55))
                                 .fixedSize(horizontal: false, vertical: true)
@@ -37454,6 +38033,7 @@ private struct AIOStreamsHostSheet: View {
 
                 if let notice = aio.notice {
                     Text(notice)
+                        .phoneSettingsNote(notice)
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundColor(.yellow)
                         .fixedSize(horizontal: false, vertical: true)
@@ -37502,6 +38082,7 @@ private struct AIOStreamsHostSheet: View {
                 )
 
                 Text(L10n.string("tvos_settings_aiostreams_version_header", fallback: "Version"))
+                    .phoneSettingsHeading(L10n.string("tvos_settings_aiostreams_version_header", fallback: "Version"))
                     .font(.system(size: 22, weight: .bold))
                     .foregroundColor(.white)
 
@@ -37630,9 +38211,11 @@ private struct AIOStreamsHostSheet: View {
                 if let previous = aio.previousRun, aio.phase == .stopped || previous.unexpected {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(L10n.string("tvos_settings_aiostreams_last_run", fallback: "Last run") + (previous.date.map { " · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""))
+                            .phoneSettingsNote(L10n.string("tvos_settings_aiostreams_last_run", fallback: "Last run") + (previous.date.map { " · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""))
                             .font(.system(size: 22, weight: .bold))
                             .foregroundColor(.white)
                         Text(previous.summary)
+                            .phoneSettingsNote(previous.summary)
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundColor(previous.unexpected ? .red : .white.opacity(0.8))
                             .fixedSize(horizontal: false, vertical: true)
@@ -37640,17 +38223,20 @@ private struct AIOStreamsHostSheet: View {
                         ForEach(Array(previous.lines.enumerated()), id: \.offset) { _, line in
                             logLine(line)
                         }
+                        .phoneSettingsLog(Array(previous.lines), isLive: true)
                     }
                 }
 
                 if !aio.logLines.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(L10n.string("tvos_settings_aiostreams_log", fallback: "Log"))
+                            .phoneSettingsHeading(L10n.string("tvos_settings_aiostreams_log", fallback: "Log"))
                             .font(.system(size: 22, weight: .bold))
                             .foregroundColor(.white)
                         ForEach(Array(aio.logLines.suffix(80).enumerated()), id: \.offset) { _, line in
                             logLine(line)
                         }
+                        .phoneSettingsLog(aio.logLines, isLive: true)
                     }
                 }
 
@@ -37663,18 +38249,17 @@ private struct AIOStreamsHostSheet: View {
                     ) {
                         dismiss()
                     }
+                    .notForPhone()
                 }
             }
             .settingsEntryAnchor()
         }
         .onAppear {
-            aio.setLogVisible(true)
-            aio.setConfigurationSheetVisible(true)
+            aio.setSheet(sheet, isOpen: true)
             sourceDraft = aio.source
         }
         .onDisappear {
-            aio.setLogVisible(false)
-            aio.setConfigurationSheetVisible(false)
+            aio.setSheet(sheet, isOpen: false)
         }
         .onChange(of: scenePhase) { _, phase in
             aio.configurationSheetSceneChanged(isActive: phase == .active)
@@ -37722,11 +38307,19 @@ private struct AIOStreamsHostSheet: View {
     }
 
     private var statusColor: Color {
+        switch statusTone {
+        case .good: return .green
+        case .bad: return .red
+        default: return .white
+        }
+    }
+
+    private var statusTone: PhoneSetting.Tone? {
         switch aio.phase {
-        case .running: return .green
-        case .exited(0) where aio.runKind == .nodeTest: return .green
-        case .starting, .stopped: return .white
-        default: return .red
+        case .running: return .good
+        case .exited(0) where aio.runKind == .nodeTest: return .good
+        case .starting, .stopped: return nil
+        default: return .bad
         }
     }
 
