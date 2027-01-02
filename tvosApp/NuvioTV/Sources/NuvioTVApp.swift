@@ -547,6 +547,9 @@ enum TVTab: Hashable, Identifiable, CaseIterable {
         return tabs
     }
 
+    /// What the phone calls it.
+    var phoneMark: String { self == .party ? "party" : rawValue.lowercased().replacingOccurrences(of: " ", with: "") }
+
     /// Settings → Layout & Discovery → Discovery → Discover Entry (Sidebar).
     static var isDiscoverTabEnabled: Bool {
         ProfileSettings.current.string(forKey: SettingsKey.discoverLocation) == "Sidebar"
@@ -1315,6 +1318,7 @@ struct ContentView: View {
         .environmentObject(announcementService)
         // Apply selected app language (locale + L10n catalog) and refresh UI on change.
         .appliesAppLocale()
+        .onReceive(profileViewModel.$profiles) { PhoneMenu.shared.profiles = $0 }
         .onChange(of: profileViewModel.activeProfile?.id) { _, newID in
             cancelTopShelfResumeProgressRefresh()
             AppLocaleManager.shared.reloadFromProfileStore()
@@ -2342,12 +2346,21 @@ struct ContentView: View {
             }
             return
         }
+        let wasPlaying = activeScreen.isPlayer
         leaveScreensForVoice()
         switch kind {
         case "tab":
-            if let tab = (TVTab.allCases + [.profile]).first(where: { $0.rawValue.lowercased() == value }) { selectedTab = tab }
+            if let tab = (TVTab.allCases + [.profile]).first(where: { $0.phoneMark == value }) { selectedTab = tab }
         case "row":
             _ = openCatalogForVoice("", id: value, words: "Phone", loosely: false)
+        case "channel":
+            selectedTab = .liveTV
+            inbox.titleTask = Task { @MainActor in
+                // Once the video before is gone: its end would stop the channel too.
+                if wasPlaying { try? await Task.sleep(for: .milliseconds(600)) }
+                guard !Task.isCancelled else { return }
+                IPTVHomeLiveSnapshotStore.shared.setPendingAutoTuneChannelID(value)
+            }
         case "resume":
             guard let item = Self.continueWatchingItem(forShelfID: value) else { return }
             inbox.titleTask = Task { @MainActor in
@@ -21969,10 +21982,11 @@ final class TVHomeStore: ObservableObject {
         }
     }
 
-    nonisolated static func loadCollectionSections() -> [TVHomeSection] {
+    /// - Parameter id: a profile that isn't on, for a phone that plays under it.
+    nonisolated static func loadCollectionSections(ofProfile id: String? = nil) -> [TVHomeSection] {
         let disabledCollectionIDs = TVHomeCatalogOrder.disabledCollectionIds()
-        let profileID = CollectionsStore.activeProfileId
-        return CollectionsStore.collections().compactMap { collection in
+        let profileID = id ?? CollectionsStore.activeProfileId
+        return (id.map(CollectionsStore.collections(ofProfile:)) ?? CollectionsStore.collections()).compactMap { collection in
             guard !disabledCollectionIDs.contains(collection.id), !collection.folders.isEmpty else { return nil }
             let cardStyles = CollectionTVAppCardStyles.styles(collectionID: collection.id, profileID: profileID)
             let folders = collection.folders.map { folder in

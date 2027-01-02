@@ -53,7 +53,8 @@ final class StreamsRepository: ObservableObject {
     /// Actor-backed success-only cache (no permanent failure entries).
     private static let manifestCache = StreamManifestCache()
 
-    private init() {
+    /// Its own for a phone that plays by itself (`PhoneOwn`); everything else shares one.
+    init() {
         profileChangeObserver = NotificationCenter.default.addObserver(
             forName: ProfileSettings.activeProfileChangedNotification,
             object: nil,

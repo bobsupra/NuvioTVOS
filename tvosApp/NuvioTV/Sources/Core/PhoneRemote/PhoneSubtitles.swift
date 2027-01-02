@@ -18,22 +18,38 @@ final class PhoneSubtitles {
     /// Pictures are larger: only the ones that come soon.
     nonisolated static let soon = 20.0
 
+    /// One subtitle: its lines by the time of the source, and how much later they are shown.
+    struct Track {
+        var cues: [SubtitleCue] = []
+        var delay = 0.0
+        /// Lines of an ASS script, with its marks.
+        var isStyled = false
+    }
+
     /// - Parameter shift: what separates the time of the subtitles from the time of the page's video.
     func lines(of player: PlayerViewModel, shift: Double) -> [String: Any] {
         guard let controller = player.aetherController else { return ["l": []] }
-        let layer = controller.subtitleOverlayState, style = player.subtitleStyle, delay = Double(player.subtitleDelayMs) / 1000
+        let layer = controller.subtitleOverlayState, delay = Double(player.subtitleDelayMs) / 1000, translation = controller.subtitleTranslationState
+        return lines(
+            of: Track(cues: layer.cues, delay: layer.primaryAppliesDelay ? delay : 0, isStyled: layer.isASSActive),
+            and: Track(cues: layer.secondaryCues, delay: layer.secondaryAppliesDelay ? delay : 0, isStyled: layer.isSecondaryASSActive),
+            around: layer.sourceTime, shift: shift, place: player.secondarySubtitlePosition, style: player.subtitleStyle, translated: { translation.translatedText(for: $0) })
+    }
+
+    func lines(
+        of first: Track, and second: Track, around time: Double, shift: Double, place: DualSubtitlePosition, style: SubtitleStyle, translated: @escaping (SubtitleCue) -> String? = { _ in nil }
+    ) -> [String: Any] {
         let strips = ProfileSettings.current.object(forKey: SettingsKey.subtitleStripSDH) as? Bool ?? false
         let isTop = style.verticalAlignment.caseInsensitiveCompare("Top") == .orderedSame
-        let place = player.secondarySubtitlePosition.resolvedPlacement(
-            primaryHasPlainBottomText: !layer.isASSActive && !layer.cues.isEmpty, primaryIsTopAligned: isTop)
+        let place = place.resolvedPlacement(primaryHasPlainBottomText: !first.isStyled && !first.cues.isEmpty, primaryIsTopAligned: isTop)
         var kept: Set<String> = []
-        func side(_ cues: [SubtitleCue], delay: Double, isStyled: Bool, second: Int?, translated: (SubtitleCue) -> String?) -> [[String: Any]] {
-            let now = layer.sourceTime - delay, turned = PreFlippedSubtitles.detect(in: cues)
+        func side(_ track: Track, second: Int?, translated: (SubtitleCue) -> String?) -> [[String: Any]] {
+            let now = time - track.delay, turned = PreFlippedSubtitles.detect(in: track.cues)
             var seen: Set<String> = []
-            return Self.around(cues, now).compactMap { cue in
-                guard var line = Self.line(cue, isStyled: isStyled, strips: strips, translated: translated(cue)) else { return nil }
-                line["a"] = Self.short(cue.startTime + delay - shift)
-                line["z"] = Self.short(cue.endTime + delay - shift)
+            return Self.around(track.cues, now).compactMap { cue in
+                guard var line = Self.line(cue, isStyled: track.isStyled, strips: strips, translated: translated(cue)) else { return nil }
+                line["a"] = Self.short(cue.startTime + track.delay - shift)
+                line["z"] = Self.short(cue.endTime + track.delay - shift)
                 if let second { line["w"] = second }
                 if turned, let text = line["t"] as? String {
                     let right = NSMutableAttributedString(string: text)
@@ -46,16 +62,14 @@ final class PhoneSubtitles {
                     guard cue.endTime > now - 2, cue.startTime < now + Self.soon else { return line }
                     kept.insert(mark)
                     draw(image.cgImage, mark)
-                } else if isStyled, !seen.insert("\(line["t"] ?? "")|\(line["a"] ?? "")|\(line["z"] ?? "")").inserted {
+                } else if track.isStyled, !seen.insert("\(line["t"] ?? "")|\(line["a"] ?? "")|\(line["z"] ?? "")").inserted {
                     // Layers of one line, each with a part of its outline or shadow.
                     return nil
                 }
                 return line
             }
         }
-        let translation = controller.subtitleTranslationState
-        let all = side(layer.cues, delay: layer.primaryAppliesDelay ? delay : 0, isStyled: layer.isASSActive, second: nil) { translation.translatedText(for: $0) }
-            + side(layer.secondaryCues, delay: layer.secondaryAppliesDelay ? delay : 0, isStyled: layer.isSecondaryASSActive, second: place == .stackedAbovePrimary ? 1 : place == .top ? 2 : 3) { _ in nil }
+        let all = side(first, second: nil, translated: translated) + side(second, second: place == .stackedAbovePrimary ? 1 : place == .top ? 2 : 3) { _ in nil }
         for mark in pictures.keys where !kept.contains(mark) { pictures[mark] = nil }
         for (mark, task) in making where !kept.contains(mark) { task.cancel(); making[mark] = nil }
         return all.isEmpty ? ["l": []] : ["l": all, "s": Self.look(style)]

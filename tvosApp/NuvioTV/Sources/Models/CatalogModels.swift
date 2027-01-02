@@ -14432,8 +14432,33 @@ enum ProfileSettings {
 
     /// Settings store for the active profile. `.standard` until one is loaded
     /// (e.g. on the login / "Who's watching?" screens).
-    private(set) static var current: UserDefaults = .standard
-    private(set) static var activeProfileID: String?
+    private(set) static var current: UserDefaults {
+        get { lent?.store ?? shown }
+        set { shown = newValue }
+    }
+    private(set) static var activeProfileID: String? {
+        get { lent?.id ?? televisionProfileID }
+        set { televisionProfileID = newValue }
+    }
+    nonisolated(unsafe) private static var shown: UserDefaults = .standard
+    /// The one that is on, whoever asks.
+    nonisolated(unsafe) private(set) static var televisionProfileID: String?
+
+    private struct Lent: @unchecked Sendable {
+        let id: String
+        let store: UserDefaults
+    }
+    @TaskLocal private static var lent: Lent?
+
+    /// Done under a profile that isn't the one on the television: it and every task it starts reads and writes that one's
+    /// settings and add-ons. One that was never opened on this Apple TV has none yet, so it goes by those of the television.
+    static func under<T>(_ profile: String, _ work: () throws -> T) rethrows -> T {
+        let store = store(for: profile)
+        guard profile != televisionProfileID, store.bool(forKey: seededFlag) else { return try $lent.withValue(nil, operation: work) }
+        return try $lent.withValue(Lent(id: profile, store: store), operation: work)
+    }
+
+    static func hasSettings(_ profile: String) -> Bool { profile == televisionProfileID || store(for: profile).bool(forKey: seededFlag) }
 
     /// Stable Keychain namespace for secrets belonging to the active profile.
     static var activeProfileScope: String { activeProfileID ?? "default" }
@@ -15072,4 +15097,122 @@ func trimmedNonEmpty(_ value: String?) -> String? {
     guard let value else { return nil }
     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? nil : trimmed
+}
+
+// MARK: - The Continue Watching of a profile that isn't on
+
+/// For a phone that plays on its own under another profile than the television's. Read from the files and written back at
+/// once: the caches and the Top Shelf belong to the profile that is on.
+extension ContinueWatchingStore {
+    static func items(ofProfile id: String) -> [ContinueWatchingItem] {
+        guard id != activeProfileId else { return items() }
+        waitForPendingWrites()
+        guard let data = data(for: storageKey(for: id)), let all = try? makeDecoder().decode([ContinueWatchingItem].self, from: data) else { return [] }
+        return all.filter { shouldKeep(position: $0.position, duration: $0.duration) }.sorted { $0.recencySortDate > $1.recencySortDate }
+    }
+
+    static func item(for meta: NuvioMeta, ofProfile id: String) -> ContinueWatchingItem? {
+        items(ofProfile: id).first { $0.meta.id == meta.id || WatchedStore.sameContent($0.meta, meta) }
+    }
+
+    /// Where the title or the episode was left, nil when it is to start from the beginning.
+    static func resumePosition(for meta: NuvioMeta, season: Int?, episode: Int?, ofProfile id: String) -> Double? {
+        guard id != activeProfileId else { return resumePosition(for: meta, season: season, episode: episode) }
+        guard let record = WatchProgressLedger.record(contentId: meta.id, season: season, episode: episode, profileId: id), !WatchProgressLedger.isComplete(record) else { return nil }
+        return clampedResume(position: record.position, duration: record.duration)
+    }
+
+    static func save(meta: NuvioMeta, streamUrl: String, position: Double, duration: Double, episode: NuvioVideo?, ofProfile id: String) {
+        guard id != activeProfileId else {
+            return save(meta: meta, streamUrl: streamUrl, position: position, duration: duration, season: episode?.season, episode: episode?.episode, episodeId: episode?.id)
+        }
+        guard position.isFinite, duration.isFinite, position > 0, duration >= 60 else { return }
+        note(meta, episode, position, duration, id)
+        guard shouldKeep(position: position, duration: duration) else { return remove(metaId: meta.id, ofProfile: id) }
+        put(ContinueWatchingItem(
+            meta: meta, streamUrl: streamUrl, position: position, duration: duration, lastWatchedAt: Date(),
+            season: episode?.season, episode: episode?.episode, released: episode?.released), id)
+    }
+
+    /// Seen to the end, with the next episode as what goes on.
+    static func complete(meta: NuvioMeta, duration: Double, episode: NuvioVideo?, next: NuvioVideo?, ofProfile id: String) {
+        guard duration.isFinite, duration > 0 else { return }
+        if id == activeProfileId {
+            markPlaybackCompleted(meta: meta, duration: duration, season: episode?.season, episode: episode?.episode)
+            if let next { saveUpNext(meta: meta, duration: duration, season: next.season, episode: next.episode, released: next.released, seedSeason: episode?.season) }
+            return
+        }
+        note(meta, episode, duration, duration, id)
+        remove(metaId: meta.id, ofProfile: id)
+        guard let next else { return }
+        put(ContinueWatchingItem(
+            meta: meta, streamUrl: "", position: 1, duration: max(duration, 120), lastWatchedAt: Date(), season: next.season, episode: next.episode,
+            released: next.released, isUpNext: true, upNextSeedSeason: episode?.season), id)
+    }
+
+    static func remove(metaId: String, ofProfile id: String) {
+        guard id != activeProfileId else { return remove(metaId: metaId) }
+        let all = items(ofProfile: id), left = all.filter { $0.meta.id != metaId }
+        if left.count != all.count { write(left, id) }
+    }
+
+    private static func note(_ meta: NuvioMeta, _ episode: NuvioVideo?, _ position: Double, _ duration: Double, _ id: String) {
+        WatchProgressLedger.upsert(WatchProgressRecord(
+            progressKey: WatchProgressLedger.progressKey(contentId: meta.id, season: episode?.season, episode: episode?.episode),
+            contentId: meta.id, contentType: meta.isSeries ? "series" : "movie",
+            videoId: WatchProgressLedger.videoId(contentId: meta.id, season: episode?.season, episode: episode?.episode),
+            season: episode?.season, episode: episode?.episode, position: position, duration: duration, lastWatchedAt: Date(), isPendingPush: true
+        ), profileId: id)
+    }
+
+    private static func put(_ item: ContinueWatchingItem, _ id: String) { write([item] + items(ofProfile: id).filter { $0.meta.id != item.meta.id }, id) }
+
+    private static func write(_ items: [ContinueWatchingItem], _ id: String) {
+        let key = storageKey(for: id)
+        guard let url = storageURL(for: key), let data = try? makeEncoder().encode(Array(items.prefix(maxItems))) else { return }
+        diskWrites.sync { try? writeAndVerify(data, to: url) }
+        // The television has switched to this profile meanwhile.
+        if cacheLock.withLock({ cachedKey == key }) {
+            invalidateCache()
+            NotificationCenter.default.post(name: changedNotification, object: nil)
+        }
+    }
+}
+
+extension WatchedStore {
+    static func snapshot(ofProfile id: String) -> WatchedSnapshot {
+        id == activeProfileId ? currentSnapshot() : WatchedSnapshot(items: items(profileId: id), source: .nuvioSync, additionalVisibleSources: [])
+    }
+
+    /// The whole title, or one episode of it, in a profile that isn't on.
+    static func set(_ isWatched: Bool, _ meta: NuvioMeta, _ episodes: [NuvioVideo?], ofProfile id: String) {
+        var all = items(profileId: id)
+        for episode in episodes {
+            all.removeAll { sameContent($0.meta, meta) && $0.season == episode?.season && $0.episode == episode?.episode }
+            if isWatched { all.append(manualMark(meta: meta, watchedAt: Date(), season: episode?.season, episode: episode?.episode, source: .nuvioSync, currentItems: all)) }
+        }
+        replaceAll(all, profileId: id)
+    }
+}
+
+extension CollectionsStore {
+    static func collections(ofProfile id: String) -> [NuvioCollection] {
+        guard id != activeProfileId else { return collections() }
+        guard let data = readData(forKey: storageKey(for: id)), let rows = parseCollectionsArray(from: data) else { return [] }
+        return rows.compactMap { row in (try? JSONSerialization.data(withJSONObject: row)).flatMap { try? JSONDecoder().decode(NuvioCollection.self, from: $0) } }
+    }
+}
+
+extension LibraryStore {
+    static func set(_ isKept: Bool, _ meta: NuvioMeta, ofProfile id: String) {
+        let key = itemKey(meta)
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        var envelope = readEnvelopeLocked(forProfileId: id)
+        let item = isKept ? LibraryStoreItem(meta: meta, addedAt: Date()) : nil
+        envelope.items.removeAll { itemKey($0) == key }
+        if let item { envelope.items = upserting(item, into: envelope.items) }
+        envelope.mutations[key] = Mutation(token: UUID(), item: item, acknowledgedGeneration: nil)
+        _ = persistEnvelopeLocked(envelope, forProfileId: id)
+    }
 }

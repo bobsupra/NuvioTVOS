@@ -113,6 +113,72 @@ struct SkipMarking: Equatable {
     mutating func endWithVideo() {
         if step == .end, what == .ending { (end, usual) = (nil, nil) }
     }
+
+    /// - Parameter all: the times known of it by now, the first one first.
+    mutating func choose(_ what: What, knowing all: [SkipInterval]) {
+        let place = noticed, scenes = what == .opening || what == .recap ? [] : zip(all, all.dropFirst()).map { HeardOpening(start: $0.endTime, end: $1.startTime) }
+        if what == .scene, all.isEmpty { return }
+        (self.what, step, jump, self.scenes, ending, end) = (what, .start, 10, scenes, nil, nil)
+        usual = nil
+        switch what {
+        case .opening, .recap:
+            let isNear = place > 5 && place < min(900, duration * 0.4), usual = what == .recap ? 60 : 90
+            start = Int(all.first?.startTime ?? (isNear ? place : 0))
+            end = Int(all.first?.endTime ?? Double(start + usual))
+            if all.isEmpty { self.usual = usual }
+        case .ending:
+            let isNear = place > duration * 0.75
+            start = min(Int(all.first?.startTime ?? (isNear ? place : max(0, duration - (isFilm ? 480 : 120)))), last - 10)
+            if let known = all.last, !known.reachesEnd(of: duration) { end = Int(known.endTime) }
+        case .scene:
+            guard let first = all.first, let known = all.last else { return }
+            let (from, to) = (Int(first.startTime), Int(known.endTime))
+            ending = (from, to)
+            start = scenes.first.map { Int($0.start) } ?? (Int(place) > from && Int(place) < to - 10 ? Int(place) : min(from + 30, to - 10))
+            end = scenes.first.map { Int($0.end) } ?? min(start + 30, min(to, last))
+            if scenes.isEmpty { usual = 30 }
+        }
+    }
+
+    /// Sets what is shown. The jump stays as the viewer chose it: single seconds are chosen with down.
+    mutating func select() {
+        switch step {
+        case .start:
+            if let end = usual.map({ start + $0 }) ?? end { self.end = min(max(end, start + Self.shortest), ending?.to ?? last) }
+            step = .end
+        case .end:
+            step = .check
+        case .choose, .check, .trying:
+            break
+        }
+    }
+
+    mutating func goBack() {
+        step = step == .start ? .choose : step == .end ? .start : .end
+    }
+
+    /// The button's name, by what is missing. Most episodes have no recap, so that one is only named beside the opening.
+    static func offer(of what: What, isFilm: Bool, hasRecap: Bool) -> String {
+        if what == .opening {
+            return hasRecap ? L10n.string("player_mark_offer_opening", fallback: "Mark Opening") : L10n.string("player_mark_offer_opening_recap", fallback: "Mark Opening or Recap")
+        }
+        return isFilm ? L10n.string("player_mark_offer_credits", fallback: "Mark Credits") : L10n.string("player_mark_offer_ending", fallback: "Mark Ending")
+    }
+
+    /// For the rows: "41:02–44:58 · Sound", or that nothing is known.
+    static func detail(of what: What, knowing all: [SkipInterval], isFilm: Bool, isSeasonWithout: Bool, isEpisodeWithout: Bool) -> String {
+        guard let first = all.first, let last = all.last else {
+            if what == .opening, isSeasonWithout { return L10n.string("player_mark_none_in_season", fallback: "None in this season") }
+            if what == .opening, isEpisodeWithout { return L10n.string("player_mark_none_in_episode", fallback: "None in this episode") }
+            guard what == .scene else { return L10n.string("player_mark_not_found", fallback: "Not found") }
+            return isFilm ? L10n.string("player_mark_credits_first", fallback: "Mark the credits first") : L10n.string("player_mark_ending_first", fallback: "Mark the ending first")
+        }
+        if what == .scene {
+            let scenes = zip(all, all.dropFirst()).map { "\(PlayerTime.formatted(time: $0.endTime))–\(PlayerTime.formatted(time: $1.startTime))" }
+            return scenes.isEmpty ? L10n.string("tvos_common_none", fallback: "None") : scenes.joined(separator: ", ")
+        }
+        return ["\(PlayerTime.formatted(time: first.startTime))–\(PlayerTime.formatted(time: last.endTime))", first.sourceLabel].compactMap { $0 }.joined(separator: " · ")
+    }
 }
 
 /// What was marked, by the title and the length of its file.
@@ -238,7 +304,7 @@ extension PlayerViewModel {
         }
     }
 
-    private nonisolated static func databasePlace(
+    nonisolated static func databasePlace(
         _ meta: NuvioMeta, _ numbers: (season: Int, episode: Int)?, anime ids: [String], mayBeAnime: Bool
     ) async -> OpeningEpisode? {
         guard let numbers else { return await databaseFilm(meta, mayBeAnime: mayBeAnime) }
@@ -334,14 +400,7 @@ extension PlayerViewModel {
             && !showSettingsPanel && !showScenePanel && !isSceneDetailVisible && !postPlayState.isVisible && sidePanel == nil
     }
 
-    /// The button's name, by what is missing. Most episodes have no recap, so that one is only named beside the opening.
-    var unfoundLabel: String {
-        if unfound.first == .opening {
-            return times(of: .recap).isEmpty ? L10n.string("player_mark_offer_opening_recap", fallback: "Mark Opening or Recap")
-                : L10n.string("player_mark_offer_opening", fallback: "Mark Opening")
-        }
-        return isMarkingFilm ? L10n.string("player_mark_offer_credits", fallback: "Mark Credits") : L10n.string("player_mark_offer_ending", fallback: "Mark Ending")
-    }
+    var unfoundLabel: String { SkipMarking.offer(of: unfound.first ?? .ending, isFilm: isMarkingFilm, hasRecap: !times(of: .recap).isEmpty) }
 
     /// The Skip button's times of the opening or the recap, or of the ending with all its parts.
     private func times(of what: SkipMarking.What) -> [SkipInterval] {
@@ -354,20 +413,8 @@ extension PlayerViewModel {
         }.sorted { $0.startTime < $1.startTime }
     }
 
-    /// For the rows: "41:02–44:58 · Sound", or that nothing is known.
     func markDetail(of what: SkipMarking.What) -> String {
-        let all = times(of: what)
-        guard let first = all.first, let last = all.last else {
-            if what == .opening, isSeasonWithoutOpening { return L10n.string("player_mark_none_in_season", fallback: "None in this season") }
-            if what == .opening, isEpisodeWithoutOpening { return L10n.string("player_mark_none_in_episode", fallback: "None in this episode") }
-            guard what == .scene else { return L10n.string("player_mark_not_found", fallback: "Not found") }
-            return isMarkingFilm ? L10n.string("player_mark_credits_first", fallback: "Mark the credits first") : L10n.string("player_mark_ending_first", fallback: "Mark the ending first")
-        }
-        if what == .scene {
-            let scenes = zip(all, all.dropFirst()).map { "\(PlayerTime.formatted(time: $0.endTime))–\(PlayerTime.formatted(time: $1.startTime))" }
-            return scenes.isEmpty ? L10n.string("tvos_common_none", fallback: "None") : scenes.joined(separator: ", ")
-        }
-        return ["\(PlayerTime.formatted(time: first.startTime))–\(PlayerTime.formatted(time: last.endTime))", first.sourceLabel].compactMap { $0 }.joined(separator: " · ")
+        SkipMarking.detail(of: what, knowing: times(of: what), isFilm: isMarkingFilm, isSeasonWithout: isSeasonWithoutOpening, isEpisodeWithout: isEpisodeWithoutOpening)
     }
 
     var canMarkScene: Bool { !times(of: .scene).isEmpty }
@@ -398,28 +445,7 @@ extension PlayerViewModel {
 
     func chooseMark(_ what: SkipMarking.What) {
         guard var made = marking, made.step == .choose else { return }
-        let duration = made.duration, place = made.noticed, all = times(of: what)
-        let scenes = what == .opening || what == .recap ? [] : zip(all, all.dropFirst()).map { HeardOpening(start: $0.endTime, end: $1.startTime) }
-        (made.what, made.step, made.jump, made.scenes, made.ending, made.end) = (what, .start, 10, scenes, nil, nil)
-        made.usual = nil
-        switch what {
-        case .opening, .recap:
-            let isNear = place > 5 && place < min(900, duration * 0.4), usual = what == .recap ? 60 : 90
-            made.start = Int(all.first?.startTime ?? (isNear ? place : 0))
-            made.end = Int(all.first?.endTime ?? Double(made.start + usual))
-            if all.isEmpty { made.usual = usual }
-        case .ending:
-            let isNear = place > duration * 0.75
-            made.start = min(Int(all.first?.startTime ?? (isNear ? place : max(0, duration - (made.isFilm ? 480 : 120)))), made.last - 10)
-            if let last = all.last, !last.reachesEnd(of: duration) { made.end = Int(last.endTime) }
-        case .scene:
-            guard let first = all.first, let last = all.last else { return }
-            let (from, to) = (Int(first.startTime), Int(last.endTime))
-            made.ending = (from, to)
-            made.start = scenes.first.map { Int($0.start) } ?? (Int(place) > from && Int(place) < to - 10 ? Int(place) : min(from + 30, to - 10))
-            made.end = scenes.first.map { Int($0.end) } ?? min(made.start + 30, min(to, made.last))
-            if scenes.isEmpty { made.usual = 30 }
-        }
+        made.choose(what, knowing: times(of: what))
         marking = made
         lookAtMark()
     }
@@ -448,19 +474,8 @@ extension PlayerViewModel {
 
     func changeMarkingJump(isWider: Bool) { changeMarking { if $0.step == .start || $0.step == .end { $0.changeJump(isWider: isWider) } } }
 
-    /// Sets what is shown. The jump stays as the viewer chose it: single seconds are chosen with down.
     func markingSelect() {
-        changeMarking { made in
-            switch made.step {
-            case .start:
-                if let end = made.usual.map({ made.start + $0 }) ?? made.end { made.end = min(max(end, made.start + SkipMarking.shortest), made.ending?.to ?? made.last) }
-                made.step = .end
-            case .end:
-                made.step = .check
-            case .choose, .check, .trying:
-                break
-            }
-        }
+        changeMarking { $0.select() }
     }
 
     /// Back goes one step back, and from the first one away.
@@ -471,13 +486,7 @@ extension PlayerViewModel {
             markingTask?.cancel()
             return
         }
-        changeMarking {
-            switch $0.step {
-            case .start: $0.step = .choose
-            case .end: $0.step = .start
-            default: $0.step = .end
-            }
-        }
+        changeMarking { $0.goBack() }
     }
 
     func changeMark() { changeMarking { $0.step = .start } }

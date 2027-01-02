@@ -94,7 +94,7 @@ final class PhonePlayer {
         if let offer = marking.offer(of: player) { now["mark"] = offer }
         if let next = player.nextEpisode {
             // Its title waits in the list, which knows what was watched.
-            now["next"] = ["s": next.season, "e": next.episode, "t": hidesTitles ? "" : String(next.title.prefix(80))] as [String: Any]
+            now["next"] = ["s": next.season, "e": next.episode, "t": Self.hidesTitles ? "" : String(next.title.prefix(80))] as [String: Any]
         }
         now.merge(controls(of: player)) { $1 }
         return now
@@ -119,18 +119,21 @@ final class PhonePlayer {
             look["g"] = badges.lines
         }
         if player.showNextEpisodeCard, let next = player.nextEpisode {
-            let hides = hidesTitles, veils = settings.bool(forKey: SettingsKey.blurUnwatchedEpisodes)
-            var card: [String: Any] = [
-                "t": player.isShufflingEpisodes ? L10n.string("player_next_episode_shuffled", fallback: "🔀 Shuffle") : L10n.string("player_next_episode", fallback: "Next Episode"),
-                "n": "S\(next.season) E\(next.episode)" + (hides || next.title.isEmpty ? "" : " • " + String(next.title.prefix(80))),
-                "play": player.isAdvancingEpisode ? L10n.string("player_starting", fallback: "Starting…") : L10n.string("action_play", fallback: "Play"),
-            ]
-            if let still = next.thumbnail.flatMap(URL.init(string:)) { card["p"] = PhoneStreams.shared.logo(still) }
-            if veils { card["veil"] = true }
-            if player.nextEpisodeCountdown != nil { card["stop"] = L10n.string("cancel", fallback: "Cancel") }
-            look["card"] = card
+            look["card"] = Self.card(of: next, isShuffled: player.isShufflingEpisodes, isStarting: player.isAdvancingEpisode, canStop: player.nextEpisodeCountdown != nil)
         }
         return look
+    }
+
+    static func card(of next: NuvioVideo, isShuffled: Bool = false, isStarting: Bool, canStop: Bool) -> [String: Any] {
+        var card: [String: Any] = [
+            "t": isShuffled ? L10n.string("player_next_episode_shuffled", fallback: "🔀 Shuffle") : L10n.string("player_next_episode", fallback: "Next Episode"),
+            "n": "S\(next.season) E\(next.episode)" + (hidesTitles || next.title.isEmpty ? "" : " • " + String(next.title.prefix(80))),
+            "play": isStarting ? L10n.string("player_starting", fallback: "Starting…") : L10n.string("action_play", fallback: "Play"),
+        ]
+        if let still = next.thumbnail.flatMap(URL.init(string:)) { card["p"] = PhoneStreams.shared.logo(still) }
+        if ProfileSettings.current.bool(forKey: SettingsKey.blurUnwatchedEpisodes) { card["veil"] = true }
+        if canStop { card["stop"] = L10n.string("cancel", fallback: "Cancel") }
+        return card
     }
 
     /// What is playing, never told to the phone.
@@ -147,7 +150,7 @@ final class PhonePlayer {
 
     nonisolated static func seconds(_ time: Double) -> Int { time.isFinite ? Int(min(max(time, 0), 1e6)) : 0 }
 
-    private var hidesTitles: Bool { ProfileSettings.current.bool(forKey: SettingsKey.hideUnwatchedEpisodeTitles) }
+    static var hidesTitles: Bool { ProfileSettings.current.bool(forKey: SettingsKey.hideUnwatchedEpisodeTitles) }
 
     /// The opening and the ending for the line the phone seeks on, in the colors they have on the TV.
     var marks: [[String: Any]] {
@@ -171,14 +174,9 @@ final class PhonePlayer {
     /// - Parameter similar: whether this phone shows More Like This too; nobody is asked for it otherwise.
     func details(similar: Bool) -> [String: Any] {
         guard shown == nil, let player = open, let meta = player.activeMeta else { return [:] }
-        var details: [String: Any] = [:]
-        if let about = player.pauseOverlayDescription?.trimmingCharacters(in: .whitespacesAndNewlines), !about.isEmpty { details["about"] = String(about.prefix(1200)) }
-        let isEpisode = player.currentEpisodeVideo != nil && !player.isStandalonePlaybackSession
-        let facts = [meta.year.map(String.init), isEpisode ? nil : NuvioRuntimeDisplay.formatted(meta.runtime), meta.certification, meta.genres?.prefix(2).joined(separator: ", ")]
-        details["facts"] = facts.compactMap { $0 }.filter { !$0.isEmpty }.map { String($0.prefix(40)) }
         let playing = player.availableSources.first(where: player.isCurrentSource)
             ?? NuvioStream(url: nil, name: player.activeFilename, description: nil, addonName: player.activeAddonName, videoSize: player.activeVideoSize)
-        details.merge(Self.source(of: playing)) { $1 }
+        var details = Self.details(of: meta, isEpisode: player.currentEpisodeVideo != nil && !player.isStandalonePlaybackSession, about: player.pauseOverlayDescription, stream: playing)
         if let track = (player.audioTracks + player.externalAudioTracks).first(where: \.isSelected) {
             details["audio"] = Self.language(of: track)
         }
@@ -187,6 +185,14 @@ final class PhonePlayer {
             findRelated(to: meta)
             if let related, related.id == meta.id, !related.titles.isEmpty { details["like"] = related.titles.map(Self.line) }
         }
+        return details
+    }
+
+    static func details(of meta: NuvioMeta, isEpisode: Bool, about: String?, stream: NuvioStream) -> [String: Any] {
+        var details = source(of: stream)
+        if let about = about?.trimmingCharacters(in: .whitespacesAndNewlines), !about.isEmpty { details["about"] = String(about.prefix(1200)) }
+        let facts = [meta.year.map(String.init), isEpisode ? nil : NuvioRuntimeDisplay.formatted(meta.runtime), meta.certification, meta.genres?.prefix(2).joined(separator: ", ")]
+        details["facts"] = facts.compactMap { $0 }.filter { !$0.isEmpty }.map { String($0.prefix(40)) }
         return details
     }
 
@@ -259,11 +265,11 @@ final class PhonePlayer {
         return Self.season(wanted, of: meta, guide: player.spoilerEpisodeGuide, playing: player.currentEpisodeVideo)
     }
 
-    static func season(_ wanted: Int?, of meta: NuvioMeta, guide: [NuvioVideo], playing: NuvioVideo?) -> [String: Any] {
+    static func season(_ wanted: Int?, of meta: NuvioMeta, guide: [NuvioVideo], playing: NuvioVideo?, profile: String? = nil) -> [String: Any] {
         var seasons: [Int] = []
         for episode in guide where !seasons.contains(episode.season) { seasons.append(episode.season) }
         let hidesTitles = ProfileSettings.current.bool(forKey: SettingsKey.hideUnwatchedEpisodeTitles), blurs = ProfileSettings.current.bool(forKey: SettingsKey.blurUnwatchedEpisodes)
-        let snapshot = WatchedStore.currentSnapshot()
+        let snapshot = profile.map(WatchedStore.snapshot(ofProfile:)) ?? WatchedStore.currentSnapshot()
         let proven = EpisodeSpoilerPolicy.watchedEpisodeKeys(for: meta, in: guide, snapshot: snapshot)
         let watched = proven.union(snapshot.catalogWatchedEpisodeKeys(meta: meta))
         let ahead = guide.first { $0.season > 0 && !watched.contains(EpisodeSpoilerPolicy.episodeKey(for: $0)) }
@@ -298,15 +304,25 @@ final class PhonePlayer {
             return film(at: place, engine.secondScreenClock, player, engine.secondScreenSourceShift)
         }
         if let copy, engine?.plays(copy) != true { dropCopy() }
-        if copy == nil { copy = engine?.makeSecondScreenCopy() }
+        if copy == nil, let engine { copy = engine.makeSecondScreenCopy(from: Self.aside) }
         guard let engine, let copy, !copy.hasFailed else { return Film(at: ["no": L10n.string("phone_no_video", fallback: "This video can’t be shown here.")]) }
         guard let place = copy.secondScreen else { return Film() }
         return film(at: place, engine.secondScreenClock(in: copy), player, engine.secondScreenSourceShift(in: copy))
     }
 
+    /// Usenet and torrents have one reader. Another one gets what that one has loaded, without coming before it.
+    /// Under another name of this device, because the engine counts what it may ask of a server at once by the name.
+    private static func aside(_ url: URL) -> URL? {
+        guard let other = UsenetStreamServer.previewURL(for: url) ?? TorrentStreamServer.asideURL(for: url), var parts = URLComponents(url: other, resolvingAgainstBaseURL: false) else { return nil }
+        parts.host = "localhost"
+        return parts.url
+    }
+
     /// With the time by the television's own clock, from which the page tells how long the message took.
     private func film(at place: AetherEngine.SecondScreen, _ clock: (seconds: Double, rate: Double)?, _ player: PlayerViewModel, _ shift: Double) -> Film {
-        Film(at: ["p": Int(place.port), "u": place.path, "s": 0],
+        // Each player of a channel counts from where it joined.
+        guard !player.isLiveStream else { return Film(at: ["p": Int(place.port), "u": place.path, "s": 0, "live": true]) }
+        return Film(at: ["p": Int(place.port), "u": place.path, "s": 0],
              beat: clock.map { [($0.seconds * 1000).rounded() / 1000, $0.rate, (ProcessInfo.processInfo.systemUptime * 1000).rounded() / 1000] },
              lines: cues.lines(of: player, shift: shift), pictures: cues.pictures)
     }

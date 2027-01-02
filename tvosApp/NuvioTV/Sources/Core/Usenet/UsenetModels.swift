@@ -77,6 +77,17 @@ struct UsenetServerConfig: Sendable, Equatable, Hashable {
     }
 }
 
+/// Who a provider counts the connections of.
+struct UsenetAccount: Sendable, Hashable {
+    let host: String
+    let username: String?
+
+    init(_ server: UsenetServerConfig) {
+        host = server.host.lowercased()
+        username = server.username
+    }
+}
+
 /// What an add-on asked to play: the NZB, optionally its own servers, and how
 /// to pick the video file inside a multi-file NZB (Stremio stream fields
 /// `nzbUrl`, `servers`, `fileMustInclude`, `fileIdx`, and `behaviorHints.filename`).

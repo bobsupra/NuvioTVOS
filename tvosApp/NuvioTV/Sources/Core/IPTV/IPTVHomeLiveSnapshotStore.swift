@@ -22,6 +22,10 @@ struct IPTVHomeLiveChannelItem: Codable, Equatable, Identifiable, Sendable {
 final class IPTVHomeLiveSnapshotStore: @unchecked Sendable {
     static let shared = IPTVHomeLiveSnapshotStore()
     static let changedNotification = Notification.Name("IPTVHomeLiveSnapshotDidChange")
+    /// The page may be open already.
+    static let pendingNotification = Notification.Name("IPTVHomeLiveChannelIsWanted")
+    /// Changed by the phone, for the profile that is the object.
+    static let favoritesNotification = Notification.Name("IPTVFavoritesChangedElsewhere")
     static let maxItems = 24
     static let homeMetaIDPrefix = "iptv_home:"
 
@@ -35,6 +39,7 @@ final class IPTVHomeLiveSnapshotStore: @unchecked Sendable {
         lock.withLock {
             _pendingAutoTuneChannelID = channelID
         }
+        if channelID != nil { NotificationCenter.default.post(name: Self.pendingNotification, object: nil) }
     }
 
     func consumePendingAutoTuneChannelID() -> String? {

@@ -908,19 +908,25 @@ public class LibraryViewModel: ObservableObject {
         }
     }
 
-    public var availableContentTypes: [String] {
+    public var availableContentTypes: [String] { Self.contentTypes(of: items) }
+
+    static func contentTypes(of items: [StremioMeta]) -> [String] {
         Array(Set(items.map(\.contentType)))
             .filter { !$0.isEmpty }
             .sorted { typeLabel($0) < typeLabel($1) }
     }
 
-    public var availableGenres: [String] {
+    public var availableGenres: [String] { Self.genres(of: items) }
+
+    static func genres(of items: [StremioMeta]) -> [String] {
         Array(Set(items.flatMap { $0.genres ?? [] }))
             .filter { !$0.isEmpty }
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
-    public func typeLabel(_ type: String) -> String {
+    public func typeLabel(_ type: String) -> String { Self.typeLabel(type) }
+
+    static func typeLabel(_ type: String) -> String {
         switch type.lowercased() {
         case "movie":
             return L10n.string("type_movies", fallback: L10n.string("type_movie", fallback: "Movies"))
@@ -971,6 +977,22 @@ public class LibraryViewModel: ObservableObject {
     }
 
     private func computeSortedAndGroupedItems() -> [String: [StremioMeta]] {
+        Self.arranged(
+            items, statusMap: statusMap, sortOption: sortOption, groupOption: groupOption,
+            contentTypeFilter: contentTypeFilter, genreFilter: genreFilter, statusFilter: statusFilter
+        )
+    }
+
+    /// Also for a phone that has the library of its own profile.
+    static func arranged(
+        _ items: [StremioMeta],
+        statusMap: [String: LibraryListStatus],
+        sortOption: SortOption,
+        groupOption: GroupOption,
+        contentTypeFilter: String?,
+        genreFilter: String?,
+        statusFilter: LibraryListStatus?
+    ) -> [String: [StremioMeta]] {
         var result: [String: [StremioMeta]] = [:]
         
         let filtered = items.filter { item in

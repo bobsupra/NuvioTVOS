@@ -36,7 +36,7 @@ enum PhoneDownloads {
         let manager = DownloadManager.shared
         guard let item = manager.items.first(where: { PhonePlayer.mark($0.id) == mark }) else { return nil }
         if way == "delete" {
-            if let playing, playing.isFileURL, playing.lastPathComponent == item.file { return "This file is playing now." }
+            if let no = refusal(of: mark, playing: playing) { return no }
             manager.remove(item.id)
             return nil
         }
@@ -52,6 +52,12 @@ enum PhoneDownloads {
         default: break
         }
         return nil
+    }
+
+    /// Why it can't be deleted now.
+    static func refusal(of mark: String, playing: URL?) -> String? {
+        guard let playing, playing.isFileURL, let item = DownloadManager.shared.items.first(where: { PhonePlayer.mark($0.id) == mark }) else { return nil }
+        return playing.lastPathComponent == item.file ? "This file is playing now." : nil
     }
 
     // MARK: Its page in the menu

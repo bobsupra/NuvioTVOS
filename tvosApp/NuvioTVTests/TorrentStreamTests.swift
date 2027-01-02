@@ -2,6 +2,14 @@ import XCTest
 @testable import NuvioTV
 
 final class TorrentStreamTests: XCTestCase {
+    func testASecondReaderHasAnAddressOfItsOwn() throws {
+        let stream = try XCTUnwrap(URL(string: "http://127.0.0.1:8888/torrent/5B0E7C2A")), aside = try XCTUnwrap(TorrentStreamServer.asideURL(for: stream))
+        XCTAssertEqual(aside.absoluteString, "http://127.0.0.1:8888/torrent/5B0E7C2A/aside")
+        XCTAssertTrue(TorrentStreamServer.isStreamURL(aside))
+        XCTAssertNil(TorrentStreamServer.asideURL(for: aside))
+        XCTAssertNil(try TorrentStreamServer.asideURL(for: XCTUnwrap(URL(string: "https://example.com/torrent/5B0E7C2A"))))
+    }
+
     private var testStore: UserDefaults!
     private var suiteName: String!
 

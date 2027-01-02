@@ -712,7 +712,7 @@ struct PlayerControls: View {
                 for speed in PlaybackSpeed.allCases {
                     builder.addRow(
                         id: speedRowID(speed),
-                        title: speedTitle(for: speed),
+                        title: Self.speedTitle(for: speed),
                         isSelected: viewModel.playbackSpeed == speed,
                         closesMenu: true
                     ) {
@@ -1253,7 +1253,7 @@ struct PlayerControls: View {
                     for track in viewModel.externalAudioTracks {
                         builder.addRow(
                             id: "audio.secondary.track.\(track.id)",
-                            title: audioMenuTrackTitle(for: track),
+                            title: Self.audioMenuTrackTitle(for: track),
                             isSelected: track.isSelected,
                             closesMenu: true
                         ) {
@@ -1276,7 +1276,7 @@ struct PlayerControls: View {
             for track in orderedAudioTracks {
                 builder.addRow(
                     id: audioTrackRowID(track),
-                    title: audioMenuTrackTitle(for: track),
+                    title: Self.audioMenuTrackTitle(for: track),
                     isSelected: track.isSelected,
                     closesMenu: true
                 ) {
@@ -1329,14 +1329,14 @@ struct PlayerControls: View {
         }
     }
 
-    private func speedTitle(for speed: PlaybackSpeed) -> String {
+    static func speedTitle(for speed: PlaybackSpeed) -> String {
         if speed == .normal {
             return "\(speed.label) (\(L10n.string("player_speed_normal", fallback: "Normal")))"
         }
         return speed.label
     }
 
-    private func audioMenuTrackTitle(for track: AudioTrack) -> String {
+    static func audioMenuTrackTitle(for track: AudioTrack) -> String {
         let rawName = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawLang = track.language.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawLangName = track.languageName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4295,6 +4295,10 @@ func subtitlePanelOptions(
         ))
     }
 
+    return onlyPreferredSubtitles(options)
+}
+
+func onlyPreferredSubtitles(_ options: [SubtitlePanelOption]) -> [SubtitlePanelOption] {
     // Settings → Subtitles → Show Only Preferred Languages. The subtitle in
     // use always stays listed. With no preferred language set (System), or
     // none of them among the tracks, the whole list stays so a subtitle can
@@ -5305,6 +5309,11 @@ struct PlayerSettingsPanel: View {
     }
 
     static func keep(_ style: SubtitleStyle, for viewModel: PlayerViewModel) {
+        keep(style)
+        viewModel.applySubtitleStyle()
+    }
+
+    static func keep(_ style: SubtitleStyle) {
         let defaults = ProfileSettings.current
         style.applyToDefaults(defaults)
         let targetID = SubtitleStylePresetStore.shared.savedPresetID(defaults: defaults)
@@ -5313,7 +5322,6 @@ struct PlayerSettingsPanel: View {
         if let targetID {
             SubtitleStylePresetStore.shared.updateCustomPresetStyle(id: targetID, style: style, defaults: defaults)
         }
-        viewModel.applySubtitleStyle()
     }
 
     // MARK: Font list

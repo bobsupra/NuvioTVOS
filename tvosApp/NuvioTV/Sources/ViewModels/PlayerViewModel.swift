@@ -9946,7 +9946,7 @@ class PlayerViewModel: ObservableObject {
         PlayerTrackSelectionStore.saveSubtitle(subtitle, for: activeTrackSelectionKey)
     }
 
-    private static func trackSelection(for track: SubtitleTrack) -> PlayerTrackSelection.Subtitle {
+    static func trackSelection(for track: SubtitleTrack) -> PlayerTrackSelection.Subtitle {
         if track.id == "off" {
             return PlayerTrackSelection.Subtitle(kind: .off)
         } else if !track.externalFilename.isEmpty {
@@ -10080,7 +10080,7 @@ class PlayerViewModel: ObservableObject {
             && savedCopyFilename == audioSyncCopyFilename(for: loadedURL, subtitleURL: subtitleURL)
     }
 
-    private static func effectiveTrackSelection(
+    static func effectiveTrackSelection(
         stored: PlayerTrackSelection?,
         session: PlayerTrackSelection?,
         externalSubtitles: [NuvioSubtitle]
@@ -10136,7 +10136,9 @@ class PlayerViewModel: ObservableObject {
         return nil
     }
 
-    private func matchingAudioTrack(for saved: PlayerTrackSelection.Audio) -> AudioTrack? {
+    private func matchingAudioTrack(for saved: PlayerTrackSelection.Audio) -> AudioTrack? { Self.matchingAudioTrack(for: saved, in: audioTracks) }
+
+    static func matchingAudioTrack(for saved: PlayerTrackSelection.Audio, in audioTracks: [AudioTrack]) -> AudioTrack? {
         if let track = audioTracks.first(where: {
             Self.sameTrackText($0.name, saved.name) &&
             (Self.sameTrackText($0.language, saved.language) ||
@@ -10170,7 +10172,9 @@ class PlayerViewModel: ObservableObject {
         return nil
     }
 
-    private func matchingEmbeddedSubtitleTrack(for saved: PlayerTrackSelection.Subtitle) -> SubtitleTrack? {
+    private func matchingEmbeddedSubtitleTrack(for saved: PlayerTrackSelection.Subtitle) -> SubtitleTrack? { Self.matchingEmbeddedSubtitleTrack(for: saved, in: subtitles) }
+
+    static func matchingEmbeddedSubtitleTrack(for saved: PlayerTrackSelection.Subtitle, in subtitles: [SubtitleTrack]) -> SubtitleTrack? {
         let candidates = subtitles.filter { $0.id != "off" && $0.externalFilename.isEmpty }
         if let track = candidates.first(where: {
             Self.sameTrackText($0.name, saved.name) &&
@@ -12419,7 +12423,7 @@ class PlayerViewModel: ObservableObject {
 
 // MARK: - Per-episode player track selections
 
-private struct PlayerTrackSelection: Codable {
+struct PlayerTrackSelection: Codable {
     struct Audio: Codable {
         let id: String
         let name: String
@@ -12455,7 +12459,7 @@ private struct PlayerTrackSelection: Codable {
     var updatedAt: Date = Date()
 }
 
-private enum PlayerTrackSelectionStore {
+enum PlayerTrackSelectionStore {
     private static let maxItems = 300
 
     static func key(meta: NuvioMeta, episode: (season: Int, episode: Int)?) -> String {

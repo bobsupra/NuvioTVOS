@@ -915,7 +915,7 @@ final class DownloadManager: ObservableObject {
         let center = NotificationCenter.default
         center.publisher(for: UIApplication.didEnterBackgroundNotification).sink { [weak self] _ in self?.leftFront() }.store(in: &observers)
         center.publisher(for: UIApplication.didBecomeActiveNotification).sink { [weak self] _ in self?.cameToFront() }.store(in: &observers)
-        UsenetEngineManager.shared.$isBusy.combineLatest(TorrentEngineManager.shared.$isStreaming)
+        UsenetEngineManager.shared.$isBusy.combineLatest(TorrentEngineManager.shared.$isStreaming, TorrentEngineManager.shared.$beside)
             .dropFirst()
             // One episode after another: not in between.
             .debounce(for: .seconds(3), scheduler: DispatchQueue.main)
@@ -994,7 +994,7 @@ final class DownloadManager: ObservableObject {
     private func runInApp() {
         var busy: Set<InAppDownload.Kind> = [], reasons: [String: String] = [:]
         if UsenetEngineManager.shared.isBusy { busy.insert(.usenet) }
-        if TorrentEngineManager.shared.isStreaming { busy.insert(.torrent) }
+        if TorrentEngineManager.shared.isBusy { busy.insert(.torrent) }
         let isPlaying = busy
         for item in items { if let kind = item.inAppKind, inApp[item.id] != nil { busy.insert(kind) } }
         for item in items.reversed() where item.state == .downloading && inApp[item.id] == nil {

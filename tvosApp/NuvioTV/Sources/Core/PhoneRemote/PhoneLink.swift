@@ -55,6 +55,10 @@ final class PhoneChannel {
     var trusted = false
     /// What its page shows, and when it last said anything: how many cards of the list of streams, the video, a page of Settings.
     var rows: Int?, showsFilm = false, showsSettings = false, heard = ProcessInfo.processInfo.systemUptime
+    /// Set while it plays for itself, and not what the television does.
+    var own: PhoneOwn?
+    /// When its page last switched between the two.
+    var since = 0.0
     var message: (Data) -> Void = { _ in }, closed: () -> Void = {}
 
     init(_ c: NWConnection) {
