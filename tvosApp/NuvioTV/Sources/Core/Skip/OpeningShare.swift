@@ -148,7 +148,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
             if let credits, let known = file.credits, known.rule >= credits.rule, known.isSame(as: credits) { new.credits = nil }
         }
         // As many for each language.
-        let known = [shared, others].flatMap { $0?.openings ?? [] }.filter { $0.season == season && $0.language == audioLanguage }
+        let known = [shared, others].flatMap { $0?.known() ?? [] }.filter { $0.season == season && $0.language == audioLanguage }
         if known.count >= OpeningSoundStore.maxKnown { new.learned = nil }
         let recaps = [shared, others].flatMap { $0?.recaps ?? [] }
         if recaps.contains(.init(season: season, episode: episode, language: audioLanguage)) { new.recapSound = nil }

@@ -680,7 +680,7 @@ extension PlayerViewModel {
                 refused: refusals.isEmpty ? nil : refusals, looks: credits?.looks,
                 themes: made.map { .init(kind: $0.theme.kind, link: $0.theme.link, episodes: $0.theme.episodes, seconds: $0.sound.seconds, signature: $0.sound.signature) }
             )
-            if let recapToHear, let recapListener { finding.recapSound = await recapListener.finish().recap(at: recapToHear) }
+            if let recapToHear, let recapListener { finding.recapSound = await recapListener.heard.recap(at: recapToHear) }
             let stored = opening == nil ? [] : OpeningSoundStore.load(show: showID, season: numbers.season)
             let heard = stored.first { $0.episode == numbers.episode }
             if let heard, heard.hasSureOpening, heard.hasWholeOpening, !hasTheme || heard.isNewSong == true {
@@ -916,7 +916,7 @@ extension PlayerViewModel {
         let learning = Task.detached(priority: .utility) {
             await previous?.value
             let stored = isSameFile ? OpeningSoundStore.load(show: meta.id, season: numbers.season).first { $0.episode == numbers.episode } : nil
-            let heard = (await listener?.finish() ?? HeardEpisode(episode: numbers.episode)).filled(from: stored)
+            let heard = (await listener?.heard ?? HeardEpisode(episode: numbers.episode)).filled(from: stored)
             let learned = OpeningSound.learned(heard, by: nil, marked: marked, isSure: true)
             guard learned.heardOpeningSeconds >= OpeningListener.shortestPiece else { return false }
             // Set again a little shorter, the times before would win.
@@ -945,7 +945,7 @@ extension PlayerViewModel {
             await previous?.value
             let stored = isSameFile ? OpeningSoundStore.load(show: meta.id, season: numbers.season).first { $0.episode == numbers.episode } : nil
             await listener?.forgetOpening()
-            var heard = (await listener?.finish() ?? HeardEpisode(episode: numbers.episode)).filled(from: stored)
+            var heard = (await listener?.heard ?? HeardEpisode(episode: numbers.episode)).filled(from: stored)
             heard.opening = nil
             OpeningSoundStore.forget(episode: numbers.episode, show: meta.id, season: numbers.season)
             OpeningSoundStore.save(heard, taught: [:], show: meta.id, season: numbers.season)
@@ -1012,7 +1012,7 @@ extension PlayerViewModel {
         Self.openingSoundSave = Task.detached(priority: .utility) {
             await previous?.value
             let basis = await listener.basis
-            var heard = OpeningSound.learned(await listener.finish(), by: basis, marked: measured, isSure: true)
+            var heard = OpeningSound.learned(await listener.heard, by: basis, marked: measured, isSure: true)
             if basis != nil { heard.isAlike = true }
             guard heard.isCertain, heard.heardOpeningSeconds >= OpeningListener.shortestPiece else { return }
             OpeningSoundStore.save(heard, taught: [:], show: show, season: season)
@@ -1046,7 +1046,7 @@ extension PlayerViewModel {
         let previous = Self.openingSoundSave
         Self.openingSoundSave = Task.detached(priority: .utility) {
             await previous?.value
-            var basis = await listener.basis, sound = await listener.finish()
+            var basis = await listener.basis, sound = await listener.heard
             let taught = await listener.taught, agreeing = await listener.agreeing
             // Found ahead, and skipped or not heard yet.
             if let ahead, sound.opening == nil {

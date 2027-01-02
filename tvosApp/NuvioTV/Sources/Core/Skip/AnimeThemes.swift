@@ -1,6 +1,5 @@
 import AVFAudio
 import Foundation
-import ShazamKit
 
 /// An opening or an ending as AnimeThemes.moe lists it.
 struct AnimeTheme: Codable, Equatable, Sendable {
@@ -181,7 +180,7 @@ actor AnimeThemes {
     }
 
     /// Nearest same-kind themes from other episode ranges of the same anime, capped to keep the
-    /// ShazamKit catalog small on long-running series.
+    /// catalog small on long-running series.
     static func fallbacks(
         _ themes: [AnimeTheme], episode: Int, kind: AnimeTheme.Kind, excluding wanted: [AnimeTheme]
     ) -> [AnimeTheme] {
@@ -299,15 +298,15 @@ actor AnimeThemes {
         return sound
     }
 
-    /// The signature of a whole file, mixed down to one channel as an episode's sound is.
+    /// The fingerprint of a whole file, mixed down to one channel as an episode's sound is.
     static func sound(in file: URL) throws -> Sound {
         let input = try AVAudioFile(forReading: file)
         let format = input.processingFormat
         guard let mono = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1),
               let part = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(format.sampleRate)),
               let mixed = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: part.frameCapacity),
-              let output = mixed.floatChannelData?[0] else { throw URLError(.cannotDecodeContentData) }
-        let generator = SHSignatureGenerator()
+              let output = mixed.floatChannelData?[0],
+              let printer = SoundProgram.current.printer(format: mono) else { throw URLError(.cannotDecodeContentData) }
         let channels = Int(format.channelCount)
         var frames = 0
         // Reading past the end throws, and so does a file cut short: what came before still counts.
@@ -318,11 +317,11 @@ actor AnimeThemes {
                 output[index] = sum / Float(channels)
             }
             mixed.frameLength = part.frameLength
-            try generator.append(mixed, at: nil)
+            printer.hear(mixed)
             frames += Int(part.frameLength)
         }
-        guard frames > 0 else { throw URLError(.cannotDecodeContentData) }
-        return Sound(seconds: Double(frames) / format.sampleRate, signature: generator.signature().dataRepresentation)
+        guard frames > 0, let print = printer.whole else { throw URLError(.cannotDecodeContentData) }
+        return Sound(seconds: Double(frames) / format.sampleRate, signature: print)
     }
 
     private static let session: URLSession = {

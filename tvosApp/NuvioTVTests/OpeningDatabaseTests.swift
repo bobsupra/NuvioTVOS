@@ -541,6 +541,15 @@ final class OpeningDatabaseTests: XCTestCase {
         XCTAssertEqual(known.sounds(season: 1).count, 4)
     }
 
+    /// ShazamKit's fingerprints stay for those who can read no other, and the same ones are there as Themeprint reads them.
+    func testEachProgramTakesItsOwnFingerprints() {
+        let both = SharedOpenings(openings: [.init(season: 1, sound: learned(2))], prints: [2, 3].map { .init(season: 1, sound: learned($0)) })
+        XCTAssertEqual(both.known(to: .themeprint).map(\.sound.episode), [2, 3])
+        XCTAssertEqual(both.known(to: .shazam).map(\.sound.episode), [2])
+        let old = SharedOpenings(openings: both.openings)
+        XCTAssertEqual(old.known(to: .themeprint), old.openings, "a file from before")
+    }
+
     /// Refused times stay with the file until they are taken back.
     func testARefusedTimeIsRemembered() {
         let wrong = HeardOpening(start: 60, end: 150), right = HeardOpening(start: 90, end: 180)

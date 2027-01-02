@@ -114,10 +114,16 @@ struct SharedOpenings: Codable, Equatable, Sendable {
 
     var format = SharedOpenings.format
     var files: [File] = []
+    /// As ShazamKit made them, which Nuvio used first.
     var openings: [Learned] = []
+    /// Themeprint's own, and ShazamKit's written over for it: the newer files have them beside the originals.
+    var prints: [Learned]?
     var recaps: [Recap]?
     /// How many viewers say that a season ("2") or an episode ("2:7") has no opening. Only where none is known.
     var without: [String: Int]?
+
+    /// The openings this program reads.
+    func known(to program: SoundProgram = .current) -> [Learned] { program == .themeprint ? prints ?? openings : openings }
 
     /// One may be mistaken.
     static let enoughToBelieve = 2
@@ -127,7 +133,7 @@ struct SharedOpenings: Codable, Equatable, Sendable {
     static func isWithoutOpening(season: Int, episode: Int, in shared: [SharedOpenings]) -> Bool {
         let voices = { (place: String) in shared.reduce(0) { $0 + ($1.without?[place] ?? 0) } }
         let withOpening = shared.flatMap(\.files).filter { $0.season == season && $0.opening != nil }
-        if withOpening.isEmpty, !shared.contains(where: { $0.openings.contains { $0.season == season } }), voices("\(season)") >= enoughToBelieve { return true }
+        if withOpening.isEmpty, !shared.contains(where: { $0.known().contains { $0.season == season } }), voices("\(season)") >= enoughToBelieve { return true }
         return !withOpening.contains { $0.episode == episode } && voices("\(season):\(episode)") >= enoughToBelieve
     }
 
@@ -179,7 +185,7 @@ struct SharedOpenings: Codable, Equatable, Sendable {
 
     /// Openings to compare the season with. Only whole ones: these know where they are.
     func sounds(season: Int) -> [HeardEpisode] {
-        openings.filter { one in
+        known().filter { one in
             one.season == season && one.sound.opening.map { $0.end - $0.start <= PlaybackChapters.maxOpeningSeconds } == true
         }.map(\.sound)
     }
@@ -337,6 +343,8 @@ actor OpeningDatabase {
     private struct RecapSounds: Decodable {
         struct Sound: Decodable { let sound: HeardEpisode }
         let sounds: [Sound]
+        /// The same as in `SharedOpenings`.
+        let prints: [Sound]?
     }
 
     /// How the recap of this very episode sounds in the releases viewers played, in any language: another dub simply doesn't match.
@@ -347,7 +355,7 @@ actor OpeningDatabase {
             guard await shared(show, by: kind)?.recaps?.contains(where: { $0.season == season && $0.episode == episode }) == true,
                   let data = try? await fetch(site.appendingPathComponent("data/recaps/\(kind.rawValue)/\(show)-\(season)-\(episode).json")),
                   let recaps = try? JSONDecoder().decode(RecapSounds.self, from: data) else { continue }
-            found += recaps.sounds.map(\.sound)
+            found += (SoundProgram.current == .themeprint ? recaps.prints ?? recaps.sounds : recaps.sounds).map(\.sound)
         }
         return found
     }

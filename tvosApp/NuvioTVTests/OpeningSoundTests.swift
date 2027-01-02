@@ -441,6 +441,47 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertTrue(findings(&matcher, to: 400, same: 198...239, shift: 100).isEmpty)
     }
 
+    /// A beat that is alike, wind, and a scene told again.
+    func testWhatAgreesALittleIsNoOpening() {
+        func found(_ strength: Double, shift: Double = 100, at same: ClosedRange<Double> = 1200...1260, in other: HeardEpisode? = nil) -> Int {
+            var matcher = OpeningMatcher(episodes: [other ?? episode(1, heard: 0...2000)])
+            return (0...1300).map(Double.init).compactMap {
+                matcher.add(at: $0, hits: same.contains($0) ? [Hit(episode: 0, time: $0 - shift, strength: strength)] : [])
+            }.count
+        }
+        XCTAssertEqual(found(0.5), 1)
+        XCTAssertEqual(found(0.06), 0)
+        XCTAssertEqual(found(0.06, in: episode(1, heard: 0...2000, opening: .init(start: 1100, end: 1160))), 0, "known, but not here")
+        XCTAssertEqual(found(0.5, shift: -780, at: 20...80), 0, "a recap of a later scene")
+    }
+
+    /// The edge windows are only partly in it, and agree that much less.
+    func testTheEdgesAreToldByHowMuchAgreesThere() throws {
+        for off in [0, 0.3, 0.5, 0.8] {
+            let start = 200 + off, end = 290 - off
+            var matcher = OpeningMatcher(episodes: [episode(1)])
+            let found = stride(from: 0.0, through: 400, by: 1).compactMap { time -> OpeningMatcher.Finding? in
+                let share = (min(time + OpeningMatcher.window, end) - max(time, start)) / OpeningMatcher.window
+                return matcher.add(at: time, hits: share * OpeningMatcher.window < OpeningMatcher.overlap ? [] : [Hit(episode: 0, time: time - 100, strength: share)])
+            }
+            XCTAssertEqual(found.count, 1)
+            XCTAssertEqual(try XCTUnwrap(found.first).opening.start, start, accuracy: 0.35)
+            XCTAssertEqual(try XCTUnwrap(found.first).opening.end, end, accuracy: 0.35)
+        }
+    }
+
+    /// A film plays at 24 frames a second here and at 25 there.
+    func testAnOpeningAtAnotherSpeedEndsWhereItDoes() throws {
+        let speed = 25 * 1001 / 24_000.0
+        var matcher = OpeningMatcher(episodes: [episode(1, opening: .init(start: 100, end: 190))])
+        let found = (0...400).map(Double.init).compactMap { time -> OpeningMatcher.Finding? in
+            let there = 100 + (time - 200) * speed
+            return matcher.add(at: time, hits: (98...189).contains(there) ? [Hit(episode: 0, time: there, strength: 0.8, speed: speed)] : [])
+        }
+        XCTAssertEqual(try XCTUnwrap(found.last).opening.start, 200, accuracy: 0.3)
+        XCTAssertEqual(try XCTUnwrap(found.last).opening.end, 200 + 90 / speed, accuracy: 0.3)
+    }
+
     func testASeekEndsWhatWasGoingOn() {
         var matcher = OpeningMatcher(episodes: [episode(1)])
         XCTAssertTrue(findings(&matcher, to: 240, same: 198...240, shift: 100).isEmpty)
@@ -894,7 +935,7 @@ final class OpeningSoundTests: XCTestCase {
         var samples = [Float](repeating: 0, count: Int(seconds * rate))
         for start in stride(from: 0, to: samples.count, by: note) {
             for _ in 0..<4 {
-                let frequency = 200 * pow(2, next(48) / 12)
+                let frequency = 200 * pow(2, next(4_800) / 1_200)
                 for index in start..<min(start + note, samples.count) {
                     let time = Double(index - start) / rate
                     samples[index] += Float(0.15 * exp(-6 * time) * sin(2 * .pi * frequency * time))
@@ -919,12 +960,65 @@ final class OpeningSoundTests: XCTestCase {
         }
     }
 
+    /// A song can play in a scene as well, and its first seconds say little about how well it agrees.
+    func testTheSameSongLaterDoesNotTakeItsPlace() async throws {
+        let song = melody(seconds: 40, seed: 7), loud = melody(seconds: 10, seed: 11)
+        let one = OpeningListener(episode: 1, others: []) { _, _ in }
+        try await play(melody(seconds: 20, seed: 1) + song + melody(seconds: 20, seed: 2), to: one)
+        var known = await one.heard
+        known.opening = .init(start: 20, end: 60)
+
+        let first = song.indices.map { song[$0] + ($0 < loud.count ? 4 * loud[$0] : 0) }
+        let two = OpeningListener(episode: 2, others: [known]) { _, _ in }
+        try await play(melody(seconds: 35, seed: 3) + first + melody(seconds: 30, seed: 4) + song + melody(seconds: 20, seed: 5), to: two)
+        let heard = await two.heard, basis = await two.basis
+        XCTAssertEqual(basis, .known)
+        XCTAssertEqual(try XCTUnwrap(heard.opening).start, 35, accuracy: 1.5)
+        XCTAssertEqual(try XCTUnwrap(heard.opening).end, 75, accuracy: 1.5)
+    }
+
+    /// What ShazamKit heard before, here or in another viewer's Nuvio, is good for Themeprint too. The other way round it isn't.
+    func testWhatShazamKitHeardIsRecognizedByThemeprint() async throws {
+        let opening = melody(seconds: 40, seed: 7), second = melody(seconds: 35, seed: 3) + opening + melody(seconds: 20, seed: 4)
+        func heard(by program: SoundProgram) async throws -> HeardEpisode {
+            let one = OpeningListener(episode: 1, others: [], program: program) { _, _ in }
+            try await play(melody(seconds: 20, seed: 1) + opening + melody(seconds: 20, seed: 2), to: one)
+            var heard = await one.heard
+            heard.opening = .init(start: 20, end: 60)
+            return heard
+        }
+        func recognized(_ known: HeardEpisode, by program: SoundProgram) async throws -> HeardOpening? {
+            let two = OpeningListener(episode: 2, others: [known], program: program) { _, _ in }
+            try await play(second, to: two)
+            return await two.heard.opening
+        }
+        let shazam = try await heard(by: .shazam), own = try await heard(by: .themeprint)
+        XCTAssertEqual(shazam.pieces.map { $0.duration.rounded() }, own.pieces.map { $0.duration.rounded() })
+        for (known, program) in [(shazam, SoundProgram.shazam), (shazam, .themeprint), (own, .themeprint)] {
+            let found = try await recognized(known, by: program)
+            XCTAssertEqual(try XCTUnwrap(found).start, 35, accuracy: 0.5)
+            XCTAssertEqual(try XCTUnwrap(found).end, 75, accuracy: 0.5)
+        }
+        let none = try await recognized(own, by: .shazam)
+        XCTAssertNil(none)
+    }
+
+    /// Of a long episode with seeks in it, everything heard is kept.
+    func testTheSoundBeforeManySeeksIsKept() async throws {
+        let sound = melody(seconds: 200, seed: 7)
+        let listener = OpeningListener(episode: 1, others: []) { _, _ in }
+        for start in [0.0, 30, 60, 90, 120, 150] { try await play(sound, from: start, to: start + 20, in: listener) }
+        let heard = await listener.heard
+        XCTAssertEqual(heard.pieces.map(\.start), [0, 30, 60, 90, 120, 150])
+        XCTAssertEqual(heard.pieces.map { $0.duration.rounded() }, Array(repeating: 20, count: 6))
+    }
+
     /// Another release of the same episode begins with a logo, so everything in it comes later.
     func testARecapIsFoundInAnotherRelease() async throws {
         let recap = melody(seconds: 40, seed: 7), story = melody(seconds: 30, seed: 8)
         let one = OpeningListener(episode: 2, others: []) { _, _ in }
         try await play(recap + story, to: one)
-        let heard = await one.finish()
+        let heard = await one.heard
         let sound = try XCTUnwrap(heard.recap(at: .init(start: 0, end: 40)))
         XCTAssertNil(heard.recap(at: .init(start: 300, end: 340)), "never heard")
 
@@ -970,13 +1064,13 @@ final class OpeningSoundTests: XCTestCase {
         let a = melody(seconds: 30, seed: 7), b = melody(seconds: 32, seed: 9)
         let one = OpeningListener(episode: 1, others: []) { _, _ in }
         try await play(melody(seconds: 20, seed: 1) + a + melody(seconds: 4, seed: 2) + b + melody(seconds: 10, seed: 3), to: one)
-        var known = await one.finish()
+        var known = await one.heard
         known.opening = .init(start: 20, end: 86)
 
         let ends = Ends()
         let two = OpeningListener(episode: 2, others: [known]) { opening, _ in ends.add(opening.end) }
         try await play(melody(seconds: 35, seed: 4) + a + melody(seconds: 8, seed: 5) + b + melody(seconds: 10, seed: 6), to: two)
-        let heard = await two.finish()
+        let heard = await two.heard
         XCTAssertEqual(try XCTUnwrap(heard.opening).start, 35, accuracy: 0.5)
         XCTAssertEqual(try XCTUnwrap(heard.opening).end, 105, accuracy: 0.5)
         XCTAssertEqual(ends.all.count, 2)
@@ -986,7 +1080,7 @@ final class OpeningSoundTests: XCTestCase {
         known.opening = nil
         let three = OpeningListener(episode: 2, others: [known]) { _, _ in }
         try await play(melody(seconds: 35, seed: 4) + a + melody(seconds: 8, seed: 5) + b + melody(seconds: 20, seed: 6), to: three)
-        let told = await three.finish()
+        let told = await three.heard
         XCTAssertEqual(try XCTUnwrap(told.opening).start, 35, accuracy: 1.5)
         XCTAssertEqual(try XCTUnwrap(told.opening).end, 105, accuracy: 1.5)
     }
@@ -996,14 +1090,14 @@ final class OpeningSoundTests: XCTestCase {
         let song = melody(seconds: 60, seed: 7), talk = melody(seconds: 60, seed: 12)
         let one = OpeningListener(episode: 1, others: []) { _, _ in }
         try await play(melody(seconds: 20, seed: 1) + song + melody(seconds: 10, seed: 3), to: one)
-        var known = await one.finish()
+        var known = await one.heard
         known.opening = .init(start: 20, end: 80)
         known.isOfAnotherSeason = true
 
         let mixed = song.indices.map { $0 % 144_000 < 28_800 ? song[$0] : talk[$0] }
         let two = OpeningListener(episode: 2, others: [known]) { _, _ in }
         try await play(melody(seconds: 35, seed: 4) + mixed + melody(seconds: 20, seed: 6), to: two)
-        let heard = await two.finish(), basis = await two.basis
+        let heard = await two.heard, basis = await two.basis
         XCTAssertEqual(basis, .inherited)
         XCTAssertEqual(try XCTUnwrap(heard.opening).start, 35, accuracy: 0.5)
         XCTAssertEqual(try XCTUnwrap(heard.opening).end, 95, accuracy: 0.5)
@@ -1024,11 +1118,11 @@ final class OpeningSoundTests: XCTestCase {
 
         let one = OpeningListener(episode: 1, others: []) { _, _ in XCTFail("nothing to compare with") }
         try await play(first, to: one)
-        var season = OpeningSoundStore.merged([], with: await one.finish(), taught: await one.taught)
+        var season = OpeningSoundStore.merged([], with: await one.heard, taught: await one.taught)
 
         let two = OpeningListener(episode: 2, others: season) { _, _ in }
         try await play(second, to: two)
-        let heard = await two.finish()
+        let heard = await two.heard
         XCTAssertEqual(try XCTUnwrap(heard.opening).start, 35, accuracy: 1.5)
         XCTAssertEqual(try XCTUnwrap(heard.opening).end, 75, accuracy: 1.5)
         season = OpeningSoundStore.merged(season, with: heard, taught: await two.taught)
@@ -1044,7 +1138,7 @@ final class OpeningSoundTests: XCTestCase {
         // The third plays all of it.
         let whole = OpeningListener(episode: 3, others: season) { _, _ in }
         try await play(third, to: whole)
-        let proven = await whole.agreeing, certain = await whole.finish()
+        let proven = await whole.agreeing, certain = await whole.heard
         XCTAssertEqual(proven, [1, 2, 3])
         XCTAssertTrue(certain.isCertain)
         XCTAssertTrue(OpeningSoundStore.merged(season, with: certain, taught: [:], proven: proven).allSatisfy(\.isCertain))
@@ -1052,7 +1146,7 @@ final class OpeningSoundTests: XCTestCase {
         let three = OpeningListener(episode: 3, others: season) { _, _ in }
         // Ten seconds of the opening are enough.
         try await play(Array(third.prefix(20 * 48_000)), to: three)
-        let known = await three.finish()
+        let known = await three.heard
         XCTAssertEqual(try XCTUnwrap(known.opening).start, 10, accuracy: 1.5)
         XCTAssertEqual(try XCTUnwrap(known.opening).end, 50, accuracy: 1.5)
         XCTAssertEqual(known.sameIn, [1, 2], "the button is there, but it proves nothing yet")
@@ -1063,14 +1157,14 @@ final class OpeningSoundTests: XCTestCase {
         let opening = melody(seconds: 40, seed: 7)
         let one = OpeningListener(episode: 1, others: []) { _, _ in }
         try await play(melody(seconds: 20, seed: 1) + opening + melody(seconds: 20, seed: 2), to: one)
-        var first = await one.finish()
+        var first = await one.heard
         (first.opening, first.isUnsure) = (HeardOpening(start: 30, end: 70), true)
 
         let two = OpeningListener(episode: 2, others: [first]) { _, _ in }
         try await play(melody(seconds: 35, seed: 3) + opening + melody(seconds: 20, seed: 4), to: two)
         let together = await two.basis
         XCTAssertEqual(together, .repeated)
-        let found = await two.finish().opening
+        let found = await two.heard.opening
         XCTAssertEqual(try XCTUnwrap(found).start, 35, accuracy: 1.5)
         let taught = await two.taught
         XCTAssertEqual(try XCTUnwrap(taught[1]).start, 20, accuracy: 1.5)
@@ -1095,7 +1189,7 @@ final class OpeningSoundTests: XCTestCase {
         let opening = melody(seconds: 40, seed: 7)
         let one = OpeningListener(episode: 1, others: []) { _, _ in }
         try await play(opening, to: one)
-        var theme = await one.finish()
+        var theme = await one.heard
         theme.opening = HeardOpening(start: 0, end: 40)
 
         let two = OpeningListener(episode: 2, others: []) { _, _ in }
@@ -1107,7 +1201,7 @@ final class OpeningSoundTests: XCTestCase {
         let next = AVAudioPCMBuffer(pcmFormat: AetherEngine.audioTapFormat, frameCapacity: 4_800)!
         next.frameLength = 4_800
         await two.hear(AudioTapBuffer(buffer: next, sourceTime: 70))
-        let found = await two.finish().opening
+        let found = await two.heard.opening
         XCTAssertEqual(try XCTUnwrap(found).start, 15, accuracy: 1.5)
         XCTAssertEqual(try XCTUnwrap(found).end, 55, accuracy: 1.5)
     }
@@ -1117,7 +1211,7 @@ final class OpeningSoundTests: XCTestCase {
         let opening = melody(seconds: 40, seed: 7), other = melody(seconds: 40, seed: 21)
         let last = OpeningListener(episode: 1, others: []) { _, _ in }
         try await play(melody(seconds: 20, seed: 1) + opening + melody(seconds: 10, seed: 2), to: last)
-        var known = await last.finish()
+        var known = await last.heard
         known.opening = .init(start: 20, end: 60)
         let others = OpeningSoundStore.ofOtherSeasons([1]) { _ in [known] }
         XCTAssertEqual(others.count, 1)
@@ -1129,7 +1223,7 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertFalse(isReady)
         XCTAssertFalse(knowsSeason)
         try await play(melody(seconds: 33, seed: 4) + opening + melody(seconds: 20, seed: 5), to: new)
-        let (heard, basis) = (await new.finish(), await new.basis)
+        let (heard, basis) = (await new.heard, await new.basis)
         XCTAssertEqual(basis, .inherited)
         XCTAssertEqual(try XCTUnwrap(heard.opening).start, 33, accuracy: 0.5)
         XCTAssertEqual(try XCTUnwrap(heard.opening).end, 73, accuracy: 0.5)
@@ -1143,7 +1237,7 @@ final class OpeningSoundTests: XCTestCase {
         // Only half of it is played: the button is put right, and the season doesn't take it for certain.
         let ends = Ends(), short = OpeningListener(episode: 1, others: others) { opening, _ in ends.add(opening.end) }
         try await play(melody(seconds: 33, seed: 4) + opening.prefix(20 * 48_000) + melody(seconds: 30, seed: 5), to: short)
-        let half = await short.finish()
+        let half = await short.heard
         XCTAssertEqual(try XCTUnwrap(ends.all.first), 73, accuracy: 0.5)
         XCTAssertEqual(try XCTUnwrap(ends.all.last), 53, accuracy: 1.5)
         XCTAssertEqual(try XCTUnwrap(half.opening).end, 53, accuracy: 1.5)
@@ -1152,7 +1246,7 @@ final class OpeningSoundTests: XCTestCase {
         // The same bars play in a scene first: the button is there for them, and then for the opening.
         let scene = OpeningListener(episode: 1, others: others) { _, _ in }
         try await play(melody(seconds: 20, seed: 4) + opening.prefix(12 * 48_000) + melody(seconds: 20, seed: 8) + opening + melody(seconds: 20, seed: 5), to: scene)
-        let real = await scene.finish()
+        let real = await scene.heard
         XCTAssertEqual(try XCTUnwrap(real.opening).start, 52, accuracy: 0.5)
         XCTAssertEqual(try XCTUnwrap(real.opening).end, 92, accuracy: 0.5)
         // Refused, it isn't offered again with another end.
@@ -1166,7 +1260,7 @@ final class OpeningSoundTests: XCTestCase {
         // Another season with another song: nothing is marked.
         let changed = OpeningListener(episode: 1, others: others) { _, _ in XCTFail("not its opening") }
         try await play(melody(seconds: 33, seed: 4) + other + melody(seconds: 20, seed: 5), to: changed)
-        let left = await changed.finish()
+        let left = await changed.heard
         XCTAssertNil(left.opening)
     }
 
@@ -1176,12 +1270,12 @@ final class OpeningSoundTests: XCTestCase {
         var known = HeardEpisode(episode: 1)
         let last = OpeningListener(episode: 1, others: []) { _, _ in }
         try await play(melody(seconds: 20, seed: 1) + opening + melody(seconds: 10, seed: 2), to: last)
-        known = await last.finish()
+        known = await last.heard
         known.opening = .init(start: 20, end: 50)
 
         let one = OpeningListener(episode: 1, others: OpeningSoundStore.ofOtherSeasons([1]) { _ in [known] }) { _, _ in }
         try await play(melody(seconds: 12, seed: 3) + opening + rest + melody(seconds: 20, seed: 4), to: one)
-        var season = OpeningSoundStore.merged([], with: await one.finish(), taught: await one.taught)
+        var season = OpeningSoundStore.merged([], with: await one.heard, taught: await one.taught)
         XCTAssertEqual(try XCTUnwrap(season.first?.opening).end, 42, accuracy: 0.5)
         XCTAssertEqual(season.first?.isInherited, true)
         XCTAssertGreaterThan(try XCTUnwrap(season.first).pieces.map(\.end).max() ?? 0, 70, "what is around it stays")
@@ -1189,13 +1283,13 @@ final class OpeningSoundTests: XCTestCase {
         // The same episode again tells nothing new.
         let again = OpeningListener(episode: 1, others: season) { _, _ in }
         try await play(melody(seconds: 12, seed: 3) + opening + rest + melody(seconds: 20, seed: 4), to: again)
-        let twice = await again.finish()
+        let twice = await again.heard
         XCTAssertEqual(twice.isInherited, true)
         XCTAssertEqual(try XCTUnwrap(twice.opening).end, 42, accuracy: 0.5)
 
         let ends = Ends(), two = OpeningListener(episode: 2, others: season) { opening, _ in ends.add(opening.end) }
         try await play(melody(seconds: 25, seed: 5) + opening + rest + melody(seconds: 20, seed: 6), to: two)
-        let heard = await two.finish()
+        let heard = await two.heard
         XCTAssertEqual(try XCTUnwrap(ends.all.first), 55, accuracy: 0.5)
         XCTAssertEqual(try XCTUnwrap(heard.opening).start, 25, accuracy: 0.5)
         XCTAssertEqual(try XCTUnwrap(heard.opening).end, 70, accuracy: 1.5)
@@ -1217,7 +1311,7 @@ final class OpeningSoundTests: XCTestCase {
     func testASkipIntoWhatWasHeardIsNoGap() async throws {
         let opening = melody(seconds: 40, seed: 7), last = OpeningListener(episode: 1, others: []) { _, _ in }
         try await play(melody(seconds: 20, seed: 1) + opening + melody(seconds: 10, seed: 2), to: last)
-        var known = await last.finish()
+        var known = await last.heard
         known.opening = .init(start: 20, end: 60)
         let others = OpeningSoundStore.ofOtherSeasons([1]) { _ in [known] }
 
@@ -1231,7 +1325,7 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(expected).end, 73, accuracy: 0.5)
         try await play(sound, from: first, to: 88, in: listener)
         XCTAssertEqual(listener.heardEnd.withLock { $0 }, .infinity)
-        let heard = await listener.finish()
+        let heard = await listener.heard
         XCTAssertEqual(try XCTUnwrap(heard.opening).start, 33, accuracy: 0.5)
         XCTAssertEqual(try XCTUnwrap(heard.opening).end, 58, accuracy: 1.5)
         XCTAssertTrue(heard.covers(1, 87), "nothing is missing in what is kept")
@@ -1414,13 +1508,13 @@ final class OpeningSoundTests: XCTestCase {
         let themeB = melody(seconds: 30, seed: 41)
         let refA = OpeningListener(episode: 0, others: []) { _, _ in }
         try await play(themeA, to: refA)
-        var fallbackSong = await refA.finish()
+        var fallbackSong = await refA.heard
         fallbackSong.opening = .init(start: 0, end: 30)
         fallbackSong.isOtherEpisodeTheme = true
 
         let refB = OpeningListener(episode: 0, others: []) { _, _ in }
         try await play(themeB, to: refB)
-        var exactSong = await refB.finish()
+        var exactSong = await refB.heard
         exactSong.opening = .init(start: 0, end: 30)
 
         let listener = OpeningListener(episode: 1, others: [fallbackSong, exactSong]) { _, _ in }

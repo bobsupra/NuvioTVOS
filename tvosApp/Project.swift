@@ -142,6 +142,8 @@ let appTarget: Target = .target(
         "NuvioTV/Sources/**/*.swift",
         // node-yencode's yEnc decoder (NEON), for UsenetYEnc: NuvioTV/YEnc/README.md.
         .glob("NuvioTV/YEnc/*.cc", compilerFlags: "-Wno-unused-function"),
+        // Themeprint: fingerprints of openings and endings (Core/Skip/SoundProgram). Fast in debug builds too.
+        .glob("NuvioTV/Themeprint/**/*.c", compilerFlags: "-O2"),
         // CS3Bridge: CloudStream plugins in a Java VM (Core/CS3), its engine and browser host.
         .glob("NuvioTV/CS3/*.m"),
     ],
