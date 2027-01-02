@@ -4,7 +4,7 @@ import SwiftUI
 struct PhoneEpisodesView: View {
     let accentColor: Color
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @ObservedObject private var calendar = CalendarViewModel.shared
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
@@ -14,14 +14,12 @@ struct PhoneEpisodesView: View {
         ZStack {
             Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea()
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                SettingsLazyVStack(alignment: .leading, spacing: 12) {
                     Text(L10n.string("phone_episodes", fallback: "Episode Alerts"))
                         .font(.appFont(size: 36, weight: .bold))
                         .foregroundColor(.white)
-                    Text(L10n.string(
-                        "phone_episodes_subtitle",
-                        fallback: "Your phone hears about new episodes of these series: what you watch and what you added to the calendar"
-                    ))
+                        .phoneSettingsHead(L10n.string("phone_episodes", fallback: "Episode Alerts"), about)
+                    Text(about)
                     .font(.appFont(size: 20, weight: .medium))
                     .foregroundColor(.white.opacity(0.62))
                     .fixedSize(horizontal: false, vertical: true)
@@ -54,12 +52,17 @@ struct PhoneEpisodesView: View {
         .onExitCommand { dismiss() }
     }
 
+    private var about: String {
+        L10n.string("phone_episodes_subtitle", fallback: "Your phone hears about new episodes of these series: what you watch and what you added to the calendar")
+    }
+
     @ViewBuilder private func section(_ title: String, _ series: [EpisodeNoticeChoices.Series]) -> some View {
         if !series.isEmpty {
             Text(title)
                 .font(.appFont(size: 28, weight: .bold))
                 .foregroundColor(.white)
                 .padding(.top, 24)
+                .phoneSettingsHeading(title)
             ForEach(series) { one in
                 SettingsToggleRow(
                     title: one.name,

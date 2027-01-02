@@ -1318,7 +1318,12 @@ struct ContentView: View {
         .environmentObject(announcementService)
         // Apply selected app language (locale + L10n catalog) and refresh UI on change.
         .appliesAppLocale()
-        .onReceive(profileViewModel.$profiles) { PhoneMenu.shared.profiles = $0 }
+        .onReceive(profileViewModel.$profiles) {
+            PhoneMenu.shared.profiles = $0
+            PhoneProfiles.shared.model = profileViewModel
+        }
+        .onReceive(PhoneProfiles.shared.created) { syncManager.syncProfilesAfterLocalEdit() }
+        .onReceive(PhoneProfiles.shared.chosen) { PhoneProfiles.shared.refusal = openFromPhone($0) }
         .onChange(of: profileViewModel.activeProfile?.id) { _, newID in
             cancelTopShelfResumeProgressRefresh()
             AppLocaleManager.shared.reloadFromProfileStore()
@@ -3094,6 +3099,27 @@ struct ContentView: View {
     ///
     /// Empty or failed loads get a bounded escape. Populated content waits for
     /// Home's native focus acknowledgement, even after the deadline.
+    /// A profile chosen on a phone, which asked for its PIN already.
+    /// - Returns: why it can't be opened now.
+    private func openFromPhone(_ profile: Profile) -> String? {
+        switch activeScreen {
+        case .login: return ""
+        case .player, .liveMultiview: return L10n.string("phone_profile_while_playing", fallback: "Stop the video on the Apple TV first.")
+        case .profileSelection:
+            guard !(awaitingPostLoginSync && syncManager.isPullingAccountProfiles) else { return "" }
+            // That screen hears the pick and goes on by itself.
+            profileViewModel.open(profile)
+        default:
+            homeStore.reset()
+            profileViewModel.open(profile)
+            guard profileViewModel.activeProfile?.id == profile.id else { return "" }
+            selectedTab = .home
+            beginProfileGate()
+            withAnimation(.easeInOut(duration: 0.28)) { activeScreen = .main }
+        }
+        return nil
+    }
+
     private func beginProfileGate() {
         profileGateTask?.cancel()
         profileGateLiftTask?.cancel()

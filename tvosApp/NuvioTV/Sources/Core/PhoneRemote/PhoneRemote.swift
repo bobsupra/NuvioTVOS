@@ -23,6 +23,8 @@ final class PhoneRemote: ObservableObject {
     private var pages: PhonePageServer?
     private var name: PhoneName?
     private var phone: PhoneChannel?
+    /// The one that pressed something in Settings last.
+    private weak var setting: PhoneChannel?
     private var resending: Timer?
     private var observers: [NSObjectProtocol] = []
     private var count = 0
@@ -199,6 +201,14 @@ final class PhoneRemote: ObservableObject {
         /// JSON has numbers that are too large for a time or a place on the screen.
         func number(_ key: String) -> Double { min(max(message[key] as? Double ?? 0, -1e6), 1e6) }
         guard playsAlone(channel, message) else { return }
+        if kind == "faces" {
+            let phone = message["me"] as? String ?? "", pin = message["p"] as? String ?? "", isForTelevision = message["w"] as? String == "tv"
+            Task { [weak channel] in
+                let refusal = await PhoneProfiles.shared.open(value, pin: pin, on: phone, isForTelevision: isForTelevision)
+                if let channel { PhoneRemote.shared.say("faced", ["i": value, "n": message["n"] as? Int ?? 0, "no": refusal ?? "", "ok": refusal == nil] as [String: Any], to: channel) }
+            }
+            return
+        }
         if let own = channel.own, !["me", "look", "bell", "follow", "got", "ear"].contains(kind) { return received(kind, value, message, for: own, from: channel) }
         if ["key", "skip", "seek", "next", "jump", "ep", "src", "sub", "load", "text", "strm", "stop", "mark", "quick", "stay"].contains(kind) { tellSoon() }
         switch kind {
@@ -226,8 +236,9 @@ final class PhoneRemote: ObservableObject {
             channel.showsFilm = message["film"] as? Bool == true
             if channel.showsFilm { showFilm() }
             let menu = message["m"] as? String
+            let hadSettings = channel.showsSettings
             channel.showsSettings = menu == "settings" && message["c"] != nil
-            if !link.open.contains(where: \.showsSettings) { PhoneSettings.shared.show(nil) }
+            if !link.open.contains(where: \.showsSettings) { hadSettings ? PhoneSettings.shared.show(nil) : PhoneSettings.shared.lose() }
             if let menu { tellMenu(menu, category: message["c"] as? String) }
             if value == "info" { say("info", video.details(similar: message["like"] as? Bool == true)) }
         case "me":
@@ -303,8 +314,14 @@ final class PhoneRemote: ObservableObject {
         case "unfind": PhoneMenu.shared.forgetSearches { PhoneRemote.shared.say($0, $1) }
         case "place": PhoneMenu.shared.open(place: value, message["i"] as? String ?? "")
         case "set":
-            guard let entry = PhoneSettings.shared.act(value, on: message["i"] as? String ?? "") else { return refuse(L10n.string("phone_only_on_tv", fallback: "This one can be changed only on the Apple TV.")) }
-            if let entry { PhoneMenu.shared.open(entry); say("no", L10n.string("phone_opened_on_tv", fallback: "Opened on the Apple TV")) }
+            setting = channel
+            switch PhoneSettings.shared.act(value, on: message["i"] as? String ?? "") {
+            case .done: break
+            case .unknown: refuse(L10n.string("phone_only_on_tv", fallback: "This one can be changed only on the Apple TV."))
+            case .television(let entry):
+                if let entry { PhoneMenu.shared.open(entry) }
+                say("no", L10n.string("phone_opened_on_tv", fallback: "Opened on the Apple TV"))
+            }
         case "seekset": say("setsf", ["q": value, "l": PhoneSettings.found(value)] as [String: Any])
         case "pics":
             let marks = message["v"] as? [String] ?? []
@@ -372,14 +389,18 @@ final class PhoneRemote: ObservableObject {
         guard since >= channel.since else { return false }
         let hasSwitched = since > channel.since
         channel.since = since
-        if wanted.isEmpty { channel.own = nil } else {
+        if wanted.isEmpty {
+            if let phone = owns.first(where: { $0.value === channel.own })?.key { PhoneProfiles.shared.close(phone) }
+            channel.own = nil
+        } else {
             // Said every time: a page that asks again needs an answer again.
             func refuse(_ reason: String) -> Bool {
                 channel.told["alone"] = nil
                 say("alone", reason, to: channel)
                 return false
             }
-            guard let phone = message["me"] as? String, phone.count < 80, let profile = PhoneMenu.shared.offered.first(where: { PhonePlayer.mark($0.id) == wanted }) else { return refuse("") }
+            guard let phone = message["me"] as? String, phone.count < 80, let profile = PhoneMenu.shared.profiles.first(where: { PhonePlayer.mark($0.id) == wanted }),
+                  PhoneProfiles.shared.mayPlay(profile, on: phone) else { return refuse("") }
             if owns[phone] == nil, owns.count > 3 {
                 guard let gone = owns.filter({ $0.value.hasLeft }).min(by: { $0.value.heard < $1.value.heard }) else { return refuse("Four devices play already") }
                 gone.value.stop()
@@ -474,8 +495,8 @@ final class PhoneRemote: ObservableObject {
             if value == "play" { own.play(download: id) } else { PhoneDownloads.set(value, id) }
             own.pages.tell("downloads", category: nil, say: say)
         case "set":
-            // What has a window of its own would open it over the video on the television.
-            guard own.otherProfile == nil, case .some(.none) = PhoneSettings.shared.act(value, on: id) else {
+            setting = channel
+            guard own.otherProfile == nil, case .done = PhoneSettings.shared.act(value, on: id, mayOpen: false) else {
                 return tell(own, L10n.string("phone_only_on_tv", fallback: "This one can be changed only on the Apple TV"))
             }
         case "seekset": say("setsf", ["q": value, "l": own.otherProfile == nil ? PhoneSettings.found(value) : []] as [String: Any])
@@ -708,8 +729,8 @@ final class PhoneRemote: ObservableObject {
 
     /// Another page of Settings, on the phone.
     func openSettings(_ place: String, _ title: String) {
-        phone?.told["setto"] = nil
-        say("setto", ["c": place, "n": title])
+        setting?.told["setto"] = nil
+        say("setto", ["c": place, "n": title], to: setting)
     }
 
     /// The player's menu that the phone has open, at once when anything in it changes.

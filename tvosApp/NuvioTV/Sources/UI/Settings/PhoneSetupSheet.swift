@@ -3,7 +3,7 @@ import SwiftUI
 /// QR sheet hosting `PhoneSetupWebServer` so users can export/restore local JSON settings backups
 /// and add Stremio add-on manifest URLs using their phone keyboard.
 struct PhoneSetupSheet: View {
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     let accentColor: Color
 
     @State private var server = PhoneSetupWebServer()
@@ -18,6 +18,7 @@ struct PhoneSetupSheet: View {
 
             VStack(spacing: 28) {
                 Text(L10n.string("phone_setup_sheet_title", fallback: "Set Up From Phone"))
+                    .phoneSettingsHead(L10n.string("phone_setup_sheet_title", fallback: "Set Up From Phone"))
                     .font(.system(size: 38, weight: .bold))
                     .foregroundStyle(.white)
 
@@ -40,12 +41,14 @@ struct PhoneSetupSheet: View {
                         .padding(40)
                 case .failed:
                     Text(L10n.string("phone_setup_server_failed", fallback: "Could not start the local setup server. Check Wi-Fi or Ethernet."))
+                        .phoneSettingsNote(L10n.string("phone_setup_server_failed", fallback: "Could not start the local setup server. Check Wi-Fi or Ethernet."))
                         .font(.system(size: 22))
                         .foregroundStyle(.red.opacity(0.9))
                 }
 
                 if let statusMessage {
                     Text(statusMessage)
+                        .phoneSettingsNote(statusMessage)
                         .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(accentColor)
                 }
@@ -53,6 +56,7 @@ struct PhoneSetupSheet: View {
                 Button(L10n.string("common_done", fallback: "Done")) {
                     dismiss()
                 }
+                    .notForPhone()
                 .buttonStyle(.borderedProminent)
                 .tint(accentColor)
             }

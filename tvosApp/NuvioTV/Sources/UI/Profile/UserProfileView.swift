@@ -1001,6 +1001,47 @@ struct AddProfileView: View {
     }
 }
 
+/// The same for a phone, which has it in Settings.
+struct PhoneAddProfile: View {
+    @Environment(\.phoneSettings) private var isForPhone
+    @ObservedObject var model: ProfileViewModel
+    @State private var isOpen = false
+    @State private var name = ""
+    @State private var pin = ""
+    @State private var avatarId = ProfileAvatarCatalog.defaultId
+
+    private var canSave: Bool {
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (pin.isEmpty || pin.count == 4 && pin.allSatisfy(\.isNumber))
+    }
+
+    var body: some View {
+        if isForPhone, model.canAddProfile {
+            Color.clear.phoneSettingsAction(L10n.string("profile_add", fallback: "Add Profile"), subtitle) {
+                (name, pin, avatarId) = ("", "", ProfileAvatarCatalog.defaultId)
+                isOpen = true
+            }
+            .settingsSheet(isPresented: $isOpen) {
+                VStack {
+                    Color.clear.phoneSettingsHead(L10n.string("profile_add", fallback: "Add Profile"), subtitle)
+                    Color.clear.phoneSettingsField(L10n.string("library_list_name_label", fallback: "Name"), text: $name)
+                    Color.clear.phoneSettingsField(
+                        L10n.string("profile_pin_title", fallback: "Profile PIN lock"),
+                        L10n.string("profile_pin_disabled_subtitle", fallback: "Set a 4-digit PIN to lock this profile."),
+                        text: $pin, isSecret: true, keys: .number
+                    )
+                    AvatarPickerGrid(selectedAvatarId: $avatarId)
+                    ProfileAvatarPickerButton(title: L10n.string("profile_save", fallback: "Save"), systemImage: "checkmark", prominent: true, disabled: !canSave) {
+                        model.createProfile(name: name.trimmingCharacters(in: .whitespacesAndNewlines), pin: pin.isEmpty ? nil : pin, avatarId: avatarId) { PhoneProfiles.shared.created.send() }
+                        isOpen = false
+                    }
+                }
+            }
+        }
+    }
+
+    private var subtitle: String { L10n.string("profile_create_for_another_viewer", fallback: "Create a profile for another viewer") }
+}
+
 private struct AddProfileTextField: View {
     let placeholder: String
     @Binding var text: String
@@ -1086,6 +1127,7 @@ struct AvatarPickerGrid: View {
                     }
                     .padding(.horizontal, 4)
                     .padding(.vertical, 4)
+                    .phoneSettingsPicks("")
                 }
 
                 grid
@@ -1118,6 +1160,16 @@ struct AvatarPickerGrid: View {
                 }
             }
         }
+        .phoneSetting {
+            .init(
+                kind: .icons, title: L10n.string("profile_choose_avatar", fallback: "Choose Avatar"), picked: selectedAvatarId,
+                options: catalog.items(in: selectedCategory).map { .init(id: $0.id, name: "", color: $0.backgroundColor.phoneHex, picture: catalog.imageURL(for: $0.id)) },
+                act: { id in
+                    selectedAvatarId = id
+                    onSelectAvatar?(id)
+                }
+            )
+        }
     }
 
     private func categoryLabel(_ category: String) -> String {
@@ -1146,6 +1198,7 @@ private struct AvatarCategoryTab: View {
         .focusEffectDisabledIfAvailable()
         .scaleEffect(isFocused ? 1.05 : 1)
         .animation(.easeOut(duration: 0.12), value: isFocused)
+        .phoneSetting { .init(kind: .chip, title: label, isOn: isSelected, act: { _ in action() }) }
     }
 }
 
@@ -1219,6 +1272,7 @@ struct ProfileAvatarPickerSheet: View {
                 HStack(alignment: .center, spacing: 24) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(L10n.string("profile_choose_avatar", fallback: "Choose Avatar"))
+                            .phoneSettingsHead(L10n.string("profile_choose_avatar", fallback: "Choose Avatar"), title)
                             .font(.system(size: 42, weight: .bold))
                             .foregroundColor(.white)
 
@@ -1249,6 +1303,7 @@ struct ProfileAvatarPickerSheet: View {
                             onCommit: applyCustomAvatarURL
                         )
                     }
+                        .phoneSettingsField(L10n.string("profile_custom_avatar_url_title", fallback: "Custom Avatar URL"), text: $customAvatarURL, hint: "https://example.com/avatar.jpg", keys: .url, onCommit: applyCustomAvatarURL)
                     .buttonStyle(ProfilePlainButtonStyle())
                     .focused($isCustomAvatarFieldFocused)
                     .focusEffectDisabledIfAvailable()
@@ -1257,6 +1312,7 @@ struct ProfileAvatarPickerSheet: View {
                         "profile_custom_avatar_url_hint",
                         fallback: "Paste a direct image link, or choose an avatar below."
                     ))
+                        .phoneSettingsNote(L10n.string("profile_custom_avatar_url_hint", fallback: "Paste a direct image link, or choose an avatar below."))
                         .font(.system(size: 17, weight: .medium))
                         .foregroundColor(.white.opacity(0.48))
                 }
@@ -1272,6 +1328,7 @@ struct ProfileAvatarPickerSheet: View {
                     ProfileAvatarPickerButton(title: L10n.string("profile_cancel", fallback: "Cancel"), systemImage: "xmark") {
                         isPresented = false
                     }
+                    .notForPhone()
 
                     ProfileAvatarPickerButton(
                         title: L10n.string("profile_save", fallback: "Save"),
@@ -1345,6 +1402,7 @@ private struct ProfileAvatarPickerButton: View {
                 .scaleEffect(isFocused && !disabled ? 1.03 : 1)
         }
         .buttonStyle(PosterCardButtonStyle())
+        .phoneSetting { .init(kind: .action, title: title, isEnabled: !disabled, symbol: systemImage, act: { _ in action() }) }
         .disabled(disabled)
         .focused($isFocused)
         .focusEffectDisabledIfAvailable()
@@ -1613,6 +1671,7 @@ struct ProfileBackgroundPickerSheet: View {
                 HStack(alignment: .center, spacing: 28) {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(L10n.string("profile_background_title", fallback: "Profile Background"))
+                            .phoneSettingsHead(L10n.string("profile_background_title", fallback: "Profile Background"), title)
                             .font(.system(size: 42, weight: .bold))
                             .foregroundColor(.white)
 
@@ -1658,6 +1717,7 @@ struct ProfileBackgroundPickerSheet: View {
                             onCommit: applyCustomURL
                         )
                     }
+                        .phoneSettingsField(L10n.string("profile_custom_background_url_title", fallback: "Custom Image or Animated GIF URL"), text: $customURL, hint: "https://example.com/background.gif", keys: .url, onCommit: applyCustomURL)
                     .buttonStyle(ProfilePlainButtonStyle())
                     .focused($isCustomURLFieldFocused)
                     .focusEffectDisabledIfAvailable()
@@ -1666,6 +1726,7 @@ struct ProfileBackgroundPickerSheet: View {
                         "profile_custom_background_url_hint",
                         fallback: "Paste a direct link to an animated GIF or image, or choose a contributor preset below."
                     ))
+                        .phoneSettingsNote(L10n.string("profile_custom_background_url_hint", fallback: "Paste a direct link to an animated GIF or image, or choose a contributor preset below."))
                     .font(.system(size: 16, weight: .medium))
                     .foregroundColor(.white.opacity(0.48))
                 }
@@ -1711,6 +1772,15 @@ struct ProfileBackgroundPickerSheet: View {
                         .padding(.vertical, 8)
                         .padding(.horizontal, 4)
                     }
+                    .phoneSetting {
+                        .init(
+                            kind: .icons, title: L10n.string("profile_background_presets_title", fallback: "Curated Presets"),
+                            picked: isStandardSelected ? "-" : customURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? selectedBackgroundId ?? "" : "",
+                            options: [.init(id: "-", name: L10n.string("profile_background_normal", fallback: "Standard"), color: standardColor.phoneHex)]
+                                + catalog.items.map { .init(id: $0.id, name: $0.displayName, picture: $0.imageURL) },
+                            act: { id in if let item = catalog.items.first(where: { $0.id == id }) { selectPreset(item) } else { selectStandard() } }
+                        )
+                    }
                 }
 
                 HStack(spacing: 16) {
@@ -1720,6 +1790,7 @@ struct ProfileBackgroundPickerSheet: View {
                     ) {
                         isPresented = false
                     }
+                    .notForPhone()
 
                     ProfileAvatarPickerButton(
                         title: L10n.string("profile_save", fallback: "Save"),

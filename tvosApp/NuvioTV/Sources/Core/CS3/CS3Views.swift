@@ -102,7 +102,7 @@ struct CS3ProgressScreen: View {
 
 /// The CS3Bridge log (the runtime, the engine, the browser, the extensions).
 struct CS3LogSheet: View {
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @State private var lines: [String] = []
 
     var body: some View {
@@ -110,8 +110,10 @@ struct CS3LogSheet: View {
             HStack {
                 Text(L10n.string("cs3_log_title", fallback: "CloudStream Log"))
                     .font(.system(size: 34, weight: .bold))
+                    .phoneSettingsHead(L10n.string("cs3_log_title", fallback: "CloudStream Log"), CS3Runtime.shared.statusText)
                 Spacer()
                 Button(L10n.string("cs3_log_refresh", fallback: "Refresh")) { reload() }
+                    .phoneSettingsAction(L10n.string("cs3_log_refresh", fallback: "Refresh"), act: reload)
                 Button(L10n.string("cs3_log_close", fallback: "Close")) { dismiss() }
             }
             Text(CS3Runtime.shared.statusText)
@@ -128,6 +130,7 @@ struct CS3LogSheet: View {
                     }
                 }
             }
+            .phoneSettingsLog(lines)
         }
         .padding(60)
         .background(Color.black.opacity(0.92).ignoresSafeArea())

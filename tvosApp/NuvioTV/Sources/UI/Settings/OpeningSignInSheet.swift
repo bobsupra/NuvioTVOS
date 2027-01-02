@@ -8,7 +8,7 @@ struct OpeningSignInSheet: View {
     /// Instead of closing.
     var onCancel: (() -> Void)?
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @State private var code: OpeningGitHub.Code?
     @State private var error: String?
     /// Each one asks for a new code.
@@ -18,6 +18,7 @@ struct OpeningSignInSheet: View {
     var body: some View {
         VStack(spacing: 28) {
             Text(L10n.string("tvos_settings_share_openings_sign_in", fallback: "Sign In to GitHub to Share"))
+                .phoneSettingsHead(L10n.string("tvos_settings_share_openings_sign_in", fallback: "Sign In to GitHub to Share"))
                 .font(.system(size: 42, weight: .regular))
                 .foregroundColor(.white)
             message(L10n.string(
@@ -27,6 +28,7 @@ struct OpeningSignInSheet: View {
 
             if let error {
                 Text(error)
+                    .phoneSettingsNote(error)
                     .font(.system(size: 22, weight: .medium))
                     .foregroundColor(Color(red: 1.0, green: 0.43, blue: 0.43))
                     .multilineTextAlignment(.center)
@@ -41,6 +43,7 @@ struct OpeningSignInSheet: View {
                 }
                 VStack(spacing: 12) {
                     Text(code.userCode)
+                        .phoneSettingsCode(code.userCode, link: code.page.absoluteString)
                         .font(.system(size: 54, weight: .bold, design: .rounded))
                         .tracking(4)
                         .foregroundColor(.white)
@@ -51,6 +54,7 @@ struct OpeningSignInSheet: View {
                 HStack(spacing: 10) {
                     ProgressView().tint(.white)
                     Text(L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
+                        .phoneSettingsNote(L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(.white.opacity(0.64))
                 }
@@ -84,6 +88,7 @@ struct OpeningSignInSheet: View {
             .foregroundColor(.white.opacity(0.68))
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
+        .phoneSettingsNote(text)
     }
 
     private func signIn() async {

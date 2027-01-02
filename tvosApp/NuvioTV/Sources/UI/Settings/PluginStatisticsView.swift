@@ -41,7 +41,7 @@ struct PluginStatisticsView: View {
     let name: String
     let sources: [PluginStatistics]
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     /// The look that was open last.
@@ -82,6 +82,24 @@ struct PluginStatisticsView: View {
             }
         }
         .onExitCommand { dismiss() }
+        .phoneSettingsInstead {
+            Color.clear.phoneSettingsHead("\(name) Statistics", "Counted by the plugin and kept only on this Apple TV, for \(PluginStatistics.dayCount) days")
+            VStack {
+                StatisticsChip(title: "Today", isOn: !wholeMonth) { wholeMonth = false }
+                StatisticsChip(title: "Last \(PluginStatistics.dayCount) Days", isOn: wholeMonth) { wholeMonth = true }
+            }
+            .phoneSettingsPicks("")
+            ForEach(sources.indices, id: \.self) { index in
+                let source = sources[index], count = count(source)
+                Color.clear.phoneSettingsNote(
+                    source.name,
+                    [
+                        PluginStatisticsText.requests(count.requests), PluginStatisticsText.releases(count.items), count.failed == 0 ? nil : "\(count.failed) failed",
+                        PluginStatisticsText.time(count.averageMilliseconds),
+                    ].compactMap { $0 }.joined(separator: " · ")
+                )
+            }
+        }
     }
 
     private func count(_ source: PluginStatistics) -> PluginStatistics.Count {
@@ -207,6 +225,7 @@ private struct StatisticsChip: View {
         .focused($isFocused)
         .focusEffectDisabledIfAvailable()
         .accessibilityAddTraits(isOn ? .isSelected : [])
+        .phoneSetting { .init(kind: .chip, title: title, isOn: isOn, act: { _ in action() }) }
     }
 }
 

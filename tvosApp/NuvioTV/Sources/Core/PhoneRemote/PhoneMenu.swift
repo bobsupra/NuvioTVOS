@@ -24,8 +24,6 @@ final class PhoneMenu {
     private(set) var live: PhoneLive?
     var profiles: [Profile] = []
 
-    /// Those that a phone may play under. One behind a PIN only while the television has it open.
-    var offered: [Profile] { profiles.filter { !$0.isPinProtected || $0.id == ProfileSettings.televisionProfileID } }
     /// The profile that is on, as the sidebar shows it.
     var who: (name: String, avatar: String)?
 
@@ -159,11 +157,8 @@ final class PhoneMenu {
             told["p"] = PhoneStreams.shared.logo(url)
             told["bg"] = (AvatarCatalogStore.shared.item(for: who?.avatar ?? "")?.backgroundColor ?? Color(red: 0.12, green: 0.30, blue: 0.55)).phoneHex
         } else { told["p"] = PhoneStreams.shared.symbol("sparkles") }
-        told["own"] = Self.shared.offered.map { one in
-            var line: [String: Any] = ["i": PhonePlayer.mark(one.id), "n": String(one.name.prefix(40))]
-            if let url = AvatarCatalogStore.shared.imageURL(for: one.avatarId) { line["p"] = PhoneStreams.shared.logo(url) }
-            return line
-        }
+        told["own"] = PhoneProfiles.shared.faces
+        told["who"] = PhoneProfiles.shared.words
         say("tabs", told)
         say("cards", [
             "names": flag(SettingsKey.posterLabels, false), "wide": isWide, "cw": isWide || flag(SettingsKey.continueWatchingLandscape, false),
@@ -835,6 +830,7 @@ final class PhoneMenu {
             ?? PhoneDownloads.pictures[mark].map({ $0.isLogo ? .logo($0.url) : .small($0.url) }) ?? PhoneParty.shared.pictures[mark].map(Picture.small) { return picture }
         if let person = people[mark] { return person.profileURL.flatMap(URL.init(string:)).map(Picture.small) }
         if let behind, behind.mark == mark { return .wide(behind.url) }
+        if let background = PhoneProfiles.shared.background(mark) { return .wide(background) }
         if mark == "big:party" { return PhoneParty.shared.background.map(Picture.wide) }
         // Those of a card on Home: the large one, its logo, and the wide one of the card itself.
         guard let colon = mark.firstIndex(of: ":"), let title = titles[String(mark[mark.index(after: colon)...])], let meta = title.meta else { return nil }

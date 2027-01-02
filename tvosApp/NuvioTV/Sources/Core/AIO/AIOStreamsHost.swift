@@ -166,6 +166,7 @@ final class AIOStreamsHost: ObservableObject {
     private var startupMarks: [String: Any] = [:]
     private var logTimer: Timer?
     private var logVisible = false
+    private var sheets: Set<UUID> = []
     private var started = false
     private var startDate: Date?
     private var markedReady = false
@@ -1613,6 +1614,13 @@ final class AIOStreamsHost: ObservableObject {
         guard descriptor >= 0 else { return }
         let line = "[nuvio] \(text)\n"
         line.withCString { _ = write(descriptor, $0, strlen($0)) }
+    }
+
+    /// The television and a phone can have it open at the same time: the log and the page go on until both have closed it.
+    func setSheet(_ sheet: UUID, isOpen: Bool) {
+        if isOpen { sheets.insert(sheet) } else { sheets.remove(sheet) }
+        setLogVisible(!sheets.isEmpty)
+        setConfigurationSheetVisible(!sheets.isEmpty)
     }
 
     /// The log is read only while it is on screen (the AIOStreams sheet).

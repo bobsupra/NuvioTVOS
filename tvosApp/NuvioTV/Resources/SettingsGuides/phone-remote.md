@@ -46,10 +46,27 @@ The round button with a window in it, at the top of the remote, opens Nuvio's ow
 - **A title's page** has the description, ratings, cast, seasons and episodes. **Play** starts it on the TV.
 - **Streams** are the TV's own list, with its order, badges and filters. Tap one to play it on the TV.
 - **Hold a poster** for the same menu as on the TV: go to details, mark as watched, add to the library, start from the beginning, remove and more.
-- **Settings** change the settings of the Apple TV. The few that need the TV itself open there.
+- **Settings** are the settings of the Apple TV, every page and window of them. Text is typed on the phone's keyboard, and a sign-in page opens in its browser. A saved password or key never comes to the phone, you can only replace it. Only what needs the TV's own screen opens there, such as signing in to your Nuvio account.
 - **Skip Intro**, **Doesn't Fit** and **Mark by Hand** are in Playing as on the TV.
 
 Nothing changes on the TV while you look around. Only what you play, open or set does.
+
+### Who's Watching?
+Tap the profile's picture at the top of the sidebar, on a phone **Settings** › **Account** › **Change Profile**. The same screen as on the TV opens, with a switch under the faces:
+
+- **Apple TV**: the profile opens on the TV, and the phone stays its remote. Stop the video on the TV first.
+- **This device**: the phone or tablet plays for itself, see below.
+
+A locked profile asks for its PIN. After five wrong ones in a row it waits for a minute. **Add Profile** makes a new one.
+
+### Play on This Device
+An iPhone, an iPad or a computer can play its own film or episode under its own profile, while the TV plays something else or nothing. Choose **This device** and a profile. Home, the library, Continue Watching and the streams are then those of that profile, and so is what you watch here. To get the remote back, tap **Apple TV** at the end of the menu and choose the profile that is on there.
+
+- Nuvio has to stay open on the Apple TV, which prepares the video for the other device. Up to four devices can play at once.
+- It works on the home network only, not on the page opened over the internet.
+- Sync by Audio, AutoSubSync, AI subtitles, volume leveling, sound delay and cropping of black bars are only on the TV. P2P has no pictures on the timeline.
+- What you watch here isn't sent to Trakt or Simkl.
+- Settings can be changed only under the profile that is on at the TV.
 
 ### The Video on the Phone
 **Playing** shows the video that runs on the TV, with its subtitles and the same buttons. Its sound is off until you tap the speaker. That's only the sound of the phone or the tablet, the TV's stays as it is.

@@ -63,7 +63,7 @@ struct VoiceCommandList {
 struct VoiceCommandsView: View {
     @State var filter = ""
 
-    @Environment(\.dismiss) private var dismiss
+    @SettingsDismiss private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @ObservedObject private var library = SettingsGuideLibrary.shared
@@ -75,9 +75,10 @@ struct VoiceCommandsView: View {
         ZStack {
             Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea()
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                SettingsLazyVStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 7) {
                         Text("Voice Commands")
+                            .phoneSettingsHead("Voice Commands", "Press the microphone button briefly, then hold it and say one of these in English. Select a command to try it")
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
                         Text("Press the microphone button briefly, then hold it and say one of these in English. Select a command to try it")
@@ -100,8 +101,10 @@ struct VoiceCommandsView: View {
                     }
                     .scrollClipDisabled()
                     .focusSection()
+                    .phoneSettingsPicks("")
                     if shown.isEmpty {
                         Text(list.chapters.isEmpty ? "Loading…" : "No command has “\(filter)”. A title said alone is searched for")
+                            .phoneSettingsNote(list.chapters.isEmpty ? "Loading…" : "No command has “\(filter)”. A title said alone is searched for")
                             .font(.appFont(size: 22, weight: .medium))
                             .foregroundColor(.white.opacity(0.62))
                             .padding(.top, 20)
@@ -114,6 +117,7 @@ struct VoiceCommandsView: View {
                             }
                         }
                         .padding(.top, 22)
+                        .phoneSetting { .init(kind: .heading, title: chapter.title, subtitle: chapter.note ?? "") }
                         ForEach(chapter.commands) { command in
                             VoiceCommandRow(command: command) { attempt(command, of: chapter) }
                         }
@@ -156,6 +160,7 @@ private struct VoiceChip: View {
         .buttonStyle(PosterCardButtonStyle())
         .focused($isFocused)
         .focusEffectDisabledIfAvailable()
+        .phoneSetting { .init(kind: .chip, title: title, isOn: isOn, act: { _ in action() }) }
     }
 }
 
@@ -186,5 +191,7 @@ private struct VoiceCommandRow: View {
         .buttonStyle(PosterCardButtonStyle())
         .focused($isFocused)
         .focusEffectDisabledIfAvailable()
+        .phoneSettingsAction(command.phrases.map { "“\($0)”" }.joined(separator: "  "), command.does, act: action)
+        .phoneSettingsOnTelevision()
     }
 }

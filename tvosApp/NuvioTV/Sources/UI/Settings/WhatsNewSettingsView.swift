@@ -295,7 +295,7 @@ struct WhatsNewSettingsView: View {
                     accentColor: accentColor
                 )
             }
-            .sheet(isPresented: $showingPhoneSetup) {
+            .settingsSheet(isPresented: $showingPhoneSetup) {
                 PhoneSetupSheet(accentColor: accentColor)
                     .presentationBackground(.clear)
             }
