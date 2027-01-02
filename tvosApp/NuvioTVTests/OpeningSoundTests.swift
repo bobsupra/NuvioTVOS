@@ -1013,6 +1013,16 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(heard.pieces.map { $0.duration.rounded() }, Array(repeating: 20, count: 6))
     }
 
+    /// Somebody looking for where a song begins jumps back again and again, and hears the same each time.
+    func testWhatWasHeardAgainIsKeptOnce() async throws {
+        let sound = melody(seconds: 240, seed: 7)
+        let listener = OpeningListener(episode: 1, others: []) { _, _ in }
+        for (start, end) in [(60.0, 240.0), (40, 200), (30, 190), (20, 190)] { try await play(sound, from: start, to: end, in: listener) }
+        let heard = await listener.heard
+        XCTAssertTrue(heard.covers(20, 239))
+        XCTAssertEqual(heard.pieces.map(\.start), [20, 60, 120, 180])
+    }
+
     /// Another release of the same episode begins with a logo, so everything in it comes later.
     func testARecapIsFoundInAnotherRelease() async throws {
         let recap = melody(seconds: 40, seed: 7), story = melody(seconds: 30, seed: 8)

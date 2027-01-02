@@ -1048,10 +1048,12 @@ actor OpeningListener {
     /// What was heard so far.
     var heard: HeardEpisode {
         var heard = found
-        // Heard before a step back: once is enough.
-        for piece in (oldPieces + stretches.flatMap { $0.sound.pieces() }).sorted(by: { $0.start < $1.start }) where !heard.covers(piece.start, piece.end) {
+        // Heard before a step back: once is enough. The longest first, they leave the least to add.
+        let longest = stretches.map(\.sound).sorted { $0.seconds > $1.seconds }
+        for piece in oldPieces + longest.flatMap({ $0.pieces() }) where !heard.covers(piece.start, piece.end) {
             heard.pieces.append(piece)
         }
+        heard.pieces.sort { $0.start < $1.start }
         return heard
     }
 
