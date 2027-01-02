@@ -454,6 +454,27 @@ final class OpeningDatabaseTests: XCTestCase {
         XCTAssertEqual(wrong.parts.count, 1)
     }
 
+    /// Once somebody's Nuvio looked at the pictures before a chapter, nobody else has to.
+    func testAnEndingSeenBeforeItsChapterIsShared() throws {
+        let data = Data(#"{"format":1,"files":[{"season":1,"episode":2,"size":1000,"duration":1440,"ending":{"start":1301,"end":1400},"endingSeen":true}],"openings":[]}"#.utf8)
+        let seen = try JSONDecoder().decode(SharedOpenings.self, from: data)
+        XCTAssertEqual(seen.files[0].endingSeen, true)
+        var told = finding()
+        (told.opening, told.ending, told.endingSeen) = (nil, .init(start: 1301, end: 1400, source: "chapters"), true)
+        XCTAssertNil(told.adding(to: seen))
+        var read = seen
+        read.files[0].endingSeen = nil
+        XCTAssertEqual(told.adding(to: read)?.endingSeen, true, "the same time, but nobody had looked")
+        read.files[0].ending = .init(start: 1310, end: 1400)
+        XCTAssertEqual(told.adding(to: read)?.ending?.start, 1301)
+        var unseen = told
+        unseen.endingSeen = nil
+        XCTAssertNil(unseen.adding(to: seen))
+        XCTAssertNotEqual(told.key, unseen.key)
+        told.opening = .init(start: 60, end: 150, source: "sound")
+        XCTAssertNil(told.adding(to: seen)?.endingSeen, "the opening alone")
+    }
+
     /// What the viewer said doesn't fit is told as it was, whoever told it, so the mistake can be looked into.
     func testARefusalSaysWhatWasWrong() throws {
         var told = finding()
@@ -539,6 +560,15 @@ final class OpeningDatabaseTests: XCTestCase {
         XCTAssertNotNil(dub.adding(to: known)?.learned)
         known.openings[0].language = nil
         XCTAssertEqual(known.sounds(season: 1).count, 4)
+    }
+
+    /// ShazamKit's fingerprints stay for those who can read no other, and the same ones are there as Themeprint reads them.
+    func testEachProgramTakesItsOwnFingerprints() {
+        let both = SharedOpenings(openings: [.init(season: 1, sound: learned(2))], prints: [2, 3].map { .init(season: 1, sound: learned($0)) })
+        XCTAssertEqual(both.known(to: .themeprint).map(\.sound.episode), [2, 3])
+        XCTAssertEqual(both.known(to: .shazam).map(\.sound.episode), [2])
+        let old = SharedOpenings(openings: both.openings)
+        XCTAssertEqual(old.known(to: .themeprint), old.openings, "a file from before")
     }
 
     /// Refused times stay with the file until they are taken back.

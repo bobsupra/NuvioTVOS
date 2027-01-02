@@ -289,7 +289,7 @@ extension PlaybackChapters {
         func first(_ extra: ChapterName.Extra, type: String, _ isInPlace: (PlaybackChapter) -> Bool) -> SkipInterval? {
             chapters.first {
                 isInPlace($0) && extraSeconds.contains($0.durationSeconds) && ChapterName.extra($0.name) == extra
-            }.map { SkipInterval(startTime: $0.startSeconds, endTime: $0.endSeconds, type: type, provider: "chapters") }
+            }.map { SkipInterval(startTime: $0.startSeconds, endTime: $0.endSeconds, type: type, provider: provider) }
         }
         return [
             first(.recap, type: "recap") { $0.endSeconds <= half },

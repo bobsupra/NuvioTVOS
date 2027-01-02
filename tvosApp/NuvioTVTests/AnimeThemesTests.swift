@@ -86,7 +86,7 @@ final class AnimeThemesTests: XCTestCase {
         var samples = [Float](repeating: 0, count: Int(seconds * rate))
         for start in stride(from: 0, to: samples.count, by: note) {
             for _ in 0..<4 {
-                let frequency = 200 * pow(2, next(48) / 12)
+                let frequency = 200 * pow(2, next(4_800) / 1_200)
                 for index in start..<min(start + note, samples.count) {
                     let time = Double(index - start) / rate
                     samples[index] += Float(0.15 * exp(-6 * time) * sin(2 * .pi * frequency * time))

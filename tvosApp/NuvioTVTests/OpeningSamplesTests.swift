@@ -50,7 +50,7 @@ final class OpeningSamplesTests: XCTestCase {
         var samples = [Float](repeating: 0, count: Int(seconds * rate))
         for start in stride(from: 0, to: samples.count, by: note) {
             for _ in 0..<4 {
-                let frequency = 200 * pow(2, next(48) / 12)
+                let frequency = 200 * pow(2, next(4_800) / 1_200)
                 for index in start..<min(start + note, samples.count) {
                     let time = Double(index - start) / rate
                     samples[index] += Float(0.15 * exp(-6 * time) * sin(2 * .pi * frequency * time))
@@ -74,7 +74,7 @@ final class OpeningSamplesTests: XCTestCase {
     private func song(_ samples: [Float], episode: Int = 0) async -> HeardEpisode {
         let listener = OpeningListener(episode: episode, others: []) { _, _ in }
         for buffer in Self.buffers(samples, from: 0, seconds: 1000) { await listener.hear(buffer) }
-        var song = await listener.finish()
+        var song = await listener.heard
         song.opening = HeardOpening(start: 0, end: Double(samples.count) / 48_000)
         return song
     }
