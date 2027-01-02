@@ -70,6 +70,8 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     var audioLanguage: String?
     var opening: Times?
     var ending: Times?
+    /// It is a chapter's, and it begins with the first card: the pictures before it were looked at.
+    var endingSeen: Bool?
     /// "Previously on…", where the file's chapters or Plex tell it.
     var recap: Times?
     /// How that one sounds, to find it in another release of the same episode. No other episode has it.
@@ -143,10 +145,11 @@ struct OpeningContribution: Codable, Equatable, Sendable {
                 if let times, let known { HeardOpening(start: times.start, end: times.end).isSame(as: known) } else { false }
             }
             if isKnown(opening, file.opening) { new.opening = nil }
-            if isKnown(ending, file.ending) { new.ending = nil }
+            if isKnown(ending, file.ending), endingSeen != true || file.endingSeen == true { new.ending = nil }
             if isKnown(recap, file.recap) { new.recap = nil }
             if let credits, let known = file.credits, known.rule >= credits.rule, known.isSame(as: credits) { new.credits = nil }
         }
+        if new.ending == nil { new.endingSeen = nil }
         // As many for each language.
         let known = [shared, others].flatMap { $0?.known() ?? [] }.filter { $0.season == season && $0.language == audioLanguage }
         if known.count >= OpeningSoundStore.maxKnown { new.learned = nil }
@@ -170,7 +173,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     /// Only which episode and file it is about.
     private var withoutFindings: OpeningContribution {
         var one = self
-        (one.opening, one.ending, one.recap, one.recapSound, one.learned, one.themes) = (nil, nil, nil, nil, nil, [])
+        (one.opening, one.ending, one.endingSeen, one.recap, one.recapSound, one.learned, one.themes) = (nil, nil, nil, nil, nil, nil, [])
         (one.wrong, one.credits, one.refusedCredits, one.refused, one.looks, one.byHand) = (nil, nil, nil, nil, nil, nil)
         (one.without, one.withoutEpisode) = (nil, nil)
         return one
@@ -206,7 +209,7 @@ struct OpeningContribution: Codable, Equatable, Sendable {
     /// The same finding isn't sent twice, but another time for the same file is.
     var key: String {
         let about = { (times: Times) in Int((times.start / 5).rounded()) }
-        let what = [opening.map { "opening\(about($0))" }, ending.map { "ending\(about($0))" }, learned.map { _ in "sound" },
+        let what = [opening.map { "opening\(about($0))" }, ending.map { "ending\(about($0))" + (endingSeen == true ? "-seen" : "") }, learned.map { _ in "sound" },
                     recap.map { "recap\(about($0))" }, recapSound.map { _ in "recap-sound" }].compactMap { $0 }
             + (wrong ?? []).map { "wrong-" + $0 }
             + [credits.map { "credits" + creditsKey($0) }, refusedCredits.map { "refused" + creditsKey($0) }].compactMap { $0 }

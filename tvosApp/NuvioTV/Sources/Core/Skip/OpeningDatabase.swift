@@ -59,6 +59,8 @@ struct SharedOpenings: Codable, Equatable, Sendable {
         var names: [String]?
         var opening: HeardOpening?
         var ending: HeardOpening?
+        /// The ending is the file's chapter, and somebody's Nuvio looked whether the credits begin before it.
+        var endingSeen: Bool?
         var recap: HeardOpening?
         /// Times the viewer said don't fit, whoever told them. Only in what is kept here; nil is not known.
         var wrongOpenings: [HeardOpening]?

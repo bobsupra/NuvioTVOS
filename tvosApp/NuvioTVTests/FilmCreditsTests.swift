@@ -180,6 +180,14 @@ final class FilmCreditsTests: XCTestCase {
         XCTAssertNil(nothing)
     }
 
+    func testAnotherViewersTimeIsTakenForTheSameChapterOnly() {
+        XCTAssertEqual(FilmCredits.chapter(1903.45, from: 1895.9), .init(told: 1903.45, start: 1895.9))
+        XCTAssertEqual(FilmCredits.chapter(1903.45, from: 1902.5), .init(told: 1903.45, start: 1903.45), "the chapter is right")
+        XCTAssertEqual(FilmCredits.chapter(1903.45, from: 1904), .init(told: 1903.45, start: 1903.45))
+        XCTAssertNil(FilmCredits.chapter(1903.45, from: 1750))
+        XCTAssertNil(FilmCredits.chapter(1903.45, from: 1950))
+    }
+
     // MARK: Cards of the stars before the long list
 
     /// What a film shows at a second: its last three minutes are a list that begins with the crew, at 5800.

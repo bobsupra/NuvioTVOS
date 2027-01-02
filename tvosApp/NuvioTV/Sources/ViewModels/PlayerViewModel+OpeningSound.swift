@@ -632,6 +632,7 @@ extension PlayerViewModel {
             : OpeningContribution.times(skipSegments.first { $0.isIntro && !OpeningSound.isGuess($0) }, duration: duration)
         let ending = openingSoundRuns[.ending]?.isFallbackTheme == true ? nil
             : OpeningContribution.times(skipSegments.first { $0.isEnding && !OpeningSound.isGuess($0) }, duration: duration)
+        let isEndingSeen = ending.map { $0.source == PlaybackChapters.provider && hasSeenChapter(at: $0.start) } == true
         let refused = wrongSkipIntervals, refusals = refusals, credits = filmCredits.news
         let recap = skipSegments.first(where: \.isRecap).flatMap { recap in
             let times = OpeningContribution.times(recap, duration: duration)
@@ -675,7 +676,7 @@ extension PlayerViewModel {
                 app: version, show: episode.show, season: episode.season, episode: episode.episode,
                 ids: numbersElsewhere.merging(animeIDs) { own, _ in own },
                 title: title, size: size, duration: duration, tracks: tracks, nameHash: nameHash,
-                audioLanguage: language, opening: opening, ending: ending, recap: recap,
+                audioLanguage: language, opening: opening, ending: ending, endingSeen: isEndingSeen ? true : nil, recap: recap,
                 credits: credits?.found, wrong: wrong.isEmpty ? nil : wrong, refusedCredits: credits?.refused,
                 refused: refusals.isEmpty ? nil : refusals, looks: credits?.looks,
                 themes: made.map { .init(kind: $0.theme.kind, link: $0.theme.link, episodes: $0.theme.episodes, seconds: $0.sound.seconds, signature: $0.sound.signature) }

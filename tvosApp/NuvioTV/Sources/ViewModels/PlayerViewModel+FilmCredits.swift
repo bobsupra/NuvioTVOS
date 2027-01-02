@@ -42,6 +42,12 @@ extension FilmCredits {
         isEpisode ? max(duration * 0.7, duration - furthestOfEpisode) : max(duration * 0.6, duration - furthest)
     }
 
+    /// The chapter at `told`, when the first card before it is at `start`. Nil when that belongs to another one.
+    static func chapter(_ told: Double, from start: Double) -> Chapter? {
+        guard told - start <= beforeAChapter, start - told < OpeningSound.sameTimes else { return nil }
+        return Chapter(told: told, start: told - start < OpeningSound.sameTimes ? told : start)
+    }
+
     /// What the player skips. After an episode's last part comes the next episode, so that one is its ending.
     static func segments(of credits: SharedCredits, duration: Double, isEpisode: Bool) -> [SkipInterval] {
         credits.parts.enumerated().map { index, part in
@@ -67,6 +73,10 @@ struct FilmCreditsState {
     var refused: SharedCredits?
     /// The chapter that tells an episode's ending, once the pictures before it were looked at.
     var chapter: FilmCredits.Chapter?
+    /// Not when the pictures couldn't be had.
+    var isChapterSeen = false
+    /// Where the ending of this file begins, by another viewer's Nuvio that looked before its chapter.
+    var seenEnding: HeardOpening?
     /// An episode's go to the database when it is over, together with its opening.
     var news: (found: SharedCredits?, refused: SharedCredits?, looks: String?)?
     /// No search before this.
@@ -125,7 +135,8 @@ extension PlayerViewModel {
             let known = FilmCreditsStore.load().entry(film: title, duration: duration)
             filmCredits.lookup?.cancel()
             filmCredits = FilmCreditsState(
-                pictures: FilmCreditsPictures(film: title, duration: duration), refused: known?.refused, chapter: known?.chapter,
+                pictures: FilmCreditsPictures(film: title, duration: duration), refused: known?.refused,
+                chapter: known?.chapter, isChapterSeen: known?.chapter != nil,
                 notBefore: Date() + FilmCredits.calm, place: filmCredits.place, seen: filmCredits.seen
             )
             if let found = known?.found, found.isRecent {
@@ -136,12 +147,15 @@ extension PlayerViewModel {
         lookUpCredits(meta, episode)
         // The chapters may have come only now, or again from another source.
         if episode != nil, let chapter = filmCredits.chapter { moveEnding(of: chapter) }
+        let ending = episode == nil ? nil : toldEnding, chapter = ending.flatMap { isUncheckedChapter($0) ? $0.startTime : nil }
+        if let chapter, let pictures = filmCredits.pictures, let seen = filmCredits.seenEnding.flatMap({ FilmCredits.chapter(chapter, from: $0.start) }) {
+            return keepChapter(seen, of: pictures)
+        }
         let now = Date()
         guard status == .playing, !isEndingMarked, filmCredits.task == nil, now >= filmCredits.notBefore,
               filmCredits.isLookedUp || now >= filmCredits.notBefore + FilmCredits.calm,
               FilmCredits.mayLook(at: time.current, of: duration, isEpisode: episode != nil, settings: ProfileSettings.current),
               let pictures = filmCredits.pictures else { return }
-        let ending = episode == nil ? nil : toldEnding, chapter = ending.flatMap { isUncheckedChapter($0) ? $0.startTime : nil }
         guard chapter != nil || (ending == nil && !filmCredits.isDone) else { return }
         // The one before may still be closing its file, and two would take twice the memory.
         guard FilmCredits.running == 0 else {
@@ -235,13 +249,22 @@ extension PlayerViewModel {
             filmCredits.notBefore = Date() + FilmCredits.rest
             return
         }
-        let chapter = FilmCredits.Chapter(told: told, start: told - start < OpeningSound.sameTimes ? told : start)
+        let chapter = FilmCredits.chapter(told, from: start) ?? .init(told: told, start: told)
         PlaybackDiagnosticLogStore.shared.append(source: "Credits", message: String(
             format: "chapter at %.1f, credits from %.1f, %d pictures, %.1f MB", told, chapter.start, pictures.count, Double(stills.bytes) / 1e6
         ))
-        (filmCredits.chapter, filmCredits.tries) = (chapter, 0)
+        keepChapter(chapter, of: pictures)
+    }
+
+    private func keepChapter(_ chapter: FilmCredits.Chapter, of pictures: FilmCreditsPictures) {
+        (filmCredits.chapter, filmCredits.isChapterSeen, filmCredits.tries) = (chapter, true, 0)
         FilmCreditsStore.change(film: pictures.film, duration: pictures.duration) { $0.chapter = chapter }
         moveEnding(of: chapter)
+    }
+
+    /// Whether the ending that begins at `start` is a chapter's, with the pictures before it looked at: nobody else has to then.
+    func hasSeenChapter(at start: Double) -> Bool {
+        filmCredits.isChapterSeen && filmCredits.chapter.map { abs($0.start - start) < 0.1 } == true
     }
 
     /// Runs `look` away from the main actor, and closes the file after it.
@@ -275,7 +298,7 @@ extension PlayerViewModel {
         guard (size ?? 0) > 0 || (tracks != nil && time.current >= 10) else { return }
         let mayBeAnime = mayPlayAnime, ids = episode.map { animeEpisodeIDs(season: $0.season, episode: $0.episode) } ?? []
         filmCredits.lookup = Task(priority: .utility) { [weak self] in
-            var known: SharedOpenings.File?
+            var known: SharedOpenings.File?, ending: HeardOpening?
             let place = if let episode {
                 await Self.databaseEpisode(anime: ids, imdbID: Self.imdbID(of: meta), season: episode.season, episode: episode.episode)
             } else { await Self.databaseFilm(meta, mayBeAnime: mayBeAnime) }
@@ -285,14 +308,16 @@ extension PlayerViewModel {
                 }
                 // What those with an account say goes first.
                 for kind in SharedOpenings.Kind.allCases where known == nil {
-                    let shared = await OpeningDatabase.shared.shared(film.show, by: kind) { ofThisFile($0).map { $0.credits != nil || $0.wrongCredits != nil } ?? false }
-                    known = shared.flatMap(ofThisFile).flatMap { $0.credits != nil || $0.wrongCredits != nil ? $0 : nil }
+                    let shared = await OpeningDatabase.shared.shared(film.show, by: kind) { ofThisFile($0).map { $0.credits != nil || $0.wrongCredits != nil || $0.endingSeen == true } ?? false }
+                    let file = shared.flatMap(ofThisFile)
+                    if ending == nil, file?.endingSeen == true { ending = file?.ending }
+                    known = file.flatMap { $0.credits != nil || $0.wrongCredits != nil ? $0 : nil }
                 }
                 // Set by hand they aren't the rule's (`lookUpMarks`).
                 if known?.byHand?.keys.contains(where: { $0 != "opening" }) == true { known = nil }
             }
             guard !Task.isCancelled, let self, self.filmCredits.pictures === pictures else { return }
-            (self.filmCredits.lookup, self.filmCredits.isLookedUp) = (nil, true)
+            (self.filmCredits.lookup, self.filmCredits.isLookedUp, self.filmCredits.seenEnding) = (nil, true, ending)
             if let wrong = known?.wrongCredits {
                 if self.filmCredits.refused == nil { self.filmCredits.refused = wrong }
                 if wrong.isRecent { self.filmCredits.isDone = true }

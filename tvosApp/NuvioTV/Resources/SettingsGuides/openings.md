@@ -81,7 +81,7 @@ Releases of the same episode often start differently: a studio logo, a recap, a 
 ## Which time is used
 What you marked by hand always goes first, then what another viewer marked by hand in the very same file. After those several sources can know the opening. Nuvio takes the first of these that has it:
 1. **Plex's markers**, when you play from Plex: measured on that very file.
-2. **The file's own chapters**, when one is named like an opening or an ending ("OP", "Opening", "Intro", "Ending"). In some files the chapter of an episode's ending stands a few cards after the first one. Nuvio looks at a few pictures before it, and when the credits have begun on black by then, **Skip Ending** starts with the first card.
+2. **The file's own chapters**, when one is named like an opening or an ending ("OP", "Opening", "Intro", "Ending"). In some files the chapter of an episode's ending stands a few cards after the first one. Nuvio looks at a few pictures before it, and when the credits have begun on black by then, **Skip Ending** starts with the first card. With sharing on, the database gets that time too, and nobody else with the same file has to look.
 3. **The sound**, recognized in this very file: now, or when you played it before.
 4. **Another viewer's times** for the very same file, shared with a GitHub account.
 5. **Another viewer's times** for the very same file, shared without an account.
