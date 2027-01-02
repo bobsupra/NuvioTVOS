@@ -569,6 +569,23 @@ final class OpeningSoundTests: XCTestCase {
         XCTAssertEqual(findings(&matcher, to: 1500, same: 1405...1440, shift: 100).map(\.finding.opening), [.init(start: 1400, end: 1440)])
     }
 
+    /// The first card comes seven seconds into the song, and the other episode knows the ending from the card.
+    func testAnEndingIsFoundWhereItsMusicBeganBeforeTheFirstCard() {
+        var known = episode(1, heard: 1280...1390, opening: .init(start: 1300, end: 1385))
+        known.isToldByBeginning = true
+        func found(_ strength: Double?) -> [OpeningMatcher.Finding] {
+            var matcher = OpeningMatcher(episodes: [known])
+            return stride(from: 1380, to: 1500, by: OpeningMatcher.hop).compactMap { time in
+                matcher.add(at: time, hits: 1393...1485 ~= time ? [Hit(episode: 0, time: time - 100, strength: strength)] : [])
+            }
+        }
+        XCTAssertEqual(found(0.6).map(\.opening), [.init(start: 1400, end: 1485)])
+        XCTAssertEqual(found(0.6).first?.basis, .known)
+        // The same beat under a scene agrees less, and so could a scene played again.
+        XCTAssertTrue(found(0.24).isEmpty)
+        XCTAssertTrue(found(nil).isEmpty)
+    }
+
     func testOnlyAWholeEndingMeasuredOnThisFileTeachesTheNextEpisodes() {
         func ending(_ provider: String, _ start: Double = 1300, _ end: Double = 1340, _ type: String = "outro") -> SkipInterval {
             SkipInterval(startTime: start, endTime: end, type: type, provider: provider)

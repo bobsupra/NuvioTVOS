@@ -407,6 +407,8 @@ struct OpeningMatcher {
     /// The share of what was heard that has to agree, and the one that leaves no doubt.
     static let leastStrength = 0.11
     static let clear = 0.2
+    /// The same recording without much over it. Music that only repeats a beat agrees less.
+    static let sure = 0.4
     /// ShazamKit doesn't tell it: it is enough, also with holes, and never without doubt.
     static let untoldStrength = 0.19
     /// One that agrees so many times better than the one found before takes its place.
@@ -679,12 +681,23 @@ struct OpeningMatcher {
         min(Self.hitsToProve, Self.mostHits * (opening.end - opening.start) / Self.hop)
     }
 
+    /// The part of an ending that tells it.
+    private func beginning(of ending: HeardOpening) -> Double {
+        min(Self.beginning.seconds, Self.beginning.share * (ending.end - ending.start))
+    }
+
     /// The other episode knows its opening, and this is it.
     private mutating func known(_ run: inout Run) -> Finding? {
         let other = episodes[run.episode]
         guard let opening = other.opening else { return nil }
-        // Two episodes that go alike before it may share the whole scene, with the music in it.
-        let neededHits = run.hitsBeforeOpening >= Self.hitsToKnow ? hitsToProve(opening) : Double(Self.hitsToKnow)
+        // Two episodes that go alike before it may share the whole scene, with the music in it. But the music of an ending often
+        // plays a few seconds before the first card, and only its beginning may tell it: where that is surely the same recording,
+        // it is enough.
+        var neededHits = Double(Self.hitsToKnow)
+        if run.hitsBeforeOpening >= Self.hitsToKnow {
+            neededHits = hitsToProve(opening)
+            if other.isToldByBeginning == true, run.strength >= Self.sure { neededHits = min(neededHits, Self.mostHits * beginning(of: opening) / Self.hop) }
+        }
         guard Double(run.hitsInOpening) >= neededHits else { return nil }
         if run.telling == nil {
             guard run.strength >= Self.leastStrength else { return nil }
@@ -696,7 +709,7 @@ struct OpeningMatcher {
         let there = run.last - run.shift, end = run.here(opening.end)
         guard there > opening.start - Self.overlap, there < opening.end - Self.overlap, end > 0,
               other.isToldByBeginning != true || run.telling != nil
-                || there <= opening.start + min(Self.beginning.seconds, Self.beginning.share * (opening.end - opening.start)) else { return nil }
+                || there <= opening.start + beginning(of: opening) else { return nil }
         let isFallback = other.isOtherEpisodeTheme == true
         let basis: Basis = isFallback ? .paired : other.isInherited == true ? .inherited : other.isCertain ? .known : other.hasSureOpening ? .paired : .unsure
         let (episode, strength) = (run.episode, run.strength)
