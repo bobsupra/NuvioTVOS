@@ -1474,7 +1474,7 @@ final class HLSLocalServer: @unchecked Sendable {
         // Reject anything that does not carry this session's token before it reaches the router.
         // The listener is reachable from the whole LAN, so an unprefixed request is a scan or a
         // stale URL, never AVPlayer following a playlist we handed out.
-        guard let routePath = Self.pathAfterToken(pathToken, in: path).map(secondScreenRoute) else {
+        guard let routePath = Self.pathAfterToken(pathToken, in: path).map({ secondScreenRoute($0, isLive: provider?.playlistType == .live) }) else {
             // One line for the rejection and the 404 together: the path is the stranger's text.
             emitRequestProblem(
                 "[HLSLocalServer] rejected request without a valid session token, -> 404: "

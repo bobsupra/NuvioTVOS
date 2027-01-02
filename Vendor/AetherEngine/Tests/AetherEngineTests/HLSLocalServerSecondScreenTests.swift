@@ -147,8 +147,8 @@ struct HLSLocalServerSecondScreenTests {
         #expect(isSeek(60, 45, after: 1))
     }
 
-    @Test("A live channel has no second screen")
-    func refusesLive() async throws {
+    @Test("A live channel is shown too, and its playlist promises nothing that has to be waited for")
+    func sharesLive() async throws {
         let cache = SegmentCache(forwardWindow: 10, backwardWindow: 10)
         defer { cache.close() }
         // The server only borrows it.
@@ -157,6 +157,11 @@ struct HLSLocalServerSecondScreenTests {
         let server = HLSLocalServer(provider: source)
         try server.start()
         defer { server.stop() }
-        #expect(try await get(server, "/\(server.pathToken)/watch/media.m3u8").status == 404)
+        let answer = try await get(server, "/\(server.pathToken)/watch/media.m3u8")
+        #expect(answer.status == 200)
+        let text = String(decoding: answer.body, as: UTF8.self)
+        #expect(text.hasPrefix("#EXTM3U"))
+        #expect(!text.contains("#EXT-X-ENDLIST"))
+        #expect(HLSLocalServer.secondScreenLivePlaylist("#EXTM3U\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n#EXTINF:2,\nseg1.mp4\n") == "#EXTM3U\n#EXTINF:2,\nseg1.mp4\n")
     }
 }

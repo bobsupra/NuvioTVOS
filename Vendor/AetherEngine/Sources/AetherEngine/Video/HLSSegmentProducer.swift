@@ -4558,6 +4558,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     planAnchorPts: planAnchorVideoPts,
                     restartTargetPts: restartTargetVideoPts,
                     fallbackDurationTicks: videoFallbackDurationPts,
+                    keyframeEverySeconds: isLive ? 2 : nil,
                     timeBaseForStream: { demuxer.stream(at: $0)?.pointee.time_base },
                     isCancelled: { [weak self] in self?.checkShouldStop() ?? true })
             }

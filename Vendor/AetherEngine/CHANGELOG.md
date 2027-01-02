@@ -12,6 +12,13 @@ the public-API contract.
 
 ### Nuvio Host Patches
 
+- **Another device at home can watch a title of its own (Nuvio host patch).** `openForSecondScreen` and
+  `openLiveForSecondScreen` open a session that has nothing in common with what plays here and that the
+  other screen drives with `screenIsAt(_:rate:)`. `SecondScreenCopy` tells what the source holds
+  (`contents`), and gives its text and picture subtitles as far as it was read. Codecs that browsers
+  don't play are converted by the hardware. `secondScreen` also serves a live source, and
+  `makeSecondScreenCopy(from:)` takes another address of the same bytes for a source with one reader.
+  Nuvio plays on a phone or a tablet with it while the television shows something else.
 - **What plays can be shown on a second screen at home (Nuvio host patch).** `secondScreen` is the
   address of a playlist of the session's own segments, `secondScreenClock` says where the player stands
   in it, and `secondScreenSourceShift` moves subtitle times onto it. On the software path, for example

@@ -474,13 +474,25 @@ A host can show what plays on another device in the same network, for example on
 |---|---|
 | Native path | `secondScreen`: a `SecondScreen` with the `port` and the `path` of the playlist. It serves what the player has brought in, so it costs no connection of its own. |
 | Software path, for example while the upscaler runs | `makeSecondScreenCopy()`: a `SecondScreenCopy`, a second session beside the playback that cuts the source as it is. The other screen drives it, four segments ahead. |
-| Live, audio only, remote HLS, a custom source or external audio | Neither. Both return `nil`. |
+| A source that takes one reader | `makeSecondScreenCopy(from:)`: the closure gets the address that plays and returns another one of the same bytes. Without one it returns `nil`. |
+| Live on the native path | `secondScreen`, from its live edge. |
+| Audio only, remote HLS, a custom source or external audio | Neither. Both return `nil`. |
 
-`path` holds the session's token: whoever has it can watch. Append `?at=<seconds>` to begin there.
+`path` holds the session's token: whoever has it can watch. Append `?at=<seconds>` to begin there. A live source has no such place: each player counts from where it joined.
 
 **Keeping both together.** `secondScreenClock` says where the player stands on the playlist's axis and how fast it runs, 0 while it is paused or waiting. The other screen follows it. `secondScreenSourceShift` is what to take from `sourceTime` and from the times of `subtitleCues` to get a time of the playlist, for subtitles that the host draws there.
 
 **A copy** has the same three: its own `secondScreen` (`nil` until it is ready), `secondScreenClock(in:)` and `secondScreenSourceShift(in:)`. `hasFailed` says that the source can't be cut or couldn't be opened a second time. `plays(_:)` is `false` once another title, a rebuilt session or another audio track plays; stop it then and make a new one. Ask for `secondScreenClock(in:)` about once a second while somebody watches: that is how the copy learns of a seek.
+
+**A title of its own.** `openForSecondScreen(url:headers:startSeconds:audioTrack:audioLanguages:)` opens a title that has nothing in common with what plays here, or with nothing playing at all, and `openLiveForSecondScreen(url:headers:audioTrack:audioLanguages:)` a live one. Both are static and return a `SecondScreenCopy` at once; `secondScreen` is there when it is ready. Each takes a connection of its own to the origin. What the host must do:
+
+- Call `screenIsAt(_:rate:)` about once a second with the place of the other player: that is how the session learns of a seek. It reads only as far as the segments that player asks for, and a few more.
+- Call `stop()` when the other screen is done. Nothing else ends it.
+- For another audio track, stop it and open it again there.
+
+`contents` says what the source holds: length, tracks, chapters, size. `subtitleCues(track:)` gives the lines of one of its text tracks as far as the source was read, `pictureCues(track:around:)` those of a track whose lines are pictures (`arePictures(_:)`). Their times are the source's: take `sourceShiftSeconds` from them to get the playlist's. For a subtitle file beside the title there is `AetherEngine.subtitleCues(in:headers:)`, and `makeAudioSampler(url:headers:audioTrack:)` gives short pieces of a track's sound.
+
+Codecs that browsers don't play (MPEG-2, VC-1, MPEG-4, AV1, VP9) are decoded and encoded by the hardware on the way. A picture above 1920 x 1200 in one of them is refused, so that the playback beside it keeps the cores it needs: `hasFailed`.
 
 ### Correcting a `LoadOption` without restarting the item
 
@@ -1848,7 +1860,10 @@ A settings screen reads `AetherEngine.displayCapabilities` instead of guessing f
 | --- | --- |
 | `secondScreen`, `SecondScreen` | Port and path of a playlist of what plays, for another device at home. `nil` where the session cuts no segments. See [a second screen](#the-picture-and-sound-on-a-second-screen). |
 | `secondScreenClock`, `secondScreenSourceShift` | Where the player stands on that playlist and how fast it runs, and what to take from source times to get its times. Not published. |
-| `makeSecondScreenCopy()`, `SecondScreenCopy` | The same for the software path: a second session that the other screen drives. The host stops it. |
+| `makeSecondScreenCopy(from:)`, `SecondScreenCopy` | The same for the software path: a second session that the other screen drives. The host stops it. |
+| `openForSecondScreen(url:headers:startSeconds:audioTrack:audioLanguages:)`, `openLiveForSecondScreen(url:headers:audioTrack:audioLanguages:)` | Static. A title or a live source of its own for another device, beside whatever plays here. |
+| `SecondScreenCopy.contents`, `subtitleCues(track:)`, `pictureCues(track:around:)`, `arePictures(_:)`, `sourceShiftSeconds`, `isLive`, `screenIsAt(_:rate:)` | What such a title holds, its subtitles, and how the session learns where the other player is. |
+| `subtitleCues(in:headers:)`, `makeAudioSampler(url:headers:audioTrack:)` | Static. The lines of a subtitle file, and pieces of the sound of a source that this engine doesn't play. |
 | `plays(_:)`, `secondScreenClock(in:)`, `secondScreenSourceShift(in:)` | Whether a copy still shows what plays, and the two above on the copy's axis. |
 
 ## Audio tracks

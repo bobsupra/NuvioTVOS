@@ -397,6 +397,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     public var initialStartSeconds: Double?
     /// See `HLSLocalServer.secondScreenDrives`. Set before `start()`.
     var secondScreenDrives = false
+    /// For a copy that nobody chose a track for: whose language comes first. Set before `start()`.
+    var secondScreenLanguages: [String] = []
+    private(set) var secondScreenAudioTrack: Int?
     /// Resolved in start() from `initialStartSeconds` once the segment plan exists.
     private(set) var initialProducerBaseIndex: Int = 0
     /// #941: the segment the running pump opened at, so a restart can tell whether it continues that
@@ -2490,6 +2493,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // stay in `sourceCodecpar` for the few things that are about the picture, not the bitstream.
         let transcoder: VideoTranscoder?
         if let videoTranscodeCodec {
+            // Beside the playback, decoding without the hardware must not take the cores it needs.
+            if secondScreenDrives, Int(sourceCodecpar.pointee.width) * Int(sourceCodecpar.pointee.height) > 1920 * 1200 {
+                throw HLSVideoEngineError.openFailed(reason: "too large to convert for a second screen")
+            }
             let configuration = VideoTranscoder.Configuration(
                 codec: videoTranscodeCodec, source: sourceCodecpar,
                 frameRate: measuredFrameRate.map { Double($0.num) / Double($0.den) }
@@ -3380,8 +3387,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 audioStreamIndex = autoAudioStreamIndex
             }
         } else {
-            audioStreamIndex = autoAudioStreamIndex
+            audioStreamIndex = secondScreenLanguages.isEmpty ? autoAudioStreamIndex : AetherEngine.selectAudioIndex(
+                tracks: audioDem.audioTrackInfos(), override: nil, preferredLanguages: secondScreenLanguages, defaultIndex: autoAudioStreamIndex) ?? autoAudioStreamIndex
         }
+        if secondScreenDrives { secondScreenAudioTrack = audioStreamIndex >= 0 ? Int(audioStreamIndex) : nil }
 
         if usingExternalAudioDemuxer,
            let ext = externalAudioSource,

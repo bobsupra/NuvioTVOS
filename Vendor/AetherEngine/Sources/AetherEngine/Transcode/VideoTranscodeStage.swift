@@ -65,9 +65,13 @@ final class VideoTranscodeStage: @unchecked Sendable {
          planAnchorPts: Int64,
          restartTargetPts: Int64,
          fallbackDurationTicks: Int64,
+         keyframeEverySeconds: Double? = nil,
          timeBaseForStream: @escaping (Int32) -> AVRational?,
          isCancelled: @escaping () -> Bool) throws {
         self.transcoder = transcoder
+        if let keyframeEverySeconds, timeBase.num > 0 {
+            keyframeTicks = Int64(keyframeEverySeconds * Double(timeBase.den) / Double(timeBase.num))
+        }
         self.videoStreamIndex = videoStreamIndex
         self.timeBase = timeBase
         self.initialCutter = cutter
@@ -93,6 +97,10 @@ final class VideoTranscodeStage: @unchecked Sendable {
     }
 
     deinit { close() }
+
+    /// A live source has no plan of its segments: the producer cuts at the keyframes it gets, so there is one this often.
+    private var keyframeTicks: Int64?
+    private var lastKeyframeTicks = Int64.min
 
     /// The next packet for the pump, or nil at the end of the source.
     func next(_ read: () throws -> UnsafeMutablePointer<AVPacket>?) throws -> UnsafeMutablePointer<AVPacket>? {
@@ -168,7 +176,11 @@ final class VideoTranscodeStage: @unchecked Sendable {
         lastFrameTicks = frameTicks
 
         let opensSegment: Bool
-        if let shiftTicks {
+        if let keyframeTicks {
+            // A clock that was set back starts over as well.
+            opensSegment = lastKeyframeTicks == Int64.min || abs(frameTicks &- lastKeyframeTicks) >= keyframeTicks
+            if opensSegment { lastKeyframeTicks = frameTicks }
+        } else if let shiftTicks {
             let itemTicks = frameTicks &- shiftTicks
             opensSegment = cutter.peekIndex(pts: itemTicks, isKeyframe: true) != cutter.current
             if opensSegment { _ = cutter.index(pts: itemTicks, isKeyframe: true) }
